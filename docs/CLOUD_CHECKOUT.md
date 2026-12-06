@@ -38,7 +38,7 @@ in the product-reset records; they are not copied into this source snapshot.
 
 ## Clean Desktop checkout
 
-Use Node 24.15.0 and Bun. On macOS, native build steps also require Apple development tools.
+Use Node 24.15.0 and Bun 1.3.14. On macOS, native build steps also require Apple development tools.
 The pinned mobile source is public and both CI jobs check it out in the same relative location.
 Use these commands from the Desktop repository root.
 
@@ -55,7 +55,8 @@ npm --prefix app run typecheck
 
 The build prepares core, relay, responder and the shared message renderer before Desktop
 bundling. The app lockfile resolves both mobile packages under `.deps/bimax-mobile`.
-Linux runs engine, protocol and sandbox checks. The Desktop app build runs on macOS.
+Linux runs engine, protocol and sandbox checks with `bubblewrap` and `poppler-utils` installed.
+The Desktop app build runs on macOS.
 The Liquid Glass add-on is installed only on supported platforms. Keep the mobile revision
 in the workflow and these checkout instructions in sync when upgrading the contract.
 
