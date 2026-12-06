@@ -158,3 +158,6 @@ app/project-files/
 
 # Disposable compiled engine used by record 102's local qualification; rebuild from source.
 /docs/product-reset/evidence/2026-10-18-memory-integrity-bots/qualification/staged-engine/
+
+# Pinned mobile source used for coordinated Desktop builds
+/.deps/

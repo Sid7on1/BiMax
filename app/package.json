@@ -34,7 +34,7 @@
   },
   "dependencies": {
     "@ai-sdk/react": "^4.0.61",
-    "@bimax/protocol": "file:/Users/vishsiddharth/Desktop/bimax-mobile/packages/protocol",
+    "@bimax/protocol": "file:../.deps/bimax-mobile/packages/protocol",
     "@codemirror/autocomplete": "^6.20.3",
     "@codemirror/commands": "^6.10.4",
     "@codemirror/lang-css": "^6.3.1",
@@ -68,8 +68,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "codemirror": "^6.0.2",
-    "desktop-responder": "file:/Users/vishsiddharth/Desktop/bimax-mobile/apps/desktop-responder",
-    "electron-liquid-glass": "^1.1.1",
+    "desktop-responder": "file:../.deps/bimax-mobile/apps/desktop-responder",
     "esbuild": "0.28.2",
     "highlight.js": "^11.11.1",
     "lucide-react": "^1.24.0",
@@ -84,6 +83,9 @@
     "vega": "6.4.0",
     "vega-interpreter": "2.3.2",
     "vega-lite": "6.5.0"
+  },
+  "optionalDependencies": {
+    "electron-liquid-glass": "^1.1.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.0",

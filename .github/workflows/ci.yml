@@ -11,6 +11,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  BIMAX_MOBILE_REVISION: 87bcf74bf1c632d69a67e2792be95bc99caec1da
+
 jobs:
   engine:
     name: Engine (typecheck · lint · test)
@@ -22,15 +25,23 @@ jobs:
       PUPPETEER_SKIP_DOWNLOAD: "true"
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Sid7on1/bimax-mobile
+          ref: ${{ env.BIMAX_MOBILE_REVISION }}
+          path: .deps/bimax-mobile
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 24.15.0
           cache: npm
       # bubblewrap enables the Linux Bash-sandbox parity test (writes outside cwd must be denied).
       - name: Install bubblewrap (Linux sandbox backend)
         run: sudo apt-get update && sudo apt-get install -y bubblewrap
       - run: npm ci
       # Jest includes app/src, whose tests use the app's renderer dependencies.
+      - run: npm ci
+        working-directory: .deps/bimax-mobile
       - run: npm ci
         working-directory: app
       - name: Typecheck + build
@@ -49,17 +60,25 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
+      - name: Build linked responder and shared renderer
+        run: npm --prefix app run prepare:mobile
       - name: Test
         run: npm run test:ci
 
   app:
     name: App (typecheck · build · design preview · motion)
-    runs-on: ubuntu-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Sid7on1/bimax-mobile
+          ref: ${{ env.BIMAX_MOBILE_REVISION }}
+          path: .deps/bimax-mobile
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 24.15.0
           cache: npm
           cache-dependency-path: app/package-lock.json
       # There is no protocol-mirror gate any more. The app used to hold a GENERATED copy of the
@@ -72,12 +91,14 @@ jobs:
       # dependencies from the root package. A clean checkout must install both packages.
       - run: npm ci
       - run: npm ci
-        working-directory: app
-      - name: Typecheck
-        run: npm run typecheck
+        working-directory: .deps/bimax-mobile
+      - run: npm ci
         working-directory: app
       - name: Build (electron-vite bundles; no packaging)
         run: npm run build
+        working-directory: app
+      - name: Typecheck
+        run: npm run typecheck
         working-directory: app
       # The design-preview harness imports the real renderer components, so it is the only thing
       # that fails when a component is deleted out from under it. It broke silently in d97018f

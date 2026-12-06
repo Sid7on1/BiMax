@@ -99,6 +99,11 @@ const arcRuntime = path.join(contents, 'Resources', 'cu-runtime');
 const arcExecutable = path.join(arcRuntime, 'bimax-cu', 'bimax-cu');
 if (!existsSync(arcExecutable)) fail('missing internal Bimax CU runtime');
 const arcIdentity = JSON.parse(execFileSync(arcExecutable, ['--identity'], { encoding: 'utf8', timeout: 30000 }));
+const nativeOperations = JSON.parse(execFileSync(arcExecutable, ['--operations'], { encoding: 'utf8', timeout: 30000 }));
+const fixtureOperations = JSON.parse(readFileSync(new URL('../app/src/__tests__/fixtures/computer-operations.json', import.meta.url), 'utf8'));
+if (JSON.stringify(nativeOperations) !== JSON.stringify(fixtureOperations)) {
+  fail('Computer Use routing test fixture differs from the packaged native operation schema');
+}
 const arcProvenance = JSON.parse(readFileSync(path.join(arcRuntime, 'provenance.json'), 'utf8'));
 const arcSource = verifyArcSource(path.join(arcRuntime, 'upstream-source'), arcProvenance);
 const arcComponents = JSON.parse(execFileSync(arcExecutable, ['--components'], { encoding: 'utf8', timeout: 30000 }));

@@ -6,7 +6,7 @@ import { ComputerUseService } from '../main/computer.use';
 import { prepareComputerInput, computerTurnActive, claimComputerRoute } from '../main/computer/route';
 import { ThreadManager, type SavedInput, type SavedThread } from '../main/thread.manager';
 import { initialEngineState, engineReducer } from '../renderer/src/engine.state';
-const tools = JSON.parse(readFileSync(path.resolve(__dirname, '../../cu-runtime/operations.json'), 'utf8'));
+const tools = JSON.parse(readFileSync(path.resolve(__dirname, 'fixtures/computer-operations.json'), 'utf8'));
 const target: NativeTarget = { pid: 42, name: 'Fixture', bundle_id: 'org.fixture', window_id: 5, identity: { path: '/fixture', sha256: 'original' }, label: 'Fixture · Main' };
 function fixture() {
   let now = 0, value = '', inputs = 0, windows = [5, 6], identity = target.identity, bundle = target.bundle_id;
