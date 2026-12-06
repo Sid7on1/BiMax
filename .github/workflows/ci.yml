@@ -35,9 +35,9 @@ jobs:
         with:
           node-version: 24.15.0
           cache: npm
-      # bubblewrap enables the Linux Bash-sandbox parity test (writes outside cwd must be denied).
-      - name: Install bubblewrap (Linux sandbox backend)
-        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      # bubblewrap backs the Linux sandbox checks. Poppler supplies the real PDF text layer.
+      - name: Install Linux test dependencies
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap poppler-utils
       - run: npm ci
       # Jest includes app/src, whose tests use the app's renderer dependencies.
       - run: npm ci
