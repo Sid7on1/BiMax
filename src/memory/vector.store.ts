@@ -387,6 +387,8 @@ export class VectorStore {
   /** All JSON mutators share one reload/publication authority, including background recency. */
   private async mutateStore<T>(run: () => Promise<T>): Promise<T> {
     return this.rwMutex.runExclusive(() => withMemoryWriteTransaction(this.STORE_PATH, async () => {
+      // A same-size rewrite within one filesystem tick can preserve the cached stat identity.
+      this.diskIdentity = null;
       await this.loadStore(true);
       try { return await run(); }
       catch (error) {
