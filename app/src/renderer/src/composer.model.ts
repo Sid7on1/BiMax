@@ -1,9 +1,12 @@
+import { isMessageInputId } from '../../shared/threads';
+
 /** A message being written. Preferences are visible instructions, never permission overrides. */
 export const OUTPUTS = ['Auto', 'Code', 'Document', 'Analysis', 'Plan'] as const;
 export type OutputKind = typeof OUTPUTS[number];
 export interface ComposerDraft {
   text: string;
   output: OutputKind;
+  inputId?: string;
 }
 export const emptyDraft = (): ComposerDraft => ({ text: '', output: 'Auto' });
 
@@ -21,7 +24,7 @@ export function readDraft(project: string): ComposerDraft {
     // not keep appending an invisible "Requested output:" line the user cannot see or clear. The same
     // for the Brief (constraints and "what does done look like?"), removed on 2026-09-30: only the
     // text is kept, so an old draft cannot send sections nobody can see any more.
-    return { text: draft.text, output: 'Auto' };
+    return { text: draft.text, output: 'Auto', ...(isMessageInputId(draft.inputId) ? { inputId: draft.inputId } : {}) };
   } catch { return emptyDraft(); }
 }
 

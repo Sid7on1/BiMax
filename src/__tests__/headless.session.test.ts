@@ -202,10 +202,52 @@ test('a host-scoped hello uses the full persona with exactly that scope and sepa
  const converse=jest.fn(),persona={messages:[],execute,converse} as any;
  const session=new HeadlessSession({personas:{bimax:persona},options:{llmAdapter:{userModel:'same',liteModel:'same'},maxToolIterations:5},graphStore:{} as any});
  const messages:any[]=[],listener=(m:any)=>messages.push(m);engineEvents.on('message',listener);
- try {await session.dispatch('hello',{names:['NativeHost','AskUserTool'],required:'NativeHost'},'@CU hello · Fixture');}
+ try {await session.dispatch('hello',{names:['NativeHost','AskUserTool'],required:'NativeHost'},'@CU hello · Fixture','queued-one');}
  finally {engineEvents.off('message',listener);}
  expect(converse).not.toHaveBeenCalled();expect(execute).toHaveBeenCalledTimes(1);
  expect(execute.mock.calls[0][0]).toBe('hello');
  expect((execute.mock.calls[0] as any[])[2]).toMatchObject({toolNames:['NativeHost','AskUserTool'],requireTool:'NativeHost'});
- expect(messages.find(m=>m.role==='user').content).toBe('@CU hello · Fixture');
+ expect(messages.find(m=>m.role==='user')).toMatchObject({id:'input-queued-one',content:'@CU hello · Fixture'});
+});
+
+test('repository turns use this turn’s tool evidence while normal chat can finish without tools', async () => {
+  const execute = jest.fn(async (prompt: string, onToken: (text: string) => void) => {
+    if (prompt.includes('path.util.ts')) {
+      engineEvents.emit('review_change', { tool: 'EditFileTool', file: 'src/tools/path.util.ts' });
+      engineEvents.emit('review_test_report', {
+        command: 'node verify.cjs', passes: 3, reportedCoverageFiles: ['src/tools/path.util.ts'],
+      });
+      engineEvents.emit('tool_call_result', { id: 'check', toolName: 'BashTool', status: 'success' });
+      onToken('I will run the tests again.');
+    } else {
+      onToken(prompt.includes('books') ? 'A bookshelf holds books.' : 'Everything is fixed.');
+    }
+  });
+  const session = new HeadlessSession({
+    personas: { bimax: { messages: [], execute } as any },
+    options: { llmAdapter: { userModel: 'model', liteModel: 'model' } },
+    graphStore: {} as any,
+  });
+  const messages: string[] = [];
+  const failures: unknown[] = [];
+  const onMessage = (entry: { role: string; content: string }) => {
+    if (entry.role === 'assistant') messages.push(entry.content);
+  };
+  const onFailure = (event: unknown) => failures.push(event);
+  engineEvents.on('message', onMessage);
+  engineEvents.on('turn_failure', onFailure);
+  try {
+    await session.dispatch('Fix the failing test in path.util.ts. Run node verify.cjs.');
+    await session.dispatch('Repair the failing test in the project.');
+    await session.dispatch('Explain how books fit on a shelf.');
+  } finally {
+    engineEvents.off('message', onMessage);
+    engineEvents.off('turn_failure', onFailure);
+  }
+  expect(messages).toEqual([
+    'Changed `src/tools/path.util.ts`.\n\n`node verify.cjs` reported 3 passing tests. The runner reported coverage for `src/tools/path.util.ts`.',
+    'No tools ran. The repository task is still open.',
+    'A bookshelf holds books.',
+  ]);
+  expect(failures).toEqual([{ kind: 'incomplete' }]);
 });

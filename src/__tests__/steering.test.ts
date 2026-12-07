@@ -89,7 +89,7 @@ describe('the engine session', () => {
     try {
       const turn = s.dispatchAutonomous('Refactor the parser.');
       await new Promise((resolve) => setImmediate(resolve));
-      s.steer('Keep the old name exported.');
+      s.steer('Keep the old name exported.', undefined, 'steer-one');
       expect(events).toContainEqual(['steer_queued', { text: 'Keep the old name exported.' }]);
       expect(hasSteer()).toBe(true);
       release();
@@ -100,7 +100,7 @@ describe('the engine session', () => {
     // The fake persona never ran the loop, so the words were never taken: handed back, and before idle.
     const unused = events.findIndex(([name]) => name === 'steer_unused');
     const idle = events.findIndex(([name, value]) => name === 'spinner_state' && value === 'idle');
-    expect(events[unused]).toEqual(['steer_unused', { texts: ['Keep the old name exported.'] }]);
+    expect(events[unused]).toEqual(['steer_unused', { texts: ['Keep the old name exported.'], inputIds: ['steer-one'] }]);
     expect(unused).toBeLessThan(idle);
     expect(hasSteer()).toBe(false);
   });

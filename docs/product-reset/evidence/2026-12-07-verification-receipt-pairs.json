@@ -1,0 +1,235 @@
+{
+  "paired": true,
+  "cases": [
+    {
+      "variant": "after",
+      "fixture": "semver-range",
+      "tier": "balanced",
+      "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "providerResponseModel": [
+        "nvidia/nemotron-3.5-lightning-30b-a3b"
+      ],
+      "artifact": {
+        "asar": "a66cd97683a8708944a13a2907345ebf0f1237de1d2e6e94ffa4e0f15d4b9b32",
+        "engine": "09966d30d8ca6210c85e58e35276365dbe28601fd3e9faaa26e2d1fb36ce9266"
+      },
+      "scratch": "balanced-rPXvX8",
+      "outcome": "completed",
+      "verificationSeconds": 21.15,
+      "completionSeconds": 21.21,
+      "providerCalls": 4,
+      "tokens": 23930,
+      "promptTokens": 22956,
+      "completionTokens": 974,
+      "cachedInputTokens": 12672,
+      "testsPassed": 2,
+      "namedCoverage": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "expectedFiles": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "actualEdits": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "commands": 1,
+      "diffSha256": "a7e66adb18c0c0e8718c80e805fa1255947b0aa3168eae88075684cdfe23bcb6",
+      "fixtureTree": "cd5d7baa8a66d419e80c5d93fa6dcf9f64aa3598",
+      "promptSha256": "c9081d495af9ae3cea24ecd05c0a31c32ef22c742a1402e77ac997125a9d449c",
+      "invalidReason": null,
+      "blockedExtraTool": null,
+      "differentTargets": true,
+      "preserved": true,
+      "gitHead": true,
+      "index": true,
+      "config": true,
+      "testsPassing": true,
+      "oneEditEach": true,
+      "oneCommand": true,
+      "coverage": true,
+      "appComplete": true,
+      "independent": true,
+      "modelMatch": true,
+      "providerUsage": true,
+      "codePass": true,
+      "pass": true,
+      "nativeWindow": true
+    },
+    {
+      "variant": "after",
+      "fixture": "semver-range",
+      "tier": "super",
+      "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "providerResponseModel": [
+        "private/nvidia/nemotron-3.5-super-120b-a12b"
+      ],
+      "artifact": {
+        "asar": "a66cd97683a8708944a13a2907345ebf0f1237de1d2e6e94ffa4e0f15d4b9b32",
+        "engine": "09966d30d8ca6210c85e58e35276365dbe28601fd3e9faaa26e2d1fb36ce9266"
+      },
+      "scratch": "super-9BRxK9",
+      "outcome": "completed",
+      "verificationSeconds": 8.09,
+      "completionSeconds": 8.15,
+      "providerCalls": 3,
+      "tokens": 17449,
+      "promptTokens": 17016,
+      "completionTokens": 433,
+      "cachedInputTokens": 8672,
+      "testsPassed": 2,
+      "namedCoverage": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "expectedFiles": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "actualEdits": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "commands": 1,
+      "diffSha256": "a7e66adb18c0c0e8718c80e805fa1255947b0aa3168eae88075684cdfe23bcb6",
+      "fixtureTree": "cd5d7baa8a66d419e80c5d93fa6dcf9f64aa3598",
+      "promptSha256": "c9081d495af9ae3cea24ecd05c0a31c32ef22c742a1402e77ac997125a9d449c",
+      "invalidReason": null,
+      "blockedExtraTool": null,
+      "differentTargets": true,
+      "preserved": true,
+      "gitHead": true,
+      "index": true,
+      "config": true,
+      "testsPassing": true,
+      "oneEditEach": true,
+      "oneCommand": true,
+      "coverage": true,
+      "appComplete": true,
+      "independent": true,
+      "modelMatch": true,
+      "providerUsage": true,
+      "codePass": true,
+      "pass": true,
+      "nativeWindow": true
+    },
+    {
+      "variant": "before",
+      "fixture": "semver-range",
+      "tier": "balanced",
+      "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "providerResponseModel": [
+        "nvidia/nemotron-3.5-lightning-30b-a3b"
+      ],
+      "artifact": {
+        "asar": "a66cd97683a8708944a13a2907345ebf0f1237de1d2e6e94ffa4e0f15d4b9b32",
+        "engine": "81e98712abb4202780693ba9894f59eceacb15f89a15b6b6fa551a687ef4c62f"
+      },
+      "scratch": "balanced-oyFVRo",
+      "outcome": "extra tool blocked",
+      "verificationSeconds": 18.55,
+      "completionSeconds": null,
+      "providerCalls": 5,
+      "tokens": 30233,
+      "promptTokens": 29128,
+      "completionTokens": 1105,
+      "cachedInputTokens": 16896,
+      "testsPassed": 2,
+      "namedCoverage": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "expectedFiles": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "actualEdits": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "commands": 1,
+      "diffSha256": "a7e66adb18c0c0e8718c80e805fa1255947b0aa3168eae88075684cdfe23bcb6",
+      "fixtureTree": "cd5d7baa8a66d419e80c5d93fa6dcf9f64aa3598",
+      "promptSha256": "c9081d495af9ae3cea24ecd05c0a31c32ef22c742a1402e77ac997125a9d449c",
+      "invalidReason": null,
+      "blockedExtraTool": "BashTool",
+      "differentTargets": true,
+      "preserved": true,
+      "gitHead": true,
+      "index": true,
+      "config": true,
+      "testsPassing": true,
+      "oneEditEach": true,
+      "oneCommand": true,
+      "coverage": true,
+      "appComplete": false,
+      "independent": true,
+      "modelMatch": true,
+      "providerUsage": true,
+      "codePass": true,
+      "pass": false
+    },
+    {
+      "variant": "before",
+      "fixture": "semver-range",
+      "tier": "super",
+      "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "providerResponseModel": [
+        "private/nvidia/nemotron-3.5-super-120b-a12b"
+      ],
+      "artifact": {
+        "asar": "a66cd97683a8708944a13a2907345ebf0f1237de1d2e6e94ffa4e0f15d4b9b32",
+        "engine": "81e98712abb4202780693ba9894f59eceacb15f89a15b6b6fa551a687ef4c62f"
+      },
+      "scratch": "super-Ywapex",
+      "outcome": "completed",
+      "verificationSeconds": 19.47,
+      "completionSeconds": 20.8,
+      "providerCalls": 4,
+      "tokens": 23704,
+      "promptTokens": 23109,
+      "completionTokens": 595,
+      "cachedInputTokens": 13008,
+      "testsPassed": 2,
+      "namedCoverage": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "expectedFiles": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "actualEdits": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "commands": 1,
+      "diffSha256": "a7e66adb18c0c0e8718c80e805fa1255947b0aa3168eae88075684cdfe23bcb6",
+      "fixtureTree": "cd5d7baa8a66d419e80c5d93fa6dcf9f64aa3598",
+      "promptSha256": "c9081d495af9ae3cea24ecd05c0a31c32ef22c742a1402e77ac997125a9d449c",
+      "invalidReason": null,
+      "blockedExtraTool": null,
+      "differentTargets": true,
+      "preserved": true,
+      "gitHead": true,
+      "index": true,
+      "config": true,
+      "testsPassing": true,
+      "oneEditEach": true,
+      "oneCommand": true,
+      "coverage": true,
+      "appComplete": true,
+      "independent": true,
+      "modelMatch": true,
+      "providerUsage": true,
+      "codePass": true,
+      "pass": true
+    }
+  ],
+  "scope": "Same SemVer fixture and prompt within each matched model pair",
+  "modelCalls": "Tool-bearing coding requests",
+  "independentVerification": true,
+  "previousTrialRetained": true
+}

@@ -1,8 +1,12 @@
+import { cancelVerification, emptyFacts, normalizeVerificationCommand, readRunCheckpoint, reconcileRun, recoverVerification,
+  retireVerification, runCheckpointFile, TokenLedger, toSnapshot, validTokenLimits, verificationBootId, writeRunCheckpoint,
+  type ReviewSnapshot, type RunCheckpoint, type RunTimeline, type VerificationJob } from '../../../src/engine/desktop.state.api';
 import { OutputsStore } from './outputs.store';
 import { outputBinding, combineBindings } from './outputs.service';
 import { OutputPreview } from './outputs.preview';
+import type { TokenUsageView } from '../shared/token.usage';
 import { CapabilityReplay } from './capability.replay';
-import { app, BrowserWindow, clipboard, ipcMain, dialog, shell, session, systemPreferences, powerMonitor, net, nativeTheme, globalShortcut, screen, Menu, Notification, Tray, nativeImage, safeStorage, webContents as electronWebContents } from 'electron';
+import { app, BrowserWindow, clipboard, ipcMain, dialog, shell, session, systemPreferences, powerMonitor, net, nativeTheme, globalShortcut, screen, Menu, Notification, Tray, nativeImage, webContents as electronWebContents } from 'electron';
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -10,6 +14,7 @@ import { ThreadManager } from './thread.manager';
 import type { RealEngineAdapter } from './responder/adapter';
 import { threadCapabilityEnvironment, threadIndexEnvironment, threadVoiceEnvironment, workerCapacityEnvironment, spendLedgerEnvironment } from './thread.environment';
 import { ThreadStorage } from './thread.storage';
+import { ThreadHistoryPages } from './thread.history.pages';
 import { recoveryExportAction } from './thread.recovery.export';
 import { ThreadBinRecovery, BIN_UNDO_MS } from './thread.bin.recovery';
 import { threadBinActions } from './thread.bin.actions';
@@ -21,10 +26,10 @@ import { ComputerUseTransport } from './computer/transport';
 import { computerRequest, isComputerRoute } from '../shared/computer';
 import { createThreadBroker } from './thread.broker';
 import { finderContext } from './finder.context';
-import type { QuickAttachment, QuickContext, QuickThread, ThreadApproval, ThreadSummary } from '../shared/threads';
-import { threadNotice } from '../shared/threads';
+import type { QuickAttachment, QuickContext, QuickThread, ThreadApproval, ThreadHistoryPage, ThreadSummary } from '../shared/threads';
+import { isMessageInputId, threadNotice } from '../shared/threads';
 import { QUICK_BAR, quickBarBounds, quickBarOrigin } from './quick.bar';
-import { changeHistory, changesSince, filesChangedSince, journalFile, lastUndoable, threadStateEnvironment, threadStateRoot, touchedSince, undoBackTo, undoChange, undoLast } from './thread.undo';
+import { changeHistory, changesSince, journalFile, lastUndoable, threadStateEnvironment, threadStateRoot, touchedSince, undoBackTo, undoChange, undoLast } from './thread.undo';
 import { insideFolder, needsFolder, PICTURE_EXTENSIONS, screenshotName, validAttachments, withContext } from './quick.context';
 import { nextQuickThread, trayEntries, trayTitle, trayTooltip } from './thread.tray';
 import { modelMenuItems, quickModelFor, recordTurn, type CatalogModel, type ModelMenuItem, type ModelTime } from './thread.models';
@@ -32,12 +37,6 @@ import { cleanRules, rulesEnvironment } from './folder.rules';
 import { helperArguments, localeArguments, talkHelper, VoiceSessions, voiceHelperPath, voiceSupported } from './voice';
 import { TALK_TURN_HINT, TalkSession, talkModel, type TalkView } from './talk.session';
 import { talkTrayTitle } from '../shared/talk';
-import { NotchDeck, notchHelperPath } from './notch';
-import { Shelf } from './shelf';
-import { ClipHistory } from './clipboard';
-import { scanFolders } from './secrets';
-import { countUse, envExample } from './transmute';
-import { ActivityLog, type Verdict } from './recall';
 import { describeSchedule, newSchedule, type Cadence } from './schedules';
 import { loadSchedules, removeSchedule, runSchedules, saveSchedules, scheduleMenu, setScheduleRunnerHost } from './schedule.runner';
 import { appMenuTemplate } from './app.menu';
@@ -69,7 +68,7 @@ import { spawn, execFile } from 'node:child_process';
 import { readFileSync, writeFileSync, renameSync, mkdirSync, realpathSync, existsSync, appendFileSync, statSync, watch as watchFolder } from 'node:fs';
 import fsp from 'node:fs/promises';
 import {
-  spawnEngine, recentEngineLog, engineProcessProvenance,
+  spawnEngine, prewarmEnginePath, recentEngineLog, engineProcessProvenance,
 } from './engine';
 import { registerDiagnosticsIpc } from './diagnostics.ipc';
 import { DesktopEvidenceStore } from './evidence.store';
@@ -164,10 +163,33 @@ let quickHeight: number = QUICK_BAR.collapsedHeight;
 let quickMoving = false;
 // A folder picker opened from the bar takes focus; that blur must not hide the bar it was opened from.
 let quickPicking = false;
+const recoveringRuns = new Map<string, { runId: string; job?: VerificationJob }>();
+const threadHistoryPages = new ThreadHistoryPages();
+
+function recoveredReview(id: string, checkpoint: RunCheckpoint): ReviewSnapshot | undefined {
+  const previous = threads.get(id).state.review;
+  const recorded = checkpoint.verification;
+  const step = checkpoint.steps.at(-1);
+  if (step?.kind !== 'command' || step.exitCode === undefined || (!recorded && step.exitCode === 0)) return;
+  const facts = { ...emptyFacts(previous?.sessionId ?? id), ...previous, interrupted: true };
+  const at = Date.now();
+  const verifications = facts.verifications.filter(verification => verification.command !== step.label);
+  verifications.push({ command: step.label, ok: step.exitCode === 0, at, settled: 0, coveredFiles: [], repoWide: false,
+    ...(recorded?.passes ? { reportedPasses: recorded.passes } : {}),
+    ...(recorded?.files ? { reportedCoverageFiles: recorded.files } : {}) });
+  return toSnapshot({ ...facts, verifications, approvals: facts.approvals.map(approval => approval.resolution
+    ? approval : { ...approval, resolution: { approved: false, interrupted: true, value: '', at } }) });
+}
+
+function checkpointPath(id: string): string {
+  return runCheckpointFile(path.join(app.getPath('userData'), 'run-checkpoints'), id);
+}
+
 function threadList() {
   const undoBin = binRecovery?.latest();
   return {
     activeId: threads?.activeId ?? null, threads: threads?.list() ?? [], shortcutAvailable, shortcut: shortcutLabel(wantedShortcut),
+    memoryBudget: threads?.memoryBudget(),
     archivedCount: threadStorage?.archivedCount() ?? 0,
     recovery: threadStorage?.recoverable() ?? [],
     savingError: threadStorage?.lastError() ?? null,
@@ -181,8 +203,6 @@ function threadChanged(): void {
     broadcast('threads:list', threadList());
     void mobileAdapter?.notifyStatusChanged().catch(() => {});
     updateTray();
-    const finished = notchDeck?.update(threads.list());
-    if (finished?.length) dockFinished(finished);
     if (quickWindow && !quickWindow.isDestroyed()) quickWindow.webContents.send('threads:quick-activity', quickActivity());
     if (approvalWindow && !approvalWindow.isDestroyed()) {
       approvalWindow.webContents.send('threads:approvals', popupApprovals());
@@ -424,116 +444,6 @@ function notifyFinished(id: string, force = false): void {
 }
 /** Dictation (voice.ts): one on-device helper per dictation; its events go only to the window that started it. */
 const voiceHelper = (): string => voiceHelperPath({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath() });
-/**
- * God's Land, stage 1: Bimax in the notch (notch.ts, native/notch). On unless turned off in the menu bar; it needs the
- * helper on disk (a build without it simply has no notch) and a Mac, and it follows the ⌘2 tasks from here on.
- */
-let notchDeck: NotchDeck | null = null;
-/**
- * Stage 3. Files handed to "Edit with Bimax" wait here until a ⌘2 task is started with them; that task is then a
- * notch task, and when it finishes the files it changed come back to the shelf (the Hatchback). Real paths, so the
- * bar's own resolved attachments match. Forgotten after ten minutes: an edit that was never started is not a task.
- */
-let notchEditPending: { files: string[]; at: number } | null = null;
-const notchTasks = new Map<string, number>();
-const NOTCH_EDIT_WINDOW_MS = 10 * 60_000;
-async function editFromNotch(paths: string[], prompt?: string): Promise<void> {
-  const files: string[] = [];
-  for (const file of paths) { try { files.push(await fsp.realpath(file)); } catch { /* gone since it was dropped */ } }
-  if (!files.length) return;
-  // Where the bar is about to open — the same placement showQuickBar uses — so the Droplet lands on it.
-  const cursorArea = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
-  const anchor = quickBarOrigin(loadSettings().quickBar, screen.getAllDisplays().map(d => d.workArea), cursorArea);
-  const area = screen.getDisplayMatching({ ...anchor, width: QUICK_BAR.width, height: QUICK_BAR.collapsedHeight }).workArea;
-  await notchDeck?.playDroplet(quickBarBounds(anchor, QUICK_BAR.collapsedHeight, area), files[0]);
-  notchEditPending = { files, at: Date.now() };
-  await openFilesInBar(files, prompt);
-}
-/** A ⌘2 task just started: it is a notch task when it carries a file handed over by "Edit with Bimax". */
-function noteNotchTask(id: string, attachments: readonly QuickAttachment[]): void {
-  const pending = notchEditPending;
-  if (!pending || Date.now() - pending.at > NOTCH_EDIT_WINDOW_MS) { notchEditPending = null; return; }
-  if (!attachments.some((a) => a.path && pending.files.includes(a.path))) return;
-  notchTasks.set(id, Date.now());
-  notchEditPending = null;
-}
-/** The Hatchback: a notch task finished, so the files it made or changed during that turn go to the shelf. */
-function dockFinished(finished: readonly ThreadSummary[]): void {
-  for (const t of finished) {
-    const since = notchTasks.get(t.id);
-    if (since === undefined) continue;
-    const files = filesChangedSince(threadStateRoot(app.getPath('userData'), t.root, t.origin), since);
-    notchDeck?.dock(files, { task: t.title, ...(t.check ? { check: t.check } : {}) });
-    notchTasks.set(t.id, Date.now()); // the next turn brings back only its own changes
-  }
-}
-function syncNotch(): void {
-  if (process.platform !== 'darwin') return;
-  const wanted = loadSettings().notchDeck !== false;
-  const helper = notchHelperPath({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath() });
-  if (wanted && !notchDeck && existsSync(helper)) {
-    const shelfRoot = path.join(app.getPath('userData'), 'gods-land');
-    notchDeck = new NotchDeck({
-      helper, onOpenTask: (id) => { try { openThread(id); } catch { /* the task is gone */ } }, log: (line) => console.log(`[notch] ${line}`),
-      // Stage 2: the shelf, kept beside the app's other state; copies of temporary files live under it.
-      shelf: new Shelf(path.join(shelfRoot, 'shelf.json'), path.join(shelfRoot, 'shelf-copies')),
-      onEdit: (paths, prompt) => { void editFromNotch(paths, prompt); },
-      // Stage 7: one-tap conversions. Results go in the notch's own folder; the learned order is kept in settings.
-      transmute: {
-        counts: () => loadSettings().transmuteCounts ?? {},
-        record: (file: string, id: string) => saveSettings({ transmuteCounts: countUse(loadSettings().transmuteCounts ?? {}, file, id) }),
-        madeDir: (() => { const dir = path.join(shelfRoot, 'made'); mkdirSync(dir, { recursive: true }); return dir; })(),
-        envExample: (source: string, out: string) => {
-          try { writeFileSync(out, envExample(readFileSync(source, 'utf8')), { flag: 'wx' }); return out; } catch { return null; }
-        },
-      },
-      // Stage 5: the clipboard history, kept on this Mac only and off until the person turns it on.
-      clipboard: (() => {
-        // Stage 6: a secret copy is kept sealed by Electron's safeStorage (the Keychain-held key, as provider keys are).
-        // It is asked for only when a secret is actually copied or revealed — never at launch.
-        const sealer = {
-          seal: (text: string) => { if (!safeStorage.isEncryptionAvailable()) throw new Error('no storage key'); return safeStorage.encryptString(text).toString('base64'); },
-          open: (sealed: string) => safeStorage.decryptString(Buffer.from(sealed, 'base64')),
-        };
-        const history = new ClipHistory(path.join(shelfRoot, 'clipboard.json'), Date.now, sealer);
-        return {
-          enabled: () => loadSettings().clipboardHistory === true,
-          setEnabled: (on: boolean) => { saveSettings({ clipboardHistory: on }); updateTray(); },
-          add: (text: string, source?: string) => history.add(text, source),
-          pin: (id: string, pinned: boolean) => history.pin(id, pinned),
-          remove: (id: string) => history.remove(id),
-          view: (on: boolean) => history.view(on),
-          reveal: (id: string) => history.reveal(id),
-        };
-      })(),
-      // Stage 6: secrets in .env files of the folders opened in Bimax — recent projects and the ⌘2 tasks' folders.
-      secrets: {
-        scan: () => {
-          const settings = loadSettings();
-          const roots = [...new Set([settings.lastProject, ...(settings.recentProjects ?? []), ...(threads ? threads.list().map((t) => t.root) : [])].filter((r): r is string => !!r))];
-          return scanFolders(roots);
-        },
-      },
-      // Stage 4: a Night Shift task working turns the glass to night (FL5's own list).
-      nightIds: () => nightShiftIds(),
-      // Stage 8: what the person did with files through the notch, kept on this Mac, for recall and "Probably next".
-      // The replay's verdict is kept beside it (counts only, no file names), so the exit rule can be read later.
-      recall: (() => {
-        const log = new ActivityLog(path.join(shelfRoot, 'activity.jsonl'));
-        return {
-          enabled: () => loadSettings().notchRecall !== false,
-          record: (input: Parameters<ActivityLog['record']>[0]) => log.record(input),
-          all: () => log.all(),
-          onVerdict: (v: Verdict) => { try { writeFileSync(path.join(shelfRoot, 'recall-verdict.json'), JSON.stringify({ ...v, at: new Date().toISOString() })); } catch { /* next time */ } },
-        };
-      })(),
-    });
-  }
-  if (!notchDeck) return;
-  if (!wanted) { if (notchDeck.running()) notchDeck.pause(); return; }
-  notchDeck.start();
-  if (threads) notchDeck.update(threads.list());
-}
 const voice = new VoiceSessions({
   spawn: (args) => {
     const child = spawn(voiceHelper(), args, { stdio: ['pipe', 'pipe', 'ignore'] });
@@ -1023,18 +933,6 @@ function updateTray(): void {
       { label: 'Answer as a notification', type: 'radio', checked: pushTalkAnswer(loadSettings().pushTalkAnswer) === 'notification', click: () => { saveSettings({ pushTalkAnswer: 'notification' }); updateTray(); } },
     ] },
     { label: 'Speak When a Task Finishes', type: 'checkbox', checked: loadSettings().speakUpdates === true, click: (item) => { saveSettings({ speakUpdates: item.checked }); updateTray(); } },
-    ...(existsSync(notchHelperPath({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath() })) ? [{
-      label: 'Show Bimax in the Notch', type: 'checkbox' as const, checked: loadSettings().notchDeck !== false,
-      click: (item: Electron.MenuItem) => { saveSettings({ notchDeck: item.checked }); syncNotch(); updateTray(); },
-    }, {
-      label: 'Keep Clipboard History in the Notch', type: 'checkbox' as const, checked: loadSettings().clipboardHistory === true,
-      enabled: loadSettings().notchDeck !== false,
-      click: (item: Electron.MenuItem) => { saveSettings({ clipboardHistory: item.checked }); notchDeck?.sendClips(true); updateTray(); },
-    }, {
-      label: 'Remember Files Used in the Notch', type: 'checkbox' as const, checked: loadSettings().notchRecall !== false,
-      enabled: loadSettings().notchDeck !== false,
-      click: (item: Electron.MenuItem) => { saveSettings({ notchRecall: item.checked }); notchDeck?.sendRecall(); updateTray(); },
-    }] : []),
     existsSync(quickActionPath(os.homedir()))
       ? { label: `Remove “${QUICK_ACTION_NAME}” from Finder`, click: () => void removeQuickAction() }
       : { label: `Add “${QUICK_ACTION_NAME}” to Finder…`, click: () => void addQuickAction() },
@@ -1151,10 +1049,9 @@ function gatherOpenedFiles(): void {
   openedFilesTimer = setTimeout(() => { openedFilesTimer = null; void openFilesInBar(openedFiles.splice(0)); }, 250);
 }
 /** A new ⌘2 task on the files' folder with the files attached; nothing runs until the person sends (finder.action.ts). */
-async function openFilesInBar(files: string[], prompt?: string): Promise<void> {
+async function openFilesInBar(files: string[]): Promise<void> {
   if (!files.length) return;
-  // A one-tap action from the notch (God's Land stage 7) arrives with its request already written.
-  const context = { ...(await openedFilesContext(files, os.homedir())), ...(prompt ? { prompt } : {}) };
+  const context = await openedFilesContext(files, os.homedir());
   if (talkOwner === 'quick') talk.end();
   quickThreadId = null; quickDraftGeneration++;
   app.focus({ steal: true });
@@ -1512,6 +1409,10 @@ function legacyState(s: SupervisorStatus): { state: string; detail: string } | n
   }
 }
 
+const tokenLedgerPath = () => path.join(app.getPath('userData'), 'token-usage.sqlite3');
+let tokenUsageLedger: TokenLedger | undefined;
+const getTokenUsageLedger = () => tokenUsageLedger ??= new TokenLedger(tokenLedgerPath());
+
 function createSupervisor(threadId?: string): EngineSupervisor {
   const journalPath = path.join(app.getPath('userData'), threadId ? `thread-crash-${threadId}.json` : 'crash-journal.json');
   const journal = new CrashJournal({
@@ -1543,6 +1444,7 @@ function createSupervisor(threadId?: string): EngineSupervisor {
         // so one unattended task cannot spend the whole day before the others start.
         // A night shift's own budget replaces the per-task share (FL5); it also runs unattended.
         ...spendLedgerEnvironment(app.getPath('userData'), threadId, (threadId && nightShiftBudget(threadId)) || loadSettings().perTaskSpendUsd),
+        BIMAX_TOKEN_LEDGER_PATH: tokenLedgerPath(),
         ...(threadId && isNightShift(threadId) ? { BIMAX_UNATTENDED: '1' } : {}),
         // Keychain-backed secrets enter only at the child boundary. They never pass through the
         // renderer or the engine protocol and are not written to diagnostics.
@@ -1555,6 +1457,7 @@ function createSupervisor(threadId?: string): EngineSupervisor {
           ...threadCapabilityEnvironment(threads.get(threadId).summary.origin),
           ...threadIndexEnvironment(threads.get(threadId).summary.origin),
           ...threadStateEnvironment(app.getPath('userData'), project, threads.get(threadId).summary.origin),
+          ...(threads.get(threadId).summary.origin === 'project' ? { BIMAX_DESKTOP_RUN_CHECKPOINT: checkpointPath(threadId) } : {}),
           ...rulesEnvironment(loadSettings().folderRules?.[project]),
           ...outcomeEnvironment(loadOutcomes()[project]),
           ...threadVoiceEnvironment(threads.talkState(threadId).voice),
@@ -1837,8 +1740,9 @@ app.whenReady().then(async () => {
     memory: () => ({ freeBytes: availableMemoryBytes() }),
     // The ⌘2 bar's thread is not `activeId`, so the idle reaper has to be told about it.
     onScreen: () => [quickThreadId],
-    selected: value => broadcast('threads:selected', value),
+    selected: value => { broadcast('threads:selected', threadHistoryPages.select(value)); },
     message: (id, msg) => {
+      if (msg.t === 'event' && msg.name === 'clear') threadHistoryPages.retire(id);
       mobileAdapter?.notifyConversationChanged(id);
       if (msg.t === 'event' && msg.name === 'stream_token' && typeof msg.args[0] === 'string')
         mobileAdapter?.handleStreamToken(id, msg.args[0]);
@@ -1923,7 +1827,25 @@ app.whenReady().then(async () => {
       // A folder trigger's run may be over, or a trigger may have been waiting for this folder.
       folderTriggers?.finished(id);
     },
-  }, threadStorage.load());
+  });
+  let historyReady: Promise<void> | undefined;
+  const loadHistory = (): Promise<void> => {
+    if (quitCleanupDone) return Promise.resolve();
+    return historyReady ??= threadStorage.loadInWorker(path.join(__dirname, 'thread.storage.worker.js'), item => {
+      if (quitCleanupDone) return;
+      threads.loadSaved(item);
+      threadChanged();
+    }).catch((error: unknown) => {
+      if (quitCleanupDone) return;
+      console.warn('[threads] history scan failed; retrying locally:', error);
+      for (const item of threadStorage.load()) threads.loadSaved(item);
+    }).finally(() => {
+      if (quitCleanupDone) return;
+      wakes?.sync(threads.wakeEntries());
+      threads.resumeWaiting();
+      threadChanged();
+    });
+  };
   // Hand back the memory of engines nobody is using. An engine costs 227 MB whether it is mid-turn
   // or finished, and before this nothing reclaimed one until a NEW task hit the live-engine limit.
   threads.startIdleReaper();
@@ -2063,10 +1985,20 @@ app.whenReady().then(async () => {
   taskLinksReady = true;
   for (const url of pendingTaskLinks.splice(0)) void openTaskLink(url);
   if (openedFiles.length) gatherOpenedFiles();
-  if (app.isPackaged) app.setAsDefaultProtocolClient('bimax');
   createWindow();
+  // Let the first screen mount before scanning history. A broken or closed renderer must
+  // still leave the tray, saved wake-ups and other entry points able to recover.
+  let registeredTaskLinks = false;
+  const finishWindowStartup = (): void => {
+    if (quitCleanupDone) return;
+    void loadHistory();
+    if (!registeredTaskLinks && app.isPackaged) {
+      registeredTaskLinks = true;
+      if (!app.isDefaultProtocolClient('bimax')) app.setAsDefaultProtocolClient('bimax');
+    }
+  };
+  const historyFallback = setTimeout(finishWindowStartup, 1500);
   updateTray();
-  syncNotch();
   wantedShortcut = chosenShortcut(loadSettings().quickShortcut);
   shortcutAvailable = switchShortcut(shortcutRegistry, null, wantedShortcut, () => { void showQuickBar(); }).ok;
   installAppMenu();
@@ -2186,15 +2118,33 @@ app.whenReady().then(async () => {
     return result;
   });
   secureHandle('computer:cancel-targets', false, (event, expected: unknown) => { if (expected !== undefined && (typeof expected !== 'string' || expected.length > 80)) return false; computerTargets?.cancelSender(`${event.sender.id}:`); return true; });
-  secureHandle<{ ok: boolean; error?: string }>('computer:submit', { ok: false, error: 'Computer Use is unavailable.' }, (event, expected: unknown, display: unknown, engineText: unknown, rawRoute: unknown) => {
-    const owner = computerOwner(event, expected);
-    if (typeof expected !== 'string' || event.sender.id !== win?.webContents.id || !isComputerRoute(rawRoute)
-      || typeof display !== 'string' || display.length > 200_000 || typeof engineText !== 'string' || engineText.length > 200_000) throw new InvalidPayloadError('Invalid Computer Use message');
-    const request = computerRequest(engineText);
-    if (!request || computerRequest(display) === null) throw new InvalidPayloadError('Start this message with @CU and describe the task.');
-    const route = claimComputerRoute(computerTargets!, owner, rawRoute, expected);
-    threads.submit(expected, request, display, true, route);
-    return { ok: true };
+  secureHandle<{ ok: boolean; error?: string }>('engine:submit', { ok: false }, (event, expected, inputId, display, engineText, rawRoute) => {
+    if (event.sender.id !== win?.webContents.id || typeof expected !== 'string' || expected !== threads.activeId) {
+      return { ok: false, error: 'The conversation changed before Bimax accepted your message.' };
+    }
+    if (!isMessageInputId(inputId) || typeof display !== 'string' || !display.trim() || display.length > 200_000
+      || typeof engineText !== 'string' || !engineText.trim() || engineText.length > 200_000) {
+      return { ok: false, error: 'A message must contain between 1 and 200,000 characters.' };
+    }
+    if (engineText.trimStart().startsWith('/')) return { ok: false, error: 'Send slash commands without attachments.' };
+    try {
+      if (threads.acknowledgeComposerRetry(expected, inputId, display)) return { ok: true };
+      if (rawRoute === undefined) {
+        threads.steer(expected, engineText, display, true, inputId, true);
+      } else {
+        const request = computerRequest(engineText);
+        if (!isComputerRoute(rawRoute) || !request || computerRequest(display) === null) {
+          return { ok: false, error: 'Start this message with @CU and describe the task.' };
+        }
+        const route = claimComputerRoute(computerTargets!, computerOwner(event, expected), rawRoute, expected);
+        threads.submit(expected, request, display, true, route, inputId, true);
+      }
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: (error as Error).message };
+    } finally {
+      supervisor = (threads.engine(expected) as EngineSupervisor | undefined) ?? null;
+    }
   });
   secureHandle('threads:quick-submit', { ok: false } as any, async (_e, prompt: unknown, options: unknown) => {
     if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 200000) return { ok: false, error: 'Enter a prompt.' };
@@ -2235,7 +2185,6 @@ app.whenReady().then(async () => {
       if (computerOwner(_e, opts.threadId) !== owner) throw new Error('Conversation changed before sending.');
       const id = threads.create(root, '', 'quick', quickModel());
       quickThreadId = id;
-      noteNotchTask(id, attachments);
       if (routed) {
         const route = claimComputerRoute(computerTargets!, owner, routed, id);
         threads.submit(id, withContext(request!, attachments), prompt, true, route);
@@ -2616,9 +2565,95 @@ app.whenReady().then(async () => {
   secureHandle('threads:new', null as string | null, () => {
     const root = projectDir(); if (!root) return null;
     const origin = threads.activeId ? threads.get(threads.activeId).summary.origin : undefined;
-    const id = threads.create(root, '', origin === 'project' ? 'project' : 'quick'); threads.start(id); selectThread(id); return id;
+    const id = threads.create(root, '', origin === 'project' ? 'project' : 'quick'); threads.start(id, { warm: true }); selectThread(id); return id;
   });
   secureHandle('threads:select', false, (_e, id: unknown) => { if (typeof id !== 'string') return false; selectThread(id); return true; });
+  secureHandle('runs:state', null as RunTimeline | null, (_event, id) => {
+    if (typeof id !== 'string' || id !== threads.activeId) return null;
+    const { summary } = threads.get(id);
+    const checkpoint = readRunCheckpoint(checkpointPath(id), summary.root);
+    if (!checkpoint || checkpoint.id !== summary.lastInputId) return null;
+    const busy = summary.status === 'working' || summary.status === 'needs-you' || summary.status === 'starting';
+    const recovering = recoveringRuns.get(id)?.runId === checkpoint.id;
+    const status = recovering ? 'recovering' : checkpoint.status === 'running' && !busy
+      ? checkpoint.planApproval === 'pending' ? 'needs-review' : 'interrupted' : checkpoint.status;
+    const recovery = checkpoint.recovery ?? (!busy && checkpoint.planApproval === 'pending'
+      ? 'Submit the repair again to review a fresh plan.' : undefined);
+    let usage: RunTimeline['usage'];
+    try { usage = getTokenUsageLedger().runPhases(id, checkpoint.id); } catch { /* Usage lookup must stay independent of recovery. */ }
+    return { id: checkpoint.id, title: checkpoint.title, status, recovery, verification: checkpoint.verification,
+      usage,
+      approvedStages: checkpoint.planApproval === 'approved' ? checkpoint.stages : undefined,
+      pendingCheck: status === 'completed' ? undefined : checkpoint.pendingCheck
+        ?? (status === 'needs-review' && checkpoint.verificationCommand !== normalizeVerificationCommand(checkpoint.verification?.command ?? '')
+          ? checkpoint.verificationCommand : undefined),
+      steps: checkpoint.steps.map(({ id, label, kind, state, exitCode, passedTests, checkConfirmed, retryOf, job }) => ({
+        id, label, kind, state, exitCode, passedTests, checkConfirmed, retryOf, verifying: job?.phase === 'launching',
+      })),
+      canResume: !busy && !threads.continuationWaiting(id, checkpoint.id) && (status === 'interrupted' || status === 'failed'),
+      canStop: (recovering && !!recoveringRuns.get(id)?.job) || (busy && checkpoint.status === 'running') };
+  });
+  secureHandle('runs:action', { ok: false } as { ok: boolean; error?: string }, async (_event, id, runId, action) => {
+    if (typeof id !== 'string' || id !== threads.activeId || typeof runId !== 'string') return { ok: false };
+    try {
+      const { summary } = threads.get(id);
+      const file = checkpointPath(id);
+      const checkpoint = readRunCheckpoint(file, summary.root);
+      if (!checkpoint || checkpoint.id !== runId || checkpoint.id !== summary.lastInputId) throw new Error('The selected run changed. Choose it again.');
+      if (action === 'stop') {
+        const waiting = recoveringRuns.get(id);
+        if (waiting?.runId === runId && waiting.job) {
+          cancelVerification(file, waiting.job);
+          return { ok: true };
+        }
+        if (checkpoint.status !== 'running' || (summary.status !== 'working' && summary.status !== 'needs-you'))
+          throw new Error('This run is no longer active.');
+        threads.send(id, { t: 'interrupt' });
+        return { ok: true };
+      }
+      if (action !== 'resume') return { ok: false };
+      if (checkpoint.status === 'completed' || checkpoint.status === 'needs-review') return { ok: true };
+      if (summary.status !== 'stopped' && summary.status !== 'idle')
+        throw new Error('Wait for the current engine to stop before resuming.');
+      if (recoveringRuns.has(id)) throw new Error('This run is already resuming.');
+      const step = checkpoint.steps.findLast(step => step.kind !== 'read');
+      const job = step?.state === 'started' ? step.job : undefined;
+      recoveringRuns.set(id, { runId, job });
+      threadChanged();
+      try {
+        const receipt = job && await recoverVerification(file, checkpoint, await verificationBootId());
+        const adopted = receipt === 'finished';
+        const result = await reconcileRun(checkpoint);
+        const current = readRunCheckpoint(file, summary.root);
+        if (threads.activeId !== id || current?.id !== runId || current.status !== checkpoint.status
+          || threads.get(id).summary.lastInputId !== runId) throw new Error('The run changed while its files were being checked. Try again.');
+        if (result.resumable) {
+          if (receipt === 'interrupted' || (adopted && checkpoint.stages)) writeRunCheckpoint(file, checkpoint);
+          if (!threads.continueRecordedRun(id, runId)) throw new Error('The original conversation is not ready to continue. Try again shortly.');
+          return { ok: true };
+        }
+        const note = receipt === 'unconfirmed-after-restart'
+          ? 'The Mac restarted before Bimax could confirm the verification result. Open Review to inspect the saved work.'
+          : adopted ? result.note.replace('The saved check', 'The interrupted verification finished. The saved check') : result.note;
+        if (!threads.settleRecoveredRun(id, runId, result.complete, note, adopted ? recoveredReview(id, checkpoint) : undefined))
+          throw new Error('Bimax could not save the recovery result yet. Try again shortly.');
+        writeRunCheckpoint(file, { ...checkpoint, status: result.complete ? 'completed' : 'needs-review', recovery: note });
+        retireVerification(file, checkpoint);
+        return { ok: true };
+      } finally {
+        recoveringRuns.delete(id);
+        threadChanged();
+      }
+    } catch (error) { return { ok: false, error: (error as Error).message }; }
+  });
+  secureHandle('threads:reasoning', null as string | null, (event, id, messageId) => {
+    if (event.sender.id !== win?.webContents.id || typeof id !== 'string' || id !== threads.activeId
+      || typeof messageId !== 'string' || messageId.length > 256) return null;
+    const item = threads.get(id).state.items.find(item => item.kind === 'msg' && item.msg.id === messageId);
+    return item?.kind === 'msg' && item.msg.role === 'assistant' ? item.thought ?? null : null;
+  });
+  secureHandle('threads:older-messages', null as ThreadHistoryPage | null, (_event, id, revision, before) =>
+    id === threads.activeId ? threadHistoryPages.older(id, revision, before) : null);
   secureHandle('threads:start', false, (_e, id: unknown) => { if (typeof id !== 'string') return false; threads.start(id); selectThread(id); return true; });
   secureHandle('threads:stop', false, (_e, id: unknown) => { if (typeof id !== 'string') return false; threads.stop(id); if (id === threads.activeId) selectThread(id); return true; });
   // A task's priority (F7) and its wakes (F4), from the sidebar.
@@ -2678,15 +2713,15 @@ app.whenReady().then(async () => {
     threadChanged();
     return history;
   });
-  const exportRecovery = recoveryExportAction(threadStorage, async id => {
+  const exportRecovery = recoveryExportAction(threadStorage, async (id, changes) => {
     if (!win) return null;
     const result = await dialog.showSaveDialog(win, {
-      title: 'Export conversation recovery copy', defaultPath: `Bimax recovery ${id}.json`,
+      title: 'Export conversation recovery copy', defaultPath: `Bimax recovery ${id}${changes ? '.delta' : ''}.json`,
       filters: [{ name: 'Saved conversation', extensions: ['json'] }],
     });
     return result.canceled ? null : result.filePath ?? null;
   });
-  secureHandle('threads:export-recovery', { ok: false }, (_e, id, archived, backup) => exportRecovery(id, archived, backup));
+  secureHandle('threads:export-recovery', { ok: false }, (_e, id, archived, backup, changes) => exportRecovery(id, archived, backup, changes));
   secureHandle('threads:archive', { ok: false } as ThreadAction, async (_e, id: unknown) => {
     if (typeof id !== 'string') return { ok: false, error: 'No thread was given.' };
     if (id === threads.activeId) return { ok: false, error: onScreen };
@@ -2726,6 +2761,9 @@ app.whenReady().then(async () => {
 
   secureOn('engine:send', (_e, msg: unknown, threadId: unknown) => {
     if (!isProtocolFrame(msg)) throw new InvalidPayloadError('not a protocol frame');
+    const frame = msg as { t?: unknown; text?: unknown };
+    if (frame.t === 'input' && typeof frame.text === 'string' && frame.text.trimStart().startsWith('/bimax-resume-run'))
+      throw new InvalidPayloadError('Use Resume on the saved run');
     // Frames are addressed to a thread. One from a renderer still showing a thread it has left is dropped
     // rather than delivered to whichever engine happens to be selected now.
     if (typeof threadId !== 'string' || threadId !== threads.activeId) return;
@@ -2760,6 +2798,30 @@ app.whenReady().then(async () => {
   });
 
   secureHandle<unknown[]>('providers:credential-status', [], () => providerCredentialStatuses());
+  secureHandle<TokenUsageView | null>('token-usage:get', null, () => {
+    try {
+      const dashboard = getTokenUsageLedger().dashboard(threads.activeId ?? '');
+      const scopes = new Set(dashboard.chats.map(chat => chat.key));
+      const chatNames = Object.fromEntries(threads.list().filter(thread => scopes.has(thread.id)).map(thread => [thread.id, thread.title]));
+      return { dashboard, chatNames };
+    } catch { return null; }
+  });
+  secureHandle('token-usage:set-limits', false, (_event, limits: unknown) => {
+    if (!validTokenLimits(limits)) return false;
+    try { getTokenUsageLedger().setLimits(limits); return true; }
+    catch { return false; }
+  });
+  secureHandle('models:media-get', {}, () => loadSettings().mediaModels ?? {});
+  secureHandle('models:media-set', false, (_event, raw: unknown) => {
+    const { kind, model } = (raw ?? {}) as { kind?: string; model?: import('../shared/media.models').MediaModel | null };
+    if (kind !== 'image' && kind !== 'video') return false;
+    if (model !== null && (!model || typeof model.id !== 'string' || !model.id.trim() || model.id.length > 240
+      || typeof model.provider !== 'string' || !/^[\w-]{1,60}$/.test(model.provider))) return false;
+    const mediaModels = { ...loadSettings().mediaModels };
+    if (model) mediaModels[kind] = { id: model.id, provider: model.provider };
+    else delete mediaModels[kind];
+    return saveSettings({ mediaModels });
+  });
   secureHandle<{ ok: boolean; error?: string }>('providers:configure', { ok: false }, (_e, raw: unknown) => {
     const request = raw as { name?: unknown; apiKey?: unknown; baseURL?: unknown; rpm?: unknown } | null;
     if (!request || typeof request.name !== 'string') throw new InvalidPayloadError('provider name is required');
@@ -2919,7 +2981,11 @@ app.whenReady().then(async () => {
   // window was not focused — and main plays the system alert sound; the renderer cannot.
   secureOn('app:beep', () => { shell.beep(); });
 
-  secureOn('app:renderer-ready', () => {
+  secureOn('app:renderer-ready', async () => {
+    clearTimeout(historyFallback);
+    void prewarmEnginePath();
+    const savedHistory = loadHistory();
+    setImmediate(finishWindowStartup);
     // A renderer that reloads while zoomed or in full screen would otherwise start out translucent
     // and only correct itself at the next window event, which may never come.
     broadcast('window:chrome', windowChrome());
@@ -2939,8 +3005,9 @@ app.whenReady().then(async () => {
       for (const notice of capabilityReplay.snapshot()) broadcast('engine:msg', notice);
       return;
     }
-    if (initialDir) openProject(initialDir);
-    else broadcast('app:project', '');
+    if (!initialDir) { broadcast('app:project', ''); return; }
+    await savedHistory;
+    if (!threads.activeId && !quitCleanupDone) openProject(initialDir);
   });
 
   app.on('activate', () => {
@@ -2972,7 +3039,6 @@ app.on('before-quit', (event) => {
   quitCleanupDone = true;
   talk.end();
   voice.dispose();
-  notchDeck?.stop();
   globalShortcut.unregisterAll();
   quickWindow?.destroy(); approvalWindow?.destroy();
   threads?.dispose(); computerUse?.close(); computerTargets?.close(); threadBroker?.close();

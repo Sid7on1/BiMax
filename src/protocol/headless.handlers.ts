@@ -59,11 +59,11 @@ export function buildHostHandlers(deps: { session: HeadlessSession; graphStore: 
 
   // The handlers are the same whatever the transport; only how messages travel differs.
   return {
-    onInput: (text, scope, display) => {
-      void session.dispatch(text, scope, display);
+    onInput: (text, scope, display, inputId) => {
+      void session.dispatch(text, scope, display, inputId);
     },
     onInterrupt: () => session.interrupt(),
-    onSteer: (text) => session.steer(text),
+    onSteer: (text, display, inputId) => session.steer(text, display, inputId),
     onQuery: async (text) => {
       const UI = '\u0000presentation:';
       if(text.startsWith(UI)) {

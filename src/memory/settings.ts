@@ -137,10 +137,22 @@ export function embeddingDialectFor(baseURL: string): 'nvidia' | 'openai' {
 export const DEFAULT_QUERY_INSTRUCTION =
   'Given a web search query, retrieve relevant passages that answer the query';
 
-export function queryInstruction(env: NodeJS.ProcessEnv = process.env): string {
+/** Query-only prefixes for the measured local routes. Existing passage vectors stay valid. */
+export function localEmbeddingQueryPrefix(model?: string): string | undefined {
+  const name = model?.split('/').at(-1) ?? '';
+  if (/^nomic-embed-text(?::(?:latest|v1\.5|137m-v1\.5-fp16))?$/i.test(name)) return 'search_query: ';
+  if (/^snowflake-arctic-embed:(?:110m|m|110m-m-fp16)$/i.test(name)) {
+    return 'Represent this sentence for searching relevant passages: ';
+  }
+  return undefined;
+}
+
+export function queryInstruction(env: NodeJS.ProcessEnv = process.env, model?: string): string {
   const raw = env.BIMAX_EMBED_QUERY_INSTRUCTION;
-  // Undefined means "unset, use the default"; an explicitly empty value means "disable".
-  return raw === undefined ? DEFAULT_QUERY_INSTRUCTION : raw.trim();
+  if (raw !== undefined) return raw.trim();
+  // MiniLM embeds both sides without instructions. The asymmetric prefix diluted its query scores.
+  const name = model?.split('/').at(-1) ?? '';
+  return /^all-minilm(?:-l6-v2)?(?::[\w.-]+)?$/i.test(name) ? '' : DEFAULT_QUERY_INSTRUCTION;
 }
 
 const ALLOWED_DIMENSIONS = new Set([384, 512, 768, 1024, 2048]);

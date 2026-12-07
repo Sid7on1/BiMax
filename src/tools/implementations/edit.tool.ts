@@ -5,6 +5,7 @@ import { IGovernor } from '../../core/interfaces';
 import { buildTool } from '../tool.factory';
 import { backupFile, unifiedDiff, compactDiff, capDiff } from '../../engine/fileEditor';
 import { checkEditSyntax, shieldEdit } from '../syntax.check';
+import { compareModuleExports, withExportSummary } from '../../review/module.exports';
 import { requestDiffApproval } from '../../engine/diffApproval';
 import { checkBlastRadius } from '../../engine/blastGate';
 import { detectCorruptWrite } from '../write-guard';
@@ -361,7 +362,9 @@ export const createEditFileTool = (governor: IGovernor) => buildTool({
     const approvalSummary = matchMethod
       ? `Edit ${args.path} [APPROXIMATE MATCH via ${matchMethod}]`
       : `Edit ${args.path}`;
-    const approved = await requestDiffApproval(approvalSummary, unifiedDiff(content, updated, args.path));
+    const exportsChanged = compareModuleExports(fullPath, content, updated);
+    const moduleExports = exportsChanged ? [exportsChanged] : [];
+    const approved = await requestDiffApproval(withExportSummary(approvalSummary, moduleExports), unifiedDiff(content, updated, args.path));
     if (!approved) return outcomeRejected(await fail(`Edit to ${args.path} rejected by user. No changes were made.`, 'rejected by user'));
 
     // Track the pre-edit state for atomic rollback before touching disk, and declare exactly what
@@ -381,6 +384,6 @@ export const createEditFileTool = (governor: IGovernor) => buildTool({
     const n = args.replaceAll ? resolvedCount : 1;
     const matchNote = matchMethod ? ` [matched via ${matchMethod}]` : '';
     const syntaxWarn = checkEditSyntax(fullPath, updated) || '';
-    return outcomeOk(`Edited ${args.path} (${n} replacement${n === 1 ? '' : 's'}${matchNote}):\n${capDiff(compactDiff(content, updated, args.path))}${syntaxWarn}`);
+    return outcomeOk(`Edited ${args.path} (${n} replacement${n === 1 ? '' : 's'}${matchNote}):\n${capDiff(compactDiff(content, updated, args.path))}${syntaxWarn}`, { moduleExports });
   },
 }, governor);

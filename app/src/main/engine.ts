@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { MessageChannel, Worker } from 'node:worker_threads';
 import { app } from 'electron';
 import { existsSync, mkdirSync, createWriteStream, statSync } from 'node:fs';
@@ -18,23 +18,40 @@ import {
  * fails with "Executable not found in $PATH". Resolve the real PATH once from the user's login
  * shell and merge in the usual tool dirs as a fallback (shell probe can fail in odd setups).
  */
-let resolvedPath: string | null = null;
-function userShellPath(): string {
-  if (resolvedPath) return resolvedPath;
-  const parts = new Set((process.env.PATH || '').split(':').filter(Boolean));
-  if (process.platform !== 'win32') {
-    try {
-      const shell = process.env.SHELL || '/bin/zsh';
-      const out = execFileSync(shell, ['-ilc', 'echo -n "$PATH"'], { encoding: 'utf8', timeout: 5000 });
-      out.split(':').filter(Boolean).forEach((p) => parts.add(p));
-    } catch { /* fall through to static dirs */ }
-    const home = os.homedir();
-    ['/opt/homebrew/bin', '/usr/local/bin', `${home}/.local/bin`, `${home}/.bun/bin`, `${home}/bin`]
-      .forEach((p) => { if (existsSync(p)) parts.add(p); });
-  }
-  resolvedPath = [...parts].join(':');
-  return resolvedPath;
+let resolvedPath: string | undefined;
+let shellPathProbe: Promise<string> | undefined;
+export function prewarmEnginePath(): Promise<string> {
+  if (shellPathProbe) return shellPathProbe;
+  shellPathProbe = new Promise<string>(resolve => {
+    const parts = new Set((process.env.PATH || '').split(path.delimiter).filter(Boolean));
+    const finish = (shellPath = '') => {
+      shellPath.trim().split(path.delimiter).filter(Boolean).forEach(dir => parts.add(dir));
+      if (process.platform !== 'win32') {
+        const home = os.homedir();
+        for (const dir of ['/opt/homebrew/bin', '/usr/local/bin', `${home}/.local/bin`, `${home}/.bun/bin`, `${home}/bin`]) {
+          if (existsSync(dir)) parts.add(dir);
+        }
+      }
+      resolvedPath = [...parts].join(path.delimiter);
+      resolve(resolvedPath);
+    };
+    if (process.platform === 'win32') { finish(); return; }
+    execFile(process.env.SHELL || '/bin/zsh', ['-ilc', 'echo -n "$PATH"'], { encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL' },
+      (error, stdout) => finish(error ? '' : stdout));
+  });
+  return shellPathProbe;
 }
+
+// The first engine waits for the same PATH as later ones, without waiting on Electron main.
+const WAIT_FOR_ENGINE_PATH = `
+  const { parentPort, workerData } = require('node:worker_threads');
+  parentPort.once('message', (resolvedPath) => {
+    process.env.PATH = resolvedPath;
+    const modulePath = workerData.bootstrapModulePath;
+    delete workerData.bootstrapModulePath;
+    require(modulePath);
+  });
+`;
 
 /**
  * Engine worker adapter — starts the Bimax engine as a worker thread inside this process, one per Bimax Thread, never
@@ -216,8 +233,8 @@ function resolveEngineModule(): string {
 function engineModuleEnv(projectDir: string, extraEnv: Record<string, string>, modulePath: string): Record<string, string> {
   const childEnv = buildEngineChildEnv({
     parentEnv: process.env,
-    extraEnv: { ...extraEnv, BIMAX_ENGINE_MODULE: modulePath },
-    path: userShellPath(),
+    extraEnv: { ...extraEnv, BIMAX_ENGINE_MODULE: modulePath, BIMAX_DESKTOP_ONE_MODEL: '1' },
+    path: resolvedPath ?? process.env.PATH ?? '',
     projectDir,
     compileCacheDir: engineCompileCacheDir(),
   });
@@ -278,9 +295,14 @@ export function spawnEngineWorker(
   const { port1: port, port2: enginePort } = new MessageChannel();
   const embeddedChannel = embedded ? new MessageChannel() : undefined;
   const closeEmbedded = embeddedChannel ? bindEmbeddedTools(embeddedChannel.port1, embedded!) : () => {};
-  const worker = new Worker(modulePath, {
+  const shellPath = prewarmEnginePath();
+  const waitForPath = resolvedPath === undefined;
+  const data: EngineWorkerData = { bimaxEngineRoot: projectDir, bimaxEnginePort: enginePort,
+    ...(embeddedChannel ? { bimaxEmbeddedTools: embedded!.tools, bimaxEmbeddedToolsPort: embeddedChannel.port2 } : {}) };
+  const worker = new Worker(waitForPath ? WAIT_FOR_ENGINE_PATH : modulePath, {
+    eval: waitForPath,
     env: engineModuleEnv(projectDir, extraEnv, modulePath),
-    workerData: { bimaxEngineRoot: projectDir, bimaxEnginePort: enginePort, ...(embeddedChannel ? { bimaxEmbeddedTools: embedded!.tools, bimaxEmbeddedToolsPort: embeddedChannel.port2 } : {}) } satisfies EngineWorkerData,
+    workerData: waitForPath ? { ...data, bootstrapModulePath: modulePath } : data,
     transferList: [enginePort, ...(embeddedChannel ? [embeddedChannel.port2] : [])],
     stdout: true, stderr: true,
     // Bound the young generation too: Node 24 otherwise adds ~192 MiB beyond the old-generation budget.
@@ -314,6 +336,7 @@ export function spawnEngineWorker(
   let unacked = 0;
   let ackScheduled = false;
   let exited = false;
+  if (waitForPath) void shellPath.then(value => { if (!exited) worker.postMessage(value); });
   const acknowledge = (): void => {
     ackScheduled = false;
     if (!unacked || exited) return;

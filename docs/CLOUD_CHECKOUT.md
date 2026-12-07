@@ -36,24 +36,29 @@ and qualification reports remain available.
 The marketing site and mobile project are separate repositories, as documented
 in the product-reset records; they are not copied into this source snapshot.
 
-## Environment requirements and known setup gaps
+## Clean Desktop checkout
 
-- The root and app manifests require Node `>=24.15.0 <25`. Build/test scripts also
-  use Bun; native Desktop compilation and installed-app verification require macOS
-  and Apple development tools.
-- Root dependencies can be installed with `npm ci` after selecting the required
-  Node version. Install scripts have not been exercised in a fresh cloud checkout
-  for this handoff.
-- `app/package.json` and its lockfile currently link `@bimax/protocol` and
-  `desktop-responder` through absolute paths under
-  `/Users/vishsiddharth/Desktop/bimax-mobile`. A cloud machine must obtain the
-  matching mobile project and relink those two dependencies. The app's mobile
-  preparation also builds `packages/core`, `apps/relay` and
-  `apps/desktop-responder` in that project. These dependencies are an existing
-  portability gap recorded in product-reset audit 117; this handoff preserves
-  the implementation rather than claiming a standalone cloud app build.
-- Supply provider credentials through the cloud workspace's secret settings.
-  Private local configuration is intentionally absent from Git.
+Use Node 24.15.0 and Bun 1.3.14. On macOS, native build steps also require Apple development tools.
+The pinned mobile source is public and both CI jobs check it out in the same relative location.
+Use these commands from the Desktop repository root.
+
+```sh
+mkdir -p .deps
+git clone https://github.com/Sid7on1/bimax-mobile.git .deps/bimax-mobile
+git -C .deps/bimax-mobile checkout --detach 87bcf74bf1c632d69a67e2792be95bc99caec1da
+npm ci
+npm --prefix .deps/bimax-mobile ci
+npm --prefix app ci
+npm --prefix app run build
+npm --prefix app run typecheck
+```
+
+The build prepares core, relay, responder and the shared message renderer before Desktop
+bundling. The app lockfile resolves both mobile packages under `.deps/bimax-mobile`.
+Linux runs engine, protocol and sandbox checks with `bubblewrap` and `poppler-utils` installed.
+The Desktop app build runs on macOS.
+The Liquid Glass add-on is installed only on supported platforms. Keep the mobile revision
+in the workflow and these checkout instructions in sync when upgrading the contract.
 
 ## Verification scope
 

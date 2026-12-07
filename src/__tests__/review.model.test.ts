@@ -1,3 +1,5 @@
+import path from 'node:path';
+import { compareModuleExports } from '../review/module.exports';
 import {
   ReviewFacts, deriveReviewState, emptyFacts, readsAsApproved, toSnapshot,
 } from '../review/review.model';
@@ -45,6 +47,20 @@ describe('review lifecycle derivation', () => {
 
     f.verifications.push({ command: 'npm test', ok: true, settled: 1, coveredFiles: [], repoWide: true, at: 400 });
     expect(deriveReviewState(f)).toBe('verified');
+  });
+
+  it('does not let reported passes supersede a failed check or grant checkpoint eligibility', () => {
+    const f = facts();
+    f.changes.push({ file: 'src/a.ts', tools: ['EditFileTool'], edits: 1, lastAt: 200 });
+    f.verifications.push({ command: 'npm test', ok: false, settled: 0, coveredFiles: [], repoWide: false, at: 300 });
+    f.verifications.push({ command: 'node verify.cjs', ok: true, reportedPasses: 3, settled: 0, coveredFiles: ['src/a.ts'], repoWide: true, at: 400 });
+    expect(deriveReviewState(f)).toBe('verification_failed');
+    expect(toSnapshot(f).nextAction).toContain('npm test');
+    f.verifications.shift();
+    expect(deriveReviewState(f)).toBe('unverified');
+    expect(toSnapshot(f).nextAction).toContain('reported passing tests');
+    f.changes[0].lastAt = 500;
+    expect(toSnapshot(f).nextAction).not.toContain('reported passing tests');
   });
 
   it('requires a successful checkpoint after the newest edit', () => {
@@ -128,6 +144,21 @@ describe('ReviewManager fact folding', () => {
     expect(manager.snapshot().state).toBe('verification_failed');
     manager.onEvidence({ command: 'npm test', ok: true, settled: 1 });
     expect(manager.snapshot().state).toBe('verified');
+  });
+
+  it('keeps export changes alongside passing tests and clears an inverse edit', () => {
+    const file = path.resolve('src/a.ts');
+    const before = 'export const current = 1; // export const pretend = 0;';
+    const after = 'const internal = 1; export { internal as replacement };';
+    const change = compareModuleExports(file, before, after)!;
+    manager.onChange({ tool: 'EditFileTool', file: 'src/a.ts', moduleExports: [change] });
+    manager.onEvidence({ command: 'npm test', ok: true, settled: 1 });
+    expect(manager.snapshot()).toMatchObject({
+      state: 'verified',
+      moduleExports: [{ file: 'src/a.ts', added: ['replacement'], removed: ['current'] }],
+    });
+    manager.onChange({ tool: 'EditFileTool', file: 'src/a.ts', moduleExports: [compareModuleExports(file, after, before)!] });
+    expect(manager.snapshot().moduleExports).toBeUndefined();
   });
 
   it('surfaces failed checkpoint attempts without mistaking them for safety', () => {

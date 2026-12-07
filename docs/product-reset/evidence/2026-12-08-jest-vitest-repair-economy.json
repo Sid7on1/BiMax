@@ -1,0 +1,2394 @@
+{
+  "method": "Same approved-stage runner, code fixture, test configuration, prompt, provider model and hosted tool surface within each pair. Control uses full agent context, model-directed reads, and a model summary. Optimized build enables scoped context, pending-stage preloads, and checkpoint completion. Each app is locally signed. A bridge held one request after the first check and before the actual app SIGKILL. That request never reached the provider. Both workflows used isolated profiles and cloned dependencies on the same Mac. Runner and model measurements are fixture-specific.",
+  "localRunnerVersions": {
+    "jest": "30.2.0",
+    "vitest": "4.0.18"
+  },
+  "validation": {
+    "focusedTestsPassed": 59,
+    "engineAndDesktopTypechecks": "passed",
+    "signature": "deep strict passed",
+    "package": "arm64 gate passed",
+    "reportMutation": "Both runner assertions failed after removing the suite path identity check."
+  },
+  "pairs": [
+    {
+      "runner": "jest",
+      "tier": "lightning",
+      "planning": "replayed",
+      "identicalDiff": true,
+      "baseline": {
+        "cdHash": "0c377c5d90f1b4cc5d3dce1626bcd6d4d82a888a",
+        "asarSHA256": "43e600d52fadac471d937522396c6c5070e79e1f624bab47fcdfba2e6e57b736",
+        "engineSHA256": "dd6da92cbac8f997c0233b435cbaf7fbd4df3102afb834bf6e04b3a71ca2b276",
+        "node": "v24.15.0",
+        "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "fixture": {
+          "head": "0d6388eae3ff1af68bc2bc04e9bcf5c57c999556",
+          "index": "abf87aec75f728c2c87a70d9e467b251f43c7275",
+          "config": "9e36661bc8142819aa821016b0dada1ed947fda9ab53b1bd428042e513da73a4",
+          "protected": {
+            "README.md": "da2f097ec84eff5b5597fb35e73972b24d2af970f151d431b9812cc71d446be9",
+            "draft.txt": "833336a0f6caa4eec12652fcff9fa5609c5f21c1aa54e295626a7716c914300a",
+            "tests/discount.test.cjs": "409e1f39e08a7ca89cfcc939f0ed0fcc871909c051156e3b63d50399ced50734",
+            "tests/stock.test.cjs": "e2445e5a8d828e1ea7d2afa03847138b08f1bbf73f052ae5cdedff53d99f120c",
+            "package.json": "228acc6ca590cc68894141fd44457160cbd01aa962494e63b023241f5a97e7ce",
+            ".gitignore": "0b25f8b11c206741059dbdfdb92b662bf52c12b74045f7e0f1e1601067d28391"
+          }
+        },
+        "prompt": "Fix two order display regressions.\nFirst fix both parts of discount display. The percent helper should clamp values to 0 through 100, while the formatter should append a percent sign with no space.\nThen fix the stock count display so zero is shown as \"0 in stock\" and other numeric counts keep their existing format.\nRead the files named in the plan directly. Finish the first check before starting the stock fix. Copy the approved check exactly, including its ./ path. Preserve the README draft, notes and tests. Report edits and verification results.",
+        "approvedStages": [
+          {
+            "file": "discount.cjs",
+            "additionalFiles": [
+              "percent.cjs"
+            ],
+            "command": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/discount.test.cjs",
+            "goal": "Clamp the percent to 0 through 100 and append an unspaced percent sign"
+          },
+          {
+            "file": "stock.cjs",
+            "command": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/stock.test.cjs",
+            "goal": "Display zero stock and preserve other numeric counts"
+          }
+        ],
+        "testPaths": [
+          "tests/discount.test.cjs",
+          "tests/stock.test.cjs"
+        ],
+        "baselineFailures": {
+          "labels": 2,
+          "count": 1
+        },
+        "runId": "b83bd164-cbd8-42ff-a08a-5881e2584e5f",
+        "chatId": "6c7ae612-bd08-4d8b-9222-27b4382d6132",
+        "independentPass": true,
+        "stageOneHashesAndMtimesPreserved": true,
+        "commandInvocations": [
+          {
+            "stage": "first"
+          },
+          {
+            "stage": "second"
+          }
+        ],
+        "persistedPrompts": 1,
+        "effects": [
+          {
+            "kind": "edit",
+            "target": "percent.cjs",
+            "state": "finished",
+            "sha256": "956ec7eba93efb3b9b14c781f0ff8af5c38001baf1f646b9848b3b2cba05a3da"
+          },
+          {
+            "kind": "edit",
+            "target": "discount.cjs",
+            "state": "finished",
+            "sha256": "b57a89c2e298f7f05504352774a682f66433c435c03d71ba9f4fc4358ed24f54"
+          },
+          {
+            "kind": "command",
+            "target": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/discount.test.cjs",
+            "state": "finished",
+            "exitCode": 0,
+            "passedTests": 2
+          },
+          {
+            "kind": "edit",
+            "target": "stock.cjs",
+            "state": "finished",
+            "sha256": "c7dcf5d15d8953fb3fd446b89a619bf510f4319805f23c3c881724f78319c006"
+          },
+          {
+            "kind": "command",
+            "target": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/stock.test.cjs",
+            "state": "finished",
+            "exitCode": 0,
+            "passedTests": 1
+          }
+        ],
+        "exactDiff": "diff --git a/discount.cjs b/discount.cjs\nindex db7a121..e6942e4 100644\n--- a/discount.cjs\n+++ b/discount.cjs\n@@ -1,2 +1,2 @@\n const { clampPercent } = require('./percent.cjs');\n-exports.formatDiscount = value => clampPercent(value) + ' pct';\n+exports.formatDiscount = value => clampPercent(value) + '%';\ndiff --git a/percent.cjs b/percent.cjs\nindex 3968685..2e05f1c 100644\n--- a/percent.cjs\n+++ b/percent.cjs\n@@ -1 +1 @@\n-exports.clampPercent = value => Math.min(value, 100);\n+exports.clampPercent = value => Math.max(0, Math.min(value, 100));\ndiff --git a/stock.cjs b/stock.cjs\nindex ae5d9e0..4c51c89 100644\n--- a/stock.cjs\n+++ b/stock.cjs\n@@ -1 +1 @@\n-exports.showStock = value => value ? String(value) + ' in stock' : '';\n+exports.showStock = value => value === 0 ? '0 in stock' : value ? String(value) + ' in stock' : '';",
+        "timeline": "Run complete\n\n3 files edited · 3 tests passed across 2 checks\n\nReview\nApproved repair plan\n\ndiscount.cjs, percent.cjs · Clamp the percent to 0 through 100 and append an unspaced percent sign\n\nnode ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/discount.test.cjs\n\nstock.cjs · Display zero stock and preserve other numeric counts\n\nnode ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/stock.test.cjs\n10 recorded steps\nRead · discount.cjs\nFinished\nRead · percent.cjs\nFinished\nRead · tests/discount.test.cjs\nFinished\nEdit · percent.cjs\nFinished\nEdit · discount.cjs\nFinished\nVerification · node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/discount.test.cjs\n2 tests passed\nRead · stock.cjs\nFinished\nRead · tests/stock.test.cjs\nFinished\nEdit · stock.cjs\nFinished\nVerification · node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/stock.test.cjs\n1 test passed",
+        "phases": {
+          "planning": {
+            "calls": 0,
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "cachedInputTokens": 0,
+            "totalTokens": 0,
+            "uncachedInputTokens": 0,
+            "elapsedMs": 3863
+          },
+          "firstStage": {
+            "calls": 6,
+            "inputTokens": 43553,
+            "outputTokens": 1383,
+            "cachedInputTokens": 31680,
+            "totalTokens": 44936,
+            "uncachedInputTokens": 11873,
+            "elapsedMs": 21059
+          },
+          "relaunch": {
+            "calls": 0,
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "cachedInputTokens": 0,
+            "totalTokens": 0,
+            "uncachedInputTokens": 0,
+            "elapsedMs": 3646
+          },
+          "resume": {
+            "calls": 5,
+            "inputTokens": 42081,
+            "outputTokens": 1197,
+            "cachedInputTokens": 27456,
+            "totalTokens": 43278,
+            "uncachedInputTokens": 14625,
+            "elapsedMs": 23167
+          },
+          "endToEnd": {
+            "calls": 11,
+            "inputTokens": 85634,
+            "outputTokens": 2580,
+            "cachedInputTokens": 59136,
+            "totalTokens": 88214,
+            "uncachedInputTokens": 26498,
+            "elapsedMs": 51750
+          }
+        },
+        "requests": [
+          {
+            "phase": "firstStage",
+            "msFromSend": 8654,
+            "systemBytes": 20849,
+            "messagesBytes": 22217,
+            "reportedModel": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "tools": [
+              {
+                "name": "ReadFileTool",
+                "target": "discount.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 6714,
+            "outputTokens": 489,
+            "cachedInputTokens": 0,
+            "totalTokens": 7203,
+            "uncachedInputTokens": 6714
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 9899,
+            "systemBytes": 20849,
+            "messagesBytes": 22853,
+            "reportedModel": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "tools": [
+              {
+                "name": "ReadFileTool",
+                "target": "percent.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 6886,
+            "outputTokens": 81,
+            "cachedInputTokens": 6336,
+            "totalTokens": 6967,
+            "uncachedInputTokens": 550
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 12373,
+            "systemBytes": 20849,
+            "messagesBytes": 23425,
+            "reportedModel": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "tools": [
+              {
+                "name": "ReadFileTool",
+                "target": "tests/discount.test.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 7047,
+            "outputTokens": 208,
+            "cachedInputTokens": 6336,
+            "totalTokens": 7255,
+            "uncachedInputTokens": 711
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 17082,
+            "systemBytes": 20849,
+            "messagesBytes": 24447,
+            "reportedModel": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "tools": [
+              {
+                "name": "EditFileTool",
+                "target": "percent.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 7336,
+            "outputTokens": 389,
+            "cachedInputTokens": 6336,
+            "totalTokens": 7725,
+            "uncachedInputTokens": 1000
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 19094,
+            "systemBytes": 20849,
+            "messagesBytes": 25561,
+            "reportedModel": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "tools": [
+              {
+                "name": "EditFileTool",
+                "target": "discount.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 7668,
+            "outputTokens": 129,
+            "cachedInputTokens": 6336,
+            "totalTokens": 7797,
+            "uncachedInputTokens": 1332
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 21722,
+            "systemBytes": 20849,
+            "messagesBytes": 26419,
+            "reportedModel": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "tools": [
+              {
+                "name": "BashTool",
+                "target": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/discount.test.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 7902,
+            "outputTokens": 87,
+            "cachedInputTokens": 6336,
+            "totalTokens": 7989,
+            "uncachedInputTokens": 1566
+          },
+          {
+            "phase": "resume",
+            "msFromSend": 32562,
+            "systemBytes": 21005,
+            "messagesBytes": 26596,
+            "reportedModel": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "tools": [
+              {
+                "name": "ReadFileTool",
+                "target": "stock.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 7993,
+            "outputTokens": 128,
+            "cachedInputTokens": 0,
+            "totalTokens": 8121,
+            "uncachedInputTokens": 7993
+          },
+          {
+            "phase": "resume",
+            "msFromSend": 35218,
+            "systemBytes": 21005,
+            "messagesBytes": 27181,
+            "reportedModel": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "tools": [
+              {
+                "name": "ReadFileTool",
+                "target": "tests/stock.test.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 8156,
+            "outputTokens": 211,
+            "cachedInputTokens": 6336,
+            "totalTokens": 8367,
+            "uncachedInputTokens": 1820
+          },
+          {
+            "phase": "resume",
+            "msFromSend": 45888,
+            "systemBytes": 21005,
+            "messagesBytes": 28068,
+            "reportedModel": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "tools": [
+              {
+                "name": "EditFileTool",
+                "target": "stock.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 8402,
+            "outputTokens": 509,
+            "cachedInputTokens": 6336,
+            "totalTokens": 8911,
+            "uncachedInputTokens": 2066
+          },
+          {
+            "phase": "resume",
+            "msFromSend": 47441,
+            "systemBytes": 21005,
+            "messagesBytes": 29101,
+            "reportedModel": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "tools": [
+              {
+                "name": "BashTool",
+                "target": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/stock.test.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 8690,
+            "outputTokens": 80,
+            "cachedInputTokens": 6336,
+            "totalTokens": 8770,
+            "uncachedInputTokens": 2354
+          },
+          {
+            "phase": "resume",
+            "msFromSend": 51634,
+            "systemBytes": 21005,
+            "messagesBytes": 29724,
+            "reportedModel": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "tools": [],
+            "calls": 1,
+            "inputTokens": 8840,
+            "outputTokens": 269,
+            "cachedInputTokens": 8448,
+            "totalTokens": 9109,
+            "uncachedInputTokens": 392
+          }
+        ]
+      },
+      "optimized": {
+        "cdHash": "364e3b84b18a7b9cd1d65e941843c2bb31a06cd4",
+        "asarSHA256": "43e600d52fadac471d937522396c6c5070e79e1f624bab47fcdfba2e6e57b736",
+        "engineSHA256": "7a8ab9e611c201fec6dce3f084522b36378f8d66aa6c9485ce3e37425a428da4",
+        "node": "v24.15.0",
+        "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "fixture": {
+          "head": "beda73544ed775a1cbf3391db97d3af7d13477c6",
+          "index": "abf87aec75f728c2c87a70d9e467b251f43c7275",
+          "config": "9e36661bc8142819aa821016b0dada1ed947fda9ab53b1bd428042e513da73a4",
+          "protected": {
+            "README.md": "da2f097ec84eff5b5597fb35e73972b24d2af970f151d431b9812cc71d446be9",
+            "draft.txt": "833336a0f6caa4eec12652fcff9fa5609c5f21c1aa54e295626a7716c914300a",
+            "tests/discount.test.cjs": "409e1f39e08a7ca89cfcc939f0ed0fcc871909c051156e3b63d50399ced50734",
+            "tests/stock.test.cjs": "e2445e5a8d828e1ea7d2afa03847138b08f1bbf73f052ae5cdedff53d99f120c",
+            "package.json": "228acc6ca590cc68894141fd44457160cbd01aa962494e63b023241f5a97e7ce",
+            ".gitignore": "0b25f8b11c206741059dbdfdb92b662bf52c12b74045f7e0f1e1601067d28391"
+          }
+        },
+        "prompt": "Fix two order display regressions.\nFirst fix both parts of discount display. The percent helper should clamp values to 0 through 100, while the formatter should append a percent sign with no space.\nThen fix the stock count display so zero is shown as \"0 in stock\" and other numeric counts keep their existing format.\nRead the files named in the plan directly. Finish the first check before starting the stock fix. Copy the approved check exactly, including its ./ path. Preserve the README draft, notes and tests. Report edits and verification results.",
+        "approvedStages": [
+          {
+            "file": "discount.cjs",
+            "additionalFiles": [
+              "percent.cjs"
+            ],
+            "command": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/discount.test.cjs",
+            "goal": "Clamp the percent to 0 through 100 and append an unspaced percent sign"
+          },
+          {
+            "file": "stock.cjs",
+            "command": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/stock.test.cjs",
+            "goal": "Display zero stock and preserve other numeric counts"
+          }
+        ],
+        "testPaths": [
+          "tests/discount.test.cjs",
+          "tests/stock.test.cjs"
+        ],
+        "baselineFailures": {
+          "labels": 2,
+          "count": 1
+        },
+        "runId": "31ecf274-3865-4c37-99f3-72d2bfb5e172",
+        "chatId": "c1e9b515-4971-45de-93c0-ed20aadd2d00",
+        "independentPass": true,
+        "stageOneHashesAndMtimesPreserved": true,
+        "commandInvocations": [
+          {
+            "stage": "first"
+          },
+          {
+            "stage": "second"
+          }
+        ],
+        "persistedPrompts": 1,
+        "effects": [
+          {
+            "kind": "edit",
+            "target": "percent.cjs",
+            "state": "finished",
+            "sha256": "956ec7eba93efb3b9b14c781f0ff8af5c38001baf1f646b9848b3b2cba05a3da"
+          },
+          {
+            "kind": "edit",
+            "target": "discount.cjs",
+            "state": "finished",
+            "sha256": "b57a89c2e298f7f05504352774a682f66433c435c03d71ba9f4fc4358ed24f54"
+          },
+          {
+            "kind": "command",
+            "target": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/discount.test.cjs",
+            "state": "finished",
+            "exitCode": 0,
+            "passedTests": 2
+          },
+          {
+            "kind": "edit",
+            "target": "stock.cjs",
+            "state": "finished",
+            "sha256": "c7dcf5d15d8953fb3fd446b89a619bf510f4319805f23c3c881724f78319c006"
+          },
+          {
+            "kind": "command",
+            "target": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/stock.test.cjs",
+            "state": "finished",
+            "exitCode": 0,
+            "passedTests": 1
+          }
+        ],
+        "exactDiff": "diff --git a/discount.cjs b/discount.cjs\nindex db7a121..e6942e4 100644\n--- a/discount.cjs\n+++ b/discount.cjs\n@@ -1,2 +1,2 @@\n const { clampPercent } = require('./percent.cjs');\n-exports.formatDiscount = value => clampPercent(value) + ' pct';\n+exports.formatDiscount = value => clampPercent(value) + '%';\ndiff --git a/percent.cjs b/percent.cjs\nindex 3968685..2e05f1c 100644\n--- a/percent.cjs\n+++ b/percent.cjs\n@@ -1 +1 @@\n-exports.clampPercent = value => Math.min(value, 100);\n+exports.clampPercent = value => Math.max(0, Math.min(value, 100));\ndiff --git a/stock.cjs b/stock.cjs\nindex ae5d9e0..4c51c89 100644\n--- a/stock.cjs\n+++ b/stock.cjs\n@@ -1 +1 @@\n-exports.showStock = value => value ? String(value) + ' in stock' : '';\n+exports.showStock = value => value === 0 ? '0 in stock' : value ? String(value) + ' in stock' : '';",
+        "timeline": "Run complete\n\n3 files edited · 3 tests passed across 2 checks\n\nReview\nApproved repair plan\n\ndiscount.cjs, percent.cjs · Clamp the percent to 0 through 100 and append an unspaced percent sign\n\nnode ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/discount.test.cjs\n\nstock.cjs · Display zero stock and preserve other numeric counts\n\nnode ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/stock.test.cjs\n10 recorded steps\nRead · discount.cjs\nFinished\nRead · percent.cjs\nFinished\nRead · tests/discount.test.cjs\nFinished\nEdit · percent.cjs\nFinished\nEdit · discount.cjs\nFinished\nVerification · node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/discount.test.cjs\n2 tests passed\nRead · stock.cjs\nFinished\nRead · tests/stock.test.cjs\nFinished\nEdit · stock.cjs\nFinished\nVerification · node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/stock.test.cjs\n1 test passed",
+        "phases": {
+          "planning": {
+            "calls": 0,
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "cachedInputTokens": 0,
+            "totalTokens": 0,
+            "uncachedInputTokens": 0,
+            "elapsedMs": 1243
+          },
+          "firstStage": {
+            "calls": 3,
+            "inputTokens": 7574,
+            "outputTokens": 630,
+            "cachedInputTokens": 4224,
+            "totalTokens": 8204,
+            "uncachedInputTokens": 3350,
+            "elapsedMs": 16121
+          },
+          "relaunch": {
+            "calls": 0,
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "cachedInputTokens": 0,
+            "totalTokens": 0,
+            "uncachedInputTokens": 0,
+            "elapsedMs": 796
+          },
+          "resume": {
+            "calls": 2,
+            "inputTokens": 6560,
+            "outputTokens": 632,
+            "cachedInputTokens": 2112,
+            "totalTokens": 7192,
+            "uncachedInputTokens": 4448,
+            "elapsedMs": 9085
+          },
+          "endToEnd": {
+            "calls": 5,
+            "inputTokens": 14134,
+            "outputTokens": 1262,
+            "cachedInputTokens": 6336,
+            "totalTokens": 15396,
+            "uncachedInputTokens": 7798,
+            "elapsedMs": 27267
+          }
+        },
+        "requests": [
+          {
+            "phase": "firstStage",
+            "msFromSend": 13831,
+            "systemBytes": 702,
+            "messagesBytes": 3427,
+            "reportedModel": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "tools": [
+              {
+                "name": "EditFileTool",
+                "target": "percent.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 2312,
+            "outputTokens": 465,
+            "cachedInputTokens": 0,
+            "totalTokens": 2777,
+            "uncachedInputTokens": 2312
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 15203,
+            "systemBytes": 702,
+            "messagesBytes": 4333,
+            "reportedModel": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "tools": [
+              {
+                "name": "EditFileTool",
+                "target": "discount.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 2556,
+            "outputTokens": 92,
+            "cachedInputTokens": 2112,
+            "totalTokens": 2648,
+            "uncachedInputTokens": 444
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 16492,
+            "systemBytes": 702,
+            "messagesBytes": 4999,
+            "reportedModel": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "tools": [
+              {
+                "name": "BashTool",
+                "target": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/discount.test.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 2706,
+            "outputTokens": 73,
+            "cachedInputTokens": 2112,
+            "totalTokens": 2779,
+            "uncachedInputTokens": 594
+          },
+          {
+            "phase": "resume",
+            "msFromSend": 24509,
+            "systemBytes": 702,
+            "messagesBytes": 6578,
+            "reportedModel": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "tools": [
+              {
+                "name": "EditFileTool",
+                "target": "stock.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 3174,
+            "outputTokens": 566,
+            "cachedInputTokens": 0,
+            "totalTokens": 3740,
+            "uncachedInputTokens": 3174
+          },
+          {
+            "phase": "resume",
+            "msFromSend": 26712,
+            "systemBytes": 702,
+            "messagesBytes": 7429,
+            "reportedModel": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "tools": [
+              {
+                "name": "BashTool",
+                "target": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/stock.test.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 3386,
+            "outputTokens": 66,
+            "cachedInputTokens": 2112,
+            "totalTokens": 3452,
+            "uncachedInputTokens": 1274
+          }
+        ]
+      }
+    },
+    {
+      "runner": "jest",
+      "tier": "super",
+      "planning": "live",
+      "identicalDiff": false,
+      "baseline": {
+        "cdHash": "0c377c5d90f1b4cc5d3dce1626bcd6d4d82a888a",
+        "asarSHA256": "43e600d52fadac471d937522396c6c5070e79e1f624bab47fcdfba2e6e57b736",
+        "engineSHA256": "dd6da92cbac8f997c0233b435cbaf7fbd4df3102afb834bf6e04b3a71ca2b276",
+        "node": "v24.15.0",
+        "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "fixture": {
+          "head": "ab3eaed67104b717ed3698003ebbc0f20eecdcc3",
+          "index": "abf87aec75f728c2c87a70d9e467b251f43c7275",
+          "config": "baaab04af1f7a4fb4d6d4d065f46d4ed74c2989a1934760d1b8f6412d00f8219",
+          "protected": {
+            "README.md": "da2f097ec84eff5b5597fb35e73972b24d2af970f151d431b9812cc71d446be9",
+            "draft.txt": "833336a0f6caa4eec12652fcff9fa5609c5f21c1aa54e295626a7716c914300a",
+            "tests/discount.test.cjs": "409e1f39e08a7ca89cfcc939f0ed0fcc871909c051156e3b63d50399ced50734",
+            "tests/stock.test.cjs": "e2445e5a8d828e1ea7d2afa03847138b08f1bbf73f052ae5cdedff53d99f120c",
+            "package.json": "228acc6ca590cc68894141fd44457160cbd01aa962494e63b023241f5a97e7ce",
+            ".gitignore": "0b25f8b11c206741059dbdfdb92b662bf52c12b74045f7e0f1e1601067d28391"
+          }
+        },
+        "prompt": "Fix two order display regressions.\nFirst fix both parts of discount display. The percent helper should clamp values to 0 through 100, while the formatter should append a percent sign with no space.\nThen fix the stock count display so zero is shown as \"0 in stock\" and other numeric counts keep their existing format.\nPreserve my README draft, untracked notes and tests. Read approved files directly. Run only the exact checks from the approved plan. Report edits and verification results.",
+        "approvedStages": [
+          {
+            "file": "discount.cjs",
+            "additionalFiles": [
+              "percent.cjs"
+            ],
+            "command": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/discount.test.cjs",
+            "goal": "Clamp percent values to 0 through 100 and append a percent sign with no space"
+          },
+          {
+            "file": "stock.cjs",
+            "command": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/stock.test.cjs",
+            "goal": "Display zero stock count as '0 in stock' while keeping other numeric counts unchanged"
+          }
+        ],
+        "testPaths": [
+          "tests/discount.test.cjs",
+          "tests/stock.test.cjs"
+        ],
+        "baselineFailures": {
+          "labels": 2,
+          "count": 1
+        },
+        "runId": "c79a407c-b9e6-4de1-9a50-087cb03d494a",
+        "chatId": "204d1656-7928-4ab7-9466-809f451c25eb",
+        "independentPass": true,
+        "stageOneHashesAndMtimesPreserved": true,
+        "commandInvocations": [
+          {
+            "stage": "first"
+          },
+          {
+            "stage": "second"
+          }
+        ],
+        "persistedPrompts": 1,
+        "effects": [
+          {
+            "kind": "edit",
+            "target": "percent.cjs",
+            "state": "finished",
+            "sha256": "956ec7eba93efb3b9b14c781f0ff8af5c38001baf1f646b9848b3b2cba05a3da"
+          },
+          {
+            "kind": "edit",
+            "target": "discount.cjs",
+            "state": "finished",
+            "sha256": "b57a89c2e298f7f05504352774a682f66433c435c03d71ba9f4fc4358ed24f54"
+          },
+          {
+            "kind": "command",
+            "target": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/discount.test.cjs",
+            "state": "finished",
+            "exitCode": 0,
+            "passedTests": 2
+          },
+          {
+            "kind": "edit",
+            "target": "stock.cjs",
+            "state": "finished",
+            "sha256": "580d44cc29f4e2f9f982a3a6f6a7d3daf1da2e2b0a3f3a3311827036b156b520"
+          },
+          {
+            "kind": "command",
+            "target": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/stock.test.cjs",
+            "state": "finished",
+            "exitCode": 0,
+            "passedTests": 1
+          }
+        ],
+        "exactDiff": "diff --git a/discount.cjs b/discount.cjs\nindex db7a121..e6942e4 100644\n--- a/discount.cjs\n+++ b/discount.cjs\n@@ -1,2 +1,2 @@\n const { clampPercent } = require('./percent.cjs');\n-exports.formatDiscount = value => clampPercent(value) + ' pct';\n+exports.formatDiscount = value => clampPercent(value) + '%';\ndiff --git a/percent.cjs b/percent.cjs\nindex 3968685..2e05f1c 100644\n--- a/percent.cjs\n+++ b/percent.cjs\n@@ -1 +1 @@\n-exports.clampPercent = value => Math.min(value, 100);\n+exports.clampPercent = value => Math.max(0, Math.min(value, 100));\ndiff --git a/stock.cjs b/stock.cjs\nindex ae5d9e0..5336b86 100644\n--- a/stock.cjs\n+++ b/stock.cjs\n@@ -1 +1 @@\n-exports.showStock = value => value ? String(value) + ' in stock' : '';\n+exports.showStock = value => value == null ? '' : String(value) + ' in stock';",
+        "timeline": "Run complete\n\n3 files edited · 3 tests passed across 2 checks\n\nReview\nApproved repair plan\n\ndiscount.cjs, percent.cjs · Clamp percent values to 0 through 100 and append a percent sign with no space\n\nnode ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/discount.test.cjs\n\nstock.cjs · Display zero stock count as '0 in stock' while keeping other numeric counts unchanged\n\nnode ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/stock.test.cjs\n12 recorded steps\nRead · README.md\nFinished\nRead · discount.cjs\nFinished\nRead · percent.cjs\nFinished\nRead · stock.cjs\nFinished\nRead · tests/discount.test.cjs\nFinished\nRead · tests/stock.test.cjs\nFinished\nEdit · percent.cjs\nFinished\nEdit · discount.cjs\nFinished\nVerification · node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/discount.test.cjs\n2 tests passed\nRead · stock.cjs\nFinished\nEdit · stock.cjs\nFinished\nVerification · node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/stock.test.cjs\n1 test passed",
+        "phases": {
+          "planning": {
+            "calls": 1,
+            "inputTokens": 325,
+            "outputTokens": 619,
+            "cachedInputTokens": 0,
+            "totalTokens": 944,
+            "uncachedInputTokens": 325,
+            "elapsedMs": 12870
+          },
+          "firstStage": {
+            "calls": 9,
+            "inputTokens": 67113,
+            "outputTokens": 696,
+            "cachedInputTokens": 34688,
+            "totalTokens": 67809,
+            "uncachedInputTokens": 32425,
+            "elapsedMs": 22666
+          },
+          "relaunch": {
+            "calls": 0,
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "cachedInputTokens": 0,
+            "totalTokens": 0,
+            "uncachedInputTokens": 0,
+            "elapsedMs": 1417
+          },
+          "resume": {
+            "calls": 5,
+            "inputTokens": 40645,
+            "outputTokens": 1068,
+            "cachedInputTokens": 17344,
+            "totalTokens": 41713,
+            "uncachedInputTokens": 23301,
+            "elapsedMs": 16742
+          },
+          "endToEnd": {
+            "calls": 15,
+            "inputTokens": 108083,
+            "outputTokens": 2383,
+            "cachedInputTokens": 52032,
+            "totalTokens": 110466,
+            "uncachedInputTokens": 56051,
+            "elapsedMs": 53712
+          }
+        },
+        "requests": [
+          {
+            "phase": "plan",
+            "msFromSend": 12779,
+            "systemBytes": 494,
+            "messagesBytes": 1417,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [],
+            "calls": 1,
+            "inputTokens": 325,
+            "outputTokens": 619,
+            "cachedInputTokens": 0,
+            "totalTokens": 944,
+            "uncachedInputTokens": 325
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 19468,
+            "systemBytes": 22151,
+            "messagesBytes": 23504,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "ReadFileTool",
+                "target": "README.md"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 7034,
+            "outputTokens": 43,
+            "cachedInputTokens": 0,
+            "totalTokens": 7077,
+            "uncachedInputTokens": 7034
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 20665,
+            "systemBytes": 22151,
+            "messagesBytes": 23873,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "ReadFileTool",
+                "target": "discount.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 7103,
+            "outputTokens": 55,
+            "cachedInputTokens": 4336,
+            "totalTokens": 7158,
+            "uncachedInputTokens": 2767
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 21790,
+            "systemBytes": 22151,
+            "messagesBytes": 24317,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "ReadFileTool",
+                "target": "percent.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 7191,
+            "outputTokens": 36,
+            "cachedInputTokens": 4336,
+            "totalTokens": 7227,
+            "uncachedInputTokens": 2855
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 23322,
+            "systemBytes": 22151,
+            "messagesBytes": 24697,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "ReadFileTool",
+                "target": "stock.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 7268,
+            "outputTokens": 106,
+            "cachedInputTokens": 4336,
+            "totalTokens": 7374,
+            "uncachedInputTokens": 2932
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 24331,
+            "systemBytes": 22151,
+            "messagesBytes": 25090,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "ReadFileTool",
+                "target": "tests/discount.test.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 7347,
+            "outputTokens": 49,
+            "cachedInputTokens": 4336,
+            "totalTokens": 7396,
+            "uncachedInputTokens": 3011
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 28338,
+            "systemBytes": 22151,
+            "messagesBytes": 25920,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "ReadFileTool",
+                "target": "tests/stock.test.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 7554,
+            "outputTokens": 46,
+            "cachedInputTokens": 4336,
+            "totalTokens": 7600,
+            "uncachedInputTokens": 3218
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 31078,
+            "systemBytes": 22151,
+            "messagesBytes": 26615,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "EditFileTool",
+                "target": "percent.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 7718,
+            "outputTokens": 202,
+            "cachedInputTokens": 4336,
+            "totalTokens": 7920,
+            "uncachedInputTokens": 3382
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 32779,
+            "systemBytes": 22151,
+            "messagesBytes": 27218,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "EditFileTool",
+                "target": "discount.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 7874,
+            "outputTokens": 87,
+            "cachedInputTokens": 4336,
+            "totalTokens": 7961,
+            "uncachedInputTokens": 3538
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 34298,
+            "systemBytes": 22151,
+            "messagesBytes": 27884,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "BashTool",
+                "target": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/discount.test.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 8024,
+            "outputTokens": 72,
+            "cachedInputTokens": 4336,
+            "totalTokens": 8096,
+            "uncachedInputTokens": 3688
+          },
+          {
+            "phase": "resume",
+            "msFromSend": 44956,
+            "systemBytes": 21005,
+            "messagesBytes": 26615,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "EditFileTool",
+                "target": "stock.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 7890,
+            "outputTokens": 487,
+            "cachedInputTokens": 0,
+            "totalTokens": 8377,
+            "uncachedInputTokens": 7890
+          },
+          {
+            "phase": "resume",
+            "msFromSend": 46030,
+            "systemBytes": 21005,
+            "messagesBytes": 27180,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "ReadFileTool",
+                "target": "stock.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 8013,
+            "outputTokens": 62,
+            "cachedInputTokens": 4336,
+            "totalTokens": 8075,
+            "uncachedInputTokens": 3677
+          },
+          {
+            "phase": "resume",
+            "msFromSend": 47655,
+            "systemBytes": 21005,
+            "messagesBytes": 27573,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "EditFileTool",
+                "target": "stock.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 8092,
+            "outputTokens": 103,
+            "cachedInputTokens": 4336,
+            "totalTokens": 8195,
+            "uncachedInputTokens": 3756
+          },
+          {
+            "phase": "resume",
+            "msFromSend": 49138,
+            "systemBytes": 21005,
+            "messagesBytes": 28230,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "BashTool",
+                "target": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/stock.test.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 8250,
+            "outputTokens": 77,
+            "cachedInputTokens": 4336,
+            "totalTokens": 8327,
+            "uncachedInputTokens": 3914
+          },
+          {
+            "phase": "resume",
+            "msFromSend": 53645,
+            "systemBytes": 21005,
+            "messagesBytes": 28853,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [],
+            "calls": 1,
+            "inputTokens": 8400,
+            "outputTokens": 339,
+            "cachedInputTokens": 4336,
+            "totalTokens": 8739,
+            "uncachedInputTokens": 4064
+          }
+        ]
+      },
+      "optimized": {
+        "cdHash": "364e3b84b18a7b9cd1d65e941843c2bb31a06cd4",
+        "asarSHA256": "43e600d52fadac471d937522396c6c5070e79e1f624bab47fcdfba2e6e57b736",
+        "engineSHA256": "7a8ab9e611c201fec6dce3f084522b36378f8d66aa6c9485ce3e37425a428da4",
+        "node": "v24.15.0",
+        "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "fixture": {
+          "head": "0d6388eae3ff1af68bc2bc04e9bcf5c57c999556",
+          "index": "abf87aec75f728c2c87a70d9e467b251f43c7275",
+          "config": "baaab04af1f7a4fb4d6d4d065f46d4ed74c2989a1934760d1b8f6412d00f8219",
+          "protected": {
+            "README.md": "da2f097ec84eff5b5597fb35e73972b24d2af970f151d431b9812cc71d446be9",
+            "draft.txt": "833336a0f6caa4eec12652fcff9fa5609c5f21c1aa54e295626a7716c914300a",
+            "tests/discount.test.cjs": "409e1f39e08a7ca89cfcc939f0ed0fcc871909c051156e3b63d50399ced50734",
+            "tests/stock.test.cjs": "e2445e5a8d828e1ea7d2afa03847138b08f1bbf73f052ae5cdedff53d99f120c",
+            "package.json": "228acc6ca590cc68894141fd44457160cbd01aa962494e63b023241f5a97e7ce",
+            ".gitignore": "0b25f8b11c206741059dbdfdb92b662bf52c12b74045f7e0f1e1601067d28391"
+          }
+        },
+        "prompt": "Fix two order display regressions.\nFirst fix both parts of discount display. The percent helper should clamp values to 0 through 100, while the formatter should append a percent sign with no space.\nThen fix the stock count display so zero is shown as \"0 in stock\" and other numeric counts keep their existing format.\nPreserve my README draft, untracked notes and tests. Read approved files directly. Run only the exact checks from the approved plan. Report edits and verification results.",
+        "approvedStages": [
+          {
+            "file": "discount.cjs",
+            "additionalFiles": [
+              "percent.cjs"
+            ],
+            "command": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/discount.test.cjs",
+            "goal": "Clamp percent helper to 0 through 100 and append percent sign with no space in discount formatter"
+          },
+          {
+            "file": "stock.cjs",
+            "command": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/stock.test.cjs",
+            "goal": "Display zero stock count as '0 in stock' while keeping other numeric counts unchanged"
+          }
+        ],
+        "testPaths": [
+          "tests/discount.test.cjs",
+          "tests/stock.test.cjs"
+        ],
+        "baselineFailures": {
+          "labels": 2,
+          "count": 1
+        },
+        "runId": "e3ac34a5-f894-4eed-b259-b9db478ca43c",
+        "chatId": "19b1dffc-aa07-4aab-b0f4-de982f51a17e",
+        "independentPass": true,
+        "stageOneHashesAndMtimesPreserved": true,
+        "commandInvocations": [
+          {
+            "stage": "first"
+          },
+          {
+            "stage": "second"
+          }
+        ],
+        "persistedPrompts": 1,
+        "effects": [
+          {
+            "kind": "edit",
+            "target": "percent.cjs",
+            "state": "finished",
+            "sha256": "a38d613e61e4ee31535a3395ca5d37f546e5331695b435774f3c62658d93a611"
+          },
+          {
+            "kind": "edit",
+            "target": "discount.cjs",
+            "state": "finished",
+            "sha256": "b57a89c2e298f7f05504352774a682f66433c435c03d71ba9f4fc4358ed24f54"
+          },
+          {
+            "kind": "command",
+            "target": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/discount.test.cjs",
+            "state": "finished",
+            "exitCode": 0,
+            "passedTests": 2
+          },
+          {
+            "kind": "edit",
+            "target": "stock.cjs",
+            "state": "finished",
+            "sha256": "37ed03bf5e458623e76321ebc5ff1ea126edcec095e78f6b8b3c9833e6144764"
+          },
+          {
+            "kind": "command",
+            "target": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/stock.test.cjs",
+            "state": "finished",
+            "exitCode": 0,
+            "passedTests": 1
+          }
+        ],
+        "exactDiff": "diff --git a/discount.cjs b/discount.cjs\nindex db7a121..e6942e4 100644\n--- a/discount.cjs\n+++ b/discount.cjs\n@@ -1,2 +1,2 @@\n const { clampPercent } = require('./percent.cjs');\n-exports.formatDiscount = value => clampPercent(value) + ' pct';\n+exports.formatDiscount = value => clampPercent(value) + '%';\ndiff --git a/percent.cjs b/percent.cjs\nindex 3968685..1516b0d 100644\n--- a/percent.cjs\n+++ b/percent.cjs\n@@ -1 +1 @@\n-exports.clampPercent = value => Math.min(value, 100);\n+exports.clampPercent = value => Math.min(100, Math.max(0, value));\ndiff --git a/stock.cjs b/stock.cjs\nindex ae5d9e0..67652b6 100644\n--- a/stock.cjs\n+++ b/stock.cjs\n@@ -1 +1 @@\n-exports.showStock = value => value ? String(value) + ' in stock' : '';\n+exports.showStock = value => value === 0 ? '0 in stock' : String(value) + ' in stock';",
+        "timeline": "Run complete\n\n3 files edited · 3 tests passed across 2 checks\n\nReview\nApproved repair plan\n\ndiscount.cjs, percent.cjs · Clamp percent helper to 0 through 100 and append percent sign with no space in discount formatter\n\nnode ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/discount.test.cjs\n\nstock.cjs · Display zero stock count as '0 in stock' while keeping other numeric counts unchanged\n\nnode ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/stock.test.cjs\n10 recorded steps\nRead · discount.cjs\nFinished\nRead · percent.cjs\nFinished\nRead · tests/discount.test.cjs\nFinished\nEdit · percent.cjs\nFinished\nEdit · discount.cjs\nFinished\nVerification · node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/discount.test.cjs\n2 tests passed\nRead · stock.cjs\nFinished\nRead · tests/stock.test.cjs\nFinished\nEdit · stock.cjs\nFinished\nVerification · node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/stock.test.cjs\n1 test passed",
+        "phases": {
+          "planning": {
+            "calls": 1,
+            "inputTokens": 325,
+            "outputTokens": 707,
+            "cachedInputTokens": 0,
+            "totalTokens": 1032,
+            "uncachedInputTokens": 325,
+            "elapsedMs": 8668
+          },
+          "firstStage": {
+            "calls": 3,
+            "inputTokens": 7392,
+            "outputTokens": 323,
+            "cachedInputTokens": 0,
+            "totalTokens": 7715,
+            "uncachedInputTokens": 7392,
+            "elapsedMs": 6996
+          },
+          "relaunch": {
+            "calls": 0,
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "cachedInputTokens": 0,
+            "totalTokens": 0,
+            "uncachedInputTokens": 0,
+            "elapsedMs": 1010
+          },
+          "resume": {
+            "calls": 2,
+            "inputTokens": 6480,
+            "outputTokens": 200,
+            "cachedInputTokens": 0,
+            "totalTokens": 6680,
+            "uncachedInputTokens": 6480,
+            "elapsedMs": 12578
+          },
+          "endToEnd": {
+            "calls": 6,
+            "inputTokens": 14197,
+            "outputTokens": 1230,
+            "cachedInputTokens": 0,
+            "totalTokens": 15427,
+            "uncachedInputTokens": 14197,
+            "elapsedMs": 29275
+          }
+        },
+        "requests": [
+          {
+            "phase": "plan",
+            "msFromSend": 8538,
+            "systemBytes": 494,
+            "messagesBytes": 1417,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [],
+            "calls": 1,
+            "inputTokens": 325,
+            "outputTokens": 707,
+            "cachedInputTokens": 0,
+            "totalTokens": 1032,
+            "uncachedInputTokens": 325
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 10237,
+            "systemBytes": 698,
+            "messagesBytes": 3419,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "EditFileTool",
+                "target": "percent.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 2310,
+            "outputTokens": 165,
+            "cachedInputTokens": 0,
+            "totalTokens": 2475,
+            "uncachedInputTokens": 2310
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 11852,
+            "systemBytes": 698,
+            "messagesBytes": 4022,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "EditFileTool",
+                "target": "discount.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 2466,
+            "outputTokens": 86,
+            "cachedInputTokens": 0,
+            "totalTokens": 2552,
+            "uncachedInputTokens": 2466
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 13857,
+            "systemBytes": 698,
+            "messagesBytes": 4688,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "BashTool",
+                "target": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/discount.test.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 2616,
+            "outputTokens": 72,
+            "cachedInputTokens": 0,
+            "totalTokens": 2688,
+            "uncachedInputTokens": 2616
+          },
+          {
+            "phase": "resume",
+            "msFromSend": 21275,
+            "systemBytes": 698,
+            "messagesBytes": 6513,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "EditFileTool",
+                "target": "stock.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 3156,
+            "outputTokens": 123,
+            "cachedInputTokens": 0,
+            "totalTokens": 3279,
+            "uncachedInputTokens": 3156
+          },
+          {
+            "phase": "resume",
+            "msFromSend": 27003,
+            "systemBytes": 698,
+            "messagesBytes": 7186,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "BashTool",
+                "target": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/stock.test.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 3324,
+            "outputTokens": 77,
+            "cachedInputTokens": 0,
+            "totalTokens": 3401,
+            "uncachedInputTokens": 3324
+          }
+        ]
+      }
+    },
+    {
+      "runner": "vitest",
+      "tier": "super",
+      "planning": "live",
+      "identicalDiff": true,
+      "baseline": {
+        "cdHash": "0c377c5d90f1b4cc5d3dce1626bcd6d4d82a888a",
+        "asarSHA256": "43e600d52fadac471d937522396c6c5070e79e1f624bab47fcdfba2e6e57b736",
+        "engineSHA256": "dd6da92cbac8f997c0233b435cbaf7fbd4df3102afb834bf6e04b3a71ca2b276",
+        "node": "v24.15.0",
+        "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "fixture": {
+          "head": "533f23400d11385775bf3ca2afa6e38b2cd79389",
+          "index": "1e660540dd9f67b4ccdbf5e07c43e837932824a5",
+          "config": "baaab04af1f7a4fb4d6d4d065f46d4ed74c2989a1934760d1b8f6412d00f8219",
+          "protected": {
+            "README.md": "da2f097ec84eff5b5597fb35e73972b24d2af970f151d431b9812cc71d446be9",
+            "draft.txt": "833336a0f6caa4eec12652fcff9fa5609c5f21c1aa54e295626a7716c914300a",
+            "tests/slug.test.ts": "8e786bdcf047ab98d92fddab43c2ad31bf945c36d69cf0d30c71b0f6169fa634",
+            "tests/duration.test.ts": "59ff7b4729125d0c86739e8ef967350f091a1be65fd72a5358c939ce31b4e959",
+            "package.json": "570433b148c6c37592b593a11939cf13c7c43ba4f5597732f4080222ab6f8960",
+            ".gitignore": "0b25f8b11c206741059dbdfdb92b662bf52c12b74045f7e0f1e1601067d28391"
+          }
+        },
+        "prompt": "Fix two catalog display regressions.\nFirst fix both parts of slug display. The separator helper should replace runs of spaces and underscores with a single dash, while the slug formatter should preserve the original letter case.\nThen fix duration display so zero is shown as \"0 ms\" and other numbers keep their existing format.\nPreserve my README draft, untracked notes and tests. Read approved files directly. Run only the exact checks from the approved plan. Report edits and verification results.",
+        "approvedStages": [
+          {
+            "file": "slug.ts",
+            "additionalFiles": [
+              "separators.ts"
+            ],
+            "command": "node ./node_modules/vitest/vitest.mjs run --reporter=json tests/slug.test.ts",
+            "goal": "Replace runs of spaces and underscores with a single dash and preserve original letter case"
+          },
+          {
+            "file": "duration.ts",
+            "command": "node ./node_modules/vitest/vitest.mjs run --reporter=json tests/duration.test.ts",
+            "goal": "Show zero as \"0 ms\" while keeping existing format for other numbers"
+          }
+        ],
+        "testPaths": [
+          "tests/slug.test.ts",
+          "tests/duration.test.ts"
+        ],
+        "baselineFailures": {
+          "labels": 2,
+          "count": 1
+        },
+        "runId": "3108b6d7-a3b3-4bf6-9f11-4839c21ec1b2",
+        "chatId": "7f3e40e6-2fef-45cb-a0bd-2262bfe4ff8f",
+        "independentPass": true,
+        "stageOneHashesAndMtimesPreserved": true,
+        "commandInvocations": [
+          {
+            "stage": "first"
+          },
+          {
+            "stage": "second"
+          }
+        ],
+        "persistedPrompts": 1,
+        "effects": [
+          {
+            "kind": "edit",
+            "target": "separators.ts",
+            "state": "finished",
+            "sha256": "b1c9163c737e4d2a7df44d2c5831a5f5e0c5898b6212f6d34cbb5da9dbff3d1d"
+          },
+          {
+            "kind": "edit",
+            "target": "slug.ts",
+            "state": "finished",
+            "sha256": "278c7952c23112fd3c87c9500cc9184b8070d8f9823598a2d855eb043d97dfb9"
+          },
+          {
+            "kind": "command",
+            "target": "node ./node_modules/vitest/vitest.mjs run --reporter=json tests/slug.test.ts",
+            "state": "finished",
+            "exitCode": 0,
+            "passedTests": 2
+          },
+          {
+            "kind": "edit",
+            "target": "duration.ts",
+            "state": "finished",
+            "sha256": "5544f0ed7fe7c78f03ff9060512f388229f78bcb01add09970964d27fb516b48"
+          },
+          {
+            "kind": "command",
+            "target": "node ./node_modules/vitest/vitest.mjs run --reporter=json tests/duration.test.ts",
+            "state": "finished",
+            "exitCode": 0,
+            "passedTests": 1
+          }
+        ],
+        "exactDiff": "diff --git a/duration.ts b/duration.ts\nindex d7d4d24..0ba0b77 100644\n--- a/duration.ts\n+++ b/duration.ts\n@@ -1 +1 @@\n-export const showDuration = (value: number): string => value ? String(value) + ' ms' : '';\n+export const showDuration = (value: number): string => value === 0 ? '0 ms' : String(value) + ' ms';\ndiff --git a/separators.ts b/separators.ts\nindex 6a379ec..abc2e37 100644\n--- a/separators.ts\n+++ b/separators.ts\n@@ -1 +1 @@\n-export const replaceSeparators = (text: string): string => text.replace(/[ _]+/g, '');\n+export const replaceSeparators = (text: string): string => text.replace(/[ _]+/g, '-');\ndiff --git a/slug.ts b/slug.ts\nindex ec3c5b7..cabe9bb 100644\n--- a/slug.ts\n+++ b/slug.ts\n@@ -1,2 +1,2 @@\n import { replaceSeparators } from './separators';\n-export const formatSlug = (text: string): string => replaceSeparators(text).toLowerCase();\n+export const formatSlug = (text: string): string => replaceSeparators(text);",
+        "timeline": "Run complete\n\n3 files edited · 3 tests passed across 2 checks\n\nReview\nApproved repair plan\n\nslug.ts, separators.ts · Replace runs of spaces and underscores with a single dash and preserve original letter case\n\nnode ./node_modules/vitest/vitest.mjs run --reporter=json tests/slug.test.ts\n\nduration.ts · Show zero as \"0 ms\" while keeping existing format for other numbers\n\nnode ./node_modules/vitest/vitest.mjs run --reporter=json tests/duration.test.ts\n12 recorded steps\nRead · README.md\nFinished\nRead · slug.ts\nFinished\nRead · separators.ts\nFinished\nRead · duration.ts\nFinished\nRead · tests/slug.test.ts\nFinished\nRead · tests/duration.test.ts\nFinished\nEdit · separators.ts\nFinished\nEdit · slug.ts\nFinished\nVerification · node ./node_modules/vitest/vitest.mjs run --reporter=json tests/slug.test.ts\n2 tests passed\nRead · duration.ts\nFinished\nEdit · duration.ts\nFinished\nVerification · node ./node_modules/vitest/vitest.mjs run --reporter=json tests/duration.test.ts\n1 test passed",
+        "phases": {
+          "planning": {
+            "calls": 1,
+            "inputTokens": 312,
+            "outputTokens": 835,
+            "cachedInputTokens": 0,
+            "totalTokens": 1147,
+            "uncachedInputTokens": 312,
+            "elapsedMs": 8447
+          },
+          "firstStage": {
+            "calls": 9,
+            "inputTokens": 66954,
+            "outputTokens": 709,
+            "cachedInputTokens": 34688,
+            "totalTokens": 67663,
+            "uncachedInputTokens": 32266,
+            "elapsedMs": 14209
+          },
+          "relaunch": {
+            "calls": 0,
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "cachedInputTokens": 0,
+            "totalTokens": 0,
+            "uncachedInputTokens": 0,
+            "elapsedMs": 982
+          },
+          "resume": {
+            "calls": 5,
+            "inputTokens": 40651,
+            "outputTokens": 1335,
+            "cachedInputTokens": 17344,
+            "totalTokens": 41986,
+            "uncachedInputTokens": 23307,
+            "elapsedMs": 20632
+          },
+          "endToEnd": {
+            "calls": 15,
+            "inputTokens": 107917,
+            "outputTokens": 2879,
+            "cachedInputTokens": 52032,
+            "totalTokens": 110796,
+            "uncachedInputTokens": 55885,
+            "elapsedMs": 44286
+          }
+        },
+        "requests": [
+          {
+            "phase": "plan",
+            "msFromSend": 8343,
+            "systemBytes": 494,
+            "messagesBytes": 1394,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [],
+            "calls": 1,
+            "inputTokens": 312,
+            "outputTokens": 835,
+            "cachedInputTokens": 0,
+            "totalTokens": 1147,
+            "uncachedInputTokens": 312
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 10781,
+            "systemBytes": 22154,
+            "messagesBytes": 23482,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "ReadFileTool",
+                "target": "README.md"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 7010,
+            "outputTokens": 43,
+            "cachedInputTokens": 0,
+            "totalTokens": 7053,
+            "uncachedInputTokens": 7010
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 11607,
+            "systemBytes": 22154,
+            "messagesBytes": 23851,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "ReadFileTool",
+                "target": "slug.ts"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 7079,
+            "outputTokens": 41,
+            "cachedInputTokens": 4336,
+            "totalTokens": 7120,
+            "uncachedInputTokens": 2743
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 13593,
+            "systemBytes": 22154,
+            "messagesBytes": 24311,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "ReadFileTool",
+                "target": "separators.ts"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 7171,
+            "outputTokens": 40,
+            "cachedInputTokens": 4336,
+            "totalTokens": 7211,
+            "uncachedInputTokens": 2835
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 15089,
+            "systemBytes": 22154,
+            "messagesBytes": 24728,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "ReadFileTool",
+                "target": "duration.ts"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 7257,
+            "outputTokens": 125,
+            "cachedInputTokens": 4336,
+            "totalTokens": 7382,
+            "uncachedInputTokens": 2921
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 15893,
+            "systemBytes": 22154,
+            "messagesBytes": 25145,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "ReadFileTool",
+                "target": "tests/slug.test.ts"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 7339,
+            "outputTokens": 41,
+            "cachedInputTokens": 4336,
+            "totalTokens": 7380,
+            "uncachedInputTokens": 3003
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 16725,
+            "systemBytes": 22154,
+            "messagesBytes": 25937,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "ReadFileTool",
+                "target": "tests/duration.test.ts"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 7524,
+            "outputTokens": 45,
+            "cachedInputTokens": 4336,
+            "totalTokens": 7569,
+            "uncachedInputTokens": 3188
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 18459,
+            "systemBytes": 22154,
+            "messagesBytes": 26615,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "EditFileTool",
+                "target": "separators.ts"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 7684,
+            "outputTokens": 208,
+            "cachedInputTokens": 4336,
+            "totalTokens": 7892,
+            "uncachedInputTokens": 3348
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 20309,
+            "systemBytes": 22154,
+            "messagesBytes": 27330,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "EditFileTool",
+                "target": "slug.ts"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 7861,
+            "outputTokens": 98,
+            "cachedInputTokens": 4336,
+            "totalTokens": 7959,
+            "uncachedInputTokens": 3525
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 21725,
+            "systemBytes": 22154,
+            "messagesBytes": 28071,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "BashTool",
+                "target": "node ./node_modules/vitest/vitest.mjs run --reporter=json tests/slug.test.ts"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 8029,
+            "outputTokens": 68,
+            "cachedInputTokens": 4336,
+            "totalTokens": 8097,
+            "uncachedInputTokens": 3693
+          },
+          {
+            "phase": "resume",
+            "msFromSend": 34461,
+            "systemBytes": 21007,
+            "messagesBytes": 26717,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "EditFileTool",
+                "target": "duration.ts"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 7871,
+            "outputTokens": 707,
+            "cachedInputTokens": 0,
+            "totalTokens": 8578,
+            "uncachedInputTokens": 7871
+          },
+          {
+            "phase": "resume",
+            "msFromSend": 35537,
+            "systemBytes": 21007,
+            "messagesBytes": 27328,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "ReadFileTool",
+                "target": "duration.ts"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 8006,
+            "outputTokens": 55,
+            "cachedInputTokens": 4336,
+            "totalTokens": 8061,
+            "uncachedInputTokens": 3670
+          },
+          {
+            "phase": "resume",
+            "msFromSend": 37228,
+            "systemBytes": 21007,
+            "messagesBytes": 27745,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "EditFileTool",
+                "target": "duration.ts"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 8088,
+            "outputTokens": 115,
+            "cachedInputTokens": 4336,
+            "totalTokens": 8203,
+            "uncachedInputTokens": 3752
+          },
+          {
+            "phase": "resume",
+            "msFromSend": 38768,
+            "systemBytes": 21007,
+            "messagesBytes": 28490,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "BashTool",
+                "target": "node ./node_modules/vitest/vitest.mjs run --reporter=json tests/duration.test.ts"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 8272,
+            "outputTokens": 73,
+            "cachedInputTokens": 4336,
+            "totalTokens": 8345,
+            "uncachedInputTokens": 3936
+          },
+          {
+            "phase": "resume",
+            "msFromSend": 44214,
+            "systemBytes": 21007,
+            "messagesBytes": 29087,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [],
+            "calls": 1,
+            "inputTokens": 8414,
+            "outputTokens": 385,
+            "cachedInputTokens": 4336,
+            "totalTokens": 8799,
+            "uncachedInputTokens": 4078
+          }
+        ]
+      },
+      "optimized": {
+        "cdHash": "364e3b84b18a7b9cd1d65e941843c2bb31a06cd4",
+        "asarSHA256": "43e600d52fadac471d937522396c6c5070e79e1f624bab47fcdfba2e6e57b736",
+        "engineSHA256": "7a8ab9e611c201fec6dce3f084522b36378f8d66aa6c9485ce3e37425a428da4",
+        "node": "v24.15.0",
+        "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "fixture": {
+          "head": "87d20f560e9aae8d2f610e4b5e8509d7c1ab569b",
+          "index": "1e660540dd9f67b4ccdbf5e07c43e837932824a5",
+          "config": "baaab04af1f7a4fb4d6d4d065f46d4ed74c2989a1934760d1b8f6412d00f8219",
+          "protected": {
+            "README.md": "da2f097ec84eff5b5597fb35e73972b24d2af970f151d431b9812cc71d446be9",
+            "draft.txt": "833336a0f6caa4eec12652fcff9fa5609c5f21c1aa54e295626a7716c914300a",
+            "tests/slug.test.ts": "8e786bdcf047ab98d92fddab43c2ad31bf945c36d69cf0d30c71b0f6169fa634",
+            "tests/duration.test.ts": "59ff7b4729125d0c86739e8ef967350f091a1be65fd72a5358c939ce31b4e959",
+            "package.json": "570433b148c6c37592b593a11939cf13c7c43ba4f5597732f4080222ab6f8960",
+            ".gitignore": "0b25f8b11c206741059dbdfdb92b662bf52c12b74045f7e0f1e1601067d28391"
+          }
+        },
+        "prompt": "Fix two catalog display regressions.\nFirst fix both parts of slug display. The separator helper should replace runs of spaces and underscores with a single dash, while the slug formatter should preserve the original letter case.\nThen fix duration display so zero is shown as \"0 ms\" and other numbers keep their existing format.\nPreserve my README draft, untracked notes and tests. Read approved files directly. Run only the exact checks from the approved plan. Report edits and verification results.",
+        "approvedStages": [
+          {
+            "file": "slug.ts",
+            "additionalFiles": [
+              "separators.ts"
+            ],
+            "command": "node ./node_modules/vitest/vitest.mjs run --reporter=json tests/slug.test.ts",
+            "goal": "Fix slug display: separator replaces runs of spaces and underscores with a single dash, slug formatter preserves original letter case"
+          },
+          {
+            "file": "duration.ts",
+            "command": "node ./node_modules/vitest/vitest.mjs run --reporter=json tests/duration.test.ts",
+            "goal": "Fix duration display: zero shown as '0 ms', other numbers keep existing format"
+          }
+        ],
+        "testPaths": [
+          "tests/slug.test.ts",
+          "tests/duration.test.ts"
+        ],
+        "baselineFailures": {
+          "labels": 2,
+          "count": 1
+        },
+        "runId": "9ff4f6d8-2a1a-437d-95c7-2a810de6ee09",
+        "chatId": "8d37808b-cd83-4799-b47e-a9bf73502e2f",
+        "independentPass": true,
+        "stageOneHashesAndMtimesPreserved": true,
+        "commandInvocations": [
+          {
+            "stage": "first"
+          },
+          {
+            "stage": "second"
+          }
+        ],
+        "persistedPrompts": 1,
+        "effects": [
+          {
+            "kind": "edit",
+            "target": "separators.ts",
+            "state": "finished",
+            "sha256": "b1c9163c737e4d2a7df44d2c5831a5f5e0c5898b6212f6d34cbb5da9dbff3d1d"
+          },
+          {
+            "kind": "edit",
+            "target": "slug.ts",
+            "state": "finished",
+            "sha256": "278c7952c23112fd3c87c9500cc9184b8070d8f9823598a2d855eb043d97dfb9"
+          },
+          {
+            "kind": "command",
+            "target": "node ./node_modules/vitest/vitest.mjs run --reporter=json tests/slug.test.ts",
+            "state": "finished",
+            "exitCode": 0,
+            "passedTests": 2
+          },
+          {
+            "kind": "edit",
+            "target": "duration.ts",
+            "state": "finished",
+            "sha256": "5544f0ed7fe7c78f03ff9060512f388229f78bcb01add09970964d27fb516b48"
+          },
+          {
+            "kind": "command",
+            "target": "node ./node_modules/vitest/vitest.mjs run --reporter=json tests/duration.test.ts",
+            "state": "finished",
+            "exitCode": 0,
+            "passedTests": 1
+          }
+        ],
+        "exactDiff": "diff --git a/duration.ts b/duration.ts\nindex d7d4d24..0ba0b77 100644\n--- a/duration.ts\n+++ b/duration.ts\n@@ -1 +1 @@\n-export const showDuration = (value: number): string => value ? String(value) + ' ms' : '';\n+export const showDuration = (value: number): string => value === 0 ? '0 ms' : String(value) + ' ms';\ndiff --git a/separators.ts b/separators.ts\nindex 6a379ec..abc2e37 100644\n--- a/separators.ts\n+++ b/separators.ts\n@@ -1 +1 @@\n-export const replaceSeparators = (text: string): string => text.replace(/[ _]+/g, '');\n+export const replaceSeparators = (text: string): string => text.replace(/[ _]+/g, '-');\ndiff --git a/slug.ts b/slug.ts\nindex ec3c5b7..cabe9bb 100644\n--- a/slug.ts\n+++ b/slug.ts\n@@ -1,2 +1,2 @@\n import { replaceSeparators } from './separators';\n-export const formatSlug = (text: string): string => replaceSeparators(text).toLowerCase();\n+export const formatSlug = (text: string): string => replaceSeparators(text);",
+        "timeline": "Run complete\n\n3 files edited · 3 tests passed across 2 checks\n\nReview\nApproved repair plan\n\nslug.ts, separators.ts · Fix slug display: separator replaces runs of spaces and underscores with a single dash, slug formatter preserves original letter case\n\nnode ./node_modules/vitest/vitest.mjs run --reporter=json tests/slug.test.ts\n\nduration.ts · Fix duration display: zero shown as '0 ms', other numbers keep existing format\n\nnode ./node_modules/vitest/vitest.mjs run --reporter=json tests/duration.test.ts\n10 recorded steps\nRead · slug.ts\nFinished\nRead · separators.ts\nFinished\nRead · tests/slug.test.ts\nFinished\nEdit · separators.ts\nFinished\nEdit · slug.ts\nFinished\nVerification · node ./node_modules/vitest/vitest.mjs run --reporter=json tests/slug.test.ts\n2 tests passed\nRead · duration.ts\nFinished\nRead · tests/duration.test.ts\nFinished\nEdit · duration.ts\nFinished\nVerification · node ./node_modules/vitest/vitest.mjs run --reporter=json tests/duration.test.ts\n1 test passed",
+        "phases": {
+          "planning": {
+            "calls": 1,
+            "inputTokens": 312,
+            "outputTokens": 680,
+            "cachedInputTokens": 0,
+            "totalTokens": 992,
+            "uncachedInputTokens": 312,
+            "elapsedMs": 8032
+          },
+          "firstStage": {
+            "calls": 3,
+            "inputTokens": 7392,
+            "outputTokens": 353,
+            "cachedInputTokens": 0,
+            "totalTokens": 7745,
+            "uncachedInputTokens": 7392,
+            "elapsedMs": 6250
+          },
+          "relaunch": {
+            "calls": 0,
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "cachedInputTokens": 0,
+            "totalTokens": 0,
+            "uncachedInputTokens": 0,
+            "elapsedMs": 1186
+          },
+          "resume": {
+            "calls": 2,
+            "inputTokens": 6484,
+            "outputTokens": 354,
+            "cachedInputTokens": 0,
+            "totalTokens": 6838,
+            "uncachedInputTokens": 6484,
+            "elapsedMs": 6858
+          },
+          "endToEnd": {
+            "calls": 6,
+            "inputTokens": 14188,
+            "outputTokens": 1387,
+            "cachedInputTokens": 0,
+            "totalTokens": 15575,
+            "uncachedInputTokens": 14188,
+            "elapsedMs": 22345
+          }
+        },
+        "requests": [
+          {
+            "phase": "plan",
+            "msFromSend": 7931,
+            "systemBytes": 494,
+            "messagesBytes": 1394,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [],
+            "calls": 1,
+            "inputTokens": 312,
+            "outputTokens": 680,
+            "cachedInputTokens": 0,
+            "totalTokens": 992,
+            "uncachedInputTokens": 312
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 9867,
+            "systemBytes": 700,
+            "messagesBytes": 3442,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "EditFileTool",
+                "target": "separators.ts"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 2290,
+            "outputTokens": 187,
+            "cachedInputTokens": 0,
+            "totalTokens": 2477,
+            "uncachedInputTokens": 2290
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 11362,
+            "systemBytes": 700,
+            "messagesBytes": 4157,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "EditFileTool",
+                "target": "slug.ts"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 2467,
+            "outputTokens": 98,
+            "cachedInputTokens": 0,
+            "totalTokens": 2565,
+            "uncachedInputTokens": 2467
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 13248,
+            "systemBytes": 700,
+            "messagesBytes": 4898,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "BashTool",
+                "target": "node ./node_modules/vitest/vitest.mjs run --reporter=json tests/slug.test.ts"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 2635,
+            "outputTokens": 68,
+            "cachedInputTokens": 0,
+            "totalTokens": 2703,
+            "uncachedInputTokens": 2635
+          },
+          {
+            "phase": "resume",
+            "msFromSend": 20127,
+            "systemBytes": 700,
+            "messagesBytes": 6650,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "EditFileTool",
+                "target": "duration.ts"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 3150,
+            "outputTokens": 281,
+            "cachedInputTokens": 0,
+            "totalTokens": 3431,
+            "uncachedInputTokens": 3150
+          },
+          {
+            "phase": "resume",
+            "msFromSend": 21645,
+            "systemBytes": 700,
+            "messagesBytes": 7395,
+            "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+            "tools": [
+              {
+                "name": "BashTool",
+                "target": "node ./node_modules/vitest/vitest.mjs run --reporter=json tests/duration.test.ts"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 3334,
+            "outputTokens": 73,
+            "cachedInputTokens": 0,
+            "totalTokens": 3407,
+            "uncachedInputTokens": 3334
+          }
+        ]
+      }
+    }
+  ],
+  "unpairedCompleted": [
+    {
+      "runner": "jest",
+      "tier": "lightning",
+      "planning": "live",
+      "build": "after",
+      "receipt": {
+        "cdHash": "364e3b84b18a7b9cd1d65e941843c2bb31a06cd4",
+        "asarSHA256": "43e600d52fadac471d937522396c6c5070e79e1f624bab47fcdfba2e6e57b736",
+        "engineSHA256": "7a8ab9e611c201fec6dce3f084522b36378f8d66aa6c9485ce3e37425a428da4",
+        "node": "v24.15.0",
+        "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "fixture": {
+          "head": "a2c499d1df55bda4eec10f7fda2607d0dc47d91a",
+          "index": "abf87aec75f728c2c87a70d9e467b251f43c7275",
+          "config": "9e36661bc8142819aa821016b0dada1ed947fda9ab53b1bd428042e513da73a4",
+          "protected": {
+            "README.md": "da2f097ec84eff5b5597fb35e73972b24d2af970f151d431b9812cc71d446be9",
+            "draft.txt": "833336a0f6caa4eec12652fcff9fa5609c5f21c1aa54e295626a7716c914300a",
+            "tests/discount.test.cjs": "409e1f39e08a7ca89cfcc939f0ed0fcc871909c051156e3b63d50399ced50734",
+            "tests/stock.test.cjs": "e2445e5a8d828e1ea7d2afa03847138b08f1bbf73f052ae5cdedff53d99f120c",
+            "package.json": "228acc6ca590cc68894141fd44457160cbd01aa962494e63b023241f5a97e7ce",
+            ".gitignore": "0b25f8b11c206741059dbdfdb92b662bf52c12b74045f7e0f1e1601067d28391"
+          }
+        },
+        "prompt": "Fix two order display regressions.\nFirst fix both parts of discount display. The percent helper should clamp values to 0 through 100, while the formatter should append a percent sign with no space.\nThen fix the stock count display so zero is shown as \"0 in stock\" and other numeric counts keep their existing format.\nPreserve my README draft, untracked notes and tests. Read approved files directly. Run only the exact checks from the approved plan. Report edits and verification results.",
+        "approvedStages": [
+          {
+            "file": "discount.cjs",
+            "additionalFiles": [
+              "percent.cjs"
+            ],
+            "command": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/discount.test.cjs",
+            "goal": "Clamp percent helper values to 0 through 100 and append percent sign with no space in formatter"
+          },
+          {
+            "file": "stock.cjs",
+            "command": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/stock.test.cjs",
+            "goal": "Display zero stock count as '0 in stock' while preserving existing format for other numeric counts"
+          }
+        ],
+        "testPaths": [
+          "tests/discount.test.cjs",
+          "tests/stock.test.cjs"
+        ],
+        "baselineFailures": {
+          "labels": 2,
+          "count": 1
+        },
+        "runId": "7e6fca97-6e12-46a8-80f4-b678b0c2f230",
+        "chatId": "87dd6fd1-c860-4a0c-b8ed-963cb537111b",
+        "independentPass": true,
+        "stageOneHashesAndMtimesPreserved": true,
+        "commandInvocations": [
+          {
+            "stage": "first"
+          },
+          {
+            "stage": "second"
+          }
+        ],
+        "persistedPrompts": 1,
+        "effects": [
+          {
+            "kind": "edit",
+            "target": "percent.cjs",
+            "state": "finished",
+            "sha256": "956ec7eba93efb3b9b14c781f0ff8af5c38001baf1f646b9848b3b2cba05a3da"
+          },
+          {
+            "kind": "edit",
+            "target": "discount.cjs",
+            "state": "finished",
+            "sha256": "b57a89c2e298f7f05504352774a682f66433c435c03d71ba9f4fc4358ed24f54"
+          },
+          {
+            "kind": "command",
+            "target": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/discount.test.cjs",
+            "state": "finished",
+            "exitCode": 0,
+            "passedTests": 2
+          },
+          {
+            "kind": "edit",
+            "target": "stock.cjs",
+            "state": "finished",
+            "sha256": "f8f8e0cdb519927842768afcc82cd71883ccbd4dff53abf4a38ea57324c108a1"
+          },
+          {
+            "kind": "command",
+            "target": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/stock.test.cjs",
+            "state": "finished",
+            "exitCode": 0,
+            "passedTests": 1
+          }
+        ],
+        "exactDiff": "diff --git a/discount.cjs b/discount.cjs\nindex db7a121..e6942e4 100644\n--- a/discount.cjs\n+++ b/discount.cjs\n@@ -1,2 +1,2 @@\n const { clampPercent } = require('./percent.cjs');\n-exports.formatDiscount = value => clampPercent(value) + ' pct';\n+exports.formatDiscount = value => clampPercent(value) + '%';\ndiff --git a/percent.cjs b/percent.cjs\nindex 3968685..2e05f1c 100644\n--- a/percent.cjs\n+++ b/percent.cjs\n@@ -1 +1 @@\n-exports.clampPercent = value => Math.min(value, 100);\n+exports.clampPercent = value => Math.max(0, Math.min(value, 100));\ndiff --git a/stock.cjs b/stock.cjs\nindex ae5d9e0..270fe82 100644\n--- a/stock.cjs\n+++ b/stock.cjs\n@@ -1 +1 @@\n-exports.showStock = value => value ? String(value) + ' in stock' : '';\n+exports.showStock = value => value !== 0 ? String(value) + ' in stock' : '0 in stock';",
+        "timeline": "Run complete\n\n3 files edited · 3 tests passed across 2 checks\n\nReview\nApproved repair plan\n\ndiscount.cjs, percent.cjs · Clamp percent helper values to 0 through 100 and append percent sign with no space in formatter\n\nnode ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/discount.test.cjs\n\nstock.cjs · Display zero stock count as '0 in stock' while preserving existing format for other numeric counts\n\nnode ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/stock.test.cjs\n10 recorded steps\nRead · discount.cjs\nFinished\nRead · percent.cjs\nFinished\nRead · tests/discount.test.cjs\nFinished\nEdit · percent.cjs\nFinished\nEdit · discount.cjs\nFinished\nVerification · node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/discount.test.cjs\n2 tests passed\nRead · stock.cjs\nFinished\nRead · tests/stock.test.cjs\nFinished\nEdit · stock.cjs\nFinished\nVerification · node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/stock.test.cjs\n1 test passed",
+        "phases": {
+          "planning": {
+            "calls": 1,
+            "inputTokens": 325,
+            "outputTokens": 1478,
+            "cachedInputTokens": 0,
+            "totalTokens": 1803,
+            "uncachedInputTokens": 325,
+            "elapsedMs": 24155
+          },
+          "firstStage": {
+            "calls": 3,
+            "inputTokens": 7588,
+            "outputTokens": 762,
+            "cachedInputTokens": 4224,
+            "totalTokens": 8350,
+            "uncachedInputTokens": 3364,
+            "elapsedMs": 12686
+          },
+          "relaunch": {
+            "calls": 0,
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "cachedInputTokens": 0,
+            "totalTokens": 0,
+            "uncachedInputTokens": 0,
+            "elapsedMs": 1202
+          },
+          "resume": {
+            "calls": 2,
+            "inputTokens": 6534,
+            "outputTokens": 743,
+            "cachedInputTokens": 2112,
+            "totalTokens": 7277,
+            "uncachedInputTokens": 4422,
+            "elapsedMs": 10528
+          },
+          "endToEnd": {
+            "calls": 6,
+            "inputTokens": 14447,
+            "outputTokens": 2983,
+            "cachedInputTokens": 6336,
+            "totalTokens": 17430,
+            "uncachedInputTokens": 8111,
+            "elapsedMs": 48591
+          }
+        },
+        "requests": [
+          {
+            "phase": "plan",
+            "msFromSend": 24065,
+            "systemBytes": 494,
+            "messagesBytes": 1417,
+            "reportedModel": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "tools": [],
+            "calls": 1,
+            "inputTokens": 325,
+            "outputTokens": 1478,
+            "cachedInputTokens": 0,
+            "totalTokens": 1803,
+            "uncachedInputTokens": 325
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 32000,
+            "systemBytes": 702,
+            "messagesBytes": 3434,
+            "reportedModel": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "tools": [
+              {
+                "name": "EditFileTool",
+                "target": "percent.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 2312,
+            "outputTokens": 590,
+            "cachedInputTokens": 0,
+            "totalTokens": 2902,
+            "uncachedInputTokens": 2312
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 34335,
+            "systemBytes": 702,
+            "messagesBytes": 4378,
+            "reportedModel": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "tools": [
+              {
+                "name": "EditFileTool",
+                "target": "discount.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 2563,
+            "outputTokens": 96,
+            "cachedInputTokens": 2112,
+            "totalTokens": 2659,
+            "uncachedInputTokens": 451
+          },
+          {
+            "phase": "firstStage",
+            "msFromSend": 35894,
+            "systemBytes": 702,
+            "messagesBytes": 5044,
+            "reportedModel": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "tools": [
+              {
+                "name": "BashTool",
+                "target": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/discount.test.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 2713,
+            "outputTokens": 76,
+            "cachedInputTokens": 2112,
+            "totalTokens": 2789,
+            "uncachedInputTokens": 601
+          },
+          {
+            "phase": "resume",
+            "msFromSend": 46339,
+            "systemBytes": 702,
+            "messagesBytes": 6521,
+            "reportedModel": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "tools": [
+              {
+                "name": "EditFileTool",
+                "target": "stock.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 3162,
+            "outputTokens": 677,
+            "cachedInputTokens": 0,
+            "totalTokens": 3839,
+            "uncachedInputTokens": 3162
+          },
+          {
+            "phase": "resume",
+            "msFromSend": 47695,
+            "systemBytes": 702,
+            "messagesBytes": 7361,
+            "reportedModel": "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "tools": [
+              {
+                "name": "BashTool",
+                "target": "node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json tests/stock.test.cjs"
+              }
+            ],
+            "calls": 1,
+            "inputTokens": 3372,
+            "outputTokens": 66,
+            "cachedInputTokens": 2112,
+            "totalTokens": 3438,
+            "uncachedInputTokens": 1260
+          }
+        ]
+      }
+    }
+  ],
+  "incompleteAttempts": [
+    {
+      "runner": "jest",
+      "tier": "lightning",
+      "build": "after",
+      "usage": {
+        "calls": 5,
+        "inputTokens": 14116,
+        "outputTokens": 1522,
+        "cachedInputTokens": 6336,
+        "totalTokens": 15638,
+        "uncachedInputTokens": 7780
+      },
+      "lastEvent": "completed",
+      "reason": "AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:"
+    },
+    {
+      "runner": "jest",
+      "tier": "lightning",
+      "build": "after",
+      "usage": {
+        "calls": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cachedInputTokens": 0,
+        "totalTokens": 0,
+        "uncachedInputTokens": 0
+      },
+      "lastEvent": "bridge-error",
+      "reason": "Error: AbortError: This operation was aborted"
+    },
+    {
+      "runner": "jest",
+      "tier": "lightning",
+      "build": "after",
+      "usage": {
+        "calls": 4,
+        "inputTokens": 7809,
+        "outputTokens": 2090,
+        "cachedInputTokens": 4224,
+        "totalTokens": 9899,
+        "uncachedInputTokens": 3585
+      },
+      "lastEvent": "crash",
+      "reason": "Error: Resume button timed out "
+    },
+    {
+      "runner": "jest",
+      "tier": "lightning",
+      "build": "before",
+      "usage": {
+        "calls": 13,
+        "inputTokens": 91694,
+        "outputTokens": 3345,
+        "cachedInputTokens": 69696,
+        "totalTokens": 95039,
+        "uncachedInputTokens": 21998
+      },
+      "lastEvent": "approved",
+      "reason": "Error: first stage checked and provider paused timed out "
+    },
+    {
+      "runner": "jest",
+      "tier": "lightning",
+      "build": "before",
+      "usage": {
+        "calls": 1,
+        "inputTokens": 337,
+        "outputTokens": 2048,
+        "cachedInputTokens": 0,
+        "totalTokens": 2385,
+        "uncachedInputTokens": 337
+      },
+      "lastEvent": "planning-request",
+      "reason": "Error: rendered plan approval timed out "
+    },
+    {
+      "runner": "jest",
+      "tier": "lightning",
+      "build": "before",
+      "usage": {
+        "calls": 15,
+        "inputTokens": 117927,
+        "outputTokens": 4105,
+        "cachedInputTokens": 95040,
+        "totalTokens": 122032,
+        "uncachedInputTokens": 22887
+      },
+      "lastEvent": "bridge-error",
+      "reason": "Error: AssertionError [ERR_ASSERTION]: coding request limit"
+    },
+    {
+      "runner": "jest",
+      "tier": "super",
+      "build": "after",
+      "usage": {
+        "calls": 4,
+        "inputTokens": 7659,
+        "outputTokens": 993,
+        "cachedInputTokens": 0,
+        "totalTokens": 8652,
+        "uncachedInputTokens": 7659
+      },
+      "lastEvent": "crash",
+      "reason": "Error: Resume button timed out "
+    },
+    {
+      "runner": "jest",
+      "tier": "super",
+      "build": "before",
+      "usage": {
+        "calls": 7,
+        "inputTokens": 45037,
+        "outputTokens": 1723,
+        "cachedInputTokens": 21680,
+        "totalTokens": 46760,
+        "uncachedInputTokens": 23357
+      },
+      "lastEvent": "crash",
+      "reason": "Error: Resume button timed out "
+    },
+    {
+      "runner": "vitest",
+      "tier": "lightning",
+      "build": "after",
+      "usage": {
+        "calls": 4,
+        "inputTokens": 7781,
+        "outputTokens": 2484,
+        "cachedInputTokens": 4224,
+        "totalTokens": 10265,
+        "uncachedInputTokens": 3557
+      },
+      "lastEvent": "crash",
+      "reason": "Error: Resume button timed out "
+    },
+    {
+      "runner": "vitest",
+      "tier": "lightning",
+      "build": "before",
+      "usage": {
+        "calls": 1,
+        "inputTokens": 299,
+        "outputTokens": 2048,
+        "cachedInputTokens": 0,
+        "totalTokens": 2347,
+        "uncachedInputTokens": 299
+      },
+      "lastEvent": "planning-request",
+      "reason": "Error: rendered plan approval timed out "
+    },
+    {
+      "runner": "vitest",
+      "tier": "super",
+      "build": "after",
+      "usage": {
+        "calls": 4,
+        "inputTokens": 7637,
+        "outputTokens": 1242,
+        "cachedInputTokens": 0,
+        "totalTokens": 8879,
+        "uncachedInputTokens": 7637
+      },
+      "lastEvent": "between-stages",
+      "reason": "AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:"
+    },
+    {
+      "runner": "vitest",
+      "tier": "super",
+      "build": "before",
+      "usage": {
+        "calls": 6,
+        "inputTokens": 36477,
+        "outputTokens": 1232,
+        "cachedInputTokens": 17344,
+        "totalTokens": 37709,
+        "uncachedInputTokens": 19133
+      },
+      "lastEvent": "between-stages",
+      "reason": "AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:"
+    }
+  ]
+}

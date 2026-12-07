@@ -3,6 +3,7 @@ import path from 'path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { runSummary } from '../renderer/src/run.summary.model';
+import { ReviewPanel } from '../renderer/src/components/ReviewPanel';
 import { RunSummaryRow, finishTracker } from '../renderer/src/components/Transcript';
 import type { TranscriptItem } from '../renderer/src/engine.state';
 import type { ReviewSnapshot } from '../renderer/src/protocol';
@@ -43,12 +44,62 @@ describe('the end of a run (item 41)', () => {
     expect(summary.key).toBe('run-u1');
   });
 
+  test('a passing check remains visible while the requested verification is pending', () => {
+    const r = review({ changes: [change('src/a.ts', T0 + 1000)], verifications: [check('npm test', true, T0 + 2000)] });
+    expect(runSummary(run, r, false, undefined, 'node verify.cjs')).toMatchObject({
+      verdict: 'unchecked',
+      headline: 'Changed a.ts · requested check pending',
+      checks: [{ command: 'npm test', ok: true }],
+    });
+  });
+
+  test('a prompt before the visible page still anchors Review until a new prompt arrives', () => {
+    const r = review({ changes: [change('src/old.ts', T0 - 1000), change('src/a.ts', T0 + 1000)] });
+    const earlier = { id: 'u1', at: T0 };
+    expect(runSummary(run.slice(1), r, false, earlier)).toEqual(runSummary(run, r, false));
+    expect(runSummary([...run.slice(1), user('u2', T0 + 2000)], r, false, earlier)).toBeNull();
+  });
+
   test('checked and green: the file by name and the command that passed', () => {
     const r = review({ changes: [change('src/retry.ts', T0 + 1000, 3)], verifications: [check('npm test', true, T0 + 2000)] });
     const s = runSummary(run, r, false)!;
     expect(s.verdict).toBe('verified');
     expect(s.headline).toBe('Changed retry.ts · npm test passed');
     expect(s.next).toBe('');
+  });
+
+  test('shows a wrapper pass report without calling the changed file verified', () => {
+    const r = review({
+      changes: [change('src/a.ts', T0 + 1000)],
+      verifications: [{ ...check('node verify.cjs', true, T0 + 2000, [], false), reportedPasses: 3 }],
+    });
+    const summary = runSummary(run, r, false)!;
+    expect(summary.verdict).toBe('unchecked');
+    expect(summary.headline).toBe('Changed a.ts · passing tests reported');
+    expect(summary.next).toContain('coverage evidence');
+    const html = renderToStaticMarkup(<ReviewPanel
+      status={{ branch: 'main', files: [], ahead: 0, behind: 0 }}
+      review={r} refresh={() => {}} onCommand={() => {}}
+    />);
+    expect(html).toContain('Passing tests reported');
+    expect(html).toContain('3 passed · coverage unknown');
+  });
+
+  test('renders the wrapper’s exact reported paths without promoting its report to verification', () => {
+    const r = review({
+      changes: [change('src/a.ts', T0 + 1000)],
+      verifications: [{
+        ...check('node verify.cjs', true, T0 + 2000, [], false),
+        reportedPasses: 3,
+        reportedCoverageFiles: ['src/a.ts', 'src/nested/b.ts'],
+      }],
+    });
+    const html = renderToStaticMarkup(<ReviewPanel status={{ branch: 'main', files: [], ahead: 0, behind: 0 }}
+      review={r} refresh={() => {}} onCommand={() => {}} />);
+    expect(html).toContain('3 passed · 2 reported files');
+    expect(html).toContain('>src/a.ts</li>');
+    expect(html).toContain('>src/nested/b.ts</li>');
+    expect(runSummary(run, r, false)).toMatchObject({ verdict: 'unchecked', next: expect.stringContaining('files the wrapper reported executing') });
   });
 
   test('red: the newest check after the edits failed, and a fix is the next move', () => {
@@ -108,7 +159,7 @@ describe('the end of a run (item 41)', () => {
 
   test('the app ends the conversation on it', () => {
     const app = fs.readFileSync(path.join(__dirname, '../renderer/src/App.tsx'), 'utf8');
-    expect(app).toContain('const runEnd = useMemo(() => runSummary(state.items, state.review, busy)');
+    expect(app).toContain('const runEnd = useMemo(() => runSummary(state.items, state.review, busy, state.history?.lastUser, pendingCheck)');
     expect(app).toMatch(/summary=\{runEnd\}\s*onReview=\{\(\) => openInspector\('review'\)\}/);
   });
 });

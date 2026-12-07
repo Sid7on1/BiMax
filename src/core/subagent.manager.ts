@@ -1,4 +1,5 @@
 import { activeRunBudget } from './run.budget';
+import { activeTokenRun } from './token.usage';
 import { Worker } from 'worker_threads';
 import * as path from 'path';
 import { existsSync } from 'fs';
@@ -36,6 +37,7 @@ export interface SubAgentConfig {
   /** Frozen, host-admitted bot assignment; absent for ordinary sub-agent workers. */
   botRun?: import('../bots/worker.policy').BotAssignment;
   runBudget?: SharedArrayBuffer;
+  tokenRunId?: string;
   agentType: string;
   prompt: string;
   cwd: string;
@@ -363,6 +365,7 @@ export class SubAgentManager {
       });
 
       config.runBudget = activeRunBudget();
+      config.tokenRunId = activeTokenRun();
       const workerOpts = {
         workerData: config,
         // Floored episodes get their own env copy with the floor flag — thread-scoped, so the

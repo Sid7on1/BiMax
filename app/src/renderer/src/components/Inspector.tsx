@@ -16,7 +16,8 @@ import { ReviewPanel } from './ReviewPanel';
 import { FilesPanel, insertIntoComposer } from './FilesPanel';
 import { TerminalPanel } from './TerminalPanel';
 import { GitHubPanel } from './GitHubPanel';
-import { EditorPane, openEditorSearch } from './EditorPane';
+import { EditorPane } from './EditorPane';
+import { openEditorSearch } from '../editor.buffers';
 import { SeedMenu, SeedMenuItem, SeedMenuLabel, SeedMenuSeparator } from './ui/morph/SeedMenu';
 
 /**
@@ -237,7 +238,7 @@ function FileTabs({
 
 export function Inspector({
   tabs, active, onTab, onClose,
-  review, gitStatus, checkpoints, onRefreshGit, onCommand,
+  review, pendingCheck, gitStatus, checkpoints, onRefreshGit, onCommand,
   project, onOpenFile, lastFile,
   openFiles, dirtyFiles, onCloseFile, onCloseFiles, onDirty,
   wide, onToggleWide, threadId, outputSelection,
@@ -249,6 +250,7 @@ export function Inspector({
   onTab: (tab: WorkbenchTab) => void;
   onClose: () => void;
   review: ReviewSnapshot | null;
+  pendingCheck?: string;
   gitStatus: GitStatusResult | null;
   checkpoints: UiSnapshotCheckpoint[] | undefined;
   onRefreshGit: () => void;
@@ -539,7 +541,7 @@ export function Inspector({
         ) : activeLane.id === 'outputs' ? (
           <React.Suspense fallback={<p>Opening outputs…</p>}><>{outputSelection?.grant && closedApp!==outputSelection.nonce ? <McpToolWorkspace key={`${threadId}:${outputSelection.nonce}`} threadId={threadId} grant={outputSelection.grant} onClose={()=>setClosedApp(outputSelection.nonce)} /> : <OutputWorkspace key={threadId} threadId={threadId} requested={outputSelection?.grant ? null : outputSelection} />}</></React.Suspense>
         ) : activeLane.id === 'review' ? (
-          <ReviewPanel status={gitStatus} review={review} refresh={onRefreshGit} onCommand={onCommand} checkpoints={checkpoints} />
+          <ReviewPanel status={gitStatus} review={review} pendingCheck={pendingCheck} refresh={onRefreshGit} onCommand={onCommand} checkpoints={checkpoints} />
         ) : activeLane.id === 'files' ? (
           <FilesPanel project={project} onOpenFile={onOpenFile} activeFile={lastFile} />
         ) : activeLane.id === 'terminal' ? (

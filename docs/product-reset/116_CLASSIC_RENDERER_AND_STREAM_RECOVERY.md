@@ -1,5 +1,29 @@
 # Classic renderer restoration and remote streaming recovery
 
+## Standalone numeric replies and ordered-list starts — 2026-12-06
+
+**Implemented and Measured on the installed Mac fixture.** Marked recognizes a lone
+`56.` or `42)` as an empty ordered list. When such a marker is the whole chat message,
+the shared renderer displays the literal number and punctuation. A streamed marker can
+still become a list when item content arrives. Actual ordered lists retain their declared
+start in the HTML `ol` element. Lists with an empty item and numeric text in code keep their
+Markdown structure.
+
+Paired runs at `/Applications/Bimax.app` sent identical reply bytes from a deterministic
+local provider through the existing engine. Seven final renderer cases checked plain
+numeric text, standard numbering, an empty item, starts at 56 and zero, and fenced code.
+The streaming case checked the visible `56.` before the list arrived. The earlier renderer
+failed four cases and the signed replacement passed all seven. The engine hash matched
+across the installs. All 922 checked profile files matched across replacement.
+
+Desktop typecheck, 65 focused tests and the package and signature gates passed. In
+disposable source copies, removing either the literal numeric rendering or the ordered
+list start failed its focused test. The earlier fixture attempt which could not observe a
+buffered stream fragment is retained. The corrected provider used the existing separate
+reasoning stream to make the first visible chunk observable. The installed receipt is
+retained as `markdown-numbers.WtbTld`. Physical phone and release qualification remain
+**Target**.
+
 Date: 2026-10-26. Implements [plan 115](115_CLASSIC_RENDERER_AND_STREAM_RECOVERY_PLAN.md).
 The owner supersedes record 114's message-canvas styling, while retaining its workspace selection,
 fresh-chat lifecycle and local embedding recovery. The owner explicitly confirms that **Mac-tab

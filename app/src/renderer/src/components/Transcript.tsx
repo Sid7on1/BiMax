@@ -1,6 +1,6 @@
 import {ConversationMessage} from './ConversationMessage';
 import { ThinkingIndicator } from './ThinkingIndicator';
-import React, { createContext, useContext, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Virtuoso, VirtuosoHandle } from 'react-virtuoso';
 import {
   Loader, CircleCheck, CircleX, CircleAlert, CircleStop, ChevronRight, ChevronDown, Pencil, SearchCode, ArrowDown,
@@ -16,6 +16,7 @@ import { Dashboard } from './Dashboards';
 import { cn } from '../lib/cn';
 import type { RunSummary } from '../run.summary.model';
 import { toolDisplayName, computerUseActivity } from '../tool.display';
+import type { ThreadHistoryView } from '../../../shared/threads';
 
 /**
  * Transcript v2 — virtualized scrollback (day-long sessions stay smooth), consecutive tool
@@ -77,11 +78,7 @@ export function buildRows(items: TranscriptItem[]): Row[] {
         && it.msg.level !== 'error'
         && !it.msg.uiComponent;
       if (chatter) continue;
-      // A capability notice is a standing condition, not turn content: CapabilityBanner shows it and
-      // removes it when the engine reports the capability ready. In scrollback the "degraded" warning
-      // stayed forever while its "recovered" twin (level success) was dropped as chatter — every
-      // folder opened with "Code index: degraded. Indexing 1 changed or new files…" pinned on top,
-      // though indexing had finished in the same millisecond. The ⌘2 bar already skips these.
+      // Capability notices belong in Support, where the current condition replaces old notices.
       if (it.msg.role === 'system' && it.msg.payload?.capabilityStatus) continue;
       flush();
       rows.push({ kind: 'msg', key: it.msg.id, item: it });
@@ -165,15 +162,47 @@ function StreamFooter(): React.ReactElement {
   );
 }
 
+interface HistoryHeader {
+  paged: boolean;
+  more: boolean;
+  loading: boolean;
+  error: boolean;
+  load: () => void;
+}
+
 const transcriptComponents = {
-  Header: () => <div className="h-4" />,
+  Header: ({ context }: { context?: HistoryHeader }) => (
+    <div className={cn('flex items-center justify-center', context?.paged ? 'h-9' : 'h-4')}>
+      {context?.more && <button type="button" disabled={context.loading} onClick={context.load}
+        className="cursor-pointer rounded px-2 py-1 text-xs text-dim hover:text-ink disabled:cursor-default">
+        {context.loading ? 'Loading older messages…' : context.error ? 'Retry loading older messages' : 'Load older messages'}
+      </button>}
+    </div>
+  ),
   Footer: StreamFooter,
 };
 
+const FIRST_TRANSCRIPT_INDEX = 1_000_000;
+const itemKey = (item: TranscriptItem) => item.kind === 'tool' ? `tool:${item.call.id}` : `message:${item.msg.id}`;
+
+function assembleRows(pages: TranscriptItem[][], items: TranscriptItem[]) {
+  if (!pages.length) return { older: [], recent: buildRows(items) };
+  // A live update to an older tool stays at its original transcript position when that page arrives.
+  const live = new Map(items.map(item => [itemKey(item), item]));
+  const paged = new Set<string>();
+  const older = pages.flatMap(page => buildRows(page.map(item => {
+    const key = itemKey(item);
+    paged.add(key);
+    return live.get(key) ?? item;
+  })));
+  return { older, recent: buildRows(items.filter(item => !paged.has(itemKey(item)))) };
+}
+
 export function Transcript({
-  items, store, onMenuSelect, summary, onReview,
+  items, history, store, onMenuSelect, summary, onReview,
 }: {
   items: TranscriptItem[];
+  history?: ThreadHistoryView;
   store: EngineStore;
   onMenuSelect: (id: string, value: string) => void;
   /** What the latest run did, once it has finished (run.summary.model.ts); the conversation ends on it. */
@@ -181,28 +210,96 @@ export function Transcript({
   /** Open the right panel on Review. */
   onReview?: () => void;
 }): React.ReactElement {
+  const [pages, setPages] = useState<TranscriptItem[][]>([]);
+  const [before, setBefore] = useState(history?.before ?? 0);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(false);
+  const cursor = useRef(before);
+  const pending = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const loadOlder = useCallback(async () => {
+    const { threadId } = store.getState();
+    if (!history || !threadId || !cursor.current || pending.current) return;
+    const isCurrent = () => mounted.current && store.getState().threadId === threadId
+      && store.getState().history?.revision === history.revision;
+    if (!isCurrent()) return;
+    pending.current = true;
+    setLoading(true);
+    setError(false);
+    try {
+      // Hidden system notices can occupy a whole page. Advance through those until a row can anchor scroll.
+      while (cursor.current > 0) {
+        const page = await window.bimax.threads.olderMessages(threadId, history.revision, cursor.current);
+        if (!isCurrent()) return;
+        if (!page || page.before >= cursor.current || page.before < 0) throw new Error('The older messages could not be loaded.');
+        cursor.current = page.before;
+        setBefore(page.before);
+        if (buildRows(page.items).length) {
+          setPages(previous => [page.items, ...previous]);
+          break;
+        }
+      }
+    } catch {
+      if (isCurrent()) setError(true);
+    } finally {
+      pending.current = false;
+      if (isCurrent()) setLoading(false);
+    }
+  }, [history, store]);
+  const { older, recent } = useMemo(() => assembleRows(pages, items), [pages, items]);
   const rows = useMemo<Row[]>(
-    () => (summary ? [...buildRows(items), { kind: 'summary', key: summary.key, summary }] : buildRows(items)),
-    [items, summary],
+    () => (summary ? [...older, ...recent, { kind: 'summary', key: summary.key, summary }] : [...older, ...recent]),
+    [older, recent, summary],
   );
   const virtuosoRef = useRef<VirtuosoHandle>(null);
+  const viewport = useRef<HTMLDivElement>(null);
+  const [opening, setOpening] = useState(Boolean(history?.before));
   const [atBottom, setAtBottom] = useState(true);
+  const preview = opening ? recent.slice(-3).flatMap(row => row.kind === 'msg'
+    && !row.item.msg.uiComponent && row.item.msg.content.length <= 16_384 ? [row.item.msg] : []) : [];
+
+  useEffect(() => {
+    if (!preview.length) return undefined;
+    let frame: number;
+    const started = performance.now();
+    const revealList = () => {
+      // Virtuoso hides its probe rows while it measures and scrolls to the initial index.
+      const row = viewport.current?.querySelector('[data-virtuoso-scroller] [data-transcript-row]');
+      if ((row && getComputedStyle(row).visibility === 'visible') || performance.now() - started > 1000) {
+        setOpening(false);
+      } else frame = requestAnimationFrame(revealList);
+    };
+    frame = requestAnimationFrame(revealList);
+    return () => cancelAnimationFrame(frame);
+  }, [preview.length]);
 
   return (
     <TranscriptEngine.Provider value={store}>
-      <div className="relative min-h-0 flex-1">
+      <div ref={viewport} className="relative min-h-0 flex-1">
         <Virtuoso
           ref={virtuosoRef}
           data={rows}
+          firstItemIndex={FIRST_TRANSCRIPT_INDEX - older.length}
+          startReached={before && !error ? loadOlder : undefined}
+          context={{ paged: !!history?.before, more: before > 0, loading, error, load: loadOlder }}
           computeItemKey={(_, row) => row.key}
           followOutput={(isAtBottom) => (isAtBottom ? 'auto' : false)}
           atBottomStateChange={setAtBottom}
           atBottomThreshold={48}
           initialTopMostItemIndex={Math.max(rows.length - 1, 0)}
-          className="h-full overscroll-contain"
+          className={cn('h-full overscroll-contain', preview.length > 0 && 'opacity-0')}
           itemContent={(_, row) => <RowView row={row} onMenuSelect={onMenuSelect} onReview={onReview} />}
           components={transcriptComponents}
         />
+        {preview.length > 0 && <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex flex-col justify-end overflow-hidden px-4 pb-3">
+          {preview.map(msg => <div className="pb-5" key={msg.id}>
+            <ConversationMessage id={`opening-${msg.id}`} role={msg.role} content={msg.content} level={msg.level} />
+          </div>)}
+        </div>}
         {!atBottom && (
           <button
             onClick={() => virtuosoRef.current?.scrollToIndex({ index: 'LAST', behavior: 'smooth' })}
@@ -225,7 +322,7 @@ function RowView({ row, onMenuSelect, onReview }: {
   // The gap lives here, once, so every row type is spaced identically — a message, a tool card and
   // a folded activity group used to each carry their own margin and none of them agreed.
   return (
-    <div className="px-4 pb-5">
+    <div data-transcript-row className="px-4 pb-5">
       {row.kind === 'msg' && <Message item={row.item} onMenuSelect={onMenuSelect} />}
       {row.kind === 'tool' && <ToolCard call={row.call} />}
       {row.kind === 'group' && <ActivityGroup kindOf={row.kindOf} calls={row.calls} />}
@@ -241,6 +338,7 @@ function Message({
   onMenuSelect: (id: string, value: string) => void;
 }): React.ReactElement {
   const { msg, menuChosen, thought } = item;
+  const threadId = useContext(TranscriptEngine)?.getState().threadId;
   if (msg.uiComponent === 'menu' && msg.payload) {
     return <MenuCard msg={msg} chosen={menuChosen} onSelect={onMenuSelect} />;
   }
@@ -251,7 +349,8 @@ function Message({
       </div>
     );
   }
-  return <ConversationMessage id={msg.id} role={msg.role} content={msg.content} reasoning={thought}
+  return <ConversationMessage key={threadId} id={msg.id} role={msg.role} content={msg.content} reasoning={thought}
+    loadReasoning={item.deferredThought && threadId ? () => window.bimax.threads.reasoning(threadId, msg.id) : undefined}
     thoughtMs={msg.thoughtMs} level={msg.level} actions={msg.role==='system'?undefined:<MessageActions text={msg.content} id={msg.id} align={msg.role==='user'?'right':'left'} rate={msg.role!=='user'}/>}/>;
 
 }

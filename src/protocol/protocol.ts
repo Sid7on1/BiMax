@@ -285,6 +285,8 @@ export interface InputMsg {
   t: 'input';
   text: string;
   toolScope?: TurnToolScope;
+  /** Durable host input identity, echoed in the user message ID. */
+  inputId?: string;
   /** User-visible words, without host context added to text. */
   displayText?: string;
 }
@@ -301,6 +303,8 @@ export interface InterruptMsg {
 export interface SteerMsg {
   t: 'steer';
   text: string;
+  inputId?: string;
+  displayText?: string;
 }
 
 /** Ask the engine for autocomplete candidates for the current input `text`. */
@@ -439,6 +443,7 @@ export const FORWARDED_EVENTS: readonly string[] = [
   'completion_check',
   // F5: a run stopped at its time limit, so the front-end does not report it as done or as stopped by the user.
   'turn_limit',
+  'turn_failure',
   // F4: a task asks to be resumed by an event, or cancels that; the app keeps and delivers wakes.
   'wake_request',
   'wake_cancel',
@@ -528,7 +533,7 @@ export function sanitizeArgs(args: any[]): JsonValue[] {
 // Whether changes are verified — the same verdict the engine's review lifecycle uses, for the window's end-of-run
 // summary (UI fix list item 41). The module imports nothing, as everything behind this door must
 // (app/src/__tests__/module.boundaries.test.ts).
-export { requiresBuildVerification, verificationState, verificationCovers } from '../review/review.verdict';
+export { freshTestReport, requiresBuildVerification, verificationState, verificationCovers } from '../review/review.verdict';
 export type { VerificationState, VerdictChange, VerdictRun } from '../review/review.verdict';
 
 export { presentationParts } from './presentation';

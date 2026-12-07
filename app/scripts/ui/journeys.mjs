@@ -138,7 +138,8 @@ async function j1(page, dir) {
 
 async function j2(page, dir) {
   await bootTask(page, { review: reviewSnapshot(), tools: [codingToolCall({ id: 'e1' })] });
-  await openLane(page, 'Changes');
+  await page.evaluate(() => window.__bimaxHarness.callbacks.menu.forEach(callback => callback('review')));
+  await page.waitForFunction(() => document.body.innerText.includes('npm test -- retry'));
   const openText = await visibleText(page);
   await shot(page, dir, 'j2-changes');
 
@@ -160,6 +161,132 @@ async function j2(page, dir) {
     )
     .expect('the task state says verified', /Verified/.test(openText), openText.match(/Verified[^\n]*/)?.[0] ?? '')
     .expect('the diff for a chosen file is readable', diffText.includes('retry(3, () => fetch(url))'), 'diff hunk');
+}
+
+async function j13(page, dir, { hidePendingCheck = false, stopUnavailable = false } = {}) {
+  await page.setViewport({ ...WINDOW_SIZES[0], deviceScaleFactor: 2 });
+  const review = reviewSnapshot();
+  await page.evaluate(({ project, review, snapshot, message, hidePendingCheck }) => {
+    const fixture = window.__bimaxHarness;
+    const run = {
+      id: 'interrupted-repair',
+      title: 'Repair the fetch client',
+      status: 'failed',
+      pendingCheck: hidePendingCheck ? undefined : 'node --test verification.cjs',
+      canResume: true,
+      canStop: false,
+      steps: [{ id: 'edit', kind: 'edit', state: 'finished', label: `src/${'nested-file-name'.repeat(12)}.ts` }],
+    };
+    fixture.fixture.runTimeline = run;
+    fixture.fixture.runAfterAction = { ...run, status: 'needs-review', pendingCheck: undefined,
+      canResume: false, recovery: 'Review the recorded work before continuing.' };
+    fixture.callbacks.threadSelected.forEach(cb => cb({
+      id: 'coding-project',
+      state: {
+        project, spinner: { state: 'idle', message: '' }, engine: { state: 'ready', detail: '' },
+        status: '', mode: 'default', tier: 'selected', review, snapshot, diagnostics: [],
+        items: [{ kind: 'msg', msg: message }], streaming: '', thinking: '', todos: [], subagents: [], request: null,
+        completions: { id: 0, items: [] }, protocolMismatch: null, capabilities: {}, streamedChars: 0,
+      },
+    }));
+  }, { project: PROJECT, review, snapshot: uiSnapshot(), hidePendingCheck,
+    message: userMessage('repair-prompt', 'Fix the fetch client, then run `node --test verification.cjs`.') });
+  const timeline = 'section[aria-label="Run timeline"]';
+  await page.waitForSelector(timeline, { visible: true });
+  await page.click(`${timeline} button::-p-text(Review)`);
+  await page.waitForFunction(() => document.body.innerText.includes('npm test -- retry'));
+  await settle(page, 350);
+  const text = await visibleText(page);
+  const checkpointDisabled = await page.$$eval('aside[aria-label="Workbench"] button',
+    buttons => buttons.find(button => button.textContent.includes('Checkpoint now'))?.disabled);
+  await page.focus(`${timeline} summary`);
+  await page.keyboard.press('Enter');
+  const details = await page.$eval(`${timeline} details`, el => ({
+    open: el.open,
+    fits: el.scrollWidth <= el.clientWidth + 1 && el.querySelector('ol').scrollWidth <= el.querySelector('ol').clientWidth + 1,
+  }));
+  await shot(page, dir, hidePendingCheck ? 'j13-missing-check-mutant' : 'j13-verification-pending');
+  await page.focus(`${timeline} button::-p-text(Resume)`);
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(selector => document.querySelector(selector)?.innerText.includes('Review required'), {}, timeline);
+  const after = await page.$eval(timeline, el => el.innerText);
+  const actions = (await bridgeCalls(page)).filter(call => call.name === 'threads.runAction');
+  await page.evaluate(() => {
+    const H = window.__bimaxHarness;
+    const run = H.fixture.runTimeline;
+    H.fixture.runTimeline = {
+      ...run, status: 'running', canStop: true, recovery: undefined,
+      steps: [...run.steps, { id: 'check', kind: 'command', state: 'started', label: 'node verify.cjs', verifying: true }],
+    };
+    H.callbacks.threadLists.forEach(callback => callback({ threads: [] }));
+  });
+  await page.waitForFunction(selector => document.querySelector(selector)?.innerText.includes('Running verification'), {}, timeline);
+  const verifying = await page.$eval(timeline, el => el.innerText);
+  await page.evaluate(() => {
+    const H = window.__bimaxHarness;
+    const run = H.fixture.runTimeline;
+    const command = run.steps.at(-1);
+    H.fixture.runTimeline = {
+      ...run, status: 'completed', canStop: false,
+      steps: [...run.steps.slice(0, -1), { ...command, state: 'finished', exitCode: 0 }],
+      verification: { step: command.id, command: command.label, passes: 2 },
+    };
+  });
+  await page.waitForSelector(`${timeline} [data-run-receipt]`, { visible: true });
+  const receipt = await page.$eval(`${timeline} [data-run-receipt]`, el => el.innerText);
+  await page.evaluate((stopUnavailable) => {
+    const H = window.__bimaxHarness;
+    const last = H.fixture.runTimeline;
+    const check = { ...last.steps.at(-1), exitCode: undefined, state: 'started' };
+    H.fixture.runTimeline = {
+      ...last, status: 'interrupted', canResume: true, verification: undefined,
+      steps: [...last.steps.slice(0, -1), check],
+    };
+    const refresh = () => H.callbacks.threadLists.forEach(callback => callback({ threads: [] }));
+    let finishResume;
+    window.bimax.threads.runAction = async (id, runId, action) => {
+      H.calls.push({ name: 'threads.runAction', payload: { id, runId, action } });
+      if (action === 'resume') {
+        H.fixture.runTimeline = { ...H.fixture.runTimeline, status: 'recovering', canResume: false, canStop: !stopUnavailable };
+        refresh();
+        await new Promise(resolve => { finishResume = resolve; });
+      } else if (action === 'stop') {
+        H.fixture.runTimeline = { ...H.fixture.runTimeline, status: 'needs-review', canStop: false };
+        finishResume();
+        refresh();
+      }
+      return { ok: true };
+    };
+    refresh();
+  }, stopUnavailable);
+  await page.waitForSelector(`${timeline} button::-p-text(Resume)`, { visible: true });
+  await page.click(`${timeline} button::-p-text(Resume)`);
+  await page.waitForFunction(selector => document.querySelector(selector)?.innerText.includes('Recovering verification'), {}, timeline);
+  const stop = await page.$eval(timeline, el => {
+    const button = [...el.querySelectorAll('button')].find(btn => btn.textContent.trim() === 'Stop');
+    return { enabled: button?.disabled === false, text: el.innerText };
+  });
+  if (stop.enabled) {
+    await page.focus(`${timeline} button::-p-text(Stop)`);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(selector => document.querySelector(selector)?.innerText.includes('Review required'), {}, timeline);
+  }
+  const recoveryActions = (await bridgeCalls(page)).filter(call => call.name === 'threads.runAction').slice(actions.length);
+  return new Grade()
+    .expect('the requested command stays open beside the passing check', text.includes('node --test verification.cjs') &&
+      text.includes('Needs verification') && text.includes('npm test -- retry'), text)
+    .expect('an unrelated passing check does not enable a verified checkpoint', checkpointDisabled === true, checkpointDisabled)
+    .expect('the minimum window wraps a long step after keyboard expansion', details.open && details.fits, JSON.stringify(details))
+    .expect('Resume acts once on the selected run and exposes the review blocker', actions.length === 1 &&
+      actions[0].payload.id === 'coding-project' && actions[0].payload.runId === 'interrupted-repair' &&
+      actions[0].payload.action === 'resume' && after.includes('Review the recorded work'), after)
+    .expect('an active verification names the command and keeps Stop reachable',
+      verifying.includes('node verify.cjs') && verifying.includes('Stop'), verifying)
+    .expect('a silent completion refreshes the observed edit and check receipt',
+      receipt.includes('1 file edited') && receipt.includes('2 tests passed') && receipt.includes('node verify.cjs'), receipt)
+    .expect('the still-running saved check can be stopped while Resume is waiting',
+      stop.enabled && stop.text.includes('node verify.cjs') && recoveryActions.map(call => call.payload.action).join(',') === 'resume,stop',
+      JSON.stringify({ stop, recoveryActions }));
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -384,50 +511,43 @@ async function j10(page, dir) {
 }
 
 // ------------------------------------------------------------------------------------------------
-// J11 — understand the loaded model slots and inspect the provider's real catalogue
+// J11 — choose one model from a fresh provider inventory
 
 async function j11(page, dir) {
   await bootTask(page);
   await clickByText(page, 'kimi-k3', { exact: true });
-  await clickByText(page, 'Change model…', { exact: false });
-  await settle(page, 350);
-  const slots = await visibleText(page);
-  await shot(page, dir, 'j11-model-slots');
+  const modal = '[role="dialog"]';
+  await page.waitForSelector(`${modal} button[title="moonshotai/kimi-k3"]`);
+  await page.waitForFunction(selector => document.querySelector(`${selector} [role="status"]`)?.textContent === '4 chat models', {}, modal);
+  const before = await page.$eval(modal, node => ({
+    headings: [...node.querySelectorAll('h2')].map(heading => heading.textContent),
+    selected: [...node.querySelectorAll('button[aria-pressed="true"]')].map(button => button.title),
+    text: node.innerText,
+  }));
+  await shot(page, dir, 'j11-single-model-picker');
+  const search = `${modal} input[aria-label="Search models"]`;
+  await page.type(search, 'gpt-oss');
+  await page.waitForFunction(selector => document.querySelectorAll(`${selector} button[aria-pressed]`).length === 1, {}, modal);
+  await page.click(`${modal} button[title="openai/gpt-oss-120b"]`);
+  await page.waitForSelector(`${modal} button[aria-pressed="true"][title="openai/gpt-oss-120b"]`);
+  await page.click(`${modal} button[aria-label="Clear search"]`);
 
-  await clickByText(page, 'Work model:', { exact: false });
-  await settle(page, 250);
-  await clickByText(page, 'Browse all 5 models', { exact: true });
-  await settle(page, 180);
-  const picker = await visibleText(page);
-  await shot(page, dir, 'j11-model-picker');
-
+  await page.evaluate(() => {
+    window.__bimaxHarness.fixture.catalog.models.push({
+      id: 'fixture/fresh-chat', label: 'Fresh API model', tier: 'other', served: true, curated: false,
+    });
+  });
+  await page.click(`${modal} button[aria-label="Refresh models"]`);
+  await page.waitForSelector(`${modal} button[title="fixture/fresh-chat"]`);
+  const calls = await bridgeCalls(page);
   return new Grade()
-    .expect('the model catalogue is a dedicated window', /Model catalogue/.test(slots), 'catalogue title')
-    .expect(
-      'each job has a plain-language slot',
-      /Work/.test(slots) && /Quick/.test(slots) && /Vision/.test(slots) && /Backup/.test(slots),
-      'slot names',
-    )
-    .expect(
-      'the active model has a human label and exact id',
-      /Kimi K3/.test(slots) && /moonshotai\/kimi-k3/.test(slots),
-      'label + id',
-    )
-    .expect(
-      'the active provider and unique served count are visible',
-      /NVIDIA NIM/.test(slots) && /4 models served/.test(slots),
-      'provider status',
-    )
-    .expect(
-      'the picker separates recommendations from provider truth',
-      /Recommended/i.test(picker) && /Not served right now/i.test(picker),
-      'served distinction',
-    )
-    .expect(
-      'model capabilities are readable before selection',
-      /vision/.test(picker) && /1049k context/.test(picker),
-      'capability summary',
-    );
+    .expect('one selected model and one picker', before.headings.length === 1 && before.headings[0] === 'Choose a model' && before.selected.join() === 'moonshotai/kimi-k3', before.selected.join())
+    .expect('accessible live provider and readable model name', /NVIDIA NIM/.test(before.text) && /Kimi K3/.test(before.text), 'provider and current model')
+    .expect('media models and retired IDs are outside the chat list', !/legacy\/model-v1|gpt-image|sora-2/.test(before.text), 'chat-only rows')
+    .expect('picker writes one model key and confirms it', calls.some(call => call.payload?.t === 'configSet' &&
+      JSON.stringify(call.payload.patch) === '{"model":"openai/gpt-oss-120b"}'), 'one selected model')
+    .expect('open and refresh both request the latest inventory', calls.filter(call => call.payload?.t === 'catalogGet' &&
+      call.payload.refresh === true).length >= 2, 'fresh model rendered after refresh');
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1030,6 +1150,18 @@ async function screenshotMatrix(base, fixtureFactory) {
 
 const MUTATIONS = [
   {
+    id: 'M7-stop-unavailable-during-recovery',
+    journey: 'J13',
+    describe: 'Resume makes the active recovery check impossible to stop',
+    run: (page, dir) => j13(page, dir, { stopUnavailable: true }),
+  },
+  {
+    id: 'M6-missing-verification-requirement',
+    journey: 'J13',
+    describe: 'the run drops the named requirement and Review goes green on another passing check',
+    run: (page, dir) => j13(page, dir, { hidePendingCheck: true }),
+  },
+  {
     id: 'M1-pause-not-honoured',
     journey: 'J5',
     describe: 'main never applies the pause (the latch is decorative)',
@@ -1175,7 +1307,14 @@ const JOURNEYS = [
         },
       }),
   },
-  { id: 'J11', name: 'Inspect the loaded model slots and provider catalogue', run: j11, fixture: () => baseFixture() },
+  {
+    id: 'J11', name: 'Choose one chat model from the live provider catalog', run: j11,
+    fixture: () => {
+      const fixture = baseFixture();
+      for (const id of ['gpt-image-2', 'sora-2']) fixture.catalog.models.push({ id, label: id, tier: 'other', served: true, curated: false });
+      return fixture;
+    },
+  },
   {
     id: 'J12',
     name: 'Gate Control Mac on a compatible model route',
@@ -1186,6 +1325,7 @@ const JOURNEYS = [
       return fixture;
     },
   },
+  { id: 'J13', name: 'Read run status and resolve missing verification', run: j13, fixture: () => baseFixture() },
 ];
 
 async function main() {
@@ -1283,6 +1423,7 @@ async function main() {
     const mutations = [];
     if (MUTATE) {
       for (const mutation of MUTATIONS) {
+        if (ONLY && mutation.journey !== ONLY) continue;
         const fixture =
           mutation.id === 'M4-denied-permission-blocks-coding'
             ? baseFixture({ trustReport: deniedTrustReport() })

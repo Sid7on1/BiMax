@@ -25,9 +25,6 @@ vendor/*/bin/
 vendor/*/cache/
 vendor/*/venv/
 vendor/
-# God's Land's notch helper compiles this vendored MIT library from source (app/native/notch/Vendor/DynamicNotchKit/
-# BIMAX_CHANGES.md); the rule above matches it on a case-insensitive disk.
-!app/native/notch/Vendor/
 # Record 80: the complete reviewed Arc snapshot is source owned by Bimax CU.
 !app/native/computer/vendor/
 
@@ -158,3 +155,6 @@ app/project-files/
 
 # Disposable compiled engine used by record 102's local qualification; rebuild from source.
 /docs/product-reset/evidence/2026-10-18-memory-integrity-bots/qualification/staged-engine/
+
+# Pinned sibling source used for coordinated Desktop builds
+/.deps/

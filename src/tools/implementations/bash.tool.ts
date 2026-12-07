@@ -1,3 +1,6 @@
+import { MAX_COMMAND_OUTPUT_CHARS } from '../../utils/command.output';
+import { currentRun, type RunStep } from '../../core/run.checkpoint';
+import { checkpointVerificationCommand, javascriptRepairCheck, packageRepairDirectory, runCheckpointVerification, verificationBootId } from '../../core/run.verification';
 import { exec, execFile } from 'child_process';
 import { promisify } from 'util';
 import * as os from 'os';
@@ -10,10 +13,10 @@ import { isReadOnlyShellCommand } from '../shell.readonly';
 import { planShellChange } from '../thread.changes';
 import { binLookNote, moveToBin, movedToBinText } from '../thread.bin';
 import { recordTrash } from '../thread.journal';
+import { generalRepairDirectory } from '../../core/general.repair.check';
 
 const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
-const MAX_OUTPUT_CHARS = 50_000;
 
 /**
  * A terminal escape sequence — colour, cursor moves, the lot. Matched with the ESC byte REQUIRED,
@@ -121,7 +124,15 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       : 30_000;
     try {
       const currentCwd = context?.cwd || process.cwd();
-      const cmd = args.command.replace(/^~(?=\/|$)/, os.homedir());
+      const recorder = currentRun();
+      const step = context?.runCheckpointStep as RunStep | undefined;
+      const command = args.command.replace(/^~(?=\/|$)/, os.homedir());
+      const general = step && recorder?.generalVerification(step);
+      const check = !general && step && recorder?.staged ? javascriptRepairCheck(command) : undefined;
+      const checkCwd = general ? generalRepairDirectory(currentCwd, general)
+        : check?.packageDir ? packageRepairDirectory(currentCwd, check) : currentCwd;
+      if (!checkCwd) throw classifiedError('The approved check directory or path changed. Review the project before continuing.', 'invalid_args');
+      const cmd = general ? general.argv.join(' ') : check?.packageDir ? check.invocation : command;
       // Sandbox FLOOR (autonomous episodes): mandatory — no toggle lowers it. If the floor
       // can't be enforced on this platform, Bash is blocked rather than run with ambient
       // authority (BIMAX_SANDBOX_FLOOR_SOFT=1 is the explicit opt-out).
@@ -146,19 +157,39 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       // When sandboxing is on (B3), run the command under the OS sandbox binary (sandbox-exec on
       // macOS, bwrap on Linux) via execFile so the profile + the command pass as discrete argv (no
       // shell re-quoting). Otherwise run it through the shell exactly as before.
-      const sbArgv = flArgv ?? sandboxArgv(cmd, currentCwd);
+      const sbArgv = flArgv ?? sandboxArgv(cmd, checkCwd);
       const sbBin = sbArgv ? sandboxBin() : null;
       // signal: when the user hits esc mid-turn, the agent loop aborts it and Node kills this child
       // process immediately instead of waiting out the command / its timeout.
       const execOpts = {
-        cwd: currentCwd, timeout: timeoutMs, maxBuffer: 10 * 1024 * 1024,
+        cwd: checkCwd, timeout: timeoutMs, maxBuffer: 10 * 1024 * 1024,
         signal: context?.signal as AbortSignal | undefined,
         // Floored episodes (even soft-bypassed ones) never expose the parent env to children.
         env: colourlessEnv((floorRoot() || process.env.BIMAX_THREAD_ROOT) ? floorChildEnv() : process.env),
       };
-      const { stdout, stderr } = sbArgv && sbBin
-        ? await execFileAsync(sbBin, sbArgv, execOpts)
-        : await execAsync(cmd, execOpts);
+      const durable = recorder?.tracksVerification && step && timeoutMs > 0 && (general || checkpointVerificationCommand(command))
+        && currentCwd === process.env.BIMAX_THREAD_ROOT;
+      if (step?.retryOf && !durable) throw classifiedError('The saved verification no longer meets the conditions for a tracked retry.', 'interrupted');
+      if (general && !durable) throw classifiedError('An approved check needs a tracked foreground execution with a positive timeout.', 'invalid_args');
+      let stdout: string, stderr: string;
+      if (durable) {
+        const bootId = await verificationBootId();
+        if (step.retryOf) await recorder.confirmRetry(step);
+        execOpts.signal?.throwIfAborted();
+        const job = recorder.armVerification(step, timeoutMs, command, bootId);
+        recorder.publishVerificationLaunch(step);
+        const [verificationBin, ...verificationArgs] = sbArgv && sbBin ? [sbBin, ...sbArgv] : general?.argv ?? ['/bin/sh', '-c', cmd];
+        const receipt = await runCheckpointVerification(recorder.checkpointFile, job, verificationBin, verificationArgs, execOpts);
+        if (receipt?.reason === 'killed') {
+          recorder.interruptVerification(step);
+          throw classifiedError('The verification process stopped. Choose Resume to retry the saved check.', 'interrupted');
+        }
+        if (!receipt || receipt.code === null) throw classifiedError('Verification ended without a confirmed exit.', 'interrupted');
+        ({stdout, stderr} = receipt);
+        if (receipt.code !== 0) throw Object.assign(new Error('Verification exited with errors'), receipt);
+      } else {
+        ({stdout, stderr} = sbArgv && sbBin ? await execFileAsync(sbBin, sbArgv, execOpts) : await execAsync(cmd, execOpts));
+      }
       const out = stripAnsi(stdout).trim();
       const err = stripAnsi(stderr).trim();
       // Workspace: a successful `git clone` makes the new repo an ask-once registration
@@ -167,8 +198,8 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
         try { require('../../core/workspace.manager').tryGetWorkspace()?.noticeCommand(cmd, currentCwd); } catch { /* best-effort */ }
       }
       const payload = {
-        stdout: out.length > MAX_OUTPUT_CHARS ? out.slice(0, MAX_OUTPUT_CHARS) + '\n...[truncated]' : out,
-        stderr: err.length > MAX_OUTPUT_CHARS ? err.slice(0, MAX_OUTPUT_CHARS) + '\n...[truncated]' : err,
+        stdout: out.length > MAX_COMMAND_OUTPUT_CHARS ? out.slice(0, MAX_COMMAND_OUTPUT_CHARS) + '\n...[truncated]' : out,
+        stderr: err.length > MAX_COMMAND_OUTPUT_CHARS ? err.slice(0, MAX_COMMAND_OUTPUT_CHARS) + '\n...[truncated]' : err,
         ...(binNote ? { note: binNote } : {}),
       };
       // Typed outcome: text matches the old JSON.stringify wire format exactly; exitCode 0 is
@@ -192,8 +223,8 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       if (out || err) {
         const tag = e.code != null ? `\n[command exited with code ${e.code}]` : '';
         const payload = {
-          stdout: out.length > MAX_OUTPUT_CHARS ? out.slice(0, MAX_OUTPUT_CHARS) + '\n...[truncated]' : out,
-          stderr: ((err + tag).length > MAX_OUTPUT_CHARS ? (err + tag).slice(0, MAX_OUTPUT_CHARS) + '\n...[truncated]' : (err + tag)),
+          stdout: out.length > MAX_COMMAND_OUTPUT_CHARS ? out.slice(0, MAX_COMMAND_OUTPUT_CHARS) + '\n...[truncated]' : out,
+          stderr: ((err + tag).length > MAX_COMMAND_OUTPUT_CHARS ? (err + tag).slice(0, MAX_COMMAND_OUTPUT_CHARS) + '\n...[truncated]' : (err + tag)),
           ...(binNote ? { note: binNote } : {}),
         };
         // Still status 'ok' — a failing tsc/test run is a useful result, not a tool failure —

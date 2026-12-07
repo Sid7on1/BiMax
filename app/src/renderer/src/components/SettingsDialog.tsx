@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity, AudioLines, Bot, ChevronDown, Cpu, ExternalLink, FlaskConical, Globe2,
-  KeyRound, Search, Settings2, Shield, TerminalSquare, X,
+  KeyRound, Search, Settings2, Shield, TerminalSquare, X, Gauge,
 } from 'lucide-react';
 import { VoiceSettings } from './VoiceSettings';
 import { MobileSettings } from './MobileSettings';
@@ -11,6 +11,9 @@ import type { EngineConfig } from '../protocol';
 import type { InspectorTabId } from '../inspector.model';
 import type { Phase9View } from '../usePhase9';
 import { applyMotionPreference } from '../motion.preference';
+import { mediaKind, type MediaKind, type MediaModels } from '../../../shared/media.models';
+import type { EngineCatalog } from '../protocol';
+import { TokenUsageSettings } from './TokenUsageSettings';
 
 type Control =
   | { kind: 'toggle' }
@@ -19,7 +22,7 @@ type Control =
   | { kind: 'text'; placeholder?: string };
 
 interface Item { key: keyof EngineConfig; label: string; desc: string; control: Control }
-type PageId = 'general' | 'providers' | 'voice' | 'environment' | 'alchemist' | 'autonomy' | 'safety' | 'mobile';
+type PageId = 'general' | 'providers' | 'usage' | 'voice' | 'environment' | 'alchemist' | 'autonomy' | 'safety' | 'mobile';
 interface Page { id: PageId; label: string; icon: React.ReactNode; subtitle: string; items: Item[] }
 
 /**
@@ -40,12 +43,8 @@ const PAGES: Page[] = [
     ],
   },
   {
-    id: 'providers', label: 'Providers & models', icon: <Cpu size={15} />, subtitle: 'Credentials, routing and model roles',
+    id: 'providers', label: 'Providers & models', icon: <Cpu size={15} />, subtitle: 'Credentials, model settings and media',
     items: [
-      { key: 'model', label: 'Main model', desc: 'The model Bimax uses for building and reasoning.', control: { kind: 'text', placeholder: 'provider/model-id' } },
-      { key: 'liteModel', label: 'Fast model', desc: 'A quicker model for summaries and small supporting tasks.', control: { kind: 'text', placeholder: 'provider/model-id' } },
-      { key: 'subagentModel', label: 'Specialist model', desc: 'Used by agent-team specialists. Empty inherits the main model.', control: { kind: 'text', placeholder: 'use main model' } },
-      { key: 'fallbackModel', label: 'Backup model', desc: 'Used only when the main model is temporarily unavailable.', control: { kind: 'text', placeholder: 'off' } },
       { key: 'reasoningEffort', label: 'Reasoning effort', desc: 'How long a reasoning model thinks before it answers. Sent only to models that accept it.', control: { kind: 'select', options: [{ value: '', label: 'Off' }, { value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }] } },
       { key: 'contextMode', label: 'Tool context', desc: 'Smart loads tools on demand; Full sends the complete tool set.', control: { kind: 'select', options: [{ value: 'smart', label: 'Smart · deferred' }, { value: 'full', label: 'Full · all tools' }] } },
       { key: 'contextWindowTokens', label: 'Context window', desc: 'Actual model context in tokens. Zero uses the conservative default.', control: { kind: 'number', min: 0, step: 1000, placeholder: '0 · auto' } },
@@ -55,6 +54,7 @@ const PAGES: Page[] = [
       { key: 'parallelToolCalls', label: 'Parallel tool calls', desc: 'Allow compatible models to batch independent tool calls.', control: { kind: 'toggle' } },
     ],
   },
+  { id: 'usage', label: 'Usage & limits', icon: <Gauge size={15} />, subtitle: 'Model tokens and budgets across your work', items: [] },
   { id: 'mobile', label: 'Phone connection', icon: <Globe2 size={15}/>, subtitle: 'Pair, connect and revoke your phone', items: [] },
   { id: 'voice', label: 'Voice', icon: <AudioLines size={15} />, subtitle: 'How Bimax sounds in talk mode', items: [] },
   { id: 'environment', label: 'Environment', icon: <TerminalSquare size={15} />, subtitle: 'Runtimes, SDKs and local developer services', items: [] },
@@ -85,7 +85,7 @@ const PAGES: Page[] = [
 ];
 
 export function SettingsDialog({
-  open, onClose, onOpenHealth, onOpenModels, onOpenInspector, phase9, configGet, configSet, notices = [], engineAvailable = true,
+  open, onClose, onOpenHealth, onOpenModels, onOpenProviders, onOpenInspector, phase9, configGet, configSet, catalogGet, notices = [], engineAvailable = true,
 }: {
   engineAvailable?: boolean;
   notices?: import("../../../../../src/protocol/protocol").EngineNotice[];
@@ -93,10 +93,12 @@ export function SettingsDialog({
   onClose: () => void;
   onOpenHealth: () => void;
   onOpenModels: () => void;
+  onOpenProviders: () => void;
   onOpenInspector: (tab: InspectorTabId) => void;
   phase9: Phase9View;
   configGet: () => Promise<EngineConfig>;
   configSet: (patch: EngineConfig) => Promise<EngineConfig>;
+  catalogGet: (refresh?: boolean) => Promise<EngineCatalog>;
 }): React.ReactElement {
   const [page, setPage] = useState<PageId>('general');
   const [search, setSearch] = useState('');
@@ -179,8 +181,8 @@ export function SettingsDialog({
           </header>
 
           <div className="min-h-0 flex-1 overflow-y-auto px-7 pb-7">
-            {unsupported && page !== 'mobile' ? <div className="mt-3 rounded-xl border border-amber/30 bg-amber/8 px-3 py-2 text-xs text-amber">{engineAvailable?'Agent controls are unavailable in this build. Capability pages remain read-only.':'Open a project to change agent settings. Phone connection is available now.'}</div> : null}
-            {customPage && page === 'mobile' ? <MobileSettings/> : customPage && page === 'voice' ? (
+            {unsupported && page !== 'mobile' && page !== 'usage' ? <div className="mt-3 rounded-xl border border-amber/30 bg-amber/8 px-3 py-2 text-xs text-amber">{engineAvailable?'Agent controls are unavailable in this build. Capability pages remain read-only.':'Open a project to change agent settings. Phone connection is available now.'}</div> : null}
+            {customPage && page === 'usage' ? (open && <TokenUsageSettings />) : customPage && page === 'mobile' ? <MobileSettings/> : customPage && page === 'voice' ? (
               <VoiceSettings />
             ) : customPage ? (
               <CapabilitySettings page={page} phase9={phase9} onOpenModels={onOpenModels} onOpenInspector={onOpenInspector} onOpenHealth={onOpenHealth} onClose={onClose} />
@@ -190,7 +192,11 @@ export function SettingsDialog({
               <div className="mt-2">
                 {page === 'providers' && !q && notices.length > 0 && <section className="output-notices" aria-label="Usage notices"><h3>Usage estimates</h3>{notices.map(notice=><p key={notice.id}>{notice.text}</p>)}<p>Set provider-specific rates with BIMAX_MODEL_PRICING_JSON in the engine environment. Estimates do not change your provider’s bill.</p></section>}
                 {page === 'providers' && !q ? (
-                  <ActionCard icon={<KeyRound size={16} />} title="Provider catalogue & credentials" description="Connect API providers, store keys in the macOS Keychain and choose a compatible model for each role." action="Manage providers" onClick={onOpenModels} />
+                  <>
+                    <ActionCard icon={<KeyRound size={16} />} title="Provider credentials" description="Connect an API provider. Keys are stored in the macOS Keychain." action="Manage providers" onClick={onOpenProviders} />
+                    <ActionCard icon={<Cpu size={16} />} title="Chat model" description={cfg?.model || 'Choose a model from your provider.'} action="Choose model" onClick={onOpenModels} />
+                    {open && <MediaModelSettings catalogGet={catalogGet} engineAvailable={engineAvailable} />}
+                  </>
                 ) : null}
                 {visible.map((item, index) => <SettingRow key={item.key} item={item} cfg={cfg ?? {}} onApply={apply} index={index} disabled={unsupported} />)}
                 {q && visible.length === 0 ? <div className="mt-10 text-center text-xs text-faint">No settings match “{search}”.</div> : null}
@@ -201,6 +207,58 @@ export function SettingsDialog({
       </DialogContent>
     </Dialog>
   );
+}
+
+function MediaModelSettings({ catalogGet, engineAvailable }: { catalogGet: (refresh?: boolean) => Promise<EngineCatalog>; engineAvailable: boolean }) {
+  const [catalog, setCatalog] = useState<EngineCatalog | null>(null);
+  const [selected, setSelected] = useState<MediaModels | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let current = true;
+    void window.bimax.providers.mediaModels().then(value => { if (current) setSelected(value); })
+      .catch(() => { if (current) setError('Could not load generation preferences.'); });
+    if (engineAvailable) void catalogGet(true).then(value => { if (current) setCatalog(value); }).catch(() => {});
+    return () => { current = false; };
+  }, [catalogGet, engineAvailable]);
+
+  const provider = catalog?.providers.find(entry => entry.active);
+
+  async function change(kind: MediaKind, id: string) {
+    if (id && !provider) return;
+    setError('');
+    setSaving(true);
+    const model = id && provider ? { id, provider: provider.name } : null;
+    try {
+      if (!await window.bimax.providers.setMediaModel(kind, model)) throw new Error('save failed');
+      setSelected(value => ({ ...value, [kind]: model ?? undefined }));
+    } catch {
+      setError('Could not save the generation preference.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <section className="my-4 rounded-xl border border-line px-4 py-3" aria-label="Media generation">
+    <h3 className="text-[13px] font-medium text-ink">Media generation</h3>
+    <p className="mt-1 text-[11px] text-dim">Save optional model choices for future generation support.</p>
+    {(['image', 'video'] as const).map(kind => {
+      const saved = selected?.[kind];
+      const models = catalog?.models.filter(m => m.served && mediaKind(m.id) === kind) ?? [];
+      const available = saved?.provider === provider?.name && models.some(m => m.id === saved?.id);
+      return <label key={kind} className="mt-3 flex items-center justify-between gap-3 text-xs text-ink">
+        <span>{kind === 'image' ? 'Image generation' : 'Video generation'}</span>
+        <select className="w-1/2 min-w-0 rounded-lg border border-line bg-well px-2 py-1.5" disabled={selected === null || saving}
+          value={saved ? (available ? saved.id : ':saved') : ''} onChange={event => void change(kind, event.target.value)}>
+          <option value="">None</option>
+          {saved && !available && <option value=":saved" disabled>{saved.id} ({saved.provider})</option>}
+          {models.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}
+        </select>
+      </label>;
+    })}
+    {error && <p role="status" className="mt-2 text-xs text-amber">{error}</p>}
+  </section>;
 }
 
 function CapabilitySettings({ page, phase9, onOpenModels, onOpenInspector, onOpenHealth, onClose }: {
@@ -237,7 +295,7 @@ function CapabilitySettings({ page, phase9, onOpenModels, onOpenInspector, onOpe
       rows={(alchemist?.backends ?? []).map((backend) => ({ key: backend.id, name: backend.label, value: backend.state === 'ready' ? backend.version ?? 'found' : backend.state === 'missing' ? 'not found' : 'not checked', ok: backend.state === 'ready', title: backend.role }))} />
     {alchemist?.workflows.length ? <CapabilityList title="Steps" empty=""
       rows={alchemist.workflows.map((workflow) => ({ key: workflow.id, name: workflow.label, value: workflow.available ? 'available' : 'unavailable', ok: workflow.available, title: workflow.detail }))} /> : null}
-    <ActionCard icon={<Cpu size={15} />} title="Model roles" description="Select provider models for coding, quick replies, and specialist agents." action="Manage models" onClick={onOpenModels} /><ActionCard icon={<Shield size={15} />} title="Isolation boundary" description="Model transforms require isolated workers and immutable artifact handles; unsafe pickle input is refused." action="Open support" onClick={() => { onClose(); onOpenHealth(); }} /></div>;
+    <ActionCard icon={<Cpu size={15} />} title="Chat model" description="Choose a model from the connected provider." action="Choose model" onClick={onOpenModels} /><ActionCard icon={<Shield size={15} />} title="Isolation boundary" description="Model transforms require isolated workers and immutable artifact handles; unsafe pickle input is refused." action="Open support" onClick={() => { onClose(); onOpenHealth(); }} /></div>;
 }
 
 function CapabilityHero({ icon, title, description, status }: { icon: React.ReactNode; title: string; description: string; status: string }): React.ReactElement {

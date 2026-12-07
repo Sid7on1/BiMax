@@ -92,8 +92,35 @@ Targets or establish Product-ready, stable release or Win.
 **Next is A03**, bounded and reloadable retained history; then A04 stable queued-message identity.
 Memory quality, portable dependencies, installed recovery/resources and model-tier qualification
 retain audit 117's order. Ordinary-send acknowledgement/draft recovery and standalone Retry UI
-are not silently included in this repair.
+are covered by the Desktop update below.
 
 Guiding documents: product-reset README, audit 117, 05 architecture interpreted against current
 worker ownership, 08 acceptance gates, competitive README/05/06 and the R01/C04 recovery contract.
 The frontend/Mac Buddy vision still requires truthful visible failure and responsive interaction.
+
+## Desktop composer acceptance and retry — 2026-12-06
+
+The project composer sends its original conversation ID and a stable input ID through an
+acknowledged IPC call. Main checks the active conversation and saves the input before publishing
+the user row. A refused save leaves the draft with the composer and creates no deferred copy
+for the backend to dispatch. An accepted queue entry is durable even if the engine is busy.
+
+The composer retains rejected text and attachments in the open conversation and offers **Retry
+send**. The saved draft carries the input ID across navigation. The same ID can acknowledge a
+prior acceptance without dispatching it again. A confirmed send clears the matching draft and
+updates recall history. An automatic engine restore preserves the draft. An explicit clear still
+discards it. Attachments remain scoped to the open composer.
+
+The Desktop typecheck and all 1,205 Desktop Jest tests passed. In a disposable copy, publishing
+the user row before storage made both the idle and steering rejection assertions fail. The
+packaged acceptance case uses a temporary profile, a real storage refusal and a loopback model.
+Per the [acceptance gates](08_ACCEPTANCE_GATES.md) and [R01](competitive/examples/R01_CRASH_AND_PROVIDER_RECOVERY.md),
+the rejected send produces zero rows and no model turn. Repair and retry produce exactly one
+saved user row and one model turn. A duplicate acknowledgment and a stale conversation request
+produce no new turn. The floating bar's separate send flow and full R01 remain outside this qualification.
+
+The same signed build also passed the interrupted Review fixture from
+[record 121](121_CLEAN_CHECKOUT_AND_DIRTY_REPO_RECOVERY.md). It was installed after both fixture
+checks. The package gate passed, 76 packaged files and the engine matched the build, and all 922
+profile files matched across replacement. The installed process reopened using the existing
+application identity.

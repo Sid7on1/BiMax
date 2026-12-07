@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Check, FolderOpen, History, MessageSquare } from 'lucide-react';
-import type { ThreadList } from '../../../shared/threads';
+import type { ThreadList, ThreadSummary } from '../../../shared/threads';
 import { BrandMark } from './BrandMark';
 
 function projectName(project: string): string {
@@ -21,6 +21,7 @@ export function ProjectWelcome(): React.ReactElement {
   const [recents, setRecents] = useState<string[]>([]);
   const [opening, setOpening] = useState<string | 'picker' | null>(null);
   const [error, setError] = useState('');
+  const [interrupted, setInterrupted] = useState<ThreadSummary[]>([]);
 
   useEffect(() => {
     let live = true;
@@ -34,9 +35,15 @@ export function ProjectWelcome(): React.ReactElement {
   const [shortcut, setShortcut] = useState({ label: '⌘2', available: true });
   useEffect(() => {
     let live = true;
-    const adopt = (list: ThreadList): void => { if (live) setShortcut({ label: list.shortcut ?? '⌘2', available: list.shortcutAvailable }); };
-    void window.bimax.threads.list().then(adopt).catch(() => undefined);
-    const off = window.bimax.threads.onList(adopt);
+    let receivedUpdate = false;
+    const adopt = (list: ThreadList): void => {
+      if (!live) return;
+      setShortcut({ label: list.shortcut ?? '⌘2', available: list.shortcutAvailable });
+      setInterrupted(list.threads.filter(thread =>
+        thread.origin === 'project' && thread.status === 'stopped' && thread.outcome === 'interrupted'));
+    };
+    const off = window.bimax.threads.onList(list => { receivedUpdate = true; adopt(list); });
+    void window.bimax.threads.list().then(list => { if (!receivedUpdate) adopt(list); }).catch(() => undefined);
     return () => { live = false; off(); };
   }, []);
 
@@ -78,6 +85,18 @@ export function ProjectWelcome(): React.ReactElement {
       }
     } catch {
       setError('Bimax could not open that project.');
+    } finally {
+      setOpening(null);
+    }
+  };
+
+  const resumeInterrupted = async (id: string): Promise<void> => {
+    setOpening(id);
+    setError('');
+    try {
+      if (!await window.bimax.threads.start(id)) setError('Bimax could not resume that conversation.');
+    } catch {
+      setError('Bimax could not resume that conversation.');
     } finally {
       setOpening(null);
     }
@@ -136,6 +155,30 @@ export function ProjectWelcome(): React.ReactElement {
           <div className="anim-fade-up mt-4 max-w-[620px] rounded-lg border border-rust/30 bg-rust/10 px-3 py-2 text-xs text-rust">
             {error}
           </div>
+        )}
+
+        {interrupted.length > 0 && (
+          <section aria-label="Interrupted conversations" className="mt-8">
+            <h2 className="mb-3 text-sm font-medium text-ink">Interrupted conversations</h2>
+            <ul className="max-h-48 space-y-2 overflow-y-auto">
+              {interrupted.map(thread => (
+                <li key={thread.id}>
+                  <button
+                    type="button"
+                    disabled={opening !== null}
+                    onClick={() => void resumeInterrupted(thread.id)}
+                    className="flex w-full items-center gap-3 rounded-xl border border-line bg-raise/55 px-4 py-3 text-left hover:border-ember/35 disabled:opacity-60"
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-medium text-ink">{thread.title}</span>
+                      <span className="block truncate text-xs text-faint">{thread.root}</span>
+                    </span>
+                    <span className="text-xs text-ember">Resume</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
         )}
 
         <section className="anim-fade-up mt-12" style={{ animationDelay: '180ms' }}>

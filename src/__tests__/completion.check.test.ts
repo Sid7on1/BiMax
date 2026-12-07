@@ -126,6 +126,21 @@ describe('the rules', () => {
     expect(checks.snapshot().results.map((r) => r.ok)).toEqual([true, false, false]);
   });
 
+  test('uses a fresh observed command result without prompting or running that command again', async () => {
+    const checks = checksFor();
+    checks.beginTurn();
+    checks.noteChange('src/lib.ts');
+    checks.noteVerification('node verify.cjs', dir, 0, '3 passed');
+    const run = runner([0]);
+    expect(await checks.settle(run, dir)).toEqual({ end: null });
+    expect(checks.set([{ kind: 'command', command: 'node verify.cjs' }])).toBeNull();
+    expect(await checks.settle(run, dir)).toEqual({ end: expect.stringContaining('passed') });
+    expect(run.calls).toEqual([]);
+    checks.noteChange('src/lib.ts');
+    await checks.settle(run, dir);
+    expect(run.calls).toEqual(['node verify.cjs']);
+  });
+
   test('the check and its result are saved per session, so a resumed task keeps them (F2)', async () => {
     const before = checksFor('2026-09-21_09-00-00');
     before.beginTurn();

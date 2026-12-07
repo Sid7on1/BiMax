@@ -71,11 +71,14 @@ test('the real preload forwards ownership and removes its listeners on unsubscri
   expect(lifecycle).toHaveBeenCalledTimes(1);
 });
 
-test('late restore, tools, text, approvals and lifecycle from A leave selected B exactly intact', () => {
+test('late restore, tools, text, approvals and lifecycle from A leave selected B exactly intact', async () => {
   selected('A');
   emit('engine:msg', event('stream_token', 'buffered A'), 'A');
   selected('B');
-  owner.submit('where is the report man');
+  const words = 'where is the report man';
+  (ipcRenderer.invoke as jest.Mock).mockResolvedValueOnce({ ok: true });
+  await owner.submit('B', 'sent-id', words, words);
+  emit('engine:msg', event('thread_user', words, 'sent-id'), 'B');
   const before = owner.store.getState();
   const stale: Outbound[] = [
     restored, event('stream_token', 'late A'), event('thinking', 'old thinking'),
@@ -95,6 +98,36 @@ test('late restore, tools, text, approvals and lifecycle from A leave selected B
   emit('engine:msg', event('stream_token', 'B reply'), 'B');
   jest.advanceTimersByTime(100);
   expect(owner.store.getState().streaming).toBe('B reply');
+});
+
+test('a pending or refused send produces no user bubble, and retry only renders backend acceptance', async () => {
+  selected('A');
+  const invoke = ipcRenderer.invoke as jest.Mock;
+  const words = 'Keep this draft';
+  const inputId = '099dbdc3-e2ac-4fc5-a586-ec9ac15d95cc';
+  let respond!: (result: { ok: boolean; error?: string }) => void;
+  invoke.mockImplementationOnce(() => new Promise(resolve => { respond = resolve; }));
+  const rejected = owner.submit('A', inputId, words, words);
+  expect(invoke).toHaveBeenLastCalledWith('engine:submit', 'A', inputId, words, words, undefined);
+  expect(owner.store.getState().items).toEqual([]);
+  respond({ ok: false, error: 'The message queue is full.' });
+  await expect(rejected).rejects.toThrow('The message queue is full.');
+  expect(owner.store.getState().items).toEqual([]);
+
+  invoke.mockResolvedValueOnce({ ok: true });
+  await owner.submit('A', inputId, words, words);
+  expect(owner.store.getState().items).toEqual([]);
+  emit('engine:msg', event('thread_user', words, inputId), 'A');
+  emit('engine:msg', event('thread_user', words, inputId), 'A');
+  expect(owner.store.getState().items).toEqual([
+    expect.objectContaining({ msg: expect.objectContaining({ id: `input-${inputId}`, content: words }) }),
+  ]);
+
+  selected('B');
+  invoke.mockClear();
+  await expect(owner.submit('A', inputId, words, words)).rejects.toThrow('Select the conversation again');
+  expect(invoke).not.toHaveBeenCalled();
+  expect(owner.store.getState().items).toEqual([]);
 });
 
 test('same-Thread restore still hydrates messages and tools exactly once, even after a switch back', () => {
@@ -165,11 +198,11 @@ test('the reducer independently rejects a stale restore and lifecycle envelope',
   expect(engineReducer(state, { type: 'outbound', msg: restored }).items).toHaveLength(3);
 });
 
-test('a foreign restore or clear cannot clear the selected composer draft', () => {
+test('a foreign clear or automatic restore cannot clear the selected composer draft', () => {
   const clear = jest.fn();
   (globalThis as any).localStorage = { getItem: () => JSON.stringify({ at: Date.now(), draft: { text: 'B unsent report request', output: 'Auto' } }) };
   const draftIndex = (useState as jest.Mock).mock.results.length;
-  Composer({ threadId: 'B', project: '/fixture', busy: false, mode: '', tier: '', snapshot: null,
+  Composer({ threadId: 'B', project: '/fixture', busy: false, mode: '', snapshot: null,
     streamedChars: 0, completions: [], branch: null, runtime: { phase: 'ready' } as any,
     onSubmit: jest.fn(), onInterrupt: jest.fn(), onControls: jest.fn(), onCommand: jest.fn(),
     onQuery: jest.fn(), onIngest: jest.fn(), onClearCompletions: clear, onOpenModels: jest.fn() });
@@ -184,6 +217,9 @@ test('a foreign restore or clear cannot clear the selected composer draft', () =
   expect(clear).not.toHaveBeenCalled();
   expect(setDraft).not.toHaveBeenCalled();
   emit('engine:msg', restored, 'B');
+  expect(clear).not.toHaveBeenCalled();
+  expect(setDraft).not.toHaveBeenCalled();
+  emit('engine:msg', event('clear'), 'B');
   expect(clear).toHaveBeenCalledTimes(1);
   expect(setDraft).toHaveBeenCalledWith({ text: '', output: 'Auto' });
 });

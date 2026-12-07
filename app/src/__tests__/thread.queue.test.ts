@@ -1,3 +1,6 @@
+import { RealEngineAdapter } from '../main/responder/adapter';
+import { engineReducer, initialEngineState } from '../renderer/src/engine.state';
+import type { Outbound } from '../renderer/src/protocol';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,25 +13,83 @@ import { ThreadStorage } from '../main/thread.storage';
  * worked on when the engine went away may have partly run, so it is reported and never sent again on its own.
  */
 
-function fixture(saved: SavedThread[] = []) {
+function fixture(saved: SavedThread[] = [], admit?: (value: SavedThread) => void) {
   const engines = new Map<string, { sendFromRenderer: jest.Mock; dispose: jest.Mock; openProject: jest.Mock }>();
   /** What is on disk: the last snapshot written, deep-copied as storage would. */
   const disk = new Map<string, SavedThread>();
   let urgentWrites = 0;
+  let view = initialEngineState;
+  const message = jest.fn((_id: string, msg: Outbound) => {
+    view = engineReducer(view, { type: 'outbound', msg });
+  });
   const manager = new ThreadManager({
     engine: (id) => { const e = { sendFromRenderer: jest.fn(), dispose: jest.fn(), openProject: jest.fn() }; engines.set(id, e); return e; },
     save: (value) => { disk.set(value.summary.id, JSON.parse(JSON.stringify(value))); },
-    saveNow: (value) => { urgentWrites++; disk.set(value.summary.id, JSON.parse(JSON.stringify(value))); },
-    selected: jest.fn(), message: jest.fn(), approval: jest.fn(), changed: jest.fn(),
+    saveNow: (value) => { admit?.(value); urgentWrites++; disk.set(value.summary.id, JSON.parse(JSON.stringify(value))); },
+    selected: jest.fn(), message, approval: jest.fn(), changed: jest.fn(),
   }, saved);
   const ready = (id: string) => manager.receive(id, { t: 'ready', protocol: 3 } as any);
   const idle = (id: string) => manager.receive(id, { t: 'event', name: 'spinner_state', args: ['idle', ''] } as any);
   const notes = (id: string) => manager.get(id).state.items
     .filter((item: any) => item.kind === 'msg' && item.msg.role === 'system').map((item: any) => String(item.msg.content)).join('\n');
-  return { manager, engines, disk, ready, idle, notes, urgent: () => urgentWrites };
+  return { manager, engines, disk, view: () => view, ready, idle, notes, urgent: () => urgentWrites, message };
 }
 
 const inputs = (thread: SavedThread) => (thread.inputs ?? []).map((input) => [input.display, input.state]);
+
+test.each(['queued', 'steering'] as const)('composer %s refusal stays out of the transcript and can be retried once', mode => {
+  const words = 'Keep this exact draft';
+  const inputId = '81c1368a-729a-4f43-b6f3-762d9682a50a';
+  let reject = true;
+  const f = fixture([], value => {
+    if (reject && value.inputs?.some(input => input.id === inputId)) throw new Error('fixture storage unavailable');
+  });
+  const id = f.manager.create('/fixture/admission', mode === 'steering' ? 'In progress' : '');
+  f.manager.start(id);
+  f.ready(id);
+  const engine = f.engines.get(id)!;
+  engine.sendFromRenderer.mockClear();
+  const send = () => f.manager.steer(id, words, words, true, inputId, true);
+  expect(send).toThrow('could not save your message');
+  expect(f.manager.get(id).inputs?.some(input => input.id === inputId)).toBe(false);
+  expect(f.disk.get(id)!.state.items.some(item => item.kind === 'msg' && item.msg.content === words)).toBe(false);
+  expect(f.message.mock.calls.some(([, msg]) => msg.t === 'event' && msg.name === 'thread_user' && msg.args[1] === inputId)).toBe(false);
+  expect(engine.sendFromRenderer).not.toHaveBeenCalled();
+
+  reject = false;
+  f.message.mockImplementationOnce((_id, msg) => {
+    expect(msg).toMatchObject({ name: 'thread_user', args: [words, inputId] });
+    expect(f.disk.get(id)!.inputs?.some(input => input.id === inputId)).toBe(true);
+  });
+  send();
+  expect(engine.sendFromRenderer).toHaveBeenCalledTimes(1);
+  expect(engine.sendFromRenderer).toHaveBeenCalledWith(expect.objectContaining({ text: words, inputId }));
+  f.idle(id);
+  expect(f.manager.acknowledgeComposerRetry(id, inputId, words)).toBe(true);
+  expect(engine.sendFromRenderer).toHaveBeenCalledTimes(1);
+  expect(f.manager.get(id).state.items.filter(item => item.kind === 'msg' && item.msg.id === `input-${inputId}`)).toHaveLength(1);
+});
+
+test('a full backend queue refuses the composer draft and admits the same input once a slot opens', () => {
+  const f = fixture();
+  const id = f.manager.create('/fixture/full-queue');
+  for (let index = 0; index < 20; index++) f.manager.submit(id, `Pending ${index}`);
+  const inputId = '0833422d-6aa7-4870-99c1-0e09ba80a8cd';
+  const words = 'Retry after room opens';
+  const send = () => f.manager.steer(id, words, words, true, inputId, true);
+
+  expect(send).toThrow('20 queued messages');
+  expect(f.manager.get(id).state.items).toHaveLength(20);
+  expect(f.disk.get(id)!.inputs).toHaveLength(20);
+  f.ready(id);
+  send();
+
+  expect(f.disk.get(id)!.inputs).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: inputId, display: words, state: 'sent' }),
+  ]));
+  expect(f.manager.acknowledgeComposerRetry(id, inputId, words)).toBe(true);
+  expect(f.engines.get(id)!.sendFromRenderer.mock.calls.filter(([message]) => message.inputId === inputId)).toHaveLength(1);
+});
 
 test('a queued message is on disk before submit returns, and a reload sends it when the task resumes', () => {
   const first = fixture();
@@ -45,7 +106,7 @@ test('a queued message is on disk before submit returns, and a reload sends it w
   expect(reloaded.notes(id)).toContain('Kept 1 message that had not been sent when Bimax closed');
   reloaded.manager.start(id);
   reloaded.ready(id);
-  expect(reloaded.engines.get(id)!.sendFromRenderer.mock.calls).toEqual([[{ t: 'input', text: 'UNIQUE PENDING MESSAGE' }]]);
+  expect(reloaded.engines.get(id)!.sendFromRenderer.mock.calls).toEqual([[{ t: 'input', inputId: expect.any(String), text: 'UNIQUE PENDING MESSAGE' }]]);
 });
 
 test('an engine restart keeps the queue and sends it when the engine is back; the interrupted message is not repeated', () => {
@@ -57,7 +118,7 @@ test('an engine restart keeps the queue and sends it when the engine is back; th
   expect(inputs(f.manager.get(id))).toEqual([['next one', 'queued']]);
   expect(f.notes(id)).toContain('when the engine restarted, so it may have partly run. It was not sent again: “long job”');
   f.ready(id);
-  expect(f.engines.get(id)!.sendFromRenderer.mock.calls).toEqual([[{ t: 'input', text: 'long job' }], [{ t: 'input', text: 'next one' }]]);
+  expect(f.engines.get(id)!.sendFromRenderer.mock.calls).toEqual([[{ t: 'input', inputId: expect.any(String), text: 'long job' }], [{ t: 'input', inputId: expect.any(String), text: 'next one' }]]);
 });
 
 test('a model switch and quitting keep the queue; only the user’s Stop or interrupt drops it', () => {
@@ -99,7 +160,7 @@ test('a finished turn leaves nothing open in the saved record', () => {
   // Control: an idle heartbeat with no turn running settles nothing that is still queued.
   f.manager.submit(id, 'queued behind nothing');
   f.idle(id);
-  expect(f.engines.get(id)!.sendFromRenderer).toHaveBeenLastCalledWith({ t: 'input', text: 'queued behind nothing' });
+  expect(f.engines.get(id)!.sendFromRenderer).toHaveBeenLastCalledWith({ t: 'input', inputId: expect.any(String), text: 'queued behind nothing' });
 });
 
 test('storage writes a queued message at once, reloads it, and an older save in flight never overwrites it', async () => {
@@ -138,4 +199,59 @@ test('storage writes a queued message at once, reloads it, and an older save in 
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('queued echoes preserve order and identity on Desktop, on disk and in phone history', async () => {
+  const f = fixture();
+  const id = f.manager.create('/fixture/identity', 'first');
+  f.manager.submit(id, 'second');
+  f.manager.submit(id, 'first');
+  const inputs = f.manager.get(id).inputs!;
+  const expected = inputs.map(input => [`input-${input.id}`, input.display]);
+  expect(new Set(inputs.map(input => input.id)).size).toBe(3);
+  const users = (state: typeof initialEngineState) => state.items.flatMap(item =>
+    item.kind === 'msg' && item.msg.role === 'user' ? [[item.msg.id, item.msg.content]] : []);
+  f.manager.receive(id, { t: 'event', name: 'session_restore', args: [{ id: 'saved', entries: [] }] });
+  expect(users(f.view())).toEqual(expected);
+  f.ready(id);
+  for (const [index, input] of inputs.entries()) {
+    const frame = f.engines.get(id)!.sendFromRenderer.mock.calls[index][0];
+    expect(frame.inputId).toBe(input.id);
+    const event = { t: 'event' as const, name: 'message', args: [{
+      role: 'user', id: `input-${frame.inputId}`, content: input.display, timestamp: new Date().toISOString(),
+    }] };
+    f.manager.receive(id, event);
+    f.manager.receive(id, event);
+    expect(users(f.view())).toEqual(expected);
+    expect(users(f.manager.get(id).state)).toEqual(expected);
+    f.idle(id);
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bimax-queue-identity-'));
+  try {
+    new ThreadStorage(dir).saveNow(f.manager.get(id));
+    const reopened = fixture(new ThreadStorage(dir).load());
+    expect(users(reopened.manager.get(id).state)).toEqual(expected);
+    const phone = await new RealEngineAdapter(reopened.manager).getSessionHistory(id);
+    expect(phone.messages.filter(m => m.role === 'user').map(m => [m.id, m.content])).toEqual(expected);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('an echo adopts an earlier pending bubble in a snapshot saved before input identities', () => {
+  const f = fixture();
+  const id = f.manager.create('/fixture/legacy', 'first');
+  f.manager.submit(id, 'second');
+  const saved = f.disk.get(id)!;
+  saved.state.items.forEach((item, index) => {
+    if (item.kind === 'msg') item.msg.id = `local-${index}`;
+  });
+  const reopened = fixture([saved]);
+  reopened.manager.start(id);
+  reopened.ready(id);
+  const inputId = reopened.engines.get(id)!.sendFromRenderer.mock.calls[0][0].inputId;
+  reopened.manager.receive(id, { t: 'event', name: 'message', args: [{
+    role: 'user', id: `input-${inputId}`, content: 'first', timestamp: '2026-12-06T00:00:00Z',
+  }] });
+  const users = reopened.manager.get(id).state.items.flatMap(item =>
+    item.kind === 'msg' && item.msg.role === 'user' ? [[item.msg.id, item.msg.content]] : []);
+  expect(users).toEqual([[`input-${inputId}`, 'first'], ['local-1', 'second']]);
 });

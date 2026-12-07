@@ -50,7 +50,10 @@ describe('Replay harness (v2 Phase 4 — re-run recorded episodes, divergence re
   });
 
   /** Record a real 2-call episode: model asks for ListTool, then answers with text. */
-  async function recordEpisode(toolName = 'ListTool'): Promise<string> {
+  async function recordEpisode(
+    toolName = 'ListTool',
+    initial: Message[] = [{ role: 'user', content: 'what files are here?' }],
+  ): Promise<string> {
     const streams: ChatEvent[][] = [
       [
         { type: 'tool_call', id: 'c1', name: toolName, args: '{}' },
@@ -64,7 +67,6 @@ describe('Replay harness (v2 Phase 4 — re-run recorded episodes, divergence re
     const writer = new EpisodeWriter(dir);
     const recording = new RecordingProvider(scripted(streams), writer);
     const loop = new AgentLoop(recording, liveRegistry(toolName) as any);
-    const initial: Message[] = [{ role: 'user', content: 'what files are here?' }];
     let text = '';
     for await (const chunk of loop.execute(initial, SYSTEM, { maxIterations: 4 })) text += chunk;
     expect(text).toContain('Two files');
@@ -84,6 +86,17 @@ describe('Replay harness (v2 Phase 4 — re-run recorded episodes, divergence re
     expect(report.systemChanged).toBe(false);
     expect(report.identical).toBe(true);
     expect(report.finalText).toContain('Two files: a.ts and b.ts.');
+  });
+
+  it('keeps the initial local read separate from results the model requests', async () => {
+    const id = await recordEpisode('ListTool', [
+      { role: 'user', content: 'what files are here?' },
+      { role: 'assistant', tool_calls: [{ id: 'local-read', type: 'function', function: {
+        name: 'ReadFileTool', arguments: JSON.stringify({ path: 'a.ts' }),
+      } }] },
+      { role: 'tool', tool_call_id: 'local-read', content: 'const a = 1;' },
+    ]);
+    await expect(replayEpisode(id, { root: dir })).resolves.toMatchObject({ identical: true });
   });
 
   it('reports the exact divergence point when the system prompt changes', async () => {

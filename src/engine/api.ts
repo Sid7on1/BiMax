@@ -2,9 +2,9 @@
  * The engine's public API: everything the Bimax app may take from the engine's source (record 64, M5).
  *
  * The app and the engine are one monolith with a boundary inside it. The app starts the engine from its built bundle
- * (never by importing it), talks to it in the protocol's messages, and takes source from `src/` through exactly two
- * doors: this file and `src/protocol/protocol.ts`. `app/src/__tests__/module.boundaries.test.ts` enforces it, so a
- * shortcut into an engine internal fails CI instead of quietly coupling the two.
+ * (never by importing it) and talks to it through protocol messages. Shared APIs available to the window are this file
+ * and `src/protocol/protocol.ts`. The Desktop main process also reads shared run state through `desktop.state.api.ts`.
+ * `app/src/__tests__/module.boundaries.test.ts` enforces those entry points.
  *
  * This file is bundled into the app's main process and its window by Rollup, which cannot bundle the engine
  * (`bimax-rollup-cannot-bundle-engine`). So it re-exports only modules that import nothing themselves, and it declares
@@ -42,6 +42,10 @@ export * from '../evidence/schema';
 /** Secret detection (rules ported from gitleaks): the engine scrubs what it saves, the app what it shows and exports. */
 export { RULES, entropy, findSecrets, looksLikeSecret } from '../security/secret.scan';
 export type { SecretRule, Found } from '../security/secret.scan';
+
+/** Types crossing the Desktop IPC bridge. Their persistence code stays in the main process. */
+export type { RunTimeline } from '../core/run.checkpoint';
+export type { TokenDashboard, TokenLimits, TokenRow, TokenTotal } from '../governor/token.ledger';
 
 /** Generic host seam: no native implementation or permission ownership enters the coding engine. */
 export interface EmbeddedToolSpec {

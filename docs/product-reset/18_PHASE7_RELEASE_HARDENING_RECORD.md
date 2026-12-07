@@ -154,3 +154,70 @@ unqualified “Phase 7 complete” or stable claim:
 4. build/grade x64 if Intel remains shipped;
 5. for stable, provide Developer ID/notary credentials, pass signing/notary/stapler checks, and
    implement/grade a signed update feed with rollback.
+
+## Local DMG install, update and rollback — 2026-12-07
+
+**Measured** on the current ARM Mac with a blank Electron app profile and a separate
+installation directory. Both disk images contain build 1.1.0 snapshots with distinct sealed
+app payloads and the same Bimax local signing identity. The test mounted each image read-only,
+verified the source and copy, preserved the previous app alongside the staged update, and
+swapped the signed bundles only after the fixture process exited. The final compatible pair
+was copied from already verified image installs using APFS cloning. Neither the regular
+installation nor its profile participated in the fixture.
+
+The baseline launched with an empty project recents list. A loopback fixture drove the normal
+composer, file tools and Node wrapper through one repair. Review showed the passing test and
+covered file. The update kept the same project recents, Bimax Thread ID, engine session and
+bookmark. It reopened the completed run timeline and Review and saved one new user message
+and assistant reply. The rollback restored the baseline app hash and opened the same profile,
+including both previous exchanges. Its saved repair checkpoint and Review evidence survived,
+and it saved one additional user message and reply. The independent grader verified the six
+user and assistant messages in order, one verification process total, the protected repository
+hashes, and the app hashes at each transition. It rejected five mutations. The three existing
+release artifact tests passed.
+
+The local harness explicitly started the selected conversation's worker before submitting a
+new message. Selecting cold history by itself left Send disabled. The rollback retained the
+saved repair record on disk and in Review after a newer chat turn. The timeline is scoped to the
+latest input. An initial harness attempt tried to select a project chat before opening its
+project. The recorded journey opened the project first.
+
+**Target** still covers a browser-quarantined install on a separate clean Mac or macOS VM,
+Gatekeeper acceptance, permission persistence, and the stable signed update feed. Release
+preflight found no Developer ID Application identity or notarization credentials. The local
+build passed deep strict signature verification, and the local Gatekeeper assessment rejected
+the self-signed identity. This records a manual bundle replacement and rollback with saved
+data across two builds. Artifact publishing and the stable distribution gate remain open.
+
+Local disk images, SHA-256 manifest, journey and grader are under `install-matrix.gO4LZw` in
+Bimax state. Run `node journey.cjs local single` there for the local rehearsal. It requires
+the local Node 24 tool runner and uses a loopback model fixture. Follow the
+[distribution acceptance matrix](08_ACCEPTANCE_GATES.md#fresh-mac-install-matrix) on a separate
+macOS machine with a release-signed candidate.
+
+## Sending from a reopened project chat — 2026-12-07
+
+**Implemented.** A normal composer submission can be accepted while the selected
+conversation's worker is cold. The host uses the existing durable input queue and memory
+admission path. If startup stops with a message still queued, the conversation shows
+**Retry queued messages** and retries the saved input without requiring the user to type
+it again. The ordinary composer still awaits host acceptance before clearing its draft.
+
+The [frontend plan](04_FRONTEND_PLAN.md), [recovery journey](competitive/examples/R01_CRASH_AND_PROVIDER_RECOVERY.md)
+and [acceptance gates](08_ACCEPTANCE_GATES.md) guided the check. The app typecheck and 46
+focused tests passed, including a worker-start failure followed by dispatch of the same
+saved input. The first signed fixture upgraded from the pre-fix build, submitted through
+the normal composer, and reopened the resulting chat on the pre-fix rollback build.
+
+**Measured** on this Mac in two signed fixture sequences. In the second sequence, both the
+update and rollback builds contained the composer fix and had distinct sealed app payloads.
+The normal composer started each cold worker and stored one new exchange in the original
+conversation. The failure test temporarily withheld the engine file in the disposable
+fixture bundle, let startup stop, verified the queued input, then restored the file and
+clicked **Retry queued messages**. The final transcript contained eight user and assistant
+messages in order, including one occurrence of the retried message and reply. Review kept
+the repair receipt and the repository showed one verification process total. The grader
+rejected four mutations covering duplicate messages, dropped Review evidence, a stale retry
+ID and a repeated verification. Evidence is retained in `cold-send.NUAcPN`.
+
+The clean-machine and public signing gates remain **Target**.

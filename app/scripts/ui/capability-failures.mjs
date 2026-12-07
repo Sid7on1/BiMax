@@ -19,13 +19,18 @@ try {
       await page.waitForFunction(() => window.__bimaxHarness?.calls.some(c => c.name === 'rendererReady'));
       await settle(page);
       for (const frame of frames) await feed(page, frame);
+      await settle(page);
+      assert.equal(await page.$('[aria-label="Capability problems"]'), null, 'capability warning is pinned to chat');
+      await page.evaluate(() => window.__bimaxHarness.callbacks.menu.forEach(open => open('settings')));
+      await page.waitForSelector('.settings-shell .settings-support', { visible: true });
+      await page.click('.settings-shell .settings-support');
       await page.waitForSelector('[aria-label="Capability problems"]', { visible: true });
       const observed = await page.$eval('[aria-label="Capability problems"]', el => {
         const r = el.getBoundingClientRect();
         return { text: el.innerText, x: r.x, y: r.y, right: r.right, bottom: r.bottom, width: innerWidth, height: innerHeight, scrollWidth: el.scrollWidth, clientWidth: el.clientWidth };
       });
       assert(observed.scrollWidth <= observed.clientWidth, 'warning text requires horizontal scrolling');
-      assert.match(observed.text, /Semantic retrieval: degraded/); assert.match(observed.text, /keywords only/);
+      assert.match(observed.text, /Semantic retrieval\s*degraded/); assert.match(observed.text, /keywords only/);
       assert(observed.x >= 0 && observed.y >= 0 && observed.right <= observed.width && observed.bottom <= observed.height, 'banner outside viewport');
       await shot(page, evidence, `desktop-${size.name}-failure`);
       await page.click('[data-capability-id="embeddings"] summary');

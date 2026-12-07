@@ -1,5 +1,51 @@
 # Competitive source ledger
 
+## 2026-12-07 — Jest and Vitest repair receipts
+
+Jest documents exact file selection and machine-readable JSON output. Vitest
+documents file-name filtering and its Jest-compatible JSON output. The repair
+checkpoint checks the returned suite identity and observed passing assertions
+before advancing. The pinned runner fixtures establish the observed formats.
+[Jest CLI](https://jestjs.io/docs/cli.html) · [Vitest CLI](https://vitest.dev/guide/cli.html) ·
+[Vitest 4 JSON reporter](https://v4.vitest.dev/guide/reporters#json-reporter).
+
+## 2026-12-07 — Provider model inventory and modality
+
+- [NVIDIA NIM hosted model inventory](https://docs.nvidia.com/nim-operator/latest/guardrail.html#managing-nemo-guardrails)
+  names the hosted `/v1/models` endpoint. A credentialed request from this Mac returned
+  HTTP 200 and 32 unique IDs. This observation is account-specific and qualifies discovery.
+- [OpenAI Models API](https://developers.openai.com/api/reference/typescript/resources/models)
+  documents model IDs in the inventory. Dedicated generation endpoints are described in
+  the [Image API](https://developers.openai.com/api/reference/resources/images/methods/generate)
+  and [NVIDIA Cosmos generation guide](https://docs.nvidia.com/nim/cosmos/latest/generation.html).
+  Inventory IDs alone do not establish chat or generation support for unknown models.
+
+## 2026-12-06 — Standalone numbers in the shared Markdown renderer
+
+CommonMark allows an ordered list to contain an empty item and supports non-default
+starting numbers. Installed Marked token output and signed app DOM observations qualify
+Bimax's standalone-number exception and ordinary list behavior.
+[CommonMark list-item specification](https://spec.commonmark.org/0.31.2/#list-items).
+
+## 2026-12-06 — Model-specific memory query formatting
+
+Snowflake documents the query-only search prefix and bare passages for Arctic Embed M.
+Nomic documents distinct query and document roles for Embed Text v1.5. Bimax tested the
+query-side additions against existing Bimax passage vectors before adopting them for the
+measured routes. Bimax retains the original passage format. The model cards establish the
+formats. Local run receipts establish the retrieval results.
+[Snowflake model card](https://huggingface.co/Snowflake/snowflake-arctic-embed-m) ·
+[Nomic model card](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5).
+
+## 2026-12-06 — Installed memory holdout model routes
+
+The Ollama library entries identify the model tags selected for the local evaluation. The
+provider receipts preserve the actual downloaded manifest digests. Published model quality
+figures do not enter the grader. [MiniLM](https://ollama.com/library/all-minilm),
+[Nomic Embed Text v1.5](https://ollama.com/library/nomic-embed-text:v1.5),
+[Snowflake Arctic Embed 110M](https://ollama.com/library/snowflake-arctic-embed:110m),
+[Qwen2.5 3B](https://ollama.com/library/qwen2.5:3b).
+
 ## 2026-10-25 — local embedder and saved workspace source, record 114
 
 [Record 114](../114_WORKSPACE_CHATS_RETRIEVAL_AND_CANVAS.md) uses actual saved settings, failed local service probes, current ThreadManager/root lifecycle, responder/journal/Noise paths and shared rendering sources. Primary [Ollama macOS](https://docs.ollama.com/macos) and [embeddings](https://docs.ollama.com/capabilities/embeddings) checked today. Installed all-minilm manifests already exist; no download/model/cloud switch. One actual-backend inert probe returns 384-dimensional unit vectors with margin 0.1277, not a broad retrieval-quality result. Source/browser/package checks, owner-confirmed Mac opening and still-pending physical phone acceptance are separately identified.
@@ -1175,3 +1221,49 @@ Record-106 live end state: same project ACTIVE_HEALTHY; unchanged-key Auth healt
 probe returns 1. Active security advisory flags existing leaked-password protection disabled:
 [remediation](https://supabase.com/docs/guides/auth/password-security#password-strength-and-leaked-password-protection).
 No password-policy/billing change was made. Email delivery and phone authentication remain unmeasured.
+
+
+## Desktop startup follow-up — 2026-12-06
+
+[Electron performance guidance](https://www.electronjs.org/docs/latest/tutorial/performance)
+was rechecked for deferring optional modules and measuring startup stages. Record 119 compares
+the packaged entry bytes, installed script load order and process-to-renderer timing. Relative
+app timing comes from the local installed fixture; it is not inferred from the documentation.
+
+
+## Local signed-update startup — 2026-12-06
+
+[Apple's notarization documentation](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
+and [packaging guide](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)
+define the external distribution and first-launch boundary. The local diagnosis in record 119
+uses the installed macOS integrity logs, Electron framework CodeDirectory and sealed resource
+comparison, and matched locally signed installations. There is no Developer ID or notary ticket
+in the local measurements.
+
+## Mac boot identity and checkpoint persistence — 2026-12-07
+
+[Apple’s XNU sysctl implementation](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_sysctl.c#L2735-L2737)
+exposes `kern.bootsessionuuid` as read-only. The installed run harness checked that Bimax
+stored the value returned by `/usr/sbin/sysctl` and read the current value on relaunch.
+[Apple’s fsync manual](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/fsync.2.html)
+describes the storage ordering limits after a crash or power failure. Record 121 uses an
+atomic write and directory sync before command launch. Its signed-app proof models a boot
+change on an isolated profile and leaves physical reboot and abrupt power loss as Targets.
+
+## NVIDIA hosted repair trial — 2026-12-07
+
+NVIDIA lists Nemotron 3.5 Lightning 30B and Nemotron 3.5 Super VL 120B with free
+development endpoints. Both returned model output for authenticated chat requests and
+served tool calls for the installed Mac evaluation. Kimi K3.1 Pro appeared in the live
+catalog but its short inference preflight exceeded 45 seconds. Only authenticated
+inference counted as route availability. Account billing and sustained availability were
+outside this measurement. [NVIDIA catalog](https://build.nvidia.com/explore/discover).
+
+## Clean-Mac release gate recheck — 2026-12-07
+
+[Apple's packaging guide](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)
+recommends testing on a separate Mac and includes fresh distributions and upgrades.
+[Apple's notarization troubleshooting](https://developer.apple.com/documentation/security/resolving-common-notarization-issues)
+requires Developer ID for notarization. The local Bimax identity passed deep strict signature
+verification and was rejected by the local Gatekeeper assessment. Record 18 retains the
+isolated-profile results and the external release boundary.

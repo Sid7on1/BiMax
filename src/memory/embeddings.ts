@@ -34,9 +34,11 @@
  *    two spaces produces similarity scores that look plausible and mean nothing.
  */
 
+import { meterRetrieval } from '../core/token.usage';
+import { GovernorVetoError } from '../core/errors';
 import { capabilityDeadline, capabilityEndpoint, reportCapability } from '../core/capability.status';
 import {
-  DEFAULT_EMBEDDING_DIMENSIONS, DEFAULT_EMBEDDING_MODEL, embeddingDialectFor, queryInstruction,
+  DEFAULT_EMBEDDING_DIMENSIONS, DEFAULT_EMBEDDING_MODEL, embeddingDialectFor, localEmbeddingQueryPrefix, queryInstruction,
 } from './settings';
 
 /** Identifies the vector space. Change the model or the dimensions and this must change with it. */
@@ -221,21 +223,22 @@ export class RemoteEmbeddingBackend implements EmbeddingBackend {
             // Asymmetry with no `input_type` to carry it: the instruction rides on the query text
             // itself, and the passage side stays bare so the corpus never needs re-indexing when
             // the instruction changes.
-            input: role === 'query' ? input.map((t) => withInstruction(t)) : input,
+            input: role === 'query' ? input.map(t => withInstruction(t, process.env, this.model)) : input,
             encoding_format: 'float',
           };
 
-      const response = await capabilityDeadline(async (signal) => {
+      const serialized = JSON.stringify(body);
+      const response = await meterRetrieval('embeddings', dialect, this.model, serialized, () => capabilityDeadline(async (signal) => {
         const response = await this.transport(`${trimSlash(credentials.baseURL)}/embeddings`, {
         headers: {
           'content-type': 'application/json',
           authorization: `Bearer ${credentials.apiKey}`,
         },
-        body: JSON.stringify(body),
+        body: serialized,
         signal,
       });
         return { ok: response.ok, status: response.status, payload: response.ok ? await response.json() : null };
-      }, this.timeoutMs);
+      }, this.timeoutMs));
 
       if (!response.ok) {
         return this.fail(`Embedding service ${capabilityEndpoint(credentials.baseURL)}/embeddings returned HTTP ${response.status} (${dialect} body).`, [400, 401, 403, 404, 410, 422].includes(response.status));
@@ -262,6 +265,7 @@ export class RemoteEmbeddingBackend implements EmbeddingBackend {
       this.observedDimensions = width;
       return [...rows].sort((a, b) => a.index! - b.index!).map(row => normalize(row.embedding!));
     } catch (error) {
+      if (error instanceof GovernorVetoError) return this.fail(error.message);
       const err=error as {message?:string;name?:string;code?:string;cause?:{code?:string}};
       const code=err?.cause?.code ?? err?.code;
       let local=false;try {local=['localhost','127.0.0.1','[::1]'].includes(new URL(credentials.baseURL).hostname);}catch { /* No unsafe raw endpoint/error in UI. */ }
@@ -293,7 +297,9 @@ function trimSlash(url: string): string {
  * instruction (BIMAX_EMBED_QUERY_INSTRUCTION="") returns the text untouched, which is what a
  * symmetric model such as BGE-M3 wants.
  */
-export function withInstruction(text: string, env: NodeJS.ProcessEnv = process.env): string {
-  const task = queryInstruction(env);
+export function withInstruction(text: string, env: NodeJS.ProcessEnv = process.env, model?: string): string {
+  const prefix = env.BIMAX_EMBED_QUERY_INSTRUCTION === undefined ? localEmbeddingQueryPrefix(model) : undefined;
+  if (prefix) return prefix + text;
+  const task = queryInstruction(env, model);
   return task ? `Instruct: ${task}\nQuery:${text}` : text;
 }

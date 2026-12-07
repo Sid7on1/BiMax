@@ -74,7 +74,6 @@ bash scripts/build-computer-use.sh "$ARCH"
 
 echo "→ voice helper"
 bash scripts/build-voice.sh "$ARCH"
-bash scripts/build-notch.sh "$ARCH"
 
 # The App Intents extension (WP-9 step 3). electron-builder.yml embeds it at Contents/PlugIns via
 # `extraFiles`; without this step that path does not exist and the packaging gate below fails —
@@ -91,7 +90,7 @@ npx electron-builder --mac "--$ARCH" --dir \
 
 APP="$OUT/mac-$ARCH/Bimax.app"
 echo "→ local nested signing (stable local identity when available; no hardened runtime)"
-node scripts/sign-local-mac.mjs "$APP"
+BIMAX_LOCAL_SIGNING_CACHE="${BIMAX_LOCAL_SIGNING_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/bimax/local-signing}" node scripts/sign-local-mac.mjs "$APP"
 echo "→ verify"
 codesign --verify --deep --strict "$APP"
 node ../scripts/verify-desktop-package.mjs "$APP" "$ARCH"

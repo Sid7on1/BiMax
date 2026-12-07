@@ -50,12 +50,12 @@ export async function exportRecoveryCopy(source: string, destination: string, st
 }
 
 /** Shared production action: renderer-controlled ids are resolved before showing the native picker. */
-export function recoveryExportAction(storage: ThreadStorage, choose: (id: string) => Promise<string | null>) {
-  return async (id: unknown, archived: unknown, backup: unknown = false): Promise<{ ok: boolean; cancelled?: boolean; error?: string }> => {
+export function recoveryExportAction(storage: ThreadStorage, choose: (id: string, changes?: boolean) => Promise<string | null>) {
+  return async (id: unknown, archived: unknown, backup: unknown = false, changes: unknown = false): Promise<{ ok: boolean; cancelled?: boolean; error?: string }> => {
     try {
-      if (typeof id !== 'string' || typeof archived !== 'boolean' || typeof backup !== 'boolean') throw new Error('Choose a retained recovery copy.');
-      const source = storage.recoveryFile(id, archived, backup);
-      const destination = await choose(id);
+      if (typeof id !== 'string' || typeof archived !== 'boolean' || typeof backup !== 'boolean' || typeof changes !== 'boolean') throw new Error('Choose a retained recovery copy.');
+      const source = storage.recoveryFile(id, archived, backup, changes);
+      const destination = await (changes ? choose(id, true) : choose(id));
       if (!destination) return { ok: false, cancelled: true };
       await exportRecoveryCopy(source, destination, storage.recoveryRoot());
       return { ok: true };

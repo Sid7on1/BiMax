@@ -500,11 +500,40 @@ describe('item 34 — every control takes clicks over at least 24×24', () => {
   });
 });
 
+describe('numeric replies and ordered lists', () => {
+  test.each(['56.', '0.', '56)', '\n  007.  \n'])('shows the standalone reply %j as text while streaming and after completion', (text) => {
+    for (const streaming of [true, false]) {
+      const markup = renderToStaticMarkup(<Markdown text={text} streaming={streaming} />);
+      expect(markup).toContain(`<p>${text.trim()}</p>`);
+      expect(markup).not.toContain('<ol');
+    }
+  });
+
+  test('keeps ordered list items, including an empty item, and preserves the starting number', () => {
+    const list = renderToStaticMarkup(<Markdown text={'56. Alpha\n57.\n58. **Gamma**'} />);
+    expect(list).toContain('<ol start="56"');
+    expect(list.match(/<li\b/g)).toHaveLength(3);
+    expect(list).toContain('<li class="my-0.5"></li>');
+    expect(list).toContain('<strong>Gamma</strong>');
+    const zero = renderToStaticMarkup(<Markdown text={'0) First\n1) Second'} />);
+    expect(zero).toContain('<ol start="0"');
+    expect(zero.match(/<li\b/g)).toHaveLength(2);
+  });
+
+  test('keeps indented and fenced numeric code as code', () => {
+    for (const text of ['    56.', '```text\n56.\n```']) {
+      const markup = renderToStaticMarkup(<Markdown text={text} />);
+      expect(markup).toContain('<pre');
+      expect(markup).toContain('56.');
+    }
+  });
+});
+
 describe('item 38 — text a comfortable width, numbers that hold still, the code face only for code', () => {
   test('running text in a reply stops near 70 characters; code and tables keep the whole column', () => {
     // Measured in the built app: 66 characters a line in the owner's usual layout, 119 with the right panel closed,
     // 186 on a large window. Inter averages 0.478em a character, so 30–36em is 63–75 characters.
-    const rule = /\.md :is\(([^)]*)\), \.md-text \{ max-width: (\d+(?:\.\d+)?)em; \}/.exec(css);
+    const rule = /\.md :is\(([^)]*)\), \.md-text \{ max-width: min\(100%, (\d+(?:\.\d+)?)em\); \}/.exec(css);
     expect(rule).not.toBeNull();
     const [, capped, em] = rule!;
     expect(Number(em)).toBeGreaterThanOrEqual(30);

@@ -1,3 +1,8 @@
+import { currentRun, type RunStep } from './run.checkpoint';
+import { randomUUID } from 'node:crypto';
+import { lstat, realpath } from 'node:fs/promises';
+import path from 'node:path';
+import { focusedRepairChecks } from './focused.repair';
 import { activeRunBudget, createRunBudget, inRunBudget } from './run.budget';
 import { setTimeout as delay } from 'node:timers/promises';
 import { reportCapability } from './capability.status';
@@ -10,6 +15,7 @@ import { Logger } from '../utils';
 import { ContextManager, type ContextMode } from '../memory/context.manager';
 import type { VectorStore } from '../memory/vector.store';
 import { droppedRecall, recallForTurn, recallKey, recallQuery } from '../memory/recall';
+import { answerFromSavedNotes, savedNotesQuestion, SAVED_NOTES_UNAVAILABLE } from '../memory/grounded.answer';
 import { derivedEvidence } from '../context/evidence';
 import { overflowMessage, planRequest } from '../context/request.budget';
 import { latestHumanRequest, retainRecentHistory } from '../context/history';
@@ -55,8 +61,12 @@ export interface AgentLoopOptions {
   toolNames?: readonly string[];
   /** Do not inject code-navigation context into a turn that is not working on code. */
   skipRepoMap?: boolean;
+  focusedRepair?: boolean;
+  initialRepairFiles?: readonly string[];
   /** The turn may not terminate before this tool has actually been attempted. */
   requireTool?: string;
+  verificationContinuation?: () => string | undefined;
+  finishVerifiedRepair?: (files: readonly string[]) => Promise<string | undefined>;
   /**
    * Benchmark-fixture label ("form", "menu", "navigation") recorded on this task's metrics. Set
    * only by a harness that knows what it is exercising — never inferred from the prompt, because
@@ -130,7 +140,7 @@ export class AgentLoop {
   private async fallbackModelFor(failing?: string): Promise<string | null> {
     // Bimax for Mac can opt into an exact model contract. A fallback under that contract would be
     // a lie: the UI would still name the locked model while another model performed the work.
-    if (String(process.env.BIMAX_DESKTOP_STRICT_MODEL || '').trim()) return null;
+    if (process.env.BIMAX_DESKTOP_ONE_MODEL === '1' || String(process.env.BIMAX_DESKTOP_STRICT_MODEL || '').trim()) return null;
     if (this.fallbackApplied) return null;
     // Env beats config so headless/autonomous runs (and tests) can arm the chain per-process.
     let fb = String(process.env.BIMAX_FALLBACK_MODEL || '').trim();
@@ -266,9 +276,11 @@ export class AgentLoop {
    * Run a completion check's command through the task's own shell tool — so the same permission rules, sandbox and
    * folder apply as to any command the model runs — shown as a tool call, and return the exit code the tool observed.
    */
-  private async runCheckCommand(command: string, context: any, signal: AbortSignal | undefined, sessionId?: string): Promise<{ exitCode: number | null; output: string }> {
+  private async runCheckCommand(st: RunState, command: string, context: any, signal: AbortSignal | undefined, sessionId?: string): Promise<{ exitCode: number | null; output: string }> {
     const tool = this.tools.getTool('BashTool');
     if (!tool) return { exitCode: null, output: 'No shell tool is available to run the check.' };
+    const check = await st.failedChecks.inspect(command, context?.cwd || process.cwd());
+    if (check?.failure) return { exitCode: check.failure.exitCode, output: check.failure.output };
     const args = { command, timeout: CHECK_TIMEOUT_MS };
     const entry: ToolCallEntry = {
       id: `check-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -278,14 +290,19 @@ export class AgentLoop {
     let typed: TypedOutcome | undefined;
     let output: string;
     let failed = false;
+    const checkpoint = currentRun();
+    let step: RunStep | undefined;
     try {
-      const result = await tool.execute(args, { ...(context || { cwd: process.cwd() }), signal, sessionId, reportOutcome: (o: TypedOutcome) => { typed = o; } });
+      step = checkpoint?.begin('BashTool', args);
+      const result = await tool.execute(args, { ...(context || { cwd: process.cwd() }), signal, sessionId, runCheckpointStep: step, reportOutcome: (o: TypedOutcome) => { typed = o; } });
       output = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
+      if (step) checkpoint!.finish(step, !signal?.aborted && typed?.status === 'ok', typed?.exitCode, output);
     } catch (e: any) {
       output = `Tool Error: ${e?.message ?? e}`;
       failed = true;
     }
     engineEvents.emit('tool_call_result', { ...entry, output, status: failed || (typed && typed.status !== 'ok') ? 'error' : 'success', endTime: new Date() } as ToolCallEntry);
+    st.failedChecks.record(check, typed?.exitCode, output);
     return { exitCode: failed ? null : typed?.exitCode ?? null, output };
   }
 
@@ -525,6 +542,7 @@ export class AgentLoop {
     const llmAny = this.llm as any;
     const failing = options?.useLite ? String(llmAny?.liteModel || llmAny?.userModel || '') : undefined;
     const fb = await this.fallbackModelFor(failing);
+    if (signal?.aborted) return 'stop';
     if (fb) {
       this.fallbackApplied = true;
       llmAny.applyConfig?.({ model: fb, ...(options?.useLite ? { liteModel: fb } : {}) });
@@ -544,6 +562,7 @@ export class AgentLoop {
     // voice, not a "[AgentLoop]" log line. A bad/unknown model ID 400s every turn until
     // changed, so lead with the one thing that fixes it rather than the raw provider dump.
     const m = String(event.message || '');
+    engineEvents.emit('turn_failure', { kind: 'provider' });
     if (/model/i.test(m) && /(not a valid|not found|does not exist|unknown model|invalid)/i.test(m)) {
       yield `\n⚠ The provider rejected the current model id — run /model to pick one it serves.\n  (provider said: ${m})\n`;
     } else {
@@ -925,16 +944,26 @@ export class AgentLoop {
     // them by the exit code and files it observed. A failure within the retry limit sends the task back to work.
     const completion = isReplayActive() ? null : getCompletionChecks();
     if (completion && !signal?.aborted) {
-      const verdict = await completion.settle((command) => this.runCheckCommand(command, context, signal, options?.sessionId), context?.cwd || process.cwd());
+      const verdict = await completion.settle(
+        (command) => this.runCheckCommand(st, command, context, signal, options?.sessionId),
+        context?.cwd || process.cwd(),
+        { askForCheck: !options?.verificationContinuation },
+      );
       if ('continue' in verdict) {
         this.messages.push({ role: 'user', content: verdict.continue });
         return 'continue';
       }
       if (verdict.end) { yield verdict.end; st.anyTextYielded = true; }
     }
-    // No tool calls and nothing left open — task complete. If the entire call produced
-    // no visible text at all, say so rather than returning dead silence.
+    const missingVerification = !signal?.aborted && options?.verificationContinuation?.();
+    if (missingVerification) {
+      this.messages.push({ role: 'user', content: missingVerification });
+      engineEvents.emit('status', 'Checking the requested verification…');
+      return 'continue';
+    }
+    // A fallback notice can be shown without a usable reply.
     if (!st.anyTextYielded) {
+      engineEvents.emit('turn_failure', { kind: 'empty_response' });
       yield `\nNo response was produced. Try rephrasing, or press Ctrl+T to pin the model tier.\n`;
     }
     return 'stop';
@@ -984,6 +1013,49 @@ export class AgentLoop {
     if (!isReplayActive()) taskMetrics.begin(options?.metricsLabel);
     try {
 
+    const notesQuestion = !options?.requireTool && savedNotesQuestion(latestHumanRequest(initialMessages)?.content);
+    if (notesQuestion) {
+      let answer: string;
+      try {
+        const recalled = this.memoryStore
+          ? await withRequestDeadline(30_000, signal, () => new Error('Memory recall deadline exceeded.'),
+            (innerSignal) => recallForTurn(this.memoryStore!, notesQuestion, { signal: innerSignal }))
+          : null;
+        signal?.throwIfAborted();
+        if (recalled) {
+          this.contextManager.evidence.admitAll(recalled.evidence);
+          st.llmRounds++;
+          if (!isReplayActive()) taskMetrics.recordTurn();
+        }
+        answer = await answerFromSavedNotes(recordedLlm, notesQuestion, recalled, { signal, lite: options?.useLite });
+      } catch {
+        if (signal?.aborted) return;
+        answer = SAVED_NOTES_UNAVAILABLE;
+      }
+      if (signal?.aborted) return;
+      this.messages.push({ role: 'assistant', content: answer });
+      yield answer;
+      return;
+    }
+
+    if (options?.initialRepairFiles?.length && this.tools.getTool('ReadFileTool') && !isReplayActive()) {
+      const reads = new RoundState();
+      const cwd = context?.cwd || process.cwd();
+      const approvedCompactRepair = currentRun()?.approvedCompactRepair;
+      const checks = !approvedCompactRepair && typeof latestRequest === 'string' ? await focusedRepairChecks(latestRequest, cwd) : [];
+      let remainingBytes = 20 * 1024;
+      for (const file of new Set([...options.initialRepairFiles.slice(0, approvedCompactRepair ? 5 : 4), ...checks])) {
+        if (signal?.aborted) return;
+        const target = path.resolve(cwd, file);
+        const stat = await lstat(target).catch(() => undefined);
+        if (!stat?.isFile() || stat.size > Math.min(12 * 1024, remainingBytes)) continue;
+        if (approvedCompactRepair && await realpath(target).catch(() => undefined) !== target) continue;
+        remainingBytes -= stat.size;
+        reads.toolCalls.push({ id: `call-${randomUUID()}`, name: 'ReadFileTool', args: JSON.stringify({ path: file }) });
+      }
+      if (reads.toolCalls.length && await runToolRound(this.toolRoundHost(), st, reads, options, context, signal, loopDetector, rootSpan) === 'stop') return;
+    }
+
     for (let i = 0; i < st.maxIter; i++) {
       // Interrupted between turns: stop cleanly before spending another model call.
       if (signal?.aborted) return;
@@ -1003,6 +1075,7 @@ export class AgentLoop {
       if (signal?.aborted) return;
       if ('overflow' in prepared) {
         st.anyTextYielded = true;
+        engineEvents.emit('turn_failure', { kind: 'context_budget' });
         yield prepared.overflow;
         return;
       }
@@ -1120,7 +1193,18 @@ export class AgentLoop {
       this.prepareToolCalls(round);
 
       if (round.toolCalls.length > 0) {
-        if (await runToolRound(this.toolRoundHost(), st, round, options, context, signal, loopDetector, rootSpan) === 'stop') return;
+        if (await runToolRound(this.toolRoundHost(), st, round, options, context, signal, loopDetector, rootSpan) === 'stop'
+          || currentRun()?.verificationInterrupted || currentRun()?.generalCheckNeedsReview) return;
+        if (options?.finishVerifiedRepair && !signal?.aborted
+          && !isReplayActive() && !hasSteer() && !st.checkpointBlocked && !st.documentDraftPending
+          && !todosTouchedThisTurn() && !getOutcomeManager().wasTouchedThisTurn()
+          && !getCompletionChecks()?.snapshot().checks.length) {
+          const receipt = await options.finishVerifiedRepair(options.initialRepairFiles ?? []);
+          if (receipt && !signal?.aborted && !hasSteer()) {
+            this.messages.push({ role: 'assistant', content: receipt });
+            return;
+          }
+        }
         // Loop continues so LLM can react to tool results
       } else {
         if ((yield* this.endOfTurn(st, round, sanitized, options, context, signal)) === 'continue') continue;
@@ -1128,6 +1212,7 @@ export class AgentLoop {
       }
     }
 
+    engineEvents.emit('turn_failure', { kind: 'round_limit' });
     yield `\n⚠ Stopped after ${st.maxIter} rounds without finishing — say "continue" to pick up where this left off.\n`;
 
     } finally {

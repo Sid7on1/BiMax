@@ -63,7 +63,7 @@ export async function serveRenderer() {
  */
 export function installBridge(fixture) {
   window.__bimaxHarness = {
-    callbacks: { msg: [], state: [], project: [], supervisor: [], pty: [], takeover: [], files: [], adaptive: [], windowChrome: [], menu: [], threadLists: [] },
+    callbacks: { msg: [], state: [], project: [], supervisor: [], pty: [], takeover: [], files: [], adaptive: [], windowChrome: [], menu: [], threadLists: [], threadSelected: [] },
     calls: [],
     fixture,
   };
@@ -118,6 +118,12 @@ export function installBridge(fixture) {
     pickFiles: async () => [],
     restartEngine: async () => { record('restartEngine'); return ''; },
     providers: {
+      mediaModels: async () => H.fixture.mediaModels ?? {},
+      setMediaModel: async (kind, model) => {
+        record('models.mediaSet', { kind, model });
+        H.fixture.mediaModels = { ...H.fixture.mediaModels, [kind]: model ?? undefined };
+        return true;
+      },
       credentialStatus: async () => H.fixture.catalog.providers.map((provider) => ({
         name: provider.name,
         hasKey: provider.hasKey,
@@ -145,7 +151,17 @@ export function installBridge(fixture) {
       // A world may bring its own Bimax Threads (`fixture.threads`); by default there are none.
       list: async () => ({ activeId: H.fixture.threadsActive ?? null, threads: H.fixture.threads ?? [], shortcutAvailable: true }),
       onList: cb => { H.callbacks.threadLists.push(cb); return () => { H.callbacks.threadLists = H.callbacks.threadLists.filter(value => value !== cb); }; },
-      onSelected: () => () => {},
+      onSelected: cb => {
+        H.callbacks.threadSelected.push(cb);
+        return () => { H.callbacks.threadSelected = H.callbacks.threadSelected.filter(value => value !== cb); };
+      },
+      runState: async () => H.fixture.runTimeline ?? null,
+      runAction: async (id, runId, action) => {
+        record('threads.runAction', { id, runId, action });
+        if (!H.fixture.runAfterAction) return { ok: false, error: 'No replacement run state in this fixture' };
+        H.fixture.runTimeline = H.fixture.runAfterAction;
+        return { ok: true };
+      },
       rename: async (id, title) => { record('threads.rename', {id,title}); return {ok:false,error:'No native storage in this harness'}; },
       search: async query => (H.fixture.threads ?? []).filter(t => `${t.title} ${t.root}`.toLowerCase().includes(query.toLowerCase())).map(t => t.id),
       archived: async () => [],

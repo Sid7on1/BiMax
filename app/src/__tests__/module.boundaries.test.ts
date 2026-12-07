@@ -10,7 +10,8 @@ import { importsOf, resolve, sourceFiles } from '../../../src/__tests__/support/
  *   • The app takes source from the engine (`src/`) only through `src/engine/api.ts` and `src/protocol/protocol.ts`.
  *     It runs the engine from its built bundle; importing an engine internal would couple the two silently, and Rollup
  *     cannot bundle the engine at all.
- *   • What those two doors expose imports nothing further, so the app's bundle can never pull engine internals in.
+ *   • The Desktop main process also has a public entry point for shared run state. It stays out of the window.
+ *   • The two window-safe doors expose standalone runtime modules and type-only contracts.
  *   • The engine never imports Electron or the app.
  *   • The window (renderer, preload) never imports the app's main-process CODE. Type-only imports are allowed: they
  *     compile to nothing, and they are how the supervisor's wire shapes stay single-sourced (see global.d.ts).
@@ -24,6 +25,7 @@ const appRoot = path.join(repo, 'app');
 const rel = (file: string) => path.relative(repo, file);
 
 const ENGINE_DOORS = new Set(['src/engine/api.ts', 'src/protocol/protocol.ts']);
+const DESKTOP_STATE_DOOR = 'src/engine/desktop.state.api.ts';
 
 const notProduct = (d: string) => /(^|\/)(node_modules|__tests__|out|dist|release)$/.test(d);
 const inside = (file: string, dir: string) => file === dir || file.startsWith(dir + path.sep);
@@ -49,11 +51,19 @@ test('the app takes engine source only through its public API and the protocol t
       const target = resolve(file, imp.spec);
       if (!target || !inside(target, engineRoot)) continue;
       if (ENGINE_DOORS.has(rel(target))) { doorsUsed += 1; continue; }
+      if (rel(target) === DESKTOP_STATE_DOOR && inside(file, path.join(appRoot, 'src', 'main'))) { doorsUsed += 1; continue; }
       crossings.push(`${rel(file)}:${imp.line} imports ${rel(target)}`);
     }
   }
   expect(crossings).toEqual([]);
   expect(doorsUsed).toBeGreaterThan(0);
+});
+
+test('the Desktop main-process entry point only exposes shared run state', () => {
+  expect(importsOf(path.join(repo, DESKTOP_STATE_DOOR)).map(imp => imp.spec)).toEqual([
+    '../core/run.verification', '../core/run.verification', '../review/review.model', '../review/review.model',
+    '../core/run.checkpoint', '../core/run.checkpoint', '../governor/token.ledger',
+  ]);
 });
 
 test('what the doors expose imports nothing further, so the app bundle never pulls engine internals in', () => {

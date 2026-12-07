@@ -25,7 +25,7 @@ describe('steering', () => {
     f.ready(id);
     expect(f.manager.summary(id).status).toBe('working');
     f.manager.send(id, { t: 'steer', text: 'Keep the old name exported.' });
-    expect(f.sent(id)).toEqual([{ t: 'input', text: 'Refactor the parser' }, { t: 'steer', text: 'Keep the old name exported.' }]);
+    expect(f.sent(id)).toEqual([{ t: 'input', inputId: expect.any(String), text: 'Refactor the parser' }, { t: 'steer', inputId: expect.any(String), displayText: 'Keep the old name exported.', text: 'Keep the old name exported.' }]);
     expect(f.manager.get(id).inputs?.map((i) => [i.display, i.state])).toEqual([['Refactor the parser', 'sent'], ['Keep the old name exported.', 'sent']]);
     expect(f.manager.summary(id).queued).toBeUndefined();
     // The turn ends: both are settled, nothing is sent again.
@@ -40,7 +40,7 @@ describe('steering', () => {
     f.ready(id);
     f.idle(id);
     f.manager.send(id, { t: 'steer', text: 'Now add tests.' });
-    expect(f.sent(id)[1]).toEqual({ t: 'input', text: 'Now add tests.' });
+    expect(f.sent(id)[1]).toEqual({ t: 'input', inputId: expect.any(String), text: 'Now add tests.' });
     expect(f.manager.summary(id).status).toBe('working');
   });
 
@@ -57,12 +57,18 @@ describe('steering', () => {
     const id = f.manager.create('/fixture/parser', 'Refactor the parser');
     f.ready(id);
     f.manager.send(id, { t: 'steer', text: 'Also rename the module.' });
-    f.manager.receive(id, { t: 'event', name: 'steer_unused', args: [{ texts: ['Also rename the module.'] }] } as any);
+    const unusedId = f.sent(id)[1].inputId;
+    // A second identical send can reach main before the older engine event arrives.
+    f.manager.send(id, { t: 'steer', text: 'Also rename the module.' });
+    f.manager.receive(id, { t: 'event', name: 'steer_unused', args: [{ texts: ['Also rename the module.'], inputIds: [unusedId] }] } as any);
     f.idle(id);
+    expect(f.sent(id)[2].inputId).not.toBe(unusedId);
+    expect(f.sent(id)[3].inputId).toBe(unusedId);
     expect(f.sent(id)).toEqual([
-      { t: 'input', text: 'Refactor the parser' },
-      { t: 'steer', text: 'Also rename the module.' },
-      { t: 'input', text: 'Also rename the module.' },
+      { t: 'input', inputId: expect.any(String), text: 'Refactor the parser' },
+      { t: 'steer', inputId: expect.any(String), displayText: 'Also rename the module.', text: 'Also rename the module.' },
+      { t: 'steer', inputId: expect.any(String), displayText: 'Also rename the module.', text: 'Also rename the module.' },
+      { t: 'input', inputId: unusedId, text: 'Also rename the module.' },
     ]);
   });
 });

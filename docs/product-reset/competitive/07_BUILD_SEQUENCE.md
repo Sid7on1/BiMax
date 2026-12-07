@@ -1,5 +1,146 @@
 # Competitive build sequence
 
+## Model-independent coding and workspace
+
+Keep the selected model and grade the execution contract and workspace experience together.
+Start with the requested verification receipt and an actionable run status, then use held-out
+repairs to prioritize context, tool reliability and spend improvements.
+[Plan and checklist](../122_MODEL_INDEPENDENT_CODING_WORKSPACE.md).
+
+The signed two-tier repair trial reproduced a post-verification overrun on Lightning.
+A focused repair can finish from the recorded verification when the person asks
+for the result and the receipt covers every named edit.
+[Paired results](../123_SIGNED_REPAIR_PAIRS_AND_RUN_UI.md#finish-an-explicitly-bounded-repair-from-its-receipt).
+
+The signed Python trial resumed between confirmed steps and recovered an original
+verification process after the app died while it was running. Stop remains available
+while Resume waits. Ordinary multi-issue Python requests can now start with an
+explicit plan for approval. The same plan and checkpoint now support native Node.js
+test stages across JavaScript and TypeScript, with several approved file edits guarded
+by one check. Next qualify discovery for common package layouts and test runners
+while preserving exact command admission and saved effects.
+[Python recovery record](../124_PYTHON_STAGED_RESUME.md) ·
+[Reviewable plan record](../125_REVIEWABLE_REPAIR_PLANS.md) ·
+[Grouped JavaScript and TypeScript stages](../126_JS_TS_GROUPED_REPAIR_STAGES.md).
+
+The next signed pair cuts repeated context and closes approved native Node.js
+plans from the saved checks. It halves model calls on the paired dirty-repo
+fixture while preserving Resume. Use multiple repairs and model tiers before
+generalizing latency or spend. [Signed before and after](../126_JS_TS_GROUPED_REPAIR_STAGES.md#spend-less-on-approved-nodejs-repairs).
+
+The approved repair path now also reads exact Jest and Vitest suite receipts.
+Keep runner selection and crash recovery fixed while expanding qualification to
+larger package layouts and repeated runs on each model tier.
+[Package-runner pairs](../127_JEST_VITEST_REPAIR_ECONOMY.md).
+
+Declared package workspaces extend those stages to monorepos. Checkpoints bind
+each check’s working directory, and the run timeline shows planning, repair and
+Resume usage from the same persistent ledger. [Monorepo record](../128_MONOREPO_REPAIR_AND_PHASE_USAGE.md).
+
+The general fallback now discovers an unfamiliar project through tracked paths
+and text reads, then runs the reviewed checks through the existing checkpoint.
+Track planning cost and verification strength separately as more custom workflows
+are qualified. [Signed comparison](../129_MODEL_DISCOVERED_REPAIR_PLANS.md#measured-in-the-signed-mac-trial).
+
+## After the focused coding-loop comparison — 2026-12-07
+
+The Mac model catalog supports role-based search and separates recommendations from provider
+availability. Focused repairs spend less context on discovery and keep the same source edit
+and verification receipts. Qualify time to a verified result across held-out multi-file tasks
+before making a general latency claim or promoting an automatic hosted route.
+[Paired measurements](../121_CLEAN_CHECKOUT_AND_DIRTY_REPO_RECOVERY.md#model-catalog-and-focused-multi-file-repairs--2026-12-07).
+
+## After cold-chat send qualification — 2026-12-07
+
+The ordinary composer sends on reopened conversations, and a queued input survives a worker
+startup failure with an explicit retry. The signed local transition and retry fixtures passed.
+The release gate still requires a notarized candidate on a clean Mac or macOS VM.
+[Signed fixture results](../18_PHASE7_RELEASE_HARDENING_RECORD.md#sending-from-a-reopened-project-chat--2026-12-07).
+
+## After the local install, update and rollback rehearsal — 2026-12-07
+
+Two locally signed DMG builds passed the isolated-profile transition. The full gate still needs
+Developer ID, notarization and a clean Mac or macOS VM. Reopen a saved project and exercise
+the ordinary composer during that run so the cold-conversation start path is covered.
+[Release rehearsal](../18_PHASE7_RELEASE_HARDENING_RECORD.md#local-dmg-install-update-and-rollback--2026-12-07).
+
+## After the public-package hosted pilot — 2026-12-07
+
+User-selected Super repaired the p-limit and semver fixtures. The semver run continued
+after a provider interruption without repeating effects, and its installed replay
+verified the fix for late runner coverage in Review. The next release milestone is
+clean-Mac install, update and rollback. Automatic routing remains gated on more
+representative workloads and a measured time and usage budget.
+[Pilot evidence](../121_CLEAN_CHECKOUT_AND_DIRTY_REPO_RECOVERY.md#hosted-pilot-on-public-packages--2026-12-07).
+
+## After module export visibility — 2026-12-07
+
+Diff approval and Review show explicit module export changes captured by Bimax's source editing
+tools. The installed fixture verifies that passing tests and added exports remain visible
+together. A hosted pilot on representative dirty projects still needs qualification before
+automatic routing.
+[Installed proof](../121_CLEAN_CHECKOUT_AND_DIRTY_REPO_RECOVERY.md#module-export-changes-in-review--2026-12-07).
+
+## After real NVIDIA repair trials — 2026-12-07
+
+Pilot user-selected Nemotron 3.5 Super for hosted repairs. Grade unwanted public API
+changes and command replay on representative dirty projects before promoting automatic
+routing. [Installed hosted and local results](../121_CLEAN_CHECKOUT_AND_DIRTY_REPO_RECOVERY.md#nvidia-hosted-repair-routes-and-held-out-paging--2026-12-07).
+
+## After installed repair dependency checks — 2026-12-07
+
+The installed app enforces earlier reads for edits and reuses failed foreground verification
+when the observed project files match. The local 3B two-file repair passed its tests but spent
+a verification command before editing. Qualify the requested order of edits and checks and
+compare stronger accessible routes before enabling automatic repair routing.
+[Installed measurements](../121_CLEAN_CHECKOUT_AND_DIRTY_REPO_RECOVERY.md#read-before-edit-and-failed-verification-reuse--2026-12-07).
+
+## After the first installed model-routing trials — 2026-12-07
+
+The two real local routes produced zero verified repairs in four fresh attempts. The larger
+route batched edits with unread file contents and repeated a failing check on one unchanged
+repository. Qualify read-before-edit and repeated-check handling on fresh tasks. Compare
+balanced and frontier routes when provider access succeeds before selecting a repair default.
+[Installed trial record](../121_CLEAN_CHECKOUT_AND_DIRTY_REPO_RECOVERY.md#real-model-routing-trials-on-fresh-accessor-repairs--2026-12-07).
+
+## After local project capacity qualification — 2026-12-07
+
+[Record 121](../121_CLEAN_CHECKOUT_AND_DIRTY_REPO_RECOVERY.md#concurrent-projects-under-an-engine-memory-budget--2026-12-07)
+measured four concurrent project runs with durable overflow on the 8 GiB Mac. Next, qualify wider
+workloads and add model routing and cost measurement per verified result. Sustained resource
+limits, physical reboot and clean-Mac distribution remain open gates.
+
+## After Desktop scrollback paging — 2026-12-07
+
+[Record 119](../119_HISTORY_LIMIT_AND_RECOVERY.md#paged-desktop-scrollback--2026-12-07)
+qualifies paged rendering and reopen identity in the locally signed app. The next scaling slice
+is concurrent project runs with measured worker memory, time to useful output, and cost limits.
+Larger saved-history storage, whole-library startup and the clean-Mac release gate remain Target.
+
+## After installed startup and long-chat work — 2026-12-06
+
+1. **Next milestone — durable runs.** Deliver a checkpointed execution ledger and a
+   timeline with Resume, Stop, inspectable tool receipts and Review. Qualify one complete,
+   representative dirty-repo journey through an interruption, final diff and actual tests.
+   [C01](examples/C01_DIRTY_REPO_REPAIR.md) and [R01](examples/R01_CRASH_AND_PROVIDER_RECOVERY.md).
+2. **Start local scaling as the run checkpoint contract lands.** Page history without losing
+   stable input identity, and then run concurrent projects with explicit worker/RAM/cost budgets
+   and provider routing based on capability and evaluations. Capture time to useful output
+   and peak memory at agreed workload sizes. Broader cloud capacity follows a measured local beta.
+3. **Build the advanced UI alongside the runtime.** The first screen is a keyboard-accessible
+   workspace for active runs, approvals, task evidence and recovery. Use the same receipt
+   data for the timeline and Review. Ship the slice with the durable run milestone.
+4. **Scale distribution after the install gate.** Cross the signed, notarized, clean-Mac
+   install, update and rollback gates before wider enrollment. Track correctness, speed and
+   model cost per verified result rather than demonstration count.
+   [I01](examples/I01_FRESH_MAC.md).
+
+## Follow-up after A04 — 2026-12-06
+
+A04 has local coverage for queued identity across Desktop, storage and phone history. The next
+build task is a clean dependency install in hosted CI, including macOS dependencies and portable
+references to the mobile packages. Installed recovery and memory evidence quality remain open.
+
 ## A03 bounded saving and visible recovery — 2026-10-31, record 119
 
 [Record 119](../119_HISTORY_LIMIT_AND_RECOVERY.md) qualifies compatible snapshot limits, retained

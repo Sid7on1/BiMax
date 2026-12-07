@@ -69,9 +69,13 @@ const W_EXACT = 1.0;
 const W_BASENAME = 0.7;
 
 /** Does this shell command produce correctness evidence (build/test/typecheck)? */
+export function isPythonUnittestCommand(command: string): boolean {
+  return /^python3? +(?:-B +)?-m +unittest +(?:-q +)?[a-z_][\w]*(?:\.[a-z_][\w]*)+$/i.test(command.trim());
+}
+
 export function isEvidenceCommand(command: string): boolean {
   const c = (command || '').toLowerCase();
-  if (/\b(node\s+--test|bun\s+test)\b/.test(c)) return true;
+  if (isPythonUnittestCommand(command) || /\b(node\s+--test|bun\s+test)\b/.test(c)) return true;
   return /\b(npm (run )?(test|build)|npx? (tsc|jest|vitest|eslint)|yarn (test|build)|pnpm (test|build)|go (build|test|vet)|cargo (build|test|check)|pytest|tsc\b|jest\b|vitest\b|make (test|build|check))\b/.test(c);
 }
 
@@ -118,18 +122,18 @@ export function outputFilePaths(output: string): string[] {
  * verification: the file was loaded but nothing in it ran. A record stranded without its
  * `LH:` by a truncated tail counts as nothing, never as a hit.
  */
-export function coverageExecutedPaths(output: string): string[] {
+export function coverageExecutedPaths(output: string, maxChars = EVIDENCE_OUTPUT_MAX_CHARS): string[] {
   const executed = new Set<string>();
-  const capped = (output || '').slice(0, EVIDENCE_OUTPUT_MAX_CHARS);
+  const capped = (output || '').slice(0, maxChars);
   let file: string | null = null;
+  let hits = 0;
   for (const raw of capped.split('\n')) {
     const line = raw.trim();
-    if (line.startsWith('SF:')) { file = line.slice(3).trim() || null; continue; }
+    if (line.startsWith('SF:')) { file = line.slice(3).trim() || null; hits = 0; continue; }
     if (!file) continue;
-    if (line === 'end_of_record') { file = null; continue; }
-    if (line.startsWith('LH:')) {
-      const hit = Number(line.slice(3).trim());
-      if (Number.isInteger(hit) && hit > 0) executed.add(file);
+    if (/^LH:\d+$/.test(line)) hits = Number(line.slice(3));
+    if (line === 'end_of_record') {
+      if (Number.isSafeInteger(hits) && hits > 0) executed.add(file);
       file = null;
       if (executed.size >= 50) break;
     }

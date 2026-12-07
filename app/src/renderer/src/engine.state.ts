@@ -5,6 +5,7 @@ import {
 } from './protocol';
 import { supportsProtocolMajor } from '../../shared/protocol.compat';
 import { withoutTalkHint } from '../../shared/talk';
+import type { ThreadHistoryView } from '../../shared/threads';
 import {
   normalizeUiSnapshot, normalizeReviewSnapshot, normalizeSubAgents, normalizeTodos,
 } from './protocol.normalize';
@@ -24,7 +25,7 @@ import {
  */
 
 export type TranscriptItem =
-  | { kind: 'msg'; msg: MessageEntry; menuChosen?: string; thought?: string }
+  | { kind: 'msg'; msg: MessageEntry; menuChosen?: string; thought?: string; deferredThought?: boolean }
   | { kind: 'tool'; call: ToolCallEntry };
 
 export interface DiagnosticEntry {
@@ -48,6 +49,7 @@ export interface CapabilityNotice {
 export const isTurnScopedCapability = (id: string): boolean => id.startsWith('tool:') || id === 'tool-activation';
 export interface EngineUiState {
   threadId?: string;
+  history?: ThreadHistoryView;
   items: TranscriptItem[];
   streaming: string;            // in-flight assistant reply (stream_token accumulation)
   thinking: string;             // reasoning-channel text for the current turn
@@ -114,7 +116,7 @@ type Action =
   | { type: 'engineState'; state: string; detail: string; threadId?: string }
   | { type: 'project'; dir: string }
   | { type: 'restoreThread'; state: EngineUiState }
-  | { type: 'localUser'; text: string }
+  | { type: 'localUser'; text: string; inputId?: string }
   | { type: 'turnStarted' }
   | { type: 'closeRequest'; threadId?: string; id?: number; approvalToken?: string }
   | { type: 'statusClear' }
@@ -145,7 +147,7 @@ function onEvent(state: EngineUiState, name: string, args: any[]): EngineUiState
     if (name === 'message' && (args[0] as MessageEntry | undefined)?.role === 'assistant') return state;
   }
   switch (name) {
-    case 'thread_user': return engineReducer(state, { type: 'localUser', text: String(args[0]) });
+    case 'thread_user': return engineReducer(state, { type: 'localUser', text: String(args[0]), inputId: args[1] });
     // The thread stopped waiting on a question: answered in another view (the approval popup, a notification), or gone
     // with its turn. Only that question closes; a newer one stays.
     case 'request_closed':
@@ -187,15 +189,14 @@ function onEvent(state: EngineUiState, name: string, args: any[]): EngineUiState
       // file persists). The composer already painted an instant local bubble — adopt the engine's
       // entry into it instead of appending a duplicate.
       if (msg.role === 'user') {
-        for (let i = state.items.length - 1; i >= 0; i--) {
-          const it = state.items[i];
-          if (it.kind !== 'msg' || it.msg.role !== 'user') continue;
-          if (it.msg.id.startsWith('local-') && it.msg.content === msg.content) {
-            const items = state.items.slice();
-            items[i] = { kind: 'msg', msg };
-            return { ...state, items };
-          }
-          break; // a different (or already-adopted) user turn — this echo is genuinely new
+        const exact = state.items.findIndex(it => it.kind === 'msg' && it.msg.role === 'user' && it.msg.id === msg.id);
+        // Pre-identity snapshots and engines can only be matched by their oldest pending display text.
+        const index = exact >= 0 ? exact : state.items.findIndex(it => it.kind === 'msg'
+          && it.msg.role === 'user' && it.msg.id.startsWith('local-') && it.msg.content === msg.content);
+        if (index >= 0) {
+          const items = state.items.slice();
+          items[index] = { kind: 'msg', msg };
+          return { ...state, items };
         }
       }
       // A final assistant message supersedes the in-flight stream buffer and adopts the turn's
@@ -232,7 +233,7 @@ function onEvent(state: EngineUiState, name: string, args: any[]): EngineUiState
       // deliberately kept: it describes the workspace, not the task.
       return {
         ...state,
-        items: [], streaming: '', thinking: '', streamedChars: 0,
+        items: [], history: undefined, streaming: '', thinking: '', streamedChars: 0,
         todos: [], subagents: [], review: null, request: null,
         spinner: { state: 'idle', message: '' }, status: '',
         completions: { id: 0, items: [] },
@@ -343,6 +344,7 @@ export function engineReducer(state: EngineUiState, action: Action): EngineUiSta
         project: action.dir,
         status: '',
         items: [],
+        history: undefined,
         streaming: '',
         thinking: '',
         todos: [],
@@ -354,8 +356,9 @@ export function engineReducer(state: EngineUiState, action: Action): EngineUiSta
         engine: action.dir ? state.engine : { state: 'idle', detail: '' },
       };
     case 'localUser': {
+      if (action.inputId && state.items.some(it => it.kind === 'msg' && it.msg.id === `input-${action.inputId}`)) return state;
       const msg: MessageEntry = {
-        id: `local-${Date.now()}`,
+        id: action.inputId ? `input-${action.inputId}` : `local-${crypto.randomUUID()}`,
         role: 'user',
         content: action.text,
         timestamp: new Date().toISOString(),

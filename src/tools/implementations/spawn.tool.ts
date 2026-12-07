@@ -98,9 +98,13 @@ Use it when work can genuinely run in parallel (independent sub-tasks across dis
         }
       }
       // Model resolution: per-spawn arg > config.subagentModel > inherit (worker loads config.model).
-      let model = (args.model || '').trim();
+      const oneModel = process.env.BIMAX_DESKTOP_ONE_MODEL === '1';
+      let model = oneModel ? '' : (args.model || '').trim();
       if (!model) {
-        try { model = ((await (await import('../../engine/config')).loadConfig()).subagentModel || '').trim(); }
+        try {
+          const config = await (await import('../../engine/config')).loadConfig();
+          model = (oneModel ? config.model : config.subagentModel).trim();
+        }
         catch { /* config optional — inherit */ }
       }
       // Coordination: warn (don't block) if this scope collides with an already-running sibling, so

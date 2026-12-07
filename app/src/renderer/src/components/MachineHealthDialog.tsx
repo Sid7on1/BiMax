@@ -1,4 +1,6 @@
 import React, { useCallback, useState } from 'react';
+import { CapabilityBanner } from './CapabilityBanner';
+import type { CapabilityNotice } from '../engine.state';
 import {
   Cpu, HardDrive, Thermometer, CheckCircle2, ShieldCheck, Activity, X,
   ScrollText, ChevronRight, ChevronDown, Copy, Check, RefreshCcw,
@@ -199,10 +201,12 @@ export function MachineHealthDialog({
   open,
   onOpenChange,
   phase9,
+  notices = [],
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   phase9: Phase9View;
+  notices?: CapabilityNotice[];
 }): React.ReactElement {
   const signals = phase9.runtime?.signals ?? null;
   const environment = phase9.environment;
@@ -268,6 +272,7 @@ export function MachineHealthDialog({
           </button>
         </div>
 
+        <CapabilityBanner notices={notices} />
         <div className="p-5 space-y-4 text-[13px]">
           {/* Measured hardware */}
           <div>

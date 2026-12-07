@@ -21,8 +21,8 @@ test('Desktop and Downloads run independently; changing selection neither stops 
   const a=f.manager.create('/fixture/Desktop','Organise Desktop'), b=f.manager.create('/fixture/Downloads','Organise Downloads');
   f.ready(a); f.ready(b); f.manager.select(b);
   expect(f.engines.get(a)!.dispose).not.toHaveBeenCalled();
-  expect(f.engines.get(a)!.sendFromRenderer).toHaveBeenCalledWith({ t:'input',text:'Organise Desktop' });
-  expect(f.engines.get(b)!.sendFromRenderer).toHaveBeenCalledWith({ t:'input',text:'Organise Downloads' });
+  expect(f.engines.get(a)!.sendFromRenderer).toHaveBeenCalledWith({ t:'input', inputId: expect.any(String),text:'Organise Desktop' });
+  expect(f.engines.get(b)!.sendFromRenderer).toHaveBeenCalledWith({ t:'input', inputId: expect.any(String),text:'Organise Downloads' });
   f.manager.receive(a,{ t:'event',name:'stream_token',args:['Desktop only'] });
   expect(f.manager.get(a).state.streaming).toBe('Desktop only');
   expect(f.manager.get(b).state.streaming).toBe('');
@@ -34,7 +34,7 @@ test('overlapping folder tasks wait until the existing writer settles',()=> {
   f.ready(a); f.ready(b);
   expect(f.engines.get(b)!.sendFromRenderer).not.toHaveBeenCalled();
   f.idle(a);
-  expect(f.engines.get(b)!.sendFromRenderer).toHaveBeenCalledWith({ t:'input',text:'b' });
+  expect(f.engines.get(b)!.sendFromRenderer).toHaveBeenCalledWith({ t:'input', inputId: expect.any(String),text:'b' });
 });
 
 test('approval is bound to thread, request id and nonce; rejection and cancellation cannot approve later work',()=> {
@@ -78,7 +78,7 @@ test('saved history never replays a mutation and resume waits for the correct se
   second.manager.receive(id,{ t:'event',name:'session_restore',args:[{ id:'wrong',entries:[] }] });
   expect(second.engines.get(id)!.sendFromRenderer).toHaveBeenCalledTimes(1);
   second.manager.receive(id,{ t:'event',name:'session_restore',args:[{ id:'session-a',entries:[] }] });
-  expect(second.engines.get(id)!.sendFromRenderer).toHaveBeenLastCalledWith({ t:'input',text:'Continue' });
+  expect(second.engines.get(id)!.sendFromRenderer).toHaveBeenLastCalledWith({ t:'input', inputId: expect.any(String),text:'Continue' });
 });
 
 test('disk snapshots reopen with history, but no live approvals or automatic collaboration grants',async()=> {
@@ -181,7 +181,7 @@ test('opening a repo starts fresh while its previous chat remains selectable',()
   expect(f.manager.get(fresh).summary.sessionId).toBeUndefined();
   expect(f.engines.get(fresh)!.sendFromRenderer).not.toHaveBeenCalled();
   f.manager.submit(fresh,'hi');
-  expect(f.engines.get(fresh)!.sendFromRenderer).toHaveBeenLastCalledWith({ t:'input',text:'hi' });
+  expect(f.engines.get(fresh)!.sendFromRenderer).toHaveBeenLastCalledWith({ t:'input', inputId: expect.any(String),text:'hi' });
   expect(f.manager.get(fresh).state.items).toHaveLength(1);
   f.manager.select(old);
   expect(f.selected.mock.calls.at(-1)![0].state.items[0].msg.content).toBe('old task');
@@ -201,5 +201,5 @@ test('credentials restart the selected chat, even if another chat in the repo wa
   f.ready(selected);
   expect(f.engines.get(selected)!.sendFromRenderer).toHaveBeenLastCalledWith({ t:'resume',id:'selected-session' });
   f.manager.receive(selected,{ t:'event',name:'session_restore',args:[{ id:'selected-session',entries:[] }] });
-  expect(f.engines.get(selected)!.sendFromRenderer).toHaveBeenLastCalledWith({ t:'input',text:'queued' });
+  expect(f.engines.get(selected)!.sendFromRenderer).toHaveBeenLastCalledWith({ t:'input', inputId: expect.any(String),text:'queued' });
 });

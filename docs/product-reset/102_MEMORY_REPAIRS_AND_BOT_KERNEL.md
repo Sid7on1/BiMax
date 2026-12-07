@@ -2,6 +2,14 @@
 
 Status: **Implemented and locally verified**, with bounded offline kernel outcomes **Measured** by the retained worker fixtures. This record must be read with [the design written first](101_MEMORY_INTEGRITY_AND_PERSONAL_BOTS_PLAN.md) and [audit 100](100_CONTEXT_MEMORY_RAG_AUDIT.md). Final command results, source-fault observations and preservation checks live in `evidence/2026-10-18-memory-integrity-bots/`. Installed bot UX, hosted-model quality, unattended bots and release remain **Target**; the full offline gate has one unrelated external-fixture failure.
 
+## Linux same-timestamp overwrite — 2026-12-06
+
+Hosted Jest reproduced a stale backfill overwriting a versionless note after a same-size in-place
+rewrite. Memory mutations now read the file under the writer reservation even if its cached stat
+identity is unchanged. Searches keep the metadata cache. The regression supplies equal metadata
+for different bytes, then checks that the replacement note survives and receives no stale vector.
+The old code failed this assertion, and all 59 focused memory tests passed with the fix.
+
 ## Memory defects repaired
 
 | Audit finding | Final mechanism | Local verification contract |
@@ -33,7 +41,7 @@ An initial integration test exposed handoff-wrapper vocabulary drowning the task
 
 | Area | Remaining work |
 |---|---|
-| RAG quality | Audit A04 semantic abstention and A05 oversized-line evidence loss; independent/equal-budget/embedding-window/reranker and answer qualification; records 97–98's rejected candidates remain unadopted |
+| RAG quality | Independent, equal-budget embedding-window, reranker and answer qualification. [Audit 100 follow-through](100_CONTEXT_MEMORY_RAG_AUDIT.md#memory-relevance-and-long-line-excerpts--2026-12-06) covers A04 and A05. Records 97–98's rejected candidates remain unadopted. |
 | Context | Actual lite-model window/output accounting, provider/image token costs and live long-horizon summary quality |
 | Bot product | Create/edit/review/run UI, contextual bot selection, explicit knowledge grants and memory inspection/deletion; this kernel does not expose user-facing creation yet |
 | Parallel teams | Nested authority propagation, write-capable worktree teams, durable orchestration, verified integration and full cancellation/recovery lineage; V1 forbids generic child spawning |

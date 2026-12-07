@@ -2,9 +2,10 @@ import { computerRequest, isComputerRoute } from '../shared/computer';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { engineReducer, initialEngineState, type EngineUiState } from '../renderer/src/engine.state';
-import type { ThreadSummary, ThreadSelection, ThreadApproval, ThreadWake } from '../shared/threads';
+import type { ThreadSummary, ThreadSelection, ThreadApproval, ThreadWake, ThreadMemoryBudget } from '../shared/threads';
+import { isMessageInputId } from '../shared/threads';
 import type { Inbound, Outbound } from '../renderer/src/protocol';
-import { MAX_LIVE_ENGINES, maxLiveEngines, IDLE_ENGINE_TTL_MS, IDLE_ENGINE_SWEEP_MS, priorityRank, reclaimableEngines } from './thread.budget';
+import { ENGINE_BUDGET_BYTES, RESERVE_BYTES, MAX_LIVE_ENGINES, maxLiveEngines, IDLE_ENGINE_TTL_MS, IDLE_ENGINE_SWEEP_MS, priorityRank, reclaimableEngines } from './thread.budget';
 // Re-exported: tests import these from the manager.
 export { MAX_LIVE_ENGINES, maxLiveEngines, IDLE_ENGINE_TTL_MS, IDLE_ENGINE_SWEEP_MS };
 export { threadIndexEnvironment, threadCapabilityEnvironment, workerCapacityEnvironment, spendLedgerEnvironment, threadVoiceEnvironment } from './thread.environment';
@@ -27,6 +28,8 @@ export interface SavedInput {
   /** The person's own words, as the thread shows them. */
   display: string;
   state: 'queued' | 'sent';
+  /** A submitted message waiting for an engine may launch when capacity returns. */
+  autoStart?: true;
   at: number;
   /** When it went to the engine (F6): what the journal shows after this, this message's turn did. */
   sentAt?: number;
@@ -35,7 +38,10 @@ export interface SavedThread { summary: ThreadSummary; state: EngineUiState; inp
 interface LiveThread extends SavedThread {
   engine?: ThreadEngine;
   ready: boolean;
+  /** An explicit Start or restart can wait for an engine's confirmed exit. */
+  startPending?: boolean;
   resumeWanted?: string;
+  continuingRun?: { id: string; original: string };
   /** Messages accepted and not yet settled, oldest first. Saved with the thread, so a crash, restart or reload keeps them. */
   inputs: SavedInput[];
   pending: Map<number, ThreadApproval>;
@@ -149,6 +155,7 @@ const HOST_CARD_FIRST_ID = -100;
 type HostCall = Extract<Outbound, { t: 'host_call' }>;
 /** How long a starting engine has to confirm or refuse a resume. */
 const RESUME_DEADLINE_MS = 20_000;
+const MEMORY_QUEUE_RECHECK_MS = 2_000;
 export const RESUME_CHOICES = {
   fresh: 'Start fresh with my message',
   sessions: 'Show saved conversations',
@@ -157,7 +164,8 @@ export const RESUME_CHOICES = {
 
 const validInput = (input: any): input is SavedInput =>
   !!input && typeof input.id === 'string' && input.id.length <= 80 && typeof input.text === 'string' && input.text.length <= 200_000
-  && (input.route === undefined || isComputerRoute(input.route)) && typeof input.display === 'string' && (input.state === 'queued' || input.state === 'sent') && typeof input.at === 'number';
+  && (input.route === undefined || isComputerRoute(input.route)) && typeof input.display === 'string' && (input.state === 'queued' || input.state === 'sent')
+  && (input.autoStart === undefined || (input.autoStart === true && input.route === undefined)) && typeof input.at === 'number';
 
 const quoted = (text: string): string => {
   const flat = text.replace(/\s+/g, ' ').trim();
@@ -177,6 +185,9 @@ export class ThreadManager {
   private records = new Map<string, LiveThread>();
   /** Cancels the pending idle sweep, when one is armed (see startIdleReaper). */
   private reapCancel?: () => void;
+  private memoryRetry?: () => void;
+  private pumping = false;
+  private closing = false;
   private exchanges = new Map<string, number>();
   /** Cards this manager raised on a thread's behalf (askOnBehalf), by request id, awaiting the person's answer. */
   private hostCards = new Map<number, (answer: string) => void>();
@@ -185,8 +196,11 @@ export class ThreadManager {
   constructor(private deps: Dependencies, saved: SavedThread[] = []) {
     for (const item of saved) this.adopt(item);
   }
+  loadSaved(item: SavedThread): void {
+    if (!this.records.has(item.summary.id)) this.adopt(item);
+  }
   /** A saved thread joins the list stopped, as when Bimax opens. False when the record is not a usable thread. */
-  private adopt(item: SavedThread): boolean {
+  private adopt(item: SavedThread, resumeQueued = true): boolean {
     if (!/^[\w-]{1,80}$/.test(item.summary?.id) || !path.isAbsolute(item.summary?.root ?? '')) return false;
     const inputs = Array.isArray(item.inputs) ? item.inputs.filter(validInput) : [];
     const r: LiveThread = {
@@ -194,6 +208,7 @@ export class ThreadManager {
       state: { ...initialEngineState, ...item.state, threadId: item.summary.id, request: null, streaming: '', thinking: '', spinner: { state: 'idle', message: '' }, engine: { state: 'exited', detail: 'Saved thread. Send a message to resume.' } },
       ready: false, inputs: inputs.map((input) => ({ ...input })), pending: new Map(), notes: [],
     };
+    if (!resumeQueued) this.parkPendingLaunch(r);
     this.records.set(item.summary.id, r);
     // Bimax closed with messages still open: say what happened to each, before anything else can happen to them.
     if (inputs.some((input) => input.state === 'sent')) r.summary.outcome = 'interrupted';
@@ -237,7 +252,7 @@ export class ThreadManager {
     const reuse = options.restart && active?.summary.root === root;
     const id = reuse ? active.summary.id : this.create(root, '', 'project');
     if (reuse) this.stop(id, { keepInputs: true });
-    this.start(id);
+    this.start(id, { warm: !reuse });
     return id;
   }
   create(root: string, prompt = '', origin: 'quick' | 'project' = 'quick', model?: string, voice = false): string {
@@ -301,7 +316,7 @@ export class ThreadManager {
     const id = saved.summary?.id;
     if (typeof id === 'string' && this.records.has(id)) throw new Error('That thread is already in the list.');
     this.ensureRoom();
-    if (!this.adopt(saved)) throw new Error('That archived thread cannot be read.');
+    if (!this.adopt(saved, false)) throw new Error('That archived thread cannot be read.');
     this.persist(this.records.get(id)!);
     return id;
   }
@@ -326,96 +341,101 @@ export class ThreadManager {
     this.deps.selected({ id, state: r.state });
     this.deps.changed();
   }
-  start(id: string): void {
-    const r = this.records.get(id)!;
-    if (r.engine) return;
-    // What this machine can afford right now, never more than MAX_LIVE_ENGINES. Without an injected
-    // memory reading (tests, and any host that does not supply one) this is the historical fixed 4.
-    const limit = this.deps.memory ? maxLiveEngines(this.deps.memory().freeBytes) : MAX_LIVE_ENGINES;
-    if ([...this.records.values()].filter(t => t.engine).length >= limit) {
-      // Least recently used, and only one that can be handed back without costing the user work.
-      //
-      // This used to be `.find(t => t.engine && t.summary.status === 'idle')` followed by a bare
-      // `stop(id)`, which got three things wrong on the hot path — this runs on every ⌘2 start once
-      // the machine is at its cap:
-      //   • `.find` takes the first record in MAP INSERTION ORDER, i.e. the oldest-CREATED thread,
-      //     not the least recently used. Alternating between two threads evicted the one just used
-      //     and kept the one abandoned an hour ago, so the user paid a restart every switch. Its
-      //     sibling `ensureRoom()` already did this correctly; the two policies simply disagreed.
-      //   • `stop(id)` with no options leaves `keepInputs` falsy, and `stop` then does
-      //     `r.inputs = []` — SILENTLY DISCARDING every queued message on that thread.
-      //     `reapIdleEngines` passes `keepInputs: true` for exactly this reason.
-      //   • it applied none of the other guards `reapIdleEngines` is careful about, so it could
-      //     stop a thread that was on screen, or one holding a pending approval.
-      // One predicate now serves both, differing only in whether an age is required.
+  memoryBudget(): ThreadMemoryBudget {
+    let resident = 0, starting = 0, draining = 0, queued = 0;
+    for (const r of this.records.values()) {
+      if (r.engine || r.draining) resident++;
+      if (r.engine && r.summary.status === 'starting') starting++;
+      if (r.draining) draining++;
+      if (!r.engine && this.wantsEngine(r)) queued++;
+    }
+    const availableBytes = this.deps.memory?.().freeBytes;
+    // Starting engines reserve headroom until their allocations show up in the system sample.
+    const limit = availableBytes === undefined ? MAX_LIVE_ENGINES : maxLiveEngines(availableBytes - starting * ENGINE_BUDGET_BYTES, resident);
+    return { resident, starting, draining, queued, availableBytes, reservationBytes: ENGINE_BUDGET_BYTES, reserveBytes: RESERVE_BYTES, limit };
+  }
+
+  start(id: string, options: { warm?: boolean } = {}): void {
+    const r = this.records.get(id);
+    if (!r) throw new Error('Thread not found');
+    if (options.warm && [...this.records.values()].some(other => !other.engine && this.wantsEngine(other))) return;
+    if (this.startWithinBudget(r, !options.warm)) return;
+    if (options.warm) return;
+    if (r.draining || r.inputs.some(input => input.state === 'queued')) {
+      r.startPending = true;
+      this.resumeWaiting();
+      this.deps.changed();
+      return;
+    }
+    throw new Error('The engine memory budget is full. Stop a task before starting another.');
+  }
+
+  private startWithinBudget(r: LiveThread, reclaim: boolean): boolean {
+    if (r.engine) return true;
+    if (this.closing || r.draining) return false;
+    const budget = this.memoryBudget();
+    if (budget.resident >= budget.limit) {
+      if (!reclaim || budget.draining) return false;
       const victim = this.reclaimableEngines(Date.now(), 0)[0];
-      if (victim) this.stop(victim.summary.id, { keepInputs: true, reason: 'Stopped to make room for another task. Send a message to pick it up again.' });
-      // Name the real limit and why it is what it is. The old wording said "Four threads are active"
-      // unconditionally, which would be a plain untruth the moment the limit moved with memory.
-      else if (limit < MAX_LIVE_ENGINES) {
-        throw new Error(`${limit} ${limit === 1 ? 'task is' : 'tasks are'} running, which is what this Mac has memory for right now. Stop one to start another.`);
-      } else {
-        throw new Error(`${limit} tasks are active. Stop a task before starting another.`);
-      }
+      if (!victim) return false;
+      this.stop(victim.summary.id, { keepInputs: true, reason: 'Stopped to make room for another task. Send a message to pick it up again.' }, false);
+      const released = this.memoryBudget();
+      if (released.resident >= released.limit) return false;
     }
     r.ready = false;
     r.resumeWanted = r.summary.sessionId;
+    const engine = this.deps.engine(r.summary.id);
     r.summary.status = 'starting';
-    r.engine = this.deps.engine(id);
-    r.engine.openProject(r.summary.root);
+    r.engine = engine;
+    try { engine.openProject(r.summary.root); }
+    catch (error) {
+      r.engine = undefined;
+      r.summary.status = 'stopped';
+      this.drain(r, engine);
+      throw error;
+    }
+    r.startPending = false;
     this.persist(r);
+    return true;
   }
   /**
    * Words for a task (backlog F7). While it works they go to the running turn, which takes them at its next step,
    * instead of waiting in the queue for the turn to end; otherwise — idle, starting, stopped, waiting for its folder —
    * they are an ordinary message. A slash command is never steering.
    */
-  steer(id: string, text: string, display = text, echo = true): void {
+  steer(id: string, text: string, display = text, echo = true, inputId: string = randomUUID(), fromComposer = false): void {
     const r = this.records.get(id);
     if (!r) throw new Error('Thread not found');
     if (computerRequest(text) !== null) throw new Error('Choose an app/window with @CU before sending.');
     if (text.trim().startsWith('/')) { this.send(id, { t: 'input', text }); return; }
     const running = r.ready && !!r.engine && (r.summary.status === 'working' || r.summary.status === 'needs-you') && !r.draining && !r.holdInputs && !r.storageBlocked;
-    if (!running) { this.submit(id, text, display, echo); return; }
+    if (!running) { this.submit(id, text, display, echo, undefined, inputId, fromComposer); return; }
     if (!text.trim() || text.length > 200_000) throw new Error('Prompt must contain 1–200,000 characters');
-    r.state = engineReducer(r.state, { type: 'localUser', text: display });
-    if (echo) this.deps.message(id, { t: 'event', name: 'thread_user', args: [display] } as Outbound);
     // Saved as being worked on before it is sent (F1): if the engine goes away now, it is reported as possibly run.
     const now = Date.now();
-    const input: SavedInput = { id: randomUUID(), text, display, state: 'sent', at: now, sentAt: now };
-    r.inputs.push(input);
-    if (!this.persist(r, true)) {
-      input.state = 'queued'; delete input.sentAt;
-      this.blockForStorage(r);
-      return;
-    }
-    r.engine!.sendFromRenderer({ t: 'steer', text } as Inbound);
+    const input: SavedInput = { id: inputId, text, display, state: 'sent', at: now, sentAt: now };
+    if (!this.admitInput(r, input, echo, fromComposer)) return;
+    r.engine!.sendFromRenderer({ t: 'steer', text, displayText: display, inputId } as Inbound);
   }
 
-  /** `echo: false` when the window that sent the turn has already painted it (see useEngine's submit). */
-  submit(id: string, text: string, display = text, echo = true, route?: import('../shared/computer').ComputerRoute): void {
+  /** A retry after a lost acknowledgment refers to the same accepted input, even after the turn finishes. */
+  acknowledgeComposerRetry(id: string, inputId: string, display: string): boolean {
+    const r = this.get(id);
+    const accepted = r.state.items.find(item => item.kind === 'msg' && item.msg.role === 'user' && item.msg.id === `input-${inputId}`);
+    if (!accepted || accepted.kind !== 'msg') return false;
+    if (accepted.msg.content !== display) throw new Error('This draft no longer matches the message that was accepted. Edit it to start a new message.');
+    this.deps.message(id, { t: 'event', name: 'thread_user', args: [display, inputId] } as Outbound);
+    return true;
+  }
+
+  submit(id: string, text: string, display = text, echo = true, route?: import('../shared/computer').ComputerRoute, inputId: string = randomUUID(), fromComposer = false): void {
     const r = this.records.get(id);
     if (!r) throw new Error('Thread not found');
     if (route !== undefined && !isComputerRoute(route)) throw new Error('Invalid Computer Use target.');
     if (computerRequest(text) !== null && !route) throw new Error('Choose an app/window with @CU before sending.');
     if (!text.trim() || text.length > 200_000) throw new Error('Prompt must contain 1–200,000 characters');
     if (r.inputs.filter((input) => input.state === 'queued').length >= 20) throw new Error('This thread already has 20 queued messages');
-    // A new message after a failed resume is the user acting: stop holding what was queued, and close the choice.
-    if (r.holdInputs) {
-      r.holdInputs = false;
-      if (r.pending.delete(RESUME_CHOICE_ID)) this.dropRequest(r);
-    }
-    // The user's own message is the answer an "answer" wake waited for (F4); a wake's own message is not.
-    if (!text.startsWith('[Wake]') && r.summary.wakes?.some((w) => w.kind === 'answer')) {
-      r.summary.wakes = r.summary.wakes.filter((w) => w.kind !== 'answer');
-      if (!r.summary.wakes.length) delete r.summary.wakes;
-      this.deps.wakesChanged?.();
-    }
-    this.start(id);
-    if (r.summary.title.startsWith('New thread in ')) r.summary.title = display.trim().slice(0,80);
-    // Recorded when submitted, not when dispatched: a queued or not-yet-started thread still shows the turn.
-    r.state = engineReducer(r.state, { type: 'localUser', text: display });
-    if (echo) this.deps.message(r.summary.id, { t: 'event', name: 'thread_user', args: [display] } as Outbound);
+    if (route && !r.engine) this.start(id);
     // Undos the user made from the app since the engine's last turn go in front of this message, so the engine does
     // not act on a folder that is no longer the way it left it. The person's own words are shown unchanged.
     const undone = r.notes.length
@@ -425,21 +445,100 @@ export class ThreadManager {
     const recovered = r.recovered?.length
       ? `[Before this message: ${r.recovered.join('. Also, ')}. Check what is already done before doing any of it again, and do not repeat a change that is still in place.]\n\n`
       : '';
-    const engineText = `${recovered}${undone}${text}`;
+    const input: SavedInput = { id: inputId, text: `${recovered}${undone}${text}`, display, state: 'queued', at: Date.now(),
+      ...(route ? { route } : !r.engine ? { autoStart: true } : {}) };
+    const previousWakes = r.summary.wakes;
+    // The user's own message answers an answer wake. A wake's own message leaves it in place.
+    if (!text.startsWith('[Wake]') && previousWakes?.some(wake => wake.kind === 'answer')) {
+      const remaining = previousWakes.filter(wake => wake.kind !== 'answer');
+      r.summary.wakes = remaining.length ? remaining : undefined;
+    }
+    let saved: boolean;
+    try { saved = this.admitInput(r, input, echo, fromComposer); }
+    catch (error) { r.summary.wakes = previousWakes; throw error; }
+    if (r.summary.wakes !== previousWakes) this.deps.wakesChanged?.();
     r.notes = [];
     r.recovered = [];
-    r.inputs.push({ id: randomUUID(), text: engineText, display, state: 'queued', at: Date.now(), ...(route ? { route } : {}) });
-    // Saved before this returns: an accepted message must survive a crash, a restart or a reload (backlog F1, T01).
-    if (!this.persist(r, true)) { this.blockForStorage(r); return; }
+    // A new message after a failed resume is the user acting: stop holding what was queued, and close the choice.
+    if (r.holdInputs) {
+      r.holdInputs = false;
+      if (r.pending.delete(RESUME_CHOICE_ID)) this.dropRequest(r);
+    }
+    if (!saved) return;
     // A new user interaction may retry a previously held queue, only after saving it succeeds.
     r.storageBlocked = false;
-    this.pump(r);
+    this.resumeWaiting();
     this.persist(r);
   }
+
+  private admitInput(r: LiveThread, input: SavedInput, echo: boolean, fromComposer: boolean): boolean {
+    const previousState = r.state;
+    const { title, updatedAt } = r.summary;
+    if (input.state === 'queued' && title.startsWith('New thread in ')) r.summary.title = input.display.trim().slice(0, 80);
+    r.state = engineReducer(r.state, { type: 'localUser', text: input.display, inputId: input.id });
+    r.inputs.push(input);
+    const saved = this.persist(r, true, fromComposer);
+    if (!saved && fromComposer) {
+      // The renderer still owns the draft. Leaving a deferred copy here could send it again on retry.
+      r.inputs.pop();
+      r.state = previousState;
+      r.summary.title = title;
+      r.summary.updatedAt = updatedAt;
+      throw new Error('Bimax could not save your message. Your draft is still here.');
+    }
+    if (echo) this.deps.message(r.summary.id, { t: 'event', name: 'thread_user', args: [input.display, input.id] } as Outbound);
+    if (!saved) {
+      input.state = 'queued'; delete input.sentAt;
+      this.blockForStorage(r);
+    }
+    return saved;
+  }
+  private wantsEngine(r: LiveThread): boolean {
+    return !r.storageBlocked && !r.holdInputs && (Boolean(r.startPending || r.continuingRun)
+      || r.inputs.some(input => input.state === 'queued' && input.autoStart));
+  }
+
+  /** A released slot or fresh memory sample may advance work that has already been saved. */
+  resumeWaiting(): void {
+    if (this.closing || this.pumping) return;
+    this.pumping = true;
+    try {
+      for (const r of this.byPriority()) this.pump(r);
+    } finally { this.pumping = false; }
+    const waiting = [...this.records.values()].some(r => !r.engine && this.wantsEngine(r));
+    if (!waiting) {
+      this.memoryRetry?.();
+      this.memoryRetry = undefined;
+    } else if (!this.memoryRetry) {
+      this.memoryRetry = this.timer(() => { this.memoryRetry = undefined; this.resumeWaiting(); }, MEMORY_QUEUE_RECHECK_MS, true);
+    }
+  }
+
   private pump(r: LiveThread): void {
-    const next = r.inputs.find((input) => input.state === 'queued');
-    if (!r.ready || r.pending.size || r.summary.status === 'working' || !next || r.holdInputs || r.storageBlocked || r.draining) return;
+    if (this.closing || r.draining) return;
+    if (!r.engine) {
+      if (!this.wantsEngine(r)) return;
+      try { this.startWithinBudget(r, true); }
+      catch (error) {
+        this.parkPendingLaunch(r);
+        this.appendNote(r, `Bimax could not start the engine. Saved work is still available. ${(error as Error).message}`, 'warning', true);
+        this.persist(r, true);
+      }
+      return;
+    }
     if (this.folderTaken(r)) return;
+    if (r.continuingRun && r.ready && !r.pending.size && r.summary.status === 'idle') {
+      const run = r.continuingRun;
+      r.continuingRun = undefined;
+      r.summary.status = 'working';
+      r.interruptAsked = r.turnError = r.turnLimited = false;
+      r.turnStartedAt = Date.now();
+      r.engine?.sendFromRenderer({ t: 'input', text: `/bimax-resume-run ${run.id}`, displayText: run.original });
+      return;
+    }
+    if (r.continuingRun) return;
+    const next = r.inputs.find((input) => input.state === 'queued');
+    if (!r.ready || r.pending.size || r.summary.status === 'working' || !next || r.holdInputs || r.storageBlocked) return;
     let prepared: Pick<Extract<Inbound, { t: 'input' }>, 'text' | 'toolScope' | 'displayText'>;
     try {
       if (next.route && !this.deps.prepareInput) throw new Error('Computer Use is unavailable. Choose its target and send again.');
@@ -455,6 +554,8 @@ export class ThreadManager {
     next.state = 'sent';
     next.sentAt = Date.now();
     r.summary.status = 'working';
+    const priorInput = r.summary.lastInputId;
+    r.summary.lastInputId = next.id;
     // A new turn: how the last one ended no longer describes this thread.
     r.summary.outcome = undefined;
     r.interruptAsked = false;
@@ -464,12 +565,13 @@ export class ThreadManager {
     // Recorded as sent before it is sent: after a crash in between, the message is reported as possibly run, never repeated.
     if (!this.persist(r, true)) {
       next.state = 'queued'; delete next.sentAt;
+      r.summary.lastInputId = priorInput;
       r.summary.status = 'idle'; r.turnStartedAt = undefined;
       this.deps.ended?.(r.summary.id);
       this.blockForStorage(r);
       return;
     }
-    r.engine!.sendFromRenderer({ t: 'input', ...prepared });
+    r.engine!.sendFromRenderer({ t: 'input', ...prepared, inputId: next.id });
   }
   receive(id: string, msg: Outbound): void {
     const r = this.records.get(id);
@@ -484,9 +586,22 @@ export class ThreadManager {
       this.noteWakes(id, r, msg);
       this.noteFolderEvents(r, msg);
     }
+    // Engine history only includes dispatched turns. Keep the Mac's accepted queue visible during resume.
+    if (msg.t === 'event' && msg.name === 'session_restore') {
+      const payload = msg.args[0];
+      const queued = r.inputs.filter(input => input.state === 'queued');
+      if (queued.length && payload && typeof payload === 'object' && !Array.isArray(payload) && Array.isArray(payload.entries)) {
+        const pending = queued.map(input => ({
+          role: 'user', id: `input-${input.id}`, content: input.display, timestamp: new Date(input.at).toJSON(),
+        }));
+        msg = { ...msg, args: [{ ...payload, entries: [...payload.entries, ...pending] }] };
+      }
+    }
     r.state = engineReducer(r.state, { type: 'outbound', msg });
     if (msg.t === 'event') this.trackSession(r, msg);
     const finishedTurn = this.settleIfIdle(r, msg);
+    if (msg.t === 'event' && msg.name === 'review_update' && r.summary.origin === 'project'
+      && r.summary.status === 'working') this.persist(r, true);
     this.deps.message(id, msg);
     if (finishedTurn) {
       const tookMs = r.turnStartedAt ? Date.now() - r.turnStartedAt : undefined;
@@ -494,9 +609,9 @@ export class ThreadManager {
       this.deps.finished?.(id, tookMs);
     }
     this.restartIfWanted(r);
-    // Only dispatch queued inputs after the current protocol event has been delivered.
-    if (r.ready && r.summary.status === 'idle') for (const next of this.byPriority()) this.pump(next);
-    this.persist(r);
+    // Save the settled turn before letting a waiting project reclaim its idle engine.
+    this.persist(r, finishedTurn);
+    if (r.ready && r.summary.status === 'idle') this.resumeWaiting();
   }
 
   /** Compatibility refusal for an old engine generation; no host Computer Use handler exists. */
@@ -577,14 +692,26 @@ export class ThreadManager {
     // An error the engine reports during a turn makes that turn end "failed" rather than "done" (backlog N12).
     // Only a turn's end reads it, and every turn starts with it cleared, so an error between turns changes nothing.
     if (msg.t === 'event' && msg.name === 'message' && (msg.args[0] as { level?: unknown } | undefined)?.level === 'error') r.turnError = true;
+    if (msg.t === 'event' && msg.name === 'turn_failure') r.turnError = true;
     if (msg.t === 'event' && msg.name === 'turn_limit') r.turnLimited = true;
     // Steering the turn never took (F7): it goes back to the front of the queue and is sent when this turn ends. The
     // transcript already shows it, so it is not shown again.
     if (msg.t === 'event' && msg.name === 'steer_unused') {
-      const texts = (msg.args[0] as { texts?: unknown } | undefined)?.texts;
-      const back = (Array.isArray(texts) ? texts : []).filter((t): t is string => typeof t === 'string' && !!t.trim())
-        .map((t) => ({ id: randomUUID(), text: t, display: t, state: 'queued' as const, at: Date.now() }));
-      if (back.length) r.inputs = [...back, ...r.inputs];
+      const { texts, inputIds } = (msg.args[0] ?? {}) as { texts?: unknown; inputIds?: unknown };
+      const back = (Array.isArray(texts) ? texts : []).filter((t): t is string => typeof t === 'string' && !!t.trim());
+      // Older engines returned only the undrained suffix. Current engines return each original ID.
+      const sent = r.inputs.filter(input => input.state === 'sent').slice(-back.length);
+      const requeued = back.map((text, index): SavedInput => {
+        const original = Array.isArray(inputIds) && typeof inputIds[index] === 'string'
+          ? r.inputs.find(input => input.id === inputIds[index] && input.state === 'sent') : sent[index];
+        if (original?.text.trim() === text) {
+          const input: SavedInput = { ...original, state: 'queued' };
+          delete input.sentAt;
+          return input;
+        }
+        return { id: randomUUID(), text, display: text, state: 'queued', at: Date.now() };
+      });
+      if (requeued.length) r.inputs = [...requeued, ...r.inputs.filter(input => !requeued.some(next => next.id === input.id))];
     }
   }
 
@@ -694,18 +821,73 @@ export class ThreadManager {
         // (backlog F10, T03): drop it, so the next start makes a new one.
         const dead = r.engine;
         r.engine = undefined;
+        this.parkPendingLaunch(r);
         r.resumeDeadline?.(); r.resumeDeadline = undefined;
         this.drain(r, dead);
       }
       this.persist(r);
     }
   }
+
+  private parkPendingLaunch(r: LiveThread): void {
+    r.startPending = false;
+    r.continuingRun = undefined;
+    for (const input of r.inputs) delete input.autoStart;
+  }
+  continueRecordedRun(id: string, runId: string): boolean {
+    const r = this.records.get(id);
+    if (!r || r.draining || r.continuingRun || this.folderTaken(r) || r.inputs.length
+      || r.summary.lastInputId !== runId || !['stopped', 'idle'].includes(r.summary.status)) return false;
+    const entry = r.state.items.find(item => item.kind === 'msg' && item.msg.role === 'user' && item.msg.id === `input-${runId}`);
+    if (entry?.kind !== 'msg') return false;
+    r.continuingRun = { id: runId, original: entry.msg.content };
+    this.resumeWaiting();
+    this.deps.changed();
+    return Boolean(r.continuingRun || r.engine);
+  }
+
+  continuationWaiting(id: string, runId: string): boolean {
+    return this.records.get(id)?.continuingRun?.id === runId;
+  }
+
+  settleRecoveredRun(id: string, runId: string, complete: boolean, note: string, review?: EngineUiState['review']): boolean {
+    const r = this.records.get(id);
+    if (!r || r.draining || r.summary.status === 'starting' || r.summary.status === 'working'
+      || r.summary.status === 'needs-you' || r.inputs.some(input => input.state === 'sent')) return false;
+    const messageId = `recovered-run-${runId}`;
+    if (r.state.items.some(item => item.kind === 'msg' && item.msg.id === messageId)) return true;
+    const previous = r.state;
+    const outcome = r.summary.outcome;
+    const updatedAt = r.summary.updatedAt;
+    const msg = { t: 'event', name: 'message', args: [{ id: messageId, role: 'system',
+      level: complete ? 'success' : 'warn', content: note, timestamp: new Date().toISOString() }] } as Outbound;
+    r.state = engineReducer(r.state, { type: 'outbound', msg });
+    if (review) r.state = { ...r.state, review };
+    r.summary.outcome = complete ? 'completed' : 'interrupted';
+    if (!this.persist(r, true, true)) {
+      r.state = previous;
+      r.summary.outcome = outcome;
+      r.summary.updatedAt = updatedAt;
+      return false;
+    }
+    if (review) this.deps.message(id, { t: 'event', name: 'review_update', args: [review] } as unknown as Outbound);
+    this.deps.message(id, msg);
+    return true;
+  }
+
   send(id: string, msg: any): void {
     const r = this.records.get(id);
     if (!r) throw new Error('Thread not found');
     if (msg.t === 'input' && !msg.text.trim().startsWith('/')) { this.submit(id, msg.text, msg.text, false); return; }
-    // The window paints its own words, so they are not echoed back to it (F7).
-    if (msg.t === 'steer') { this.steer(id, String(msg.text ?? ''), String(msg.text ?? ''), false); return; }
+    // Publish accepted composer words from main so every view receives the queue identity.
+    if (msg.t === 'steer') {
+      const supplied = msg.inputId;
+      const fresh = isMessageInputId(supplied)
+        && !r.state.items.some(item => item.kind === 'msg' && item.msg.id === `input-${supplied}`);
+      this.steer(id, String(msg.text ?? ''), typeof msg.displayText === 'string' && msg.displayText.length <= 200_000 ? msg.displayText : String(msg.text ?? ''), true,
+        fresh ? supplied : undefined);
+      return;
+    }
     if (msg.t === 'reply' && this.takeReply(r, msg) === 'handled') return;
     if (msg.t === 'interrupt') this.cancelTurn(r);
     // Tool scope belongs to main's prepareInput, never a renderer-supplied frame.
@@ -744,6 +926,7 @@ export class ThreadManager {
 
   /** An explicit interrupt cancels this turn and everything queued behind it, and every look the thread was granted. */
   private cancelTurn(r: LiveThread): void {
+    r.continuingRun = undefined;
     r.interruptAsked = true;
     r.inputs = [];
     this.dropHostCards(r);
@@ -891,6 +1074,7 @@ export class ThreadManager {
     const dropped = r.inputs.filter((input) => input.state === 'queued');
     if (!dropped.length) return 0;
     r.inputs = r.inputs.filter((input) => input.state !== 'queued');
+    if (!r.engine) r.startPending = false;
     const what = dropped.length === 1 ? 'a queued message' : `${dropped.length} queued messages`;
     this.appendNote(r, `Cancelled ${what}: ${dropped.map((input) => quoted(input.display)).join(', ')}.`, 'info', true);
     this.persist(r, true);
@@ -907,16 +1091,19 @@ export class ThreadManager {
   private summaryOf(r: LiveThread): ThreadSummary {
     const summary: ThreadSummary = { ...r.summary };
     const queued = r.inputs.filter((input) => input.state === 'queued').length;
-    if (!queued) return summary;
+    if (!queued) {
+      if (!r.engine && r.continuingRun) summary.waiting = 'memory';
+      return summary;
+    }
     summary.queued = queued;
     if (r.storageBlocked) summary.waiting = 'storage';
-    else if (!r.engine) summary.waiting = 'resume';
+    else if (!r.engine) summary.waiting = this.wantsEngine(r) ? (this.folderTaken(r) ? 'folder' : 'memory') : 'resume';
     else if (r.draining || !r.ready) summary.waiting = 'engine';
     else if (this.folderTaken(r)) summary.waiting = 'folder';
     return summary;
   }
   /** The user's Stop drops what was queued. `keepInputs` is for restarts and quitting, which must not lose messages. */
-  stop(id: string, options: { keepInputs?: boolean; reason?: string } = {}): void {
+  stop(id: string, options: { keepInputs?: boolean; reason?: string } = {}, serviceWaiting = true): void {
     const r = this.records.get(id);
     if (!r) return;
     const engine = r.engine;
@@ -924,7 +1111,7 @@ export class ThreadManager {
     if (options.keepInputs) this.recoverInputs(r, 'the task was restarted', true);
     else r.inputs = [];
     this.dropHostCards(r);
-    r.engine = undefined; r.ready = false; r.pending.clear(); r.restartWanted = false;
+    r.engine = undefined; r.ready = false; r.pending.clear(); r.restartWanted = false; r.continuingRun = undefined; r.startPending = false;
     r.resumeDeadline?.(); r.resumeDeadline = undefined; r.holdInputs = false;
     this.drain(r, engine);
     r.summary.status = 'stopped';
@@ -932,7 +1119,7 @@ export class ThreadManager {
     r.state = { ...r.state, spinner: { state: 'idle', message: '' }, engine: { state: 'exited', detail: options.reason ?? 'Thread stopped' } };
     this.persist(r);
     this.deps.ended?.(id);
-    for (const other of this.byPriority()) this.pump(other);
+    if (serviceWaiting) this.resumeWaiting();
   }
   /**
    * Hand back the memory of engines that are sitting doing nothing.
@@ -1040,9 +1227,10 @@ export class ThreadManager {
     this.persist(source);
     return 'Message queued for the linked thread. Its workspace and approval scope are unchanged.';
   }
-  private timer(fn: () => void, ms: number): () => void {
+  private timer(fn: () => void, ms: number, unref = false): () => void {
     if (this.deps.timer) return this.deps.timer(fn, ms);
     const handle = setTimeout(fn, ms);
+    if (unref) handle.unref();
     return () => clearTimeout(handle);
   }
 
@@ -1051,10 +1239,12 @@ export class ThreadManager {
     if (!engine) return;
     const exited = engine.dispose();
     if (!exited || typeof (exited as Promise<unknown>).then !== 'function') return;
-    const draining: Promise<unknown> = Promise.resolve(exited).catch(() => undefined).then(() => {
+    const draining: Promise<unknown> = Promise.resolve(exited).then(confirmed => {
+      if (confirmed === false) return;
       if (r.draining === draining) r.draining = undefined;
-      for (const other of this.byPriority()) this.pump(other);
-    });
+      this.resumeWaiting();
+      this.deps.changed();
+    }).catch(() => { /* An unconfirmed exit keeps its reservation. */ });
     r.draining = draining;
   }
 
@@ -1075,6 +1265,7 @@ export class ThreadManager {
    * the user's message stuck behind it. It becomes usable again, says why, keeps the message unsent, and asks what to do.
    */
   private resumeFailed(r: LiveThread, reason: string): void {
+    r.continuingRun = undefined;
     r.resumeDeadline?.(); r.resumeDeadline = undefined;
     const sessionId = r.resumeWanted;
     r.resumeWanted = undefined;
@@ -1116,6 +1307,8 @@ export class ThreadManager {
 
   /** Quitting keeps every thread's queued messages for next time. */
   dispose(): void {
+    this.closing = true;
+    this.memoryRetry?.(); this.memoryRetry = undefined;
     this.reapCancel?.(); this.reapCancel = undefined;
     for (const id of this.records.keys()) this.stop(id, { keepInputs: true });
   }
@@ -1126,7 +1319,7 @@ export class ThreadManager {
     this.persist(r);
   }
 
-  private persist(r: LiveThread, now = false): boolean {
+  private persist(r: LiveThread, now = false, rejectOnFailure = false): boolean {
     // An idle engine emits a heartbeat every few seconds that changes nothing a thread stores. Stamping and
     // saving on each one rewrote every live thread's file every 3s and kept bumping `updatedAt`, which also
     // floated idle threads up the list. The reducer returns the same state object for such events, so only
@@ -1134,6 +1327,7 @@ export class ThreadManager {
     const summary = JSON.stringify({ ...r.summary, updatedAt: 0, inputs: r.inputs });
     // A prior coalesced save is not a durable acknowledgement. Urgent admission always writes.
     if (!now && r.state === r.savedState && summary === r.savedSummary) return true;
+    if (rejectOnFailure && !this.deps.saveNow) return false;
     r.summary.updatedAt = Date.now();
     const value: SavedThread = { summary: r.summary, state: r.state, inputs: r.inputs.map((input) => ({ ...input })) };
     if (now && this.deps.saveNow) {
@@ -1144,6 +1338,7 @@ export class ThreadManager {
         // A deferred retry preserves work when possible, but cannot authorize executing it now.
         console.warn(`[threads] could not save thread ${r.summary.id} at once: ${(error as Error).message}`);
         r.storageError = (error as Error).message;
+        if (rejectOnFailure) return false;
         this.deps.save(value);
         this.deps.changed();
         return false;

@@ -132,6 +132,32 @@ describe('asymmetry survives the loss of input_type', () => {
     const env = { BIMAX_EMBED_QUERY_INSTRUCTION: 'Retrieve refinery inspection findings' } as NodeJS.ProcessEnv;
     expect(withInstruction('q', env)).toBe('Instruct: Retrieve refinery inspection findings\nQuery:q');
   });
+
+  it('keeps MiniLM queries symmetric by default and respects a user override', () => {
+    expect(withInstruction('q', {}, 'all-minilm:latest')).toBe('q');
+    expect(withInstruction('q', {}, 'sentence-transformers/all-MiniLM-L6-v2')).toBe('q');
+    expect(withInstruction('q', { BIMAX_EMBED_QUERY_INSTRUCTION: 'Find notes' }, 'all-minilm')).toBe('Instruct: Find notes\nQuery:q');
+    expect(withInstruction('q', {}, 'Qwen/Qwen3-Embedding-0.6B')).toContain(DEFAULT_QUERY_INSTRUCTION);
+  });
+
+  it('uses the native Nomic and Snowflake query formats without changing passages', async () => {
+    for (const [model, prefix] of [
+      ['nomic-embed-text:v1.5', 'search_query: '],
+      ['snowflake-arctic-embed:110m', 'Represent this sentence for searching relevant passages: '],
+    ]) {
+      const calls: Call[] = [];
+      const backend = new RemoteEmbeddingBackend({
+        model,
+        resolve: credentials('http://127.0.0.1:8000/v1'),
+        transport: transportReturning(200, vectors(1, 768), calls),
+      });
+      await backend.embed(['q'], 'query');
+      await backend.embed(['p'], 'passage');
+      expect(calls[0].body.input).toEqual([prefix + 'q']);
+      expect(calls[1].body.input).toEqual(['p']);
+      expect(withInstruction('q', { BIMAX_EMBED_QUERY_INSTRUCTION: '' }, model)).toBe('q');
+    }
+  });
 });
 
 describe('the vector space is stamped with what the server actually emits', () => {

@@ -1,5 +1,73 @@
 # Bimax product reset
 
+## Model-discovered repair plans — 2026-12-08
+
+When a fast path cannot produce a plan, the selected model can inspect tracked
+files and propose an exact command and verification evidence. The signed
+custom-workflow fixture completed only the pending stage after an app crash.
+[Implementation and comparison](129_MODEL_DISCOVERED_REPAIR_PLANS.md).
+
+## Monorepo repair plans and phase usage — 2026-12-08
+
+Reviewed package stages bind each check’s working directory, and the run timeline
+shows planning, repair and Resume usage. A signed two-package repair finished
+from the pending stage after an app crash.
+[Implementation and signed evidence](128_MONOREPO_REPAIR_AND_PHASE_USAGE.md).
+
+## Approved Jest and Vitest repairs — 2026-12-08
+
+The shorter JavaScript repair loop accepts verified Jest and Vitest results for
+the approved suite and finishes from the saved checkpoint. The signed app was
+tested with fresh dirty-repo repairs and a crash between verified stages.
+[Implementation and paired receipts](127_JEST_VITEST_REPAIR_ECONOMY.md).
+
+## Reviewable JS and TS repair stages — 2026-12-07
+
+One approved `node:test` stage can cover several tracked file edits. The Mac shows
+each stage's scope and observed test count. Resume checks saved edits on disk and
+continues the pending stage. [Implementation and signed recovery](126_JS_TS_GROUPED_REPAIR_STAGES.md).
+
+## Model-independent coding and workspace — 2026-12-07
+
+The first slice keeps a repository task open when its named check is missing. The coding
+harness can ask the selected model once to finish that verification. The Mac workspace
+shows the requested check alongside observed results and available run actions.
+[Plan, checklist and local evidence](122_MODEL_INDEPENDENT_CODING_WORKSPACE.md).
+
+## Model-calibrated memory and shared identifiers — 2026-12-06
+
+The signed installed Mac build uses measured query formats and score thresholds for MiniLM,
+Nomic and Snowflake. Identifier lookups require nearby qualifying terms. On a fresh
+36-question set, every route preserved previously correct answers and sent zero unrelated
+recall excerpts. [Calibration and holdout](100_CONTEXT_MEMORY_RAG_AUDIT.md#model-calibrated-memory-admission-and-shared-identifiers--2026-12-06).
+
+## Memory relevance and long-line excerpts — 2026-12-06
+
+Automatic recall and explicit memory search filter weak matches before they consume result
+slots and keep the answering portion of oversized lines. The signed installed Mac app passed
+five prompt-level controls with real local MiniLM embeddings.
+[Audit 100 follow-through](100_CONTEXT_MEMORY_RAG_AUDIT.md#memory-relevance-and-long-line-excerpts--2026-12-06).
+
+## Clean checkout and interrupted project recovery — record 121, 2026-12-06
+
+[Record 121](121_CLEAN_CHECKOUT_AND_DIRTY_REPO_RECOVERY.md) documents the pinned portable
+Desktop/mobile dependency graph and the installed dirty-repository crash fixture. Home offers
+Resume on the original interrupted project conversation. Review lists runner-reported wrapper
+coverage, and the installed fixture checks provider retries and delegated-worker timeout recovery.
+
+## God’s Land retirement and Desktop architecture map — record 120, 2026-12-06
+
+The shipping Mac app removes the notch feature, helper and build steps. The ⌘2 conversation bar,
+Finder handoff and voice keep their own entry points. [Record 120](120_DESKTOP_ARCHITECTURE_AND_CODE_AUDIT.md)
+maps the current architecture, features, reproduced defects and optimization work.
+
+## Queued conversation messages — 2026-12-06
+
+Audit 117 A04 is **Implemented** with local verification. Queued text appears once and in
+submission order, including repeated wording. The saved Bimax Thread, Desktop view and phone
+history adapter use the same input identity. See the [acceptance gate](08_ACCEPTANCE_GATES.md).
+Installed Mac recovery and physical phone reconnect remain Target.
+
 ## History limits and visible recovery — record 119, 2026-10-31
 
 [Record 119](119_HISTORY_LIMIT_AND_RECOVERY.md) closes audit 117 A03 with shared writer/reader byte
@@ -7,8 +75,9 @@ limits, last-good snapshot preservation, persistent saving errors and discoverab
 recovery with verified raw export. Exact-limit Bin undo now accounts for its wrapper; corrupt or
 oversized backups are retained rather than deleted during inspection. New CI cases, rendered
 sidebar/export end states and source faults qualify this locally. Histories above 32 MiB remain
-exportable rather than fully opened in-app; paging, installed/resource/release gates remain Target.
-A04 queued-message identity is next.
+exportable rather than fully opened in-app. The [Desktop paging follow-up](119_HISTORY_LIMIT_AND_RECOVERY.md#paged-desktop-scrollback--2026-12-07)
+opens supported histories with the latest page and loads older transcript entries on scroll.
+Aggregate library startup, paging beyond the saved-history limit and release gates remain Target.
 
 ## Persistence and duplicate-dispatch repair — record 118, 2026-10-31
 

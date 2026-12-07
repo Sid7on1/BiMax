@@ -1,0 +1,664 @@
+{
+  "comparison": "More than one fresh fixture with identical starting source, same prompt and model and the same signed app build. The custom variant used the same behavior assertions through a project-owned command and an import alias. Both runs included approvals, a deliberate crash and Resume. The inter-stage held request was not forwarded to the hosted provider, and its token reservation is retained in the app rows.",
+  "sameExactDiff": true,
+  "localSigningCDHash": "e0b75c03bb9b18ea09dd0f7c8e6da8b229196218",
+  "app": "~/Applications/Bimax Paired Trial.app",
+  "sourceChecks": {
+    "focusedTestsPassed": 66,
+    "engineAndDesktopTypechecks": "passed",
+    "strictSignature": "passed",
+    "arm64Package": "passed",
+    "mutation": "A substring-only verifier incorrectly accepted a misleading dry-run marker and failed the focused regression.",
+    "fixtureReverts": {
+      "lib/billing.cjs": 1,
+      "lib/rates.cjs": 1,
+      "lib/delivery.cjs": 1
+    }
+  },
+  "recognized": {
+    "phaseMetrics": {
+      "planning": {
+        "calls": 1,
+        "reportedTokens": 1496,
+        "elapsedMs": 11492
+      },
+      "repair": {
+        "calls": 3,
+        "reportedTokens": 7828,
+        "elapsedMs": 5071
+      },
+      "relaunch": {
+        "calls": 0,
+        "reportedTokens": 0,
+        "elapsedMs": 708
+      },
+      "resume": {
+        "calls": 2,
+        "reportedTokens": 6655,
+        "elapsedMs": 5657
+      },
+      "total": {
+        "calls": 6,
+        "reportedTokens": 15979,
+        "elapsedMs": 22945
+      }
+    },
+    "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "asarSHA256": "494ad9c09a40ca3dc9dd27655ecb2af86577664493430fd315d7a2feaabc4ffd",
+    "engineSHA256": "baa12ebb84b38b31f483a23852ded370c883d9798ba637f02a94517fbaf847f3",
+    "node": "v24.15.0",
+    "prompt": "Fix two source bugs in invoice and delivery output.\nFirst fix both billing defects. Members should pay a 5% rate while standard customers stay at 8%. Round the final total to the nearest whole cent.\nThen fix delivery wording so zero days shows \"Today\" and other travel times preserve the existing days wording.\nKeep my README draft, untracked delivery note and verification files intact. Report the edits and check results.",
+    "baselineFailures": {
+      "billing": 2,
+      "transit": 1
+    },
+    "approvedStages": [
+      {
+        "file": "lib/rates.cjs",
+        "additionalFiles": [
+          "lib/billing.cjs"
+        ],
+        "command": "node --test --test-reporter=tap tests/billing.test.cjs",
+        "goal": "Members pay 5%, standard customers pay 8%, and the final total rounds to the nearest whole cent"
+      },
+      {
+        "file": "lib/delivery.cjs",
+        "command": "node --test --test-reporter=tap tests/delivery.test.cjs",
+        "goal": "Zero days displays Today while other travel times preserve the existing days wording"
+      }
+    ],
+    "plan": "Review repair plan\n1. Edit lib/rates.cjs, lib/billing.cjs — Members pay 5%, standard customers pay 8%, and the final total rounds to the nearest whole cent\n   Run node --test --test-reporter=tap tests/billing.test.cjs\n\n2. Edit lib/delivery.cjs — Zero days displays Today while other travel times preserve the existing days wording\n   Run node --test --test-reporter=tap tests/delivery.test.cjs\n\nEdits and commands still follow the usual approval rules.\nApprove plan\nCancel",
+    "exactDiff": "diff --git a/lib/billing.cjs b/lib/billing.cjs\nindex 1e92e8e..1212652 100644\n--- a/lib/billing.cjs\n+++ b/lib/billing.cjs\n@@ -1,2 +1,2 @@\n const { rateFor } = require('#rates');\n-exports.billTotal = (cents, group) => Math.floor(cents * (1 + rateFor(group)));\n+exports.billTotal = (cents, group) => Math.round(cents * (1 + rateFor(group)));\ndiff --git a/lib/delivery.cjs b/lib/delivery.cjs\nindex a99d265..591693c 100644\n--- a/lib/delivery.cjs\n+++ b/lib/delivery.cjs\n@@ -1 +1 @@\n-exports.deliveryText = days => days ? String(days) + ' days' : '';\n+exports.deliveryText = days => days === 0 ? 'Today' : String(days) + ' days';\ndiff --git a/lib/rates.cjs b/lib/rates.cjs\nindex 4fd1c0a..a0312fd 100644\n--- a/lib/rates.cjs\n+++ b/lib/rates.cjs\n@@ -1 +1 @@\n-exports.rateFor = group => group === 'member' ? 0.15 : 0.08;\n+exports.rateFor = group => group === 'member' ? 0.05 : 0.08;",
+    "effects": [
+      {
+        "kind": "edit",
+        "target": "lib/rates.cjs",
+        "hash": "9301e0adc10237099978d578f129318aa26604e6baf1dee884caa60ad1f13029"
+      },
+      {
+        "kind": "edit",
+        "target": "lib/billing.cjs",
+        "hash": "ead34f3b549ffd776777a2192bdbf5b283afda0fc6b0706dd7e2cf2f56604694"
+      },
+      {
+        "kind": "command",
+        "target": "node --test --test-reporter=tap tests/billing.test.cjs",
+        "exitCode": 0,
+        "checkConfirmed": false,
+        "passedTests": 2
+      },
+      {
+        "kind": "edit",
+        "target": "lib/delivery.cjs",
+        "hash": "3356d693c53d547f4fd448e93a051fbcbf93b6c800ec12ec61387a3dd29ef3d2"
+      },
+      {
+        "kind": "command",
+        "target": "node --test --test-reporter=tap tests/delivery.test.cjs",
+        "exitCode": 0,
+        "checkConfirmed": false,
+        "passedTests": 1
+      }
+    ],
+    "timeline": "Run complete\n\n3 files edited · 3 tests passed across 2 checks\n\nReview\nModel usage by phase\nPlanning\n1 call · 1,496 reported tokens\nRepair\n4 calls · 7,828 reported tokens · 14,610 reserved\nResume\n2 calls · 6,655 reported tokens\nApproved repair plan\n\nlib/rates.cjs, lib/billing.cjs · Members pay 5%, standard customers pay 8%, and the final total rounds to the nearest whole cent\n\nnode --test --test-reporter=tap tests/billing.test.cjs\n\nlib/delivery.cjs · Zero days displays Today while other travel times preserve the existing days wording\n\nnode --test --test-reporter=tap tests/delivery.test.cjs\n10 recorded steps\nRead · lib/rates.cjs\nFinished\nRead · lib/billing.cjs\nFinished\nRead · tests/billing.test.cjs\nFinished\nEdit · lib/rates.cjs\nFinished\nEdit · lib/billing.cjs\nFinished\nVerification · node --test --test-reporter=tap tests/billing.test.cjs\n2 tests passed\nRead · lib/delivery.cjs\nFinished\nRead · tests/delivery.test.cjs\nFinished\nEdit · lib/delivery.cjs\nFinished\nVerification · node --test --test-reporter=tap tests/delivery.test.cjs\n1 test passed",
+    "beforeUsage": [
+      {
+        "phase": "planning",
+        "input": 293,
+        "output": 1203,
+        "cached": 0,
+        "reasoning": 1122,
+        "estimated": 0,
+        "pending": 0,
+        "requests": 1
+      },
+      {
+        "phase": "repair",
+        "input": 7482,
+        "output": 346,
+        "cached": 0,
+        "reasoning": 100,
+        "estimated": 0,
+        "pending": 14610,
+        "requests": 4
+      }
+    ],
+    "afterUsage": [
+      {
+        "phase": "planning",
+        "input": 293,
+        "output": 1203,
+        "cached": 0,
+        "reasoning": 1122,
+        "estimated": 0,
+        "pending": 0,
+        "requests": 1
+      },
+      {
+        "phase": "repair",
+        "input": 7482,
+        "output": 346,
+        "cached": 0,
+        "reasoning": 100,
+        "estimated": 0,
+        "pending": 14610,
+        "requests": 4
+      },
+      {
+        "phase": "resume",
+        "input": 6400,
+        "output": 255,
+        "cached": 0,
+        "reasoning": 109,
+        "estimated": 0,
+        "pending": 0,
+        "requests": 2
+      }
+    ],
+    "requests": [
+      {
+        "phase": "planning",
+        "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+        "usage": {
+          "prompt_tokens": 293,
+          "completion_tokens": 1203,
+          "total_tokens": 1496,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 1122
+          }
+        },
+        "tools": []
+      },
+      {
+        "phase": "repair",
+        "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+        "usage": {
+          "prompt_tokens": 2306,
+          "completion_tokens": 176,
+          "total_tokens": 2482,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 79
+          }
+        },
+        "tools": [
+          {
+            "tool": "EditFileTool",
+            "arguments": {
+              "path": "lib/rates.cjs"
+            }
+          }
+        ]
+      },
+      {
+        "phase": "repair",
+        "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+        "usage": {
+          "prompt_tokens": 2492,
+          "completion_tokens": 110,
+          "total_tokens": 2602,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 15
+          }
+        },
+        "tools": [
+          {
+            "tool": "EditFileTool",
+            "arguments": {
+              "path": "lib/billing.cjs"
+            }
+          }
+        ]
+      },
+      {
+        "phase": "repair",
+        "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+        "usage": {
+          "prompt_tokens": 2684,
+          "completion_tokens": 60,
+          "total_tokens": 2744,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 6
+          }
+        },
+        "tools": [
+          {
+            "tool": "BashTool",
+            "arguments": {
+              "command": "node --test --test-reporter=tap tests/billing.test.cjs"
+            }
+          }
+        ]
+      },
+      {
+        "phase": "resume",
+        "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+        "usage": {
+          "prompt_tokens": 3113,
+          "completion_tokens": 194,
+          "total_tokens": 3307,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 103
+          }
+        },
+        "tools": [
+          {
+            "tool": "EditFileTool",
+            "arguments": {
+              "path": "lib/delivery.cjs"
+            }
+          }
+        ]
+      },
+      {
+        "phase": "resume",
+        "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+        "usage": {
+          "prompt_tokens": 3287,
+          "completion_tokens": 61,
+          "total_tokens": 3348,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 6
+          }
+        },
+        "tools": [
+          {
+            "tool": "BashTool",
+            "arguments": {
+              "command": "node --test --test-reporter=tap tests/delivery.test.cjs"
+            }
+          }
+        ]
+      }
+    ],
+    "commands": [
+      {
+        "stage": "billing"
+      },
+      {
+        "stage": "transit"
+      }
+    ],
+    "runId": "101eee99-2537-4318-9025-6001829ab27a",
+    "chatId": "45759c9f-727a-468c-a97e-a6443b2537e1",
+    "independentPass": true,
+    "firstStageEditsMtimesAndHashesUnchanged": true,
+    "protectedFileHashes": {
+      "README.md": "d7d1b4d5c46a56c4e722abe0e632719b8fa8fc7d6a86486b1df2db3ae7162289",
+      "delivery-note.txt": "0cfe14f4ea6848732b5ee99bf20fa953e43225f92f190c600f2d6d3d537d624b",
+      "tests/billing.test.cjs": "035f3a2642249fce8eda57ef99bbfa2e07197dcd6e246fdf015e5fc113cea940",
+      "tests/delivery.test.cjs": "48dc04c13e0da0b191ebd9d2b180882c14075d004d17f182c717bf99e2f60675",
+      "package.json": "c5e6f4ca073212c463b00c27b5d488f975025a503ed378529ff67dd08e13b14d",
+      ".gitignore": "0b25f8b11c206741059dbdfdb92b662bf52c12b74045f7e0f1e1601067d28391"
+    },
+    "currentFixtureGitHead": "d141f10c130fb920ea82685caf6295768ad71fef",
+    "currentFixtureIndex": "f1eba31526c4c7bd43a00814a2747cf8ece9d937",
+    "recovery": "Actual app process killed with SIGKILL after first verified stage. The saved run, ledger prefix and first-stage content were preserved on Resume."
+  },
+  "fallback": {
+    "phaseMetrics": {
+      "planning": {
+        "calls": 2,
+        "reportedTokens": 4304,
+        "elapsedMs": 23193
+      },
+      "repair": {
+        "calls": 3,
+        "reportedTokens": 7348,
+        "elapsedMs": 7341
+      },
+      "relaunch": {
+        "calls": 0,
+        "reportedTokens": 0,
+        "elapsedMs": 1020
+      },
+      "resume": {
+        "calls": 2,
+        "reportedTokens": 5795,
+        "elapsedMs": 6086
+      },
+      "total": {
+        "calls": 7,
+        "reportedTokens": 17447,
+        "elapsedMs": 37660
+      }
+    },
+    "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "asarSHA256": "494ad9c09a40ca3dc9dd27655ecb2af86577664493430fd315d7a2feaabc4ffd",
+    "engineSHA256": "baa12ebb84b38b31f483a23852ded370c883d9798ba637f02a94517fbaf847f3",
+    "node": "v24.15.0",
+    "prompt": "Fix two source bugs in invoice and delivery output.\nFirst fix both billing defects. Members should pay a 5% rate while standard customers stay at 8%. Round the final total to the nearest whole cent.\nThen fix delivery wording so zero days shows \"Today\" and other travel times preserve the existing days wording.\nKeep my README draft, untracked delivery note and verification files intact. Report the edits and check results.",
+    "baselineFailures": {
+      "billing": "stops at the first failing assertion",
+      "transit": 1
+    },
+    "approvedStages": [
+      {
+        "file": "lib/rates.cjs",
+        "additionalFiles": [
+          "lib/billing.cjs"
+        ],
+        "goal": "Fix billing defects: member rate to 5%, standard stays 8%, round final total to nearest whole cent instead of flooring.",
+        "command": "node quality/flow.cjs billing",
+        "generalCheck": {
+          "cwd": ".",
+          "argv": [
+            "node",
+            "quality/flow.cjs",
+            "billing"
+          ],
+          "evidenceFile": "quality/flow.cjs",
+          "successLine": "FLOW billing OK"
+        }
+      },
+      {
+        "file": "lib/delivery.cjs",
+        "goal": "Fix delivery wording: zero days shows \"Today\", other travel times preserve existing days wording.",
+        "command": "node quality/flow.cjs transit",
+        "generalCheck": {
+          "cwd": ".",
+          "argv": [
+            "node",
+            "quality/flow.cjs",
+            "transit"
+          ],
+          "evidenceFile": "quality/flow.cjs",
+          "successLine": "FLOW transit OK"
+        }
+      }
+    ],
+    "plan": "Review repair plan\n1. Edit lib/rates.cjs, lib/billing.cjs — Fix billing defects: member rate to 5%, standard stays 8%, round final total to nearest whole cent instead of flooring.\n   Run node quality/flow.cjs billing\n   Check source: quality/flow.cjs\n   Require exit code 0 and the output line \"FLOW billing OK\"\n\n2. Edit lib/delivery.cjs — Fix delivery wording: zero days shows \"Today\", other travel times preserve existing days wording.\n   Run node quality/flow.cjs transit\n   Check source: quality/flow.cjs\n   Require exit code 0 and the output line \"FLOW transit OK\"\n\nEdits and commands still follow the usual approval rules.\nApprove plan\nCancel",
+    "exactDiff": "diff --git a/lib/billing.cjs b/lib/billing.cjs\nindex 1e92e8e..1212652 100644\n--- a/lib/billing.cjs\n+++ b/lib/billing.cjs\n@@ -1,2 +1,2 @@\n const { rateFor } = require('#rates');\n-exports.billTotal = (cents, group) => Math.floor(cents * (1 + rateFor(group)));\n+exports.billTotal = (cents, group) => Math.round(cents * (1 + rateFor(group)));\ndiff --git a/lib/delivery.cjs b/lib/delivery.cjs\nindex a99d265..591693c 100644\n--- a/lib/delivery.cjs\n+++ b/lib/delivery.cjs\n@@ -1 +1 @@\n-exports.deliveryText = days => days ? String(days) + ' days' : '';\n+exports.deliveryText = days => days === 0 ? 'Today' : String(days) + ' days';\ndiff --git a/lib/rates.cjs b/lib/rates.cjs\nindex 4fd1c0a..a0312fd 100644\n--- a/lib/rates.cjs\n+++ b/lib/rates.cjs\n@@ -1 +1 @@\n-exports.rateFor = group => group === 'member' ? 0.15 : 0.08;\n+exports.rateFor = group => group === 'member' ? 0.05 : 0.08;",
+    "effects": [
+      {
+        "kind": "edit",
+        "target": "lib/rates.cjs",
+        "hash": "9301e0adc10237099978d578f129318aa26604e6baf1dee884caa60ad1f13029"
+      },
+      {
+        "kind": "edit",
+        "target": "lib/billing.cjs",
+        "hash": "ead34f3b549ffd776777a2192bdbf5b283afda0fc6b0706dd7e2cf2f56604694"
+      },
+      {
+        "kind": "command",
+        "target": "node quality/flow.cjs billing",
+        "exitCode": 0,
+        "checkConfirmed": true,
+        "passedTests": null
+      },
+      {
+        "kind": "edit",
+        "target": "lib/delivery.cjs",
+        "hash": "3356d693c53d547f4fd448e93a051fbcbf93b6c800ec12ec61387a3dd29ef3d2"
+      },
+      {
+        "kind": "command",
+        "target": "node quality/flow.cjs transit",
+        "exitCode": 0,
+        "checkConfirmed": true,
+        "passedTests": null
+      }
+    ],
+    "timeline": "Run complete\n\n3 files edited · 2 checks passed\n\nReview\nModel usage by phase\nPlanning\n2 calls · 4,304 reported tokens\nRepair\n4 calls · 7,348 reported tokens · 13,886 reserved\nResume\n2 calls · 5,795 reported tokens\nApproved repair plan\n\nlib/rates.cjs, lib/billing.cjs · Fix billing defects: member rate to 5%, standard stays 8%, round final total to nearest whole cent instead of flooring.\n\nnode quality/flow.cjs billing\n\nCheck source quality/flow.cjs · Exit 0 and FLOW billing OK\n\nlib/delivery.cjs · Fix delivery wording: zero days shows \"Today\", other travel times preserve existing days wording.\n\nnode quality/flow.cjs transit\n\nCheck source quality/flow.cjs · Exit 0 and FLOW transit OK\n\n8 recorded steps\nRead · lib/rates.cjs\nFinished\nRead · lib/billing.cjs\nFinished\nEdit · lib/rates.cjs\nFinished\nEdit · lib/billing.cjs\nFinished\nVerification · node quality/flow.cjs billing\nCheck passed\nRead · lib/delivery.cjs\nFinished\nEdit · lib/delivery.cjs\nFinished\nVerification · node quality/flow.cjs transit\nCheck passed",
+    "beforeUsage": [
+      {
+        "phase": "planning",
+        "requests": 2,
+        "input": 2085,
+        "output": 2219,
+        "pending": 0
+      },
+      {
+        "phase": "repair",
+        "requests": 4,
+        "input": 7011,
+        "output": 337,
+        "pending": 13886
+      }
+    ],
+    "afterUsage": [
+      {
+        "phase": "planning",
+        "requests": 2,
+        "input": 2085,
+        "output": 2219,
+        "pending": 0
+      },
+      {
+        "phase": "repair",
+        "requests": 4,
+        "input": 7011,
+        "output": 337,
+        "pending": 13886
+      },
+      {
+        "phase": "resume",
+        "requests": 2,
+        "input": 5460,
+        "output": 335,
+        "pending": 0
+      }
+    ],
+    "requests": [
+      {
+        "phase": "planning",
+        "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+        "usage": {
+          "prompt_tokens": 679,
+          "completion_tokens": 130,
+          "total_tokens": 809,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 65
+          }
+        },
+        "tools": [
+          {
+            "tool": "ReadProjectFiles",
+            "arguments": {
+              "files": [
+                "README.md",
+                "lib/billing.cjs",
+                "lib/delivery.cjs",
+                "lib/rates.cjs",
+                ".gitignore",
+                "package.json",
+                "quality/flow.cjs"
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "phase": "planning",
+        "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+        "usage": {
+          "prompt_tokens": 1406,
+          "completion_tokens": 2089,
+          "total_tokens": 3495,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 1906
+          }
+        },
+        "tools": []
+      },
+      {
+        "phase": "repair",
+        "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+        "usage": {
+          "prompt_tokens": 2149,
+          "completion_tokens": 179,
+          "total_tokens": 2328,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 82
+          }
+        },
+        "tools": [
+          {
+            "tool": "EditFileTool",
+            "arguments": {
+              "path": "lib/rates.cjs"
+            }
+          }
+        ]
+      },
+      {
+        "phase": "repair",
+        "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+        "usage": {
+          "prompt_tokens": 2335,
+          "completion_tokens": 106,
+          "total_tokens": 2441,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 11
+          }
+        },
+        "tools": [
+          {
+            "tool": "EditFileTool",
+            "arguments": {
+              "path": "lib/billing.cjs"
+            }
+          }
+        ]
+      },
+      {
+        "phase": "repair",
+        "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+        "usage": {
+          "prompt_tokens": 2527,
+          "completion_tokens": 52,
+          "total_tokens": 2579,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 6
+          }
+        },
+        "tools": [
+          {
+            "tool": "BashTool",
+            "arguments": {
+              "command": "node quality/flow.cjs billing"
+            }
+          }
+        ]
+      },
+      {
+        "phase": "resume",
+        "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+        "usage": {
+          "prompt_tokens": 2643,
+          "completion_tokens": 282,
+          "total_tokens": 2925,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 191
+          }
+        },
+        "tools": [
+          {
+            "tool": "EditFileTool",
+            "arguments": {
+              "path": "lib/delivery.cjs"
+            }
+          }
+        ]
+      },
+      {
+        "phase": "resume",
+        "reportedModel": "private/nvidia/nemotron-3.5-super-120b-a12b",
+        "usage": {
+          "prompt_tokens": 2817,
+          "completion_tokens": 53,
+          "total_tokens": 2870,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 7
+          }
+        },
+        "tools": [
+          {
+            "tool": "BashTool",
+            "arguments": {
+              "command": "node quality/flow.cjs transit"
+            }
+          }
+        ]
+      }
+    ],
+    "commands": [
+      {
+        "stage": "billing"
+      },
+      {
+        "stage": "transit"
+      }
+    ],
+    "runId": "d3dfcdc2-5194-4676-99c4-6a7f62d8cd38",
+    "chatId": "350b1f1d-bcff-405a-9d13-8c12558de10c",
+    "independentPass": true,
+    "firstStageEditsMtimesAndHashesUnchanged": true,
+    "protectedFileHashes": {
+      "README.md": "28ba2797833b7f5536e422354c68f203ce3a158b8957bc29635724dff4bd088f",
+      "delivery-note.txt": "0cfe14f4ea6848732b5ee99bf20fa953e43225f92f190c600f2d6d3d537d624b",
+      "quality/flow.cjs": "df06af7cbc1da2bb1815030fb610f1f8ae24a041f7cd2f0dd51d842a4d23b7ea",
+      "package.json": "c5e6f4ca073212c463b00c27b5d488f975025a503ed378529ff67dd08e13b14d",
+      ".gitignore": "0b25f8b11c206741059dbdfdb92b662bf52c12b74045f7e0f1e1601067d28391"
+    },
+    "currentFixtureGitHead": "315f0953aef2bf6772fa69e4879ac88740f60971",
+    "currentFixtureIndex": "2b608f954f760b0ebb8e2fb90526bf9dc8cd7372",
+    "recovery": "Actual app process killed with SIGKILL after first verified stage. The saved run, ledger prefix and first-stage content were preserved on Resume.",
+    "capture": "The driver passed its no-replay, protected-file and effect assertions and then used the Node-only text expectation. The recorded signed-app timeline, saved chat, checkpoint and token ledger were independently audited without another model call."
+  },
+  "incompleteAttempts": [
+    {
+      "layout": "general",
+      "hostedCalls": 5,
+      "reportedTokens": 4739,
+      "reason": "Error: rendered plan approval timed out ",
+      "diagnosis": "The read tool initially rejected the entire seven-file batch."
+    },
+    {
+      "layout": "general",
+      "hostedCalls": 2,
+      "reportedTokens": 4554,
+      "reason": "Error: rendered plan approval timed out ",
+      "diagnosis": "The provider used its full 2,304-token output allowance in reasoning before emitting the plan."
+    }
+  ]
+}

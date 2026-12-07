@@ -38,8 +38,7 @@ import { reportCapability } from '../core/capability.status';
 
 import type { StoredChunk, VectorDocument, VectorStore } from './vector.store';
 import { evidenceSpan, versionOfText, type EvidenceSpan } from '../context/evidence';
-import { tokenize } from './bm25';
-import { UNKNOWN_SUBJECT_SHARE, contentStems } from './sufficiency';
+import { contentStems } from './sufficiency';
 
 export const RECALL_PREFIX = '[Recalled memory]';
 
@@ -111,16 +110,13 @@ export async function recallForTurn(
 
   let documents;
   try {
-    // A floor of 0: the whole point is finding things phrased differently, and a lexical-overlap
-    // threshold would filter out exactly those.
-    //
     // project-memory is EXCLUDED: the persona already injects those as a prompt block every turn
     // (conventions are deliberately re-shown), and one memory arriving twice — from two paths
     // that cannot see each other — is the exact token cost this module's guards exist to prevent.
     // code is EXCLUDED for the same reason from the other side: source chunks belong to
     // CodeSearchTool, and auto-recall injecting a wall of code into a user turn is displacement,
     // not help. Recall is for durable knowledge; code has its own door.
-    documents = await store.semanticSearch(query, limit, 0, { excludeTags: RECALL_EXCLUDED_TAGS, passages: true });
+    documents = await store.semanticSearch(query, limit, 0, { excludeTags: RECALL_EXCLUDED_TAGS, passages: true, requireRelevantEvidence: true });
   } catch {
     options.signal?.throwIfAborted();
     reportCapability({ id: 'memory-recall', label: 'Memory recall', state: 'degraded',
@@ -132,18 +128,6 @@ export async function recallForTurn(
   reportCapability({ id: 'memory-recall', label: 'Memory recall', state: 'ready',
     reason: 'Memory lookup completed.', impact: '', action: '' });
   if (!documents.length) return null;
-  // Lexical retrieval cannot tell a note that answers from one that shares a word with the question. When at least half
-  // of the question's content words appear in no memory at all, memory does not know the subject: inject nothing
-  // (record 47 §4, benchmark S5). With the dense stage on, a paraphrase can match without shared words, so this stays off.
-  // A store that cannot say how it searched or what it holds (a partial stand-in) gets no abstention, as before.
-  const lexicalOnly = typeof store.lastSearchMode === 'function' && !store.lastSearchMode().dense;
-  if (lexicalOnly && typeof store.unknownTerms === 'function') {
-    const asked = contentStems(query);
-    if (asked.length && store.unknownTerms(asked, { excludeTags: RECALL_EXCLUDED_TAGS }).length / asked.length >= UNKNOWN_SUBJECT_SHARE) {
-      return null;
-    }
-  }
-
   const parts: string[] = [];
   const ids: string[] = [];
   const evidence: EvidenceSpan[] = [];
@@ -153,7 +137,7 @@ export async function recallForTurn(
     // prompt allowance on the first long note. Small budgets still prioritize the best source.
     const reservePerSource = MIN_EXCERPT_CHARS + LABEL_ALLOWANCE + 3;
     const later = Math.min(documents.length - index - 1, Math.max(0, Math.floor((budget - reservePerSource) / reservePerSource)));
-    const passage = passageOf(doc, budget - later * reservePerSource, query);
+    const passage = memoryPassage(doc, budget - later * reservePerSource, query);
     const content = passage.text;
     if (!content) continue;
     // Truncate the last one that fits rather than dropping it: a partial memory is usually still
@@ -199,6 +183,49 @@ const LABEL_ALLOWANCE = 28;
 /** A later chunk is excerpted only when at least this much of the budget is left for it. */
 const MIN_EXCERPT_CHARS = 120;
 
+/** Find the strongest cluster of query terms, leaving space after it for the answering value. */
+function excerptWithinLine(line: string, weight: ReadonlyMap<string, number>, budget: number): string {
+  const hits = Array.from(line.matchAll(/\S+/gu)).flatMap(match => {
+    const terms = contentStems(match[0]).filter(term => weight.has(term));
+    return terms.length && match[0].length <= budget
+      ? [{ start: match.index!, end: match.index! + match[0].length, terms }]
+      : [];
+  });
+  if (!hits.length) return line.slice(0, budget).trimEnd();
+
+  const counts = new Map<string, number>();
+  let score = 0;
+  const update = (terms: string[], delta: 1 | -1) => {
+    for (const term of terms) {
+      const before = counts.get(term) ?? 0;
+      const after = before + delta;
+      counts.set(term, after);
+      if (!before || !after) score += delta * weight.get(term)!;
+    }
+  };
+  let left = 0;
+  let bestScore = -1;
+  let best = { start: hits[0].start, end: hits[0].end };
+  for (const hit of hits) {
+    update(hit.terms, 1);
+    // Use at most two thirds of the excerpt for matched anchors, except for a single long term.
+    while (hits[left] !== hit && hit.end - hits[left].start > Math.floor(budget * 2 / 3)) {
+      update(hits[left++].terms, -1);
+    }
+    const start = hits[left].start;
+    if (score > bestScore || (score === bestScore && hit.end - start < best.end - best.start)) {
+      bestScore = score;
+      best = { start, end: hit.end };
+    }
+  }
+  const spare = budget - (best.end - best.start);
+  let start = Math.max(0, Math.min(line.length - budget, best.start - Math.floor(spare / 3)));
+  let end = start + budget;
+  while (start < best.start && !/\s/.test(line[start - 1] ?? ' ') && !/\s/.test(line[start])) start++;
+  while (end > best.end && !/\s/.test(line[end - 1]) && !/\s/.test(line[end] ?? ' ')) end--;
+  return line.slice(start, end).trim();
+}
+
 /**
  * The lines of `text` that best answer `query`, contiguous and within `budget` characters: the line holding the most
  * weight of query terms, widened by its neighbours while they fit. A term weighs more the fewer lines hold it, so a
@@ -211,8 +238,8 @@ export function answeringExcerpt(text: string, query: string, budget: number): s
   if (budget <= 0) return '';
   if (text.length <= budget) return text;
   const lines = text.split('\n');
-  const terms = [...new Set(tokenize(query))];
-  const lineTerms = lines.map((line) => new Set(tokenize(line)));
+  const terms = contentStems(query);
+  const lineTerms = lines.map(line => new Set(contentStems(line)));
   const weight = new Map(terms.map((term) => {
     const holding = lineTerms.filter((set) => set.has(term)).length;
     return [term, holding ? Math.log(1 + lines.length / holding) : 0] as const;
@@ -225,7 +252,7 @@ export function answeringExcerpt(text: string, query: string, budget: number): s
     if (score > bestScore) { bestScore = score; best = i; }
   });
   if (best < 0) return text.slice(0, budget).trimEnd();
-  if (lines[best].length > budget) return lines[best].slice(0, budget).trimEnd();
+  if (lines[best].length > budget) return excerptWithinLine(lines[best], weight, budget);
   let start = best;
   let end = best + 1;
   let length = lines[best].length;
@@ -239,7 +266,7 @@ export function answeringExcerpt(text: string, query: string, budget: number): s
 
 const PASSAGE_JOINER = '\n  ';
 
-function passageOf(doc: VectorDocument, budget: number, query: string): Passage {
+export function memoryPassage(doc: VectorDocument, budget: number, query: string): Passage {
   const chunks = doc.chunks ?? [];
   const matched = doc.matchedChunks ?? [];
   if (!matched.length || !chunks.length) {

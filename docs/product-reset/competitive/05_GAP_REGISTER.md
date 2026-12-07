@@ -1,5 +1,202 @@
 # Bimax gap register
 
+## Reviewable plans for ordinary repair requests
+
+**Implemented and Measured** for conventional Python unittest pairs and bounded
+JavaScript and TypeScript `node:test` groups. The engine derives eligible files and
+commands, the model proposes individual edits and their stage order, and the Mac
+requires approval before repair tools run. Resume reads the stored plan and
+confirmed effects. Discovery for an installed Jest or Vitest CLI in a conventional
+root package is also **Implemented and Measured**. Declared root-package
+workspaces have package-bound stages and durable phase usage, **Implemented and
+Measured** on a signed two-package crash and Resume journey. Custom wrappers,
+broader workspace layouts and plans that revisit the same file remain **Target**.
+[Python record](../125_REVIEWABLE_REPAIR_PLANS.md) ·
+[Grouped-stage record](../126_JS_TS_GROUPED_REPAIR_STAGES.md).
+
+**Implemented and Measured** for the optimized, approved native Node.js repair
+path. It sends a shorter prompt, preloads the pending stage's small files, and
+ends from confirmed test results. One signed, same-model pair preserved the exact
+diff and duplicate-free Resume while using half the model calls. Broader runner,
+task and model-tier qualification remains **Target**.
+[Paired usage and recovery](../126_JS_TS_GROUPED_REPAIR_STAGES.md#spend-less-on-approved-nodejs-repairs).
+[Jest and Vitest pairs](../127_JEST_VITEST_REPAIR_ECONOMY.md).
+[Monorepo plans and phase usage](../128_MONOREPO_REPAIR_AND_PHASE_USAGE.md).
+
+The model-discovered fallback is **Implemented and Measured** on a custom-command
+and shortcut-import fixture. The model chooses files and checks from read-only
+project evidence, while the saved approved plan governs execution and Resume.
+Broader repository layouts and proof from opaque or external checks remain **Target**.
+[Model-discovered plans](../129_MODEL_DISCOVERED_REPAIR_PLANS.md).
+
+## Resume between explicit repair stages
+
+**Implemented and Measured** for explicit ordered file edits paired with unique
+foreground checks. A signed Python repair resumed between stages and also attached
+to the original check after an app crash. Stop worked while recovery waited.
+Unbounded ad hoc plans, automatic continuation without an authenticated receipt
+and clean-Mac qualification remain **Target**.
+[Python recovery record](../124_PYTHON_STAGED_RESUME.md).
+
+## Focused repair completion from a saved receipt
+
+**Implemented and Measured** on signed live NVIDIA SemVer runs. An explicitly
+named and fully covered check closes a bounded repair without a model wrap-up
+request. General command coverage, the local tier, multi-stage repair recovery
+and clean-Mac qualification remain **Target**.
+[Signed comparison](../123_SIGNED_REPAIR_PAIRS_AND_RUN_UI.md#finish-an-explicitly-bounded-repair-from-its-receipt).
+
+## Model token accounting and Mac limits — 2026-12-07
+
+**Implemented and Measured** shared Mac token accounting and configurable daily and
+per-run admission with a two-project signed-app fixture and a concurrent reservation
+test. Standing retrieval warnings are available in Support. Subscription entitlements
+and cross-device quota enforcement remain **Target**.
+[Token accounting record](../121_CLEAN_CHECKOUT_AND_DIRTY_REPO_RECOVERY.md#mac-token-accounting-and-limits--2026-12-07).
+
+## Verification assertions before focused repairs — 2026-12-07
+
+**Implemented** bounded read-only discovery of a named Node verification command's
+literal test sources before the first model request on focused repairs. **Measured**
+faster first-pass verification on two fresh signed-app repairs with the same hosted model.
+Broader test discovery and representative first-pass latency remain **Target**.
+[Verification record](../121_CLEAN_CHECKOUT_AND_DIRTY_REPO_RECOVERY.md#verification-assertions-before-focused-repairs--2026-12-07).
+
+## Single Mac model picker — 2026-12-07
+
+**Implemented** one live provider-backed picker for the Mac chat model. Image and video
+model preferences live in Settings and default to None. Generation support and provider-wide
+modality metadata coverage remain **Target**.
+[Single picker record](../121_CLEAN_CHECKOUT_AND_DIRTY_REPO_RECOVERY.md#single-mac-model-picker--2026-12-07).
+
+## Model catalog and focused code repairs — 2026-12-07
+
+**Implemented** the searchable, role-based Mac model catalog and a focused smart-context
+repair path for explicitly named source files. **Measured** the paired two-file repairs
+with the same hosted model. Broader coding latency, billed cost, and automatic model
+routing remain **Target**. [Signed app and paired repair evidence](../121_CLEAN_CHECKOUT_AND_DIRTY_REPO_RECOVERY.md#model-catalog-and-focused-multi-file-repairs--2026-12-07).
+
+## Recorded task completion and Mac chat wrapping — 2026-12-06
+
+**Implemented and Measured in one installed journey.** The repository turn
+uses fresh tool evidence for its final reply, fails the no-tool false-success control
+and preserves the one-edit, one-command outage recovery. Chat text reflows with
+the right inspector open at the native minimum width. Wider intent coverage,
+hosted tiers and full R01 remain **Target**.
+[Completion and layout record](../121_CLEAN_CHECKOUT_AND_DIRTY_REPO_RECOVERY.md#recorded-completion-and-responsive-chat--2026-12-06).
+
+## Real-model dirty-repo provider retry — 2026-12-06
+
+**Measured for the staged local 3B case.** The installed app repaired a tracked
+source file, passed its tests, then recovered from a disconnect and HTTP 503 with
+one edit and one command total. Completion text still suggested a repeat. The
+0.5B run made no repair and the hosted routes were denied before inference.
+Unrestricted repair, cross-tier recovery, and full R01 remain **Target**.
+[Recovery record](../121_CLEAN_CHECKOUT_AND_DIRTY_REPO_RECOVERY.md#live-model-dirty-repository-provider-interruption--2026-12-06).
+
+## Exact numbered findings from saved notes — 2026-12-06
+
+**Implemented and Measured on the installed Mac fixture.** Stored finding numbers 56
+and 57 now survive both selection and rendering. Both exact file lookups skip the
+model reader once the source entry is unique. All five unsupported controls still
+abstain. Broader answer quality across corpora and models and full R02 remain **Target**.
+[Numbered finding evidence](../100_CONTEXT_MEMORY_RAG_AUDIT.md#exact-numbered-findings-in-saved-notes--2026-12-06).
+
+## Standalone numeric replies and ordered lists — 2026-12-06
+
+**Implemented and Measured** on seven installed Mac renderer cases. A standalone
+number with list punctuation is visible, including while it streams. Populated ordered
+lists preserve their own numbering and item structure. Physical phone and release
+qualification remain **Target**.
+[Numeric reply verification](../116_CLASSIC_RENDERER_AND_STREAM_RECOVERY.md#standalone-numeric-replies-and-ordered-list-starts--2026-12-06).
+
+## Natural questions about saved notes — 2026-12-06
+
+**Implemented and Measured** on 12 installed turns with a real local reader. Four natural
+lookups and one explicit control returned supported excerpts. Four unsupported lookups
+refused to guess. Three ordinary chats retained the general chat path, including a turn
+immediately after a grounded lookup in the same conversation. Broader linguistic
+coverage and full installed R02 remain **Target**.
+[Natural saved-notes routing](../100_CONTEXT_MEMORY_RAG_AUDIT.md#natural-questions-about-saved-notes--2026-12-06).
+
+## Answers from saved notes only — 2026-12-06
+
+**Implemented and Measured** for the installed, explicitly scoped answer path. The local
+reader answered all eight of the earlier fact questions correctly and declined all eight
+unsupported cases, including two with related notes. Bimax renders validated source excerpts
+and skips the reader when memory returns no evidence. Broader reader and corpus qualification,
+ordinary auto-recall answer quality, and full installed R02 remain **Target**.
+[Saved-notes answer verification](../100_CONTEXT_MEMORY_RAG_AUDIT.md#answers-from-saved-notes-only--2026-12-06).
+
+## MiniLM paraphrase follow-through — 2026-12-06
+
+**Implemented and Measured** on the original umbrella control and a paired 14-question
+installed run using real Bimax project notes. MiniLM recalled the intended eight sources
+with zero unrelated excerpts or no-answer recall. The reader produced the same five
+correct fact answers on both builds. General reader quality and full installed R02 remain
+**Target**. [MiniLM real-note verification](../100_CONTEXT_MEMORY_RAG_AUDIT.md#minilm-clear-winner-recall-on-real-project-notes--2026-12-06).
+
+## Model-calibrated memory and shared identifiers — 2026-12-06
+
+**Implemented and Measured** on a paired 36-question installed Mac holdout. MiniLM and Nomic
+preserved all previously correct fact answers. Snowflake recovered an additional paraphrase.
+All three sent zero unrelated excerpts on the fixture. The four qualified shared-ID cases
+selected the intended source and the ambiguous bare ID abstained. Broader corpora and readers,
+live reranking, and full installed R02 remain **Target**.
+[Calibration and holdout](../100_CONTEXT_MEMORY_RAG_AUDIT.md#model-calibrated-memory-admission-and-shared-identifiers--2026-12-06).
+
+## Installed memory answer holdout — 2026-12-06
+
+**Measured** on 32 fresh synthetic questions in the signed installed Mac app. Qwen2.5 3B
+answered none of the 24 memory-dependent questions with an empty store. MiniLM, Nomic and
+Snowflake answered 21, 21 and 20 respectively. All three sent notes on no-answer prompts.
+The global cosine floor admitted a median of 30 Nomic distractor notes on the eight
+negative controls. All three reader runs answered the same shared-ID question incorrectly.
+Per-model calibration, same-identifier distractor filtering and full R02 remain **Target**.
+[Holdout method and results](../100_CONTEXT_MEMORY_RAG_AUDIT.md#installed-memory-answer-holdout--2026-12-06).
+
+## Memory relevance and late facts — 2026-12-06
+
+Audit 100 A04/A05 are **Implemented**. The signed installed Mac app passed five outgoing-prompt
+checks with a real local MiniLM embedding backend. The checks cover two no-answer prompts, a
+paraphrase, an exact identifier and a fact near the end of a long line within the recall budget.
+The wider quality and latency corpus, live model answer qualification and the full installed
+R02 journey remain **Target**. [Audit 100 follow-through](../100_CONTEXT_MEMORY_RAG_AUDIT.md#memory-relevance-and-long-line-excerpts--2026-12-06).
+
+## Desktop composer acceptance and retry — 2026-12-06
+
+The project composer waits for durable acceptance in its own conversation. Refused sends keep
+the draft and surface Retry. Reusing an accepted message ID acknowledges the existing row.
+The packaged storage-failure fixture and the ordinary send regression are scoped in
+[record 118](../118_PERSISTENCE_AND_DISPATCH_REPAIR.md). The floating bar and full R01 remain Target
+for this acceptance case.
+
+## Clean checkout and recovery — record 121, 2026-12-06
+
+The pinned relative mobile dependencies and platform-aware CI workflow passed hosted Linux and
+macOS jobs. Review shows the files reported by a Node wrapper's LCOV runner. Count-only wrappers
+retain unknown coverage. The installed Mac fixture measures automatic retry after transient 503s,
+read-only continuation after sustained 503s, and termination and cleanup of a stalled delegated
+worker with an unchanged checkout. Each recovery keeps the original conversation, edit and
+verification effect. Live-provider failover and recovery of an orphaned worker with pending
+source changes remain Target.
+[Record 121](../121_CLEAN_CHECKOUT_AND_DIRTY_REPO_RECOVERY.md).
+
+## Desktop scope and audit refresh — record 120, 2026-12-06
+
+God’s Land is retired from the shipping app. [Record 120](../120_DESKTOP_ARCHITECTURE_AND_CODE_AUDIT.md)
+maps the active app and records fresh reproductions of dense recall abstention, excerpt loss and
+the latent approval cleanup defect. The local Desktop update and preserved profile are scoped
+separately from hosted CI, installed crash recovery and competitive task results.
+
+## A04 queued message identity — 2026-12-06
+
+**Implemented with local verification.** The composer, main process and engine share the accepted
+input ID. Repeated words retain separate positions through queued dispatch, duplicate echoes,
+saved conversation reload and phone history projection. Older queued bubbles reconcile by display
+text in submission order. See the [acceptance gate](../08_ACCEPTANCE_GATES.md). Hosted CI,
+portable mobile dependency resolution, memory evidence quality and installed recovery remain open.
+
 ## A03 history admission and recovery — record 119, 2026-10-31
 
 [Record 119](../119_HISTORY_LIMIT_AND_RECOVERY.md): **Implemented with bounded local verification**.
@@ -807,3 +1004,46 @@ unsupported Expo Go OAuth path. Record 106 resumes the same existing Free projec
 in-app availability, no unsupported browser launch, and session-checked callbacks. No local auth
 bypass is introduced. Health, local tests and actual email/provider/phone outcomes remain separate
 qualification dimensions; see the service end-state receipt before claiming live recovery.
+
+### Desktop long conversation performance — 2026-12-06
+
+**Implemented** in [record 119](../119_HISTORY_LIMIT_AND_RECOVERY.md). Conversation discovery
+runs off Electron main. Large chat selection loads collapsed reasoning on demand. Incremental
+saves preserve the existing transcript base. Crash/provider qualification across R01, aggregate
+history memory budgets and in-app history above 32 MiB remain Target or unmeasured.
+
+
+**Startup follow-up** in [record 119](../119_HISTORY_LIMIT_AND_RECOVERY.md#startup-critical-path-follow-up--2026-12-06).
+Optional renderer surfaces load on demand. The installed fixture measured a smaller entry and
+faster warm window mounting while preserving long-history and input identity. Signed first-launch
+latency before renderer navigation and clean-Mac qualification remain unmeasured/Target.
+
+
+**Measured** one same-Mac local signed update with an unchanged, reused Electron runtime
+in [record 119](../119_HISTORY_LIMIT_AND_RECOVERY.md#first-launch-after-a-signed-local-update--2026-12-06).
+The prior framework's signed bytes were reused under the same local certificate. A fresh
+or changed Electron runtime and Apple-notarized clean-Mac distribution remain Target.
+
+
+### Durable project runs — 2026-12-06
+
+[Record 121](../121_CLEAN_CHECKOUT_AND_DIRTY_REPO_RECOVERY.md#durable-run-checkpoints-and-timeline--2026-12-06)
+implements tool-start and result checkpoints with Resume, Stop and Review for the latest supported
+repository turn. Resume reconciles already recorded effects; unknown or unfinished effects require
+a new instruction. Automatic continuation and the rest of R01 remain Target.
+
+
+[Unfinished verification recovery](../121_CLEAN_CHECKOUT_AND_DIRTY_REPO_RECOVERY.md#resume-unfinished-verification-after-an-app-crash--2026-12-07)
+adds an independent live-command receipt and guarded continuation before a first check. Bimax
+keeps unknown or untracked effects in Review. Arbitrary interrupted tools, cross-model failover and
+the rest of R01 remain Target.
+
+[Retry after verification process death](../121_CLEAN_CHECKOUT_AND_DIRTY_REPO_RECOVERY.md#resume-a-killed-verification-process--2026-12-07)
+allows Resume to run the exact interrupted foreground check when the supervisor has a confirmed
+death receipt and completed edits match disk. The retry goes through shell approval, retains
+attempt lineage, and sends no model request. Missing receipts and arbitrary side effects remain Target.
+
+[Mac restart recovery](../121_CLEAN_CHECKOUT_AND_DIRTY_REPO_RECOVERY.md#recover-verification-across-a-mac-restart--2026-12-07)
+records the boot session and persists a launch gate. Signed-app simulations measured confirmed
+retry, durable exit reuse and Review for an unknown command. A physical Mac restart, abrupt power
+loss and general R01 remain Target.

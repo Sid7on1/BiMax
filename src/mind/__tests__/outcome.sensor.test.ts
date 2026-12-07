@@ -1,11 +1,19 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { observeClaim, observeCommandOutcome, claimPath, commandOutput } from '../outcome.sensor';
+import { observeClaim, observeCommandOutcome, claimPath, commandOutput, reportedNodeTests } from '../outcome.sensor';
 import { EpistemicLedger, __setEpistemicLedger } from '../epistemic.ledger';
 import { EventLedger, __setEventLedger } from '../event.ledger';
 import * as selfModel from '../self.model';
 import { Span, AttrValue, toOtlpJson } from '../../telemetry/trace';
+import { createBashTool } from '../../tools/implementations/bash.tool';
+import { engineEvents } from '../../engine/events';
+import * as session from '../../engine/session';
+import * as sessionRecorder from '../../engine/session.recorder';
+import { ReviewManager } from '../../review/review.manager';
+import { observeToolOutcome } from '../../core/tool.outcome.observers';
+import { freshTestReport } from '../../review/review.verdict';
+import type { TypedOutcome } from '../../tools/outcome';
 
 function capture(id: string) {
   const attributes: Record<string, AttrValue> = {};
@@ -61,6 +69,80 @@ describe('reachable command outcome sensor', () => {
     expect(check.attributes['bimax.evidence.output_files']).toEqual(['src/a.ts']);
     expect(check.attributes['bimax.evidence.files']).toEqual([]);
   });
+  it.each([false, true])('preserves the real Node wrapper receipt with runner coverage enabled: %s', async coverage => {
+    fs.writeFileSync(path.join(root, 'source.cjs'), 'exports.add = (a, b) => a + b;');
+    fs.writeFileSync(path.join(root, 'unexecuted.cjs'), 'exports.add = (a, b) => a - b;');
+    fs.writeFileSync(path.join(root, 'probe.test.cjs'), "require('node:test')('real test', () => require('node:assert').equal(require('./source.cjs').add(2, 2), 4));");
+    const args = coverage
+      ? ['--test', '--experimental-test-coverage', '--test-reporter=spec', '--test-reporter-destination=stdout', '--test-reporter=lcov', '--test-reporter-destination=stdout', '--test-coverage-exclude=*.test.cjs', 'probe.test.cjs']
+      : ['--test', 'probe.test.cjs'];
+    fs.writeFileSync(path.join(root, 'run-jest.cjs'), `require('node:child_process').execFileSync(process.execPath, ${JSON.stringify(args)}, { stdio: 'inherit' });`);
+    jest.spyOn(session, 'sessionDir').mockReturnValue(root);
+    jest.spyOn(sessionRecorder, 'getSessionRecorder').mockReturnValue({ currentId: () => 'wrapper' } as ReturnType<typeof sessionRecorder.getSessionRecorder>);
+    const review = new ReviewManager();
+    review.syncSession();
+    review.onChange({ tool: 'EditFileTool', file: 'source.cjs' });
+    ledger.openClaim('js', 0.8, 'source.cjs');
+    const onReport = (report: Parameters<ReviewManager['onReportedTests']>[0]) => review.onReportedTests(report);
+    engineEvents.on('review_test_report', onReport);
+    try {
+      let typed: TypedOutcome | undefined;
+      const command = 'node run-jest.cjs';
+      const result = await createBashTool({ approveTaskExecution: async () => undefined } as any)
+        .execute({ command }, { cwd: root, reportOutcome: (report: TypedOutcome) => { typed = report; } });
+      expect(typed?.exitCode).toBe(0);
+      const outcome = { call: { id: 'wrap', name: 'BashTool', args: JSON.stringify({ command }) },
+        result: String(result), typed, isError: false, span: capture('wrap').span, durationMs: 1, cwd: root, background: false };
+      observeToolOutcome(outcome);
+      const snapshot = review.snapshot();
+      expect(snapshot.verifications).toEqual([expect.objectContaining({ command, ok: true, reportedPasses: 1, repoWide: false, coveredFiles: [], settled: 0 })]);
+      expect(snapshot.verifications[0].reportedCoverageFiles).toEqual(coverage ? ['source.cjs'] : undefined);
+      expect(freshTestReport(snapshot.changes, snapshot.verifications)).toBe(1);
+      expect(snapshot.state).toBe('unverified');
+      expect(snapshot.nextAction).toMatch(/reported passing tests/);
+      expect(ledger.stats().open).toBe(1);
+      const restored = new ReviewManager();
+      restored.syncSession();
+      try {
+        expect(restored.snapshot().verifications).toEqual(snapshot.verifications);
+      } finally {
+        restored.shutdown();
+      }
+      observeToolOutcome({ ...outcome, typed: { ...typed!, exitCode: 1 } });
+      observeToolOutcome({ ...outcome, background: true });
+      expect(review.snapshot().verifications).toHaveLength(1);
+      expect(reportedNodeTests(command, JSON.stringify({ stdout: '# tests 0\n# suites 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 1' }), root)).toBeUndefined();
+      expect(reportedNodeTests(command, String(result), root + '-other')).toBeUndefined();
+    } finally {
+      engineEvents.off('review_test_report', onReport);
+      review.shutdown();
+    }
+  });
+
+  it('discards escaping, missing, zero-hit, and unfinished report records', () => {
+    const file = path.join(root, 'real file.cjs');
+    fs.writeFileSync(file, 'module.exports = 1');
+    fs.symlinkSync(__filename, path.join(root, 'escape.cjs'));
+    const summary = '# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 1';
+    const stdout = `${summary}\nSF:escape.cjs\nLH:1\nend_of_record\nSF:missing.cjs\nLH:1\nend_of_record\nSF:real file.cjs\nLH:0\nend_of_record\nSF:real file.cjs\nLH:1`;
+    expect(reportedNodeTests('node verify.cjs', JSON.stringify({ stdout }), root)).toEqual({ passes: 1 });
+    expect(reportedNodeTests('node verify.cjs', JSON.stringify({ stdout: `${stdout}\nend_of_record` }), root))
+      .toEqual({ passes: 1, reportedCoverageFiles: ['real file.cjs'] });
+    expect(reportedNodeTests('node verify.cjs', JSON.stringify({ stdout: `${stdout}\n...[truncated]` }), root)).toBeUndefined();
+    expect(reportedNodeTests('node verify.cjs', JSON.stringify({ stdout: `${summary.replace('# fail 0', '# fail 1')}\n${stdout}` }), root)).toBeUndefined();
+  });
+
+  it('retains late complete LCOV records across the foreground shell output budget', () => {
+    fs.writeFileSync(path.join(root, 'late.cjs'), 'module.exports = 1');
+    const summary = '# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 1';
+    const record = 'SF:late.cjs\nLH:1\nend_of_record';
+    const stdout = [summary, 'coverage detail\n'.repeat(2100), record].join('\n');
+    expect(reportedNodeTests('node verify.cjs', JSON.stringify({ stdout }), root))
+      .toEqual({ passes: 1, reportedCoverageFiles: ['late.cjs'] });
+    const overBudget = [summary, 'coverage detail\n'.repeat(3500), record].join('\n');
+    expect(reportedNodeTests('node verify.cjs', JSON.stringify({ stdout: overBudget }), root)).toEqual({ passes: 1 });
+  });
+
   it('normalizes exact project-relative paths, excludes outside paths and preserves OTLP arrays', () => {
     expect(claimPath(path.join(root, 'src/a.ts'), root, root)).toBe('src/a.ts');
     expect(claimPath('../a.ts', root, root)).toBeUndefined();

@@ -1,8 +1,9 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { recallQuery, recallKey, recallForTurn, RECALL_PREFIX } from '../memory/recall';
+import { answeringExcerpt, recallQuery, recallKey, recallForTurn, RECALL_PREFIX } from '../memory/recall';
 import { VectorStore } from '../memory/vector.store';
+import { createMemoryQueryTool } from '../tools/implementations/memory.tool';
 
 /**
  * The recall policy — the stage that decides whether the rest of the pipeline is ever used.
@@ -98,6 +99,40 @@ describe('what recall injects', () => {
     const recalled = await recallForTurn(store, 'tell me about the permission', { maxChars: 300 });
     expect(recalled).not.toBeNull();
     expect(recalled!.text.length).toBeLessThan(600);
+  });
+
+  test('selects the late answering clause and records exactly the excerpt shown to the model', async () => {
+    const query = 'What is the Orion archive recovery code?';
+    const fact = 'Orion archive recovery code: ORION-93VX, reserved for the blue vault.';
+    const note = `Orion planning notes. ${'Routine status and maintenance records. '.repeat(85)}${fact}`;
+    expect(answeringExcerpt(note, query, 120)).toContain(fact);
+    const store = new VectorStore(null, null, {
+      storePath: path.join(tmp, 'legacy-long-lines.json'),
+      chunker: (id, text) => [{ id: `${id}#0`, text }],
+    });
+    await store.storeDocument('archive', note, ['note']);
+    const recalled = await recallForTurn(store, query, { maxChars: 160 });
+    expect(recalled?.ids).toEqual(['archive']);
+    expect(recalled?.text).toContain(fact);
+    expect(recalled!.text.split('\n').slice(1).join('\n').length).toBeLessThanOrEqual(160);
+    const [span] = recalled!.evidence;
+    expect(span.locator).toMatchObject({ documentId: 'archive', partial: true });
+    expect(note).toContain(span.text);
+    expect(recalled?.text).toContain(span.text);
+
+    const tool = createMemoryQueryTool({ approveTaskExecution: async () => undefined } as any, store);
+    expect(await tool.execute({ query }, { cwd: tmp })).toContain(fact);
+    expect(await tool.execute({ query: 'Which fruit is used for the solstice dessert?' }, { cwd: tmp }))
+      .toContain('No relevant memories');
+  });
+
+  test('the excerpt favors distinctive terms and preserves the following Unicode value', () => {
+    const fact = '部署方案 批准窗口 法兰克福 值班员：佐藤';
+    const source = `部署方案 ${'普通进度 记录说明 '.repeat(70)}${fact}`;
+    const shown = answeringExcerpt(source, '部署方案 批准窗口 法兰克福', 52);
+    expect(shown).toContain(fact);
+    expect(source).toContain(shown);
+    expect(shown.length).toBeLessThanOrEqual(52);
   });
 
   test('a retrieval failure returns null instead of failing the turn', async () => {

@@ -2,7 +2,7 @@
 // active provider must be read from BGW_PROVIDER lazily, and /provider (setProvider) must override.
 const KEY_VARS = [
   'NVIDIA_API_KEY', 'OPENROUTER_API_KEY', 'OPENAI_API_KEY',
-  'BGW_PROVIDER', 'BIMAX_DESKTOP_STRICT_MODEL',
+  'BGW_PROVIDER', 'BIMAX_DESKTOP_STRICT_MODEL', 'BIMAX_DESKTOP_ONE_MODEL',
 ];
 
 function freshProvider(env: Record<string, string | undefined>) {
@@ -60,6 +60,11 @@ describe('buildKeyPool — single active provider', () => {
       BGW_PROVIDER: 'openrouter',
       BIMAX_DESKTOP_STRICT_MODEL: 'moonshotai/kimi-k3',
     });
+    expect(buildKeyPool()).toEqual([]);
+  });
+
+  it('never borrows another provider key for the single Mac model', () => {
+    const { buildKeyPool } = freshProvider({ NVIDIA_API_KEY: 'nv1', BGW_PROVIDER: 'openrouter', BIMAX_DESKTOP_ONE_MODEL: '1' });
     expect(buildKeyPool()).toEqual([]);
   });
 });

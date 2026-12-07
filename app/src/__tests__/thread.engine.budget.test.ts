@@ -1,4 +1,4 @@
-import { maxLiveEngines, MAX_LIVE_ENGINES } from '../main/thread.manager';
+import { ENGINE_BUDGET_BYTES, RESERVE_BYTES, maxLiveEngines, MAX_LIVE_ENGINES } from '../main/thread.budget';
 
 const GB = 1024 ** 3;
 
@@ -46,5 +46,11 @@ describe('live-engine budget follows measured memory', () => {
     // answer at N gigabytes is strictly fewer than N gigabytes divided by one engine.
     const naive = Math.floor((4 * GB) / (320 * 1024 * 1024));
     expect(maxLiveEngines(4 * GB)).toBeLessThan(naive);
+  });
+
+  test('resident engines consume a slot without charging their memory against available bytes twice', () => {
+    expect(maxLiveEngines(RESERVE_BYTES + ENGINE_BUDGET_BYTES, 2)).toBe(3);
+    expect(maxLiveEngines(RESERVE_BYTES, 2)).toBe(2);
+    expect(maxLiveEngines(RESERVE_BYTES + 3 * ENGINE_BUDGET_BYTES, 3)).toBe(MAX_LIVE_ENGINES);
   });
 });

@@ -5,6 +5,7 @@ import { IGovernor } from '../../core/interfaces';
 import { buildTool } from '../tool.factory';
 import { backupFile, unifiedDiff, compactDiff, capDiff } from '../../engine/fileEditor';
 import { checkEditSyntax, shieldEdit } from '../syntax.check';
+import { compareModuleExports, withExportSummary } from '../../review/module.exports';
 import { requestDiffApproval } from '../../engine/diffApproval';
 import { checkBlastRadius } from '../../engine/blastGate';
 import { globalTransactionManager } from '../../core/transaction.manager';
@@ -138,7 +139,11 @@ export const createMultiEditTool = (governor: IGovernor) => buildTool({
 
     // Inline diff approval — show the whole batch as one diff; reject is all-or-nothing.
     const combinedDiff = order.map(f => unifiedDiff(originals.get(f)!, working.get(f)!, path.relative(cwd, f))).join('\n');
-    const approved = await requestDiffApproval(`MultiEdit: ${edits.length} edit(s) across ${order.length} file(s)`, combinedDiff);
+    const moduleExports = order.flatMap(file => {
+      const change = compareModuleExports(file, originals.get(file)!, working.get(file)!);
+      return change ? [change] : [];
+    });
+    const approved = await requestDiffApproval(withExportSummary(`MultiEdit: ${edits.length} edit(s) across ${order.length} file(s)`, moduleExports), combinedDiff);
     if (!approved) return outcomeRejected(`MultiEdit rejected by user. No changes were made.`);
 
     // Phase 2 — governance approval for every distinct file BEFORE any write, so a
@@ -180,6 +185,6 @@ export const createMultiEditTool = (governor: IGovernor) => buildTool({
 
     const diff = capDiff(order.map(f => compactDiff(originals.get(f)!, working.get(f)!, path.relative(cwd, f))).join('\n'));
     const syntaxWarn = order.map(f => checkEditSyntax(f, working.get(f)!) || '').join('');
-    return outcomeOk(`Applied ${edits.length} edit(s) across ${order.length} file(s):\n${diff}${syntaxWarn}`);
+    return outcomeOk(`Applied ${edits.length} edit(s) across ${order.length} file(s):\n${diff}${syntaxWarn}`, { moduleExports });
   },
 }, governor);

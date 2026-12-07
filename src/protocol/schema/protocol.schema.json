@@ -842,6 +842,9 @@
         "text": {
           "type": "string"
         },
+        "inputId": {
+          "type": "string"
+        },
         "displayText": {
           "type": "string"
         },
@@ -888,6 +891,12 @@
           "const": "steer"
         },
         "text": {
+          "type": "string"
+        },
+        "inputId": {
+          "type": "string"
+        },
+        "displayText": {
           "type": "string"
         }
       },

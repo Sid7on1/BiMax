@@ -138,11 +138,19 @@ export function normalizeReviewSnapshot(raw: unknown): ReviewSnapshot | null {
       ...(change.lastCallId ? { lastCallId: str(change.lastCallId) } : {}),
       lastAt: num(change.lastAt),
     })),
+    moduleExports: arr<unknown>(raw.moduleExports).filter(isRecord).map(change => ({
+      file: str(change.file),
+      added: arr<unknown>(change.added).filter((name): name is string => typeof name === 'string'),
+      removed: arr<unknown>(change.removed).filter((name): name is string => typeof name === 'string'),
+    })).filter(change => change.file && (change.added.length || change.removed.length)),
     verifications: arr<Record<string, any>>(raw.verifications).filter(isRecord).map(check => ({
       command: str(check.command),
       // A verification whose result was not stated is NOT a pass.
       ok: check.ok === true,
       settled: num(check.settled),
+      ...(Number.isSafeInteger(check.reportedPasses) && check.reportedPasses > 0
+        ? { reportedPasses: check.reportedPasses } : {}),
+      reportedCoverageFiles: arr<unknown>(check.reportedCoverageFiles).filter((file): file is string => typeof file === 'string').slice(0, 50),
       coveredFiles: arr<string>(check.coveredFiles).map(str),
       repoWide: check.repoWide === true,
       at: num(check.at),

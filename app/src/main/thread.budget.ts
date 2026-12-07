@@ -15,8 +15,8 @@ import type { ThreadSummary } from '../shared/threads';
  * still have idle cores, or under it and still be CPU-saturated. See the glossary in AGENTS.md.
  */
 export const MAX_LIVE_ENGINES = 4;
-const ENGINE_BUDGET_BYTES = 320 * 1024 * 1024;
-const RESERVE_BYTES = 512 * 1024 * 1024;
+export const ENGINE_BUDGET_BYTES = 384 * 1024 * 1024;
+export const RESERVE_BYTES = 512 * 1024 * 1024;
 
 /**
  * How many threads may hold a live engine at once: MAX_LIVE_ENGINES, or fewer when free memory cannot carry that many.
@@ -27,28 +27,18 @@ const RESERVE_BYTES = 512 * 1024 * 1024;
  * for a long while (supervisor/resources.ts, "adaptive, not hardcoded"); this cap sat beside it as a
  * bare `4` and consulted none of it.
  *
- * BOTH constants are measured, 2026-09-18 on this source, because a guessed one here silently costs
- * the user concurrent tasks:
+ * The reservation gives the measured engine footprint room to grow during a turn, with a
+ * separate system reserve. Available memory already excludes resident engines. Their slots are
+ * counted toward the ceiling, while current headroom pays for additional launches.
  *
- *   engine RSS at idle    295 MB shipped bundle · 272 MB the bun binary it replaced · 214 MB tsc dev
- *   Electron's own tree   242 MB across 6 processes in development, 85 MB packaged and idle
- *
- * So 320 MB per engine — a little above the worst engine reading, since an engine mid-turn is not an
- * engine at idle — and a 512 MB reserve, which is the measured Electron shell plus roughly as much
- * again for the OS. The first reserve written here was 1 GB, picked by feel; that is four times what
- * Electron actually uses and it cut this machine from four concurrent tasks to one. Measure the
- * thing, including the part that looks too obvious to measure.
- *
- * Deliberately NOT a ratio of total RAM: what matters is what is free right now, which on macOS
- * means counting reclaimable pages (see availableBytes in supervisor/resources.ts — reading
- * os.freemem() here would put every 8 GB Mac at the floor permanently, which is the bug that
- * policy had).
+ * This is an admission estimate. V8's per-worker heap limit and the operating system govern usage
+ * after launch. availableBytes() in supervisor/resources.ts supplies free and reclaimable memory.
  */
-export function maxLiveEngines(availableBytes: number): number {
-  const affordable = Math.floor((availableBytes - RESERVE_BYTES) / ENGINE_BUDGET_BYTES);
+export function maxLiveEngines(availableBytes: number, resident = 0): number {
+  const affordable = Math.max(0, Math.floor((availableBytes - RESERVE_BYTES) / ENGINE_BUDGET_BYTES));
   // Never below 1: refusing to start any thread at all is worse than starting one and letting the
   // supervisor shed capabilities or restart it. The floor is what keeps this a budget, not a gate.
-  return Math.max(1, Math.min(MAX_LIVE_ENGINES, affordable));
+  return Math.max(1, Math.min(MAX_LIVE_ENGINES, resident + affordable));
 }
 
 /**
@@ -82,6 +72,7 @@ export interface EngineHolder {
   engine?: unknown;
   inputs: readonly unknown[];
   pending: { readonly size: number };
+  continuingRun?: unknown;
   draining?: unknown;
 }
 
@@ -110,6 +101,7 @@ export function reclaimableEngines<T extends EngineHolder>(
       && r.summary.status === 'idle'             // never working, needs-you or starting
       && !r.inputs.length                        // nothing queued
       && !r.pending.size                         // no approval waiting on the user
+      && !r.continuingRun                        // no saved Resume waiting to dispatch
       && !r.draining                             // its previous engine is not still draining
       && now - r.summary.updatedAt >= ttlMs)
     // A low-priority task is stopped first and a high-priority one last (F7); least recently used within each.

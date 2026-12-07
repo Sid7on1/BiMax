@@ -107,3 +107,63 @@ test('short filesystem reads preserve exact text; growth during reading is retai
   expect(store.recoverable()[0].reason).toBe('unreadable');
   expect(fs.existsSync(path.join(dir, 'history.json'))).toBe(true);
 });
+
+test('accepted input and reply update a long legacy history without rewriting or duplicating it', async () => {
+  const file = path.join(dir, 'history.json');
+  const original = JSON.stringify(saved('界'.repeat(110_000)));
+  fs.writeFileSync(file, original);
+  const store = new ThreadStorage(dir);
+  const [base] = store.load();
+  const input = { id: 'accepted', text: 'once', display: 'once', state: 'queued' as const, at: 2 };
+  const msg = { kind: 'msg' as const, msg: { id: 'input-accepted', role: 'user' as const, content: 'once', timestamp: '2026-10-31T00:00:01Z' } };
+  const queued = { ...base, inputs: [input], state: { ...base.state, items: [...base.state.items, msg] } };
+  store.saveNow(queued);
+  expect(new ThreadStorage(dir).load()).toEqual([queued]);
+  const sent = { ...queued, inputs: [{ ...input, state: 'sent' as const, sentAt: 3 }] };
+  store.saveNow(sent);
+  expect(new ThreadStorage(dir).load()).toEqual([sent]);
+  const answered = { ...sent, inputs: [], state: { ...sent.state, items: [...sent.state.items, saved('reply').state.items[0]] } };
+  store.save(answered);
+  await store.flush();
+  expect(fs.readFileSync(file, 'utf8')).toBe(original);
+  expect(fs.statSync(path.join(dir, 'history.delta.json')).size).toBeLessThan(4096);
+  expect(new ThreadStorage(dir).load()).toEqual([answered]);
+  await store.archive(answered);
+  expect(fs.existsSync(path.join(dir, 'history.delta.json'))).toBe(false);
+  await expect(store.unarchive('history')).resolves.toEqual(answered);
+});
+
+test('a full commit fences an old tail even when retiring it fails', () => {
+  const file = path.join(dir, 'history.json');
+  const tail = path.join(dir, 'history.delta.json');
+  const original = saved('x'.repeat(280_000));
+  const store = new ThreadStorage(dir);
+  store.saveNow(original);
+  const [loaded] = store.load();
+  store.saveNow({ ...loaded, summary: { ...loaded.summary, title: 'pending tail' } });
+  const remove = fs.rmSync.bind(fs);
+  jest.spyOn(fs, 'rmSync').mockImplementation((target, options) => {
+    if (target === tail) throw new Error('could not retire old tail');
+    remove(target, options);
+  });
+  // This rebuild recreates the item objects but has identical logical content to the base.
+  store.saveNow(original);
+  expect(fs.existsSync(tail)).toBe(true);
+  expect(new ThreadStorage(dir).load()).toEqual([original]);
+  expect(fs.readFileSync(file, 'utf8')).not.toBe(JSON.stringify(original));
+});
+
+test('a corrupt tail exposes both retained files and prevents overwriting either', () => {
+  const file = path.join(dir, 'history.json');
+  const tail = path.join(dir, 'history.delta.json');
+  const original = JSON.stringify(saved('x'.repeat(280_000)));
+  fs.writeFileSync(file, original);
+  fs.writeFileSync(tail, '{damaged recent changes');
+  const store = new ThreadStorage(dir);
+  expect(store.load()).toEqual([]);
+  expect(store.recoveryFile('history', false)).toBe(file);
+  expect(store.recoveryFile('history', false, false, true)).toBe(tail);
+  expect(() => store.saveNow(saved())).toThrow(/recovery/i);
+  expect(fs.readFileSync(file, 'utf8')).toBe(original);
+  expect(fs.readFileSync(tail, 'utf8')).toBe('{damaged recent changes');
+});

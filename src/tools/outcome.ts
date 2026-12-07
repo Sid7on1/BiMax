@@ -1,3 +1,5 @@
+import type { ModuleExportChange } from '../review/module.exports';
+
 /**
  * Typed tool outcomes (BiMax v2, Phase 0).
  *
@@ -40,14 +42,15 @@ export interface TypedOutcome {
    * but the exit code is ground truth for the epistemic ledger's green/red evidence flag.
    */
   exitCode?: number;
+  moduleExports?: ModuleExportChange[];
 }
 
 export function isTypedOutcome(v: any): v is TypedOutcome {
   return !!v && typeof v === 'object' && v.__typedOutcome === true && typeof v.text === 'string';
 }
 
-export function outcomeOk(text: string, opts?: { exitCode?: number }): TypedOutcome {
-  return { __typedOutcome: true, status: 'ok', text, confidence: 'high', ...(opts?.exitCode !== undefined ? { exitCode: opts.exitCode } : {}) };
+export function outcomeOk(text: string, opts?: Pick<TypedOutcome, 'exitCode' | 'moduleExports'>): TypedOutcome {
+  return { __typedOutcome: true, status: 'ok', text, confidence: 'high', ...opts };
 }
 
 export function outcomeError(errorClass: ErrorClass, text: string): TypedOutcome {

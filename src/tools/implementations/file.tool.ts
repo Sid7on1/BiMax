@@ -7,6 +7,7 @@ import { IGovernor } from '../../core/interfaces';
 import { buildTool } from '../tool.factory';
 import { backupFile, unifiedDiff, compactDiff, capDiff } from '../../engine/fileEditor';
 import { checkEditSyntax, shieldEdit } from '../syntax.check';
+import { compareModuleExports, withExportSummary } from '../../review/module.exports';
 import { requestDiffApproval } from '../../engine/diffApproval';
 import { checkBlastRadius } from '../../engine/blastGate';
 import { sliceLineRange } from '../file-range';
@@ -239,8 +240,10 @@ Use this tool to write new code, config files, or artifacts. It is significantly
     }
     // Inline diff approval (no-op unless enabled and an interactive approver is registered).
     const prior = exists ? await fs.readFile(fullPath, 'utf-8').catch(() => '') : '';
+    const exportsChanged = compareModuleExports(fullPath, prior, args.content);
+    const moduleExports = exportsChanged ? [exportsChanged] : [];
     const approved = await requestDiffApproval(
-      exists ? `Overwrite ${args.path}` : `Create ${args.path}`,
+      withExportSummary(exists ? `Overwrite ${args.path}` : `Create ${args.path}`, moduleExports),
       unifiedDiff(prior, args.content, args.path)
     );
     if (!approved) return outcomeRejected(`Write to ${args.path} rejected by user. No changes were made.`);
@@ -282,7 +285,7 @@ Use this tool to write new code, config files, or artifacts. It is significantly
     const wordCountNote = validatedWordCount === undefined
       ? ''
       : `\nWord count verified: ${validatedWordCount}${args.excludeTitleFromWordCount ? ' (title excluded)' : ''}.`;
-    return outcomeOk(`${exists ? 'Updated' : 'Created'} ${args.path}${diff ? `:\n${diff}` : ''}${wordCountNote}${syntaxWarn}`);
+    return outcomeOk(`${exists ? 'Updated' : 'Created'} ${args.path}${diff ? `:\n${diff}` : ''}${wordCountNote}${syntaxWarn}`, { moduleExports });
   }
 }, governor);
 

@@ -5,7 +5,7 @@ import { getSelfModel, domainOf, pathOf, labelOutcome, currentModelKey } from '.
 import { getEventLedger } from '../mind/event.ledger';
 import { markToolTaint } from '../mind/taint';
 import { getHabitMiner } from '../mind/habit.compiler';
-import { observeClaim, observeCommandOutcome } from '../mind/outcome.sensor';
+import { observeClaim, observeCommandOutcome, reportedNodeTests } from '../mind/outcome.sensor';
 import { isReplayActive } from '../mind/episode.recorder';
 import { requiresBuildVerification } from '../review/verification.scope';
 import { changesFiles, getCompletionChecks } from '../outcome/completion.check';
@@ -112,7 +112,7 @@ export function observeToolOutcome(o: ToolOutcome): string {
     if (outcome === 'ok' && CLAIMING_TOOLS.has(call.name)) {
       const claimFile = pathOf(args);
       // Review records every successful mutation, including prose/media artifacts.
-      engineEvents.emit('review_change', { tool: call.name, file: claimFile, callId: call.id });
+      engineEvents.emit('review_change', { tool: call.name, file: claimFile, callId: call.id, moduleExports: typed?.moduleExports });
       // Build/test verification is meaningful only for code/config-like artifacts. A story.txt or image still appears
       // in Review, but must not open a claim that ends the turn with the nonsensical instruction to run a build/test.
       if (requiresBuildVerification(claimFile)) {
@@ -125,7 +125,16 @@ export function observeToolOutcome(o: ToolOutcome): string {
         background: o.background,
         cwd,
       });
-      if (resolution) engineEvents.emit('review_evidence', { command: bashCmd, ...resolution });
+      if (resolution) {
+        if (typeof typed?.exitCode === 'number') getCompletionChecks()?.noteVerification(bashCmd, cwd, typed.exitCode, o.result);
+        engineEvents.emit('review_evidence', { command: bashCmd, ...resolution });
+      } else if (!o.background && !isError && typed?.status === 'ok' && typed.exitCode === 0) {
+        const report = reportedNodeTests(bashCmd, o.result, cwd);
+        if (report) {
+          getCompletionChecks()?.noteVerification(bashCmd, cwd, typed.exitCode, o.result);
+          engineEvents.emit('review_test_report', { command: bashCmd, ...report });
+        }
+      }
     }
   } catch { /* observers are best-effort */ }
   return result;

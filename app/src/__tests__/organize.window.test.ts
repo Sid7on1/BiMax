@@ -39,6 +39,7 @@ beforeAll(() => {
 });
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 beforeEach(() => {
+  fs.rmSync(path.join(tmp, 'userData', 'organize-history.json'), { force: true });
   fs.rmSync(root, { recursive: true, force: true });
   fs.mkdirSync(root, { recursive: true });
   for (const f of ['inv-a.pdf', 'inv-b.pdf', 'IMG_1.jpg']) fs.writeFileSync(path.join(root, f), f);

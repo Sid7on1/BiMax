@@ -57,10 +57,15 @@ export const Markdown = memo(function Markdown({
     cached.current = next;
     return next;
   }, [text]);
+  // A complete chat reply can be a number with punctuation. Keep it visible while a
+  // streaming reply can still grow into a list as soon as item text arrives.
+  const bareNumber = /^\d{1,9}[.)]$/.test(text.trim()) && tokens?.some(token => token.type === 'list');
   return (
     <MarkdownHostContext.Provider value={host ?? desktopHost}>
       <div className="md" data-classic-markdown>
-        {tokens ? (
+        {bareNumber ? (
+          <p>{text.trim()}</p>
+        ) : tokens ? (
           tokens.map((t, i) => <Block key={i} token={t} streaming={streaming} />)
         ) : (
           <span className="md-text whitespace-pre-wrap">{text}</span>
@@ -116,7 +121,10 @@ const Block = memo(function Block({
       const t = token as Tokens.List;
       const Tag = t.ordered ? 'ol' : 'ul';
       return (
-        <Tag className={t.ordered ? 'my-1.5 list-decimal pl-5' : 'my-1.5 list-disc pl-5'}>
+        <Tag
+          start={typeof t.start === 'number' && t.start !== 1 ? t.start : undefined}
+          className={t.ordered ? 'my-1.5 list-decimal pl-5' : 'my-1.5 list-disc pl-5'}
+        >
           {t.items.map((item, i) => (
             <li key={i} className="my-0.5">
               {item.task ? <span className="mr-1.5 text-faint">{item.checked ? '☑' : '☐'}</span> : null}

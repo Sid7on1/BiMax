@@ -285,6 +285,7 @@
     {
       "t": "input",
       "text": "refactor the auth module",
+      "inputId": "queued-one",
       "displayText": "Refactor auth",
       "toolScope": {
         "names": [
@@ -299,7 +300,9 @@
     },
     {
       "t": "steer",
-      "text": "also update the README"
+      "text": "also update the README",
+      "inputId": "queued-two",
+      "displayText": "Also update the README"
     },
     {
       "t": "query",

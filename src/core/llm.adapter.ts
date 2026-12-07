@@ -1,4 +1,5 @@
 import { activeRunBudget, reserveRun } from './run.budget';
+import { readTokenUsage, rejectedBeforeInference, reserveTokens, type TokenReceipt } from './token.usage';
 import { ratesFor, tokenCost } from './model.pricing';
 import OpenAI from 'openai';
 import { Logger } from '../utils';
@@ -50,6 +51,7 @@ export function selectRequestModel(
 
 export class LlmAdapter implements LLMProvider {
   public readonly strictModel = String(process.env.BIMAX_DESKTOP_STRICT_MODEL || '').trim();
+  private readonly oneModel = process.env.BIMAX_DESKTOP_ONE_MODEL === '1';
   public defaultModel = process.env.BGW_MODEL || 'moonshotai/kimi-k3';
   public requestTimeout = parseInt(process.env.BGW_TIMEOUT || '120000', 10);
   /** Logged once per engine: a tool list over the per-request cap (tool.wire.ts). */
@@ -149,8 +151,8 @@ export class LlmAdapter implements LLMProvider {
   } {
     return {
       model: this.userModel || this.defaultModel || '',
-      liteModel: this.liteModel || '',
-      visionModel: this.visionModel || '',
+      liteModel: this.oneModel ? '' : this.liteModel || '',
+      visionModel: this.oneModel ? '' : this.visionModel || '',
       reasoningEffort: this.reasoningEffort || '',
       temperature: this.temperature,
       topP: this.topP,
@@ -226,11 +228,16 @@ export class LlmAdapter implements LLMProvider {
       // A catalogue is setup UI, not a model turn. It must fail quickly and explicitly when a
       // provider is offline or an endpoint black-holes the request; otherwise the model window is
       // stuck on “Fetching…” while the SDK waits on its much longer turn timeout.
-      const page = await client.models.list({
+      const models = client.models.list({
         timeout: 7_000,
         signal: AbortSignal.timeout(7_000),
+        maxRetries: 0,
       });
-      const ids = (page.data || []).map(m => m.id).filter(Boolean).sort();
+      const unique = new Set<string>();
+      for await (const model of models) {
+        if (typeof model.id === 'string' && model.id) unique.add(model.id);
+      }
+      const ids = [...unique].sort();
       this.liveModelsCache = ids;
       return ids.filter(id => !this.unservable.has(id));
     } catch (e: any) {
@@ -265,7 +272,7 @@ export class LlmAdapter implements LLMProvider {
    * to the work model once that happens.
    */
   private quickModel(): string | undefined {
-    return this.liteModel && !this.unservable.has(this.liteModel) ? this.liteModel : undefined;
+    return !this.oneModel && this.liteModel && !this.unservable.has(this.liteModel) ? this.liteModel : undefined;
   }
 
   // If a configured model isn't one the provider actually serves, switch it to a valid one so turns
@@ -287,7 +294,7 @@ export class LlmAdapter implements LLMProvider {
   public async healModels(): Promise<Array<{ slot: 'work' | 'quick' | 'vision'; from: string; to: string }>> {
     // The Desktop lock is an intentional product/user choice. `avoidAutoSelect` is advice for an
     // automatic picker, never authority to veto that choice or silently rewrite it.
-    if (this.strictModel) return [];
+    if (this.strictModel || this.oneModel) return [];
     const ids = await this.listProviderModels();
     if (ids.length === 0) return [];
     const served = new Set(ids);
@@ -413,6 +420,7 @@ export class LlmAdapter implements LLMProvider {
 
   private pickModel(keyResult: KeyResult, lite?: boolean, hasImages?: boolean): string {
     if (this.strictModel) return this.strictModel;
+    if (this.oneModel) return this.userModel || this.defaultModel;
     const quick = lite ? this.quickModel() : undefined;
     const chosen = quick
       ? quick
@@ -437,7 +445,7 @@ export class LlmAdapter implements LLMProvider {
   public canSeeImages(): boolean {
     const primary = this.userModel || this.defaultModel;
     if (capabilitiesFor(undefined, primary).visionInput) return true;
-    return !!(this.visionModel && capabilitiesFor(undefined, this.visionModel).visionInput);
+    return !this.oneModel && !!(this.visionModel && capabilitiesFor(undefined, this.visionModel).visionInput);
   }
 
   /**
@@ -514,6 +522,20 @@ export class LlmAdapter implements LLMProvider {
     return Buffer.byteLength(JSON.stringify({ messages: request.messages, tools: request.tools }), 'utf8') + 64;
   }
 
+  private async admitRequest(kr: KeyResult, model: string, activity: 'conversation' | 'support', input: number, output: number, usd: number) {
+    const reservation = reserveRun(input + output, usd);
+    let tokens: TokenReceipt | undefined;
+    try {
+      tokens = reserveTokens(kr.provider ?? 'configured', model, activity, input, output);
+      if (this.budgetVeto) await this.budgetVeto.checkVeto(usd);
+      return { reservation, tokens };
+    } catch (error) {
+      tokens?.cancel();
+      reservation.settle(0, 0);
+      throw error;
+    }
+  }
+
   /** See llm.errors.ts. Kept on the class because callers and tests ask the adapter. */
   static isLocalNetworkError(e: any): boolean {
     return isLocalNetworkError(e);
@@ -579,9 +601,7 @@ export class LlmAdapter implements LLMProvider {
     const inputTokens = this.requestInputTokens(request);
     const outputTokens = Number(request.max_tokens ?? request.max_completion_tokens ?? estimatedTokens);
     const estimatedCostUsd = this.cost(kr, request.model, inputTokens, outputTokens);
-    const reservation = reserveRun(inputTokens + outputTokens, estimatedCostUsd);
-    try { if (this.budgetVeto) await this.budgetVeto.checkVeto(estimatedCostUsd); }
-    catch (error) { reservation.settle(0, 0); throw error; }
+    const { reservation, tokens } = await this.admitRequest(kr, request.model, 'support', inputTokens, outputTokens, estimatedCostUsd);
     let keySettled = false;
     let dailyReservationClosed = false;
     try {
@@ -589,6 +609,7 @@ export class LlmAdapter implements LLMProvider {
       this.apiKeyManager.reportKeyResult(kr.idx!, 200);
       keySettled = true;
       const usage = response.usage;
+      tokens?.settle(readTokenUsage(usage));
       const spentUsd = usage ? this.cost(kr, request.model, Number(usage.prompt_tokens) || 0, Number(usage.completion_tokens) || 0, usage.prompt_tokens_details?.cached_tokens ?? (usage as any).cache_read_input_tokens ?? 0) : estimatedCostUsd;
       reservation.settle(usage ? (Number(usage.prompt_tokens) || 0) + (Number(usage.completion_tokens) || 0) : undefined, spentUsd);
       dailyReservationClosed = true;
@@ -596,10 +617,11 @@ export class LlmAdapter implements LLMProvider {
       return response;
     } catch (e: any) {
       if (this.budgetVeto && !dailyReservationClosed) await this.budgetVeto.releaseReservation(estimatedCostUsd);
+      if (!keySettled && rejectedBeforeInference(e?.status)) tokens?.cancel();
       if (!keySettled) this.apiKeyManager.reportKeyResult(kr.idx!, this.errorStatus(e), retryAfterSecs(e));
       if (opts.explainModelErrors) this.enrichModelNotFound(e, kr, opts.lite);
       throw e;
-    } finally { reservation.settle(); }
+    } finally { tokens?.settle(); reservation.settle(); }
   }
 
   /** A request that asks for a JSON object when the model can promise one (`extractJson` recovers it otherwise). */
@@ -716,13 +738,12 @@ export class LlmAdapter implements LLMProvider {
     const inputTokens = this.requestInputTokens(request.requestOptions);
     const outputTokens = Number(request.requestOptions.max_tokens ?? request.requestOptions.max_completion_tokens ?? options.maxTokens ?? this.maxTokens);
     const estimatedCostUsd = this.cost(kr, request.model, inputTokens, outputTokens);
-    const reservation = reserveRun(inputTokens + outputTokens, estimatedCostUsd);
-    try { if (this.budgetVeto) await this.budgetVeto.checkVeto(estimatedCostUsd); }
-    catch (error) { reservation.settle(0, 0); throw error; }
+    const { reservation, tokens } = await this.admitRequest(kr, request.model, 'conversation', inputTokens, outputTokens, estimatedCostUsd);
     // Declared outside the try so the catch can tell whether the reservation was
     // already settled by a mid-stream usage report — otherwise an error after the
     // usage chunk would release the same reservation twice (under-counting spend).
     let usageRecorded = false;
+    let reportedTokens: ReturnType<typeof readTokenUsage>;
     let dailyReservationClosed = false;
     let closeUnfinishedStream: (() => void) | undefined;
 
@@ -772,6 +793,8 @@ export class LlmAdapter implements LLMProvider {
         }, () => (stream as any)?.controller?.abort?.(), options.signal);
         if (result.done) { closeUnfinishedStream = undefined; break; }
         const chunk = result.value;
+        // Retain the latest complete receipt, including when the consumer stops at the next yield.
+        if (chunk.usage) reportedTokens = readTokenUsage(chunk.usage) ?? reportedTokens;
         // Many OpenAI-compatible streams open with an empty role-only delta. It proves the socket is alive, but says
         // nothing about model latency. Only the first meaningful payload teaches the key picker and closes /perf's
         // provider-wait phase; otherwise slow keys look instant and the model's wait is mislabeled as UI render time.
@@ -830,6 +853,7 @@ export class LlmAdapter implements LLMProvider {
       // Only release if a mid-stream usage report hasn't already settled the
       // reservation, otherwise we would release it a second time.
       if (this.budgetVeto && !usageRecorded) await this.budgetVeto.releaseReservation(estimatedCostUsd);
+      if (!closeUnfinishedStream && rejectedBeforeInference(e?.status)) tokens?.cancel();
       dailyReservationClosed = true;
 
       if (isUserAbort(e, options.signal)) {
@@ -865,6 +889,7 @@ export class LlmAdapter implements LLMProvider {
       // Consumers may return from this generator while it is paused at a yielded
       // event. That bypasses both the loop and catch; release the HTTP stream here.
       closeUnfinishedStream?.();
+      tokens?.settle(reportedTokens);
       reservation.settle();
       // Generator cancellation can skip success/catch; close its daily reservation too.
       if (this.budgetVeto && !dailyReservationClosed) await this.budgetVeto.recordSpend(estimatedCostUsd, estimatedCostUsd, request.model);
@@ -1015,7 +1040,7 @@ export class LlmAdapter implements LLMProvider {
         first: kr,
         signal: options.signal,
         budgetMs: headerBudgetMs,
-        hedgeAfterMs: activeRunBudget() || isLoopbackEndpoint(kr.baseURL) ? 0 : this.hedgeAfterMs,
+        hedgeAfterMs: activeRunBudget() || process.env.BIMAX_TOKEN_LEDGER_PATH || isLoopbackEndpoint(kr.baseURL) ? 0 : this.hedgeAfterMs,
         start: (legKey, budgetMs) => {
           const leg = new AbortController();
           const signal = options.signal ? AbortSignal.any([options.signal as AbortSignal, leg.signal]) : leg.signal;

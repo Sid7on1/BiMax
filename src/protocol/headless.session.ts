@@ -1,4 +1,5 @@
 import { engineEvents, MessageEntry } from '../engine/events';
+import { GlobalPrompter } from '../engine/prompter';
 import { AgentPersona } from '../engine/personas/base.persona';
 import { routeQuery } from '../engine/agentRouter';
 import { expandAtMentions, expandFileAtMentions } from '../engine/atMention';
@@ -10,10 +11,22 @@ import {
 } from '../telemetry/perf';
 import { IGraphStore } from '../graph/models';
 import { getSessionRecorder } from '../engine/session.recorder';
-import { clearSteer, drainSteer, pushSteer } from '../core/steering';
+import { clearSteer, drainSteerInputs, pushSteer } from '../core/steering';
 import { attachedPictures, MAX_PICTURE_BYTES, MAX_TURN_PICTURES } from '../core/multimodal';
 import * as path from 'path';
+import { randomUUID } from 'node:crypto';
+import { GovernorVetoError } from '../core/errors';
+import { withTokenPhase, withTokenRun } from '../core/token.usage';
+import { activeRunBudget, createRunBudget, inRunBudget } from '../core/run.budget';
 import type { TurnToolScope } from './protocol';
+import { readRunCheckpoint, reconcileRun, RunRecorder, type VerificationRetry } from '../core/run.checkpoint';
+import { repairStageLines, repairStages } from '../core/run.stages';
+import { discoverRepairStages, findRepairCandidates, proposeRepairStages } from '../core/repair.plan';
+import { retrySavedVerification } from '../core/agent.tool.round';
+import { redactForLedger } from '../core/execution.ledger';
+import { repositoryTaskIntent, requestsVerificationReceipt, trackTurnEvidence } from './turn.evidence';
+
+interface TurnOptions { autonomous?: boolean; toolScope?: TurnToolScope; displayText?: string; inputId?: string; run?: RunRecorder; recoveredFiles?: string[]; retry?: VerificationRetry }
 
 /**
  * Confidence-in-margin (turn-end form): from the epistemic-ledger delta across a turn, decide what
@@ -100,12 +113,12 @@ export class HeadlessSession {
   }
 
   /** A submitted line: a slash command or a user turn. */
-  async dispatch(text: string, toolScope?: TurnToolScope, displayText?: string): Promise<void> {
+  async dispatch(text: string, toolScope?: TurnToolScope, displayText?: string, inputId?: string): Promise<void> {
     const query = (text || '').trim();
     if (!query) return;
     if (toolScope) {
       // A scoped task is never interpreted as an app command, a greeting or persona-switch syntax.
-      await this.runTurn(query, { toolScope, displayText });
+      await this.runTurn(query, { toolScope, displayText, inputId });
       return;
     }
     if (/^\/clear\s+force(?:\s|$)/i.test(query)) {
@@ -117,19 +130,75 @@ export class HeadlessSession {
       return;
     }
     if (this.clearing) await this.clearing;
+    if (query.startsWith('/bimax-resume-run ')) {
+      await this.continueRun(query.slice('/bimax-resume-run '.length), displayText ?? '');
+      return;
+    }
     if (query.startsWith('/')) { await this.runCommand(query); return; }
-    await this.runTurn(query, { displayText });
+    const checkpointFile = process.env.BIMAX_DESKTOP_RUN_CHECKPOINT;
+    const instruction = displayText ?? query;
+    const intent = repositoryTaskIntent(instruction);
+    const stages = intent.repair && this.deps.options.governor?.mode !== 'plan' ? repairStages(instruction) : undefined;
+    const reviewPlan = intent.repair && !stages && !intent.verificationCommand
+      && this.deps.options.governor?.mode !== 'plan';
+    if (stages) intent.verify = true;
+    if (!checkpointFile || !inputId || (!intent.repair && !intent.verify)) {
+      await this.runTurn(query, { displayText, inputId });
+      return;
+    }
+    if (this.busy) return;
+    let run: RunRecorder;
+    try {
+      run = new RunRecorder(checkpointFile, {
+        version: 1, id: inputId, root: process.cwd(), title: redactForLedger(displayText ?? query).slice(0, 120),
+        status: 'running', ...intent, ...(stages ? { stages } : {}),
+        ...(reviewPlan ? { planApproval: 'pending' } : {}), steps: [],
+      });
+    } catch {
+      engineEvents.emit('turn_failure', { kind: 'error' });
+      engineEvents.emit('message', this.msg('system', 'Bimax could not save the run checkpoint. No tools were started.', 'error'));
+      engineEvents.emit('spinner_state', 'idle', 'Ready');
+      return;
+    }
+    await run.within(() => this.runTurn(query, { displayText, inputId, run }));
+  }
+
+  private async continueRun(id: string, original: string): Promise<void> {
+    try {
+      const file = process.env.BIMAX_DESKTOP_RUN_CHECKPOINT;
+      if (this.busy || !file || !original) throw new Error('The original instruction could not be restored.');
+      const checkpoint = readRunCheckpoint(file, process.cwd());
+      if (!checkpoint || checkpoint.id !== id || !['interrupted', 'failed', 'running'].includes(checkpoint.status))
+        throw new Error('The saved checkpoint cannot safely dispatch more work.');
+      checkpoint.verificationCommand ??= repositoryTaskIntent(original).verificationCommand;
+      checkpoint.verify ||= !!checkpoint.verificationCommand;
+      const recovery = await reconcileRun(checkpoint);
+      if (!recovery.resumable) throw new Error('The saved checkpoint cannot safely dispatch more work.');
+      if (this.busy || readRunCheckpoint(file, process.cwd())?.id !== id) throw new Error('The active run changed.');
+      const files = [...new Set(checkpoint.steps.flatMap(step => step.kind === 'edit' && step.path && step.hash ? [step.path] : []))];
+      const summary = checkpoint.stages ? recovery.note
+        : files.length ? `These exact files were already edited and checked on disk: ${files.join(', ')}. Do not edit them again. Continue with the pending verification.`
+        : 'No completed edits were recorded. Continue the requested repair, then verify it.';
+      const run = new RunRecorder(file, { ...checkpoint, status: 'running' }, true, recovery.retry);
+      const plan = checkpoint.planApproval === 'approved' && checkpoint.stages ? `\n\nApproved repair plan\n${repairStageLines(checkpoint.stages)}` : '';
+      await run.within(() => this.runTurn(`Continue the interrupted run. ${summary}${plan}\n\nThe original request follows.\n\n${original}`,
+        { displayText: original, run, recoveredFiles: files, retry: recovery.retry }));
+    } catch (error) {
+      engineEvents.emit('turn_failure', { kind: 'error' });
+      engineEvents.emit('message', this.msg('system', (error as Error).message, 'error'));
+      engineEvents.emit('spinner_state', 'idle', 'Ready');
+    }
   }
 
   /**
    * Words for the running turn (backlog F7), taken by the agent loop at its next step. With no turn running — or for
    * a slash command — they are an ordinary input.
    */
-  steer(text: string): void {
+  steer(text: string, displayText?: string, inputId?: string): void {
     const trimmed = (text || '').trim();
     if (!trimmed) return;
-    if (!this.busy || trimmed.startsWith('/')) { void this.dispatch(trimmed); return; }
-    pushSteer(trimmed);
+    if (!this.busy || trimmed.startsWith('/')) { void this.dispatch(trimmed, undefined, displayText, inputId); return; }
+    pushSteer(trimmed, inputId);
     engineEvents.emit('steer_queued', { text: trimmed });
     engineEvents.emit('status', 'Your message reaches the running task at its next step.');
   }
@@ -153,7 +222,13 @@ export class HeadlessSession {
     engineEvents.emit('status', 'Interrupting…');
   }
 
-  private async runTurn(query: string, opts: { autonomous?: boolean; toolScope?: TurnToolScope; displayText?: string } = {}): Promise<'completed' | 'busy' | 'failed' | 'interrupted'> {
+  private runTurn(query: string, opts: TurnOptions = {}): Promise<'completed' | 'busy' | 'failed' | 'interrupted'> {
+    const id = opts.run?.id ?? opts.inputId ?? randomUUID();
+    const execute = () => inRunBudget(activeRunBudget() ?? createRunBudget(), () => this.executeTurn(query, opts));
+    return withTokenRun(id, () => opts.run ? withTokenPhase(opts.recoveredFiles ? 'resume' : 'repair', execute) : execute());
+  }
+
+  private async executeTurn(query: string, opts: TurnOptions): Promise<'completed' | 'busy' | 'failed' | 'interrupted'> {
     if (this.busy) {
       if (!opts.autonomous) engineEvents.emit('status', 'Busy — finish the current turn before sending another.');
       return 'busy';
@@ -176,7 +251,11 @@ export class HeadlessSession {
     // Snapshot the epistemic ledger so we can report THIS turn's verification posture at the end:
     // claims open on edits and resolve when a build/test run names the touched files.
     const beforeLedger = (() => { try { return getEpistemicLedger().stats(); } catch { return null; } })();
-    if (!opts.autonomous) engineEvents.emit('message', this.msg('user', opts.displayText ?? query));
+    if (!opts.autonomous && !opts.recoveredFiles) {
+      const message = this.msg('user', opts.displayText ?? query);
+      if (opts.inputId) message.id = `input-${opts.inputId}`;
+      engineEvents.emit('message', message);
+    }
     // Show activity IMMEDIATELY — @-mention expansion below can take a moment, during which the
     // front-end would otherwise sit silent after the user's message. (Routing itself is local now.)
     engineEvents.emit('spinner_state', 'thinking', 'Thinking…');
@@ -193,8 +272,59 @@ export class HeadlessSession {
     };
 
     let result: 'completed' | 'failed' | 'interrupted' = 'failed';
+    let pendingCheck: string | undefined;
+    const intent = repositoryTaskIntent(opts.displayText ?? query);
+    const evidence = trackTurnEvidence(Date.now(), opts.recoveredFiles, intent.verificationCommand);
+    const enforceEvidence = !opts.autonomous && !opts.toolScope && this.deps.options.governor?.mode !== 'plan';
+    const finishFocusedRepair = enforceEvidence && intent.repair && intent.verificationCommand && opts.run
+      && requestsVerificationReceipt(opts.displayText ?? query, intent.verificationCommand)
+      ? async (files: readonly string[]) => {
+        const observed = evidence.report(intent);
+        if (!observed || observed.incomplete || evidence.failed || evidence.hasSteering) return undefined;
+        return await opts.run?.confirmFocusedRepair(files) && !evidence.hasSteering ? observed.text : undefined;
+      } : undefined;
+    const onCheck = (event: { command: string; ok: boolean }) => opts.run?.verification(event.command, event.ok);
+    const onReport = (event: { command: string; passes: number; reportedCoverageFiles?: string[] }) =>
+      opts.run?.verification(event.command, true, event.passes, event.reportedCoverageFiles);
+    if (opts.run) {
+      engineEvents.on('review_evidence', onCheck);
+      engineEvents.on('review_test_report', onReport);
+    }
     try {
-      if (conversational) {
+      if (opts.run?.awaitingPlanApproval) {
+        const signal = this.turnAbort.signal;
+        engineEvents.emit('spinner_state', 'thinking', 'Preparing a repair plan…');
+        const choices = await findRepairCandidates(process.cwd(), signal);
+        const stages = await withTokenPhase('planning', async () => {
+          const instruction = opts.displayText ?? query;
+          const model = this.deps.options.llmAdapter;
+          return await proposeRepairStages(model, instruction, choices, signal)
+            ?? await discoverRepairStages(model, process.cwd(), instruction, signal);
+        });
+        const approve = stages ? 'Approve plan' : 'Continue repair';
+        const body = stages
+          ? `${repairStageLines(stages)}\n\nEdits and commands still follow the usual approval rules.`
+          : 'Bimax could not establish a reviewable plan with a check. You can continue with the ordinary repair workflow.';
+        const selection = await GlobalPrompter.ask(stages ? 'Review repair plan' : 'Continue without a stage plan?', [approve, 'Cancel'], { body });
+        if (selection !== approve || signal.aborted || evidence.hasSteering) {
+          engineEvents.emit('turn_failure', { kind: 'incomplete' });
+          engineEvents.emit('message', this.msg('system', evidence.hasSteering
+            ? 'The request changed while the plan was under review. No repair tools started.'
+            : 'Repair cancelled before any edits or checks.', 'info'));
+          result = 'interrupted';
+          return result;
+        }
+        opts.run.confirmPlanDecision(stages);
+        if (stages) query += `\n\nFollow the approved repair plan in order. Use EditFileTool for each edit and BashTool for each named foreground check.\n\n${repairStageLines(stages)}`;
+      }
+      if (opts.retry) {
+        const { toolRegistry: tools, llmAdapter: llm } = this.deps.options;
+        engineEvents.emit('spinner_state', 'thinking', 'Retrying verification…');
+        const check = await retrySavedVerification({ tools, llm, messages: active.messages }, opts.retry,
+          this.turnAbort.signal, getSessionRecorder()?.currentId() || undefined);
+        if (check.isError && !opts.run?.verificationInterrupted && !this.turnAbort.signal.aborted)
+          engineEvents.emit('message', this.msg('system', 'The saved check could not finish. See the verification tool result for details.', 'error'));
+      } else if (conversational) {
         // The lite lane: no routing, no @-mention expansion, no tools. Fall back to the full harness
         // if the conversational completion errors (a keyless/cold provider shouldn't lose the turn).
         engineEvents.emit('model_tier', { tier: 'lite', pinned: this.pinnedTier });
@@ -203,7 +333,7 @@ export class HeadlessSession {
         try {
           await active.converse(query, onToken, { useLite: true, signal: this.turnAbort.signal });
         } catch (error) {
-          if (this.turnAbort.signal.aborted) throw error;
+          if (this.turnAbort.signal.aborted || error instanceof GovernorVetoError) throw error;
           streamed = ''; // discard any partial lite output; the full harness re-runs the turn cleanly
           // forceHeavy: the lite lane just failed, and the router would send this same trivial query
           // straight back to the same lite model. Retrying the thing that just broke is not a
@@ -211,11 +341,33 @@ export class HeadlessSession {
           await this.runFullHarness(active, query, !!opts.autonomous, onToken, true);
         }
       } else {
-        await this.runFullHarness(active, query, !!opts.autonomous, onToken, false, opts.toolScope);
+        const run = opts.run;
+        const finishVerifiedRepair = enforceEvidence && run?.approvedCompactRepair
+          ? async () => {
+            if (evidence.failed || evidence.hasSteering) return undefined;
+            const receipt = await run.confirmedCompactRepairReceipt();
+            return !evidence.failed && !evidence.hasSteering ? receipt : undefined;
+          }
+          : finishFocusedRepair;
+        await this.runFullHarness(active, query, !!opts.autonomous, onToken, false, opts.toolScope,
+          enforceEvidence && intent.repair && intent.verificationCommand ? evidence.verificationContinuation : undefined, finishVerifiedRepair);
       }
 
+      if (opts.run?.verificationInterrupted) {
+        engineEvents.emit('turn_failure', { kind: 'incomplete' });
+        engineEvents.emit('message', this.msg('system', opts.run.staged
+          ? 'A staged verification stopped before finishing. Open Review to inspect its last recorded effect.'
+          : 'The verification process stopped before finishing. Choose Resume to retry the saved check.', 'warn'));
+        result = 'interrupted';
+        return result;
+      }
       // Prefer the streamed text; fall back to the message-slice only if nothing streamed.
-      const content = this.cleanTurnText(streamed) || this.collectTurnText(active, before);
+      const observedText = this.cleanTurnText(streamed) || this.collectTurnText(active, before);
+      const staged = opts.run?.staged && !this.turnAbort.signal.aborted ? await opts.run.stagedResult() : undefined;
+      const report = staged ? { text: staged.note, incomplete: !staged.complete, pendingCheck: undefined }
+        : enforceEvidence && !this.turnAbort.signal.aborted && evidence.canReport ? evidence.report(intent) : undefined;
+      pendingCheck = report?.pendingCheck;
+      const content = report?.text ?? observedText;
       if (content) engineEvents.emit('message', this.msg('assistant', content));
       // A turn that ends with NOTHING is the worst failure mode there is: the UI returns to Ready and
       // the user cannot tell whether the agent ignored them, crashed, or is still working. Every path
@@ -227,7 +379,12 @@ export class HeadlessSession {
       engineEvents.emit('cost_update', totalChars);
       // Whatever partial work streamed before the interrupt is kept; tell the user it stopped early.
       if (this.turnAbort.signal.aborted) engineEvents.emit('message', this.msg('system', '⏹ Turn interrupted.'));
-      result = this.turnAbort.signal.aborted ? 'interrupted' : 'completed';
+      const incomplete = !content || report?.incomplete;
+      if (incomplete && !evidence.failed && !this.turnAbort.signal.aborted) {
+        engineEvents.emit('turn_failure', { kind: 'incomplete' });
+      }
+      result = this.turnAbort.signal.aborted || evidence.limited ? 'interrupted'
+        : evidence.failed || incomplete ? 'failed' : 'completed';
     } catch (e: any) {
       const detail = e?.message ?? String(e);
       // A governor veto (budget cap, denied permission, plan mode) otherwise looked like a silent
@@ -262,6 +419,18 @@ export class HeadlessSession {
       }
       engineEvents.emit('log', { id: Date.now(), level: 'error', text: `Agent error: ${detail}`, timestamp: new Date() });
     } finally {
+      evidence.dispose();
+      if (opts.run) {
+        engineEvents.off('review_evidence', onCheck);
+        engineEvents.off('review_test_report', onReport);
+        try {
+          opts.run.settle(this.turnAbort.signal.aborted ? 'interrupted' : result, pendingCheck);
+        }
+        catch {
+          engineEvents.emit('turn_failure', { kind: 'error' });
+          engineEvents.emit('message', this.msg('system', 'The final checkpoint could not be saved. Review the recorded work before continuing.', 'error'));
+        }
+      }
       this.busy = false;
       this.turnAbort = null;
       recordTurn({ firstTokenMs, totalMs: Date.now() - turnStart, streamedChars: totalChars });
@@ -279,8 +448,11 @@ export class HeadlessSession {
       }
       // Steering the turn never took — it arrived after the loop's last step, or the turn never ran the loop — goes back
       // to the front-end, which queues it as the next message, before idle settles this turn (F7).
-      const unused = drainSteer();
-      if (unused.length) engineEvents.emit('steer_unused', { texts: unused });
+      const unused = drainSteerInputs();
+      if (unused.length) engineEvents.emit('steer_unused', {
+        texts: unused.map(input => input.text),
+        ...(unused.some(input => input.inputId) ? { inputIds: unused.map(input => input.inputId ?? null) } : {}),
+      });
       engineEvents.emit('spinner_state', 'idle', 'Ready');
       this.finishTurn?.();
       this.finishTurn = null;
@@ -316,7 +488,9 @@ export class HeadlessSession {
     } catch { /* self-repair is best-effort */ }
   }
 
-  private async runFullHarness(active: AgentPersona, query: string, autonomous: boolean, onToken: (t: string) => void, forceHeavy = false, toolScope?: TurnToolScope): Promise<void> {
+  private async runFullHarness(active: AgentPersona, query: string, autonomous: boolean, onToken: (t: string) => void, forceHeavy = false,
+    toolScope?: TurnToolScope, verificationContinuation?: () => string | undefined,
+    finishVerifiedRepair?: (files: readonly string[]) => Promise<string | undefined>): Promise<void> {
     // Routing is local and deterministic (no model call) — it resolves in ~0ms. Kicked off before
     // @-mention expansion purely so the decision is ready the moment expansion completes.
     const tierPromise = decideTier(this.deps.options.llmAdapter, query, this.pinnedTier)
@@ -347,6 +521,8 @@ export class HeadlessSession {
     await active.execute(agentQuery, onToken, {
       toolNames: toolScope?.names,
       requireTool: toolScope?.required,
+      verificationContinuation,
+      finishVerifiedRepair,
       images: pictures.paths,
       maxIterations: this.deps.options.maxToolIterations,
       planMode: this.deps.options.governor?.mode === 'plan',

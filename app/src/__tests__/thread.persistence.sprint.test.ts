@@ -77,8 +77,8 @@ test.each(['queued', 'sent'])('%s-state write failure dispatches nothing, retain
     // A background save may recover, but only an explicit user interaction retries execution.
     await w.storage.flush(); w.idle(); expect(w.send).not.toHaveBeenCalled();
     w.manager.submit(w.id, 'next request');
-    expect(w.send.mock.calls).toEqual([[{ t: 'input', text: 'keep this request' }]]);
-    w.idle(); expect(w.send.mock.calls).toEqual([[{ t: 'input', text: 'keep this request' }], [{ t: 'input', text: 'next request' }]]);
+    expect(w.send.mock.calls).toEqual([[{ t: 'input', inputId: expect.any(String), text: 'keep this request' }]]);
+    w.idle(); expect(w.send.mock.calls).toEqual([[{ t: 'input', inputId: expect.any(String), text: 'keep this request' }], [{ t: 'input', inputId: expect.any(String), text: 'next request' }]]);
     w.idle(); w.idle(); expect(w.send).toHaveBeenCalledTimes(2);
   } finally { fault.mockRestore(); await w.storage.flush(); }
 });
@@ -94,12 +94,12 @@ test('a failed steering save cannot send unrecorded steering or forget the runni
   });
   try {
     w.manager.steer(w.id, 'follow-up');
-    expect(w.send.mock.calls).toEqual([[{ t: 'input', text: 'running request' }]]);
+    expect(w.send.mock.calls).toEqual([[{ t: 'input', inputId: expect.any(String), text: 'running request' }]]);
     expect(w.manager.get(w.id).inputs!.map(i => [i.text, i.state])).toEqual([['running request', 'sent'], ['follow-up', 'queued']]);
     w.idle(); expect(w.send).toHaveBeenCalledTimes(1);
     fault.mockRestore();
     w.manager.submit(w.id, 'retry after storage repair');
-    expect(w.send).toHaveBeenLastCalledWith({ t: 'input', text: 'follow-up' });
+    expect(w.send).toHaveBeenLastCalledWith({ t: 'input', inputId: expect.any(String), text: 'follow-up' });
   } finally { fault.mockRestore(); await w.storage.flush(); }
 });
 
@@ -127,5 +127,5 @@ test('one remote instruction creates one queued input and one dispatch through t
   expect(manager.get(id).inputs!.map(i => i.text)).toEqual(['do this once']);
   manager.receive(id, { t: 'ready', protocol: 3 } as any);
   manager.receive(id, { t: 'event', name: 'spinner_state', args: ['idle', ''] });
-  expect(sends).toEqual([{ t: 'input', text: 'do this once' }]);
+  expect(sends).toEqual([{ t: 'input', inputId: expect.any(String), text: 'do this once' }]);
 });

@@ -187,10 +187,22 @@ test('delayed legacy backfill rejects changed versionless source bytes', async (
   const backend: EmbeddingBackend = { id: 'integrity@2', dimensions: 2, embed: async () => { selected.resolve(); return result.promise; } };
   const store = new VectorStore(backend, null, { storePath: file });
   const pending = store.backfillEmbeddings(); await selected.promise;
+  const previousStat = await fs.stat(file, { bigint: true });
   rows[0].metadata.content = 'New retained note.'; rows[0].chunks[0].text = 'New retained note.';
-  await fs.writeFile(file, JSON.stringify(rows)); result.resolve([[1, 0]]);
-  expect((await pending).embedded).toBe(0);
-  expect((await disk(file))[0].chunks[0].embedding).toBeUndefined();
+  await fs.writeFile(file, JSON.stringify(rows));
+  // A same-size, in-place write can leave every identity field unchanged within one filesystem tick.
+  const stat = jest.spyOn(jest.requireActual<typeof fs>('node:fs/promises'), 'stat')
+    .mockImplementationOnce(async () => previousStat);
+  try {
+    result.resolve([[1, 0]]);
+    expect((await pending).embedded).toBe(0);
+    expect(stat).toHaveBeenCalledWith(file, { bigint: true });
+    const [retained] = await disk(file);
+    expect(retained.metadata.content).toBe('New retained note.');
+    expect(retained.chunks[0]).toEqual({ id: 'legacy#0', text: 'New retained note.' });
+  } finally {
+    stat.mockRestore();
+  }
 });
 
 test('background recency cannot resurrect a concurrently deleted note or erase a new note', async () => {

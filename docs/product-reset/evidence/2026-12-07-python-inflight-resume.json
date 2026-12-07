@@ -1,0 +1,396 @@
+{
+  "pass": {
+    "mode": "pass",
+    "status": "completed",
+    "run": "b7d0c714-d9b1-48ac-b650-fffafa399a9e",
+    "thread": "c80ecfb1-593c-491e-abd3-1cfda43d0e8c",
+    "appCrash": "SIGKILL",
+    "asar": "cd43588e666cfdcb983308abfbd063c1b12a021b5c80aa4cccc0df104999ef8d",
+    "engine": "ffe0ef7ebb86f57012fa8c2d60a7cd8b552304328bdf6b95c723fb096aba13ba",
+    "baseline": {
+      "parser": 1,
+      "formatting": 1
+    },
+    "effects": [
+      {
+        "id": "26834e90-d792-45ee-b14d-282a3b77c188",
+        "tool": "EditFileTool",
+        "kind": "edit",
+        "state": "finished",
+        "label": "parser.py",
+        "path": "parser.py",
+        "hash": "38d88ae7aab66940321e03dc6743cdd13b4058b224df311ff30e310a7202c758"
+      },
+      {
+        "id": "06672bcc-4e55-42f0-a526-f3390756993f",
+        "tool": "BashTool",
+        "kind": "command",
+        "state": "finished",
+        "label": "python3 -B -m unittest tests.test_parser",
+        "job": {
+          "id": "06672bcc-4e55-42f0-a526-f3390756993f",
+          "deadline": 1796661693469,
+          "bootId": "89b061b4-561f-450c-89fc-95bd10183aee",
+          "phase": "launching"
+        },
+        "retryTimeout": 15000,
+        "exitCode": 0
+      },
+      {
+        "id": "3fd4de5d-91ad-4f8f-ba2a-846d500b082c",
+        "tool": "EditFileTool",
+        "kind": "edit",
+        "state": "finished",
+        "label": "formatting.py",
+        "path": "formatting.py",
+        "hash": "ba571d1c0f771aeb6a8fdc6a7b15cbd2fa0c01f42d902a6c3ff7fda5d94ed6ef"
+      },
+      {
+        "id": "25c98e4c-ae7f-4449-9919-fb4456991fe1",
+        "tool": "BashTool",
+        "kind": "command",
+        "state": "finished",
+        "label": "python3 -B -m unittest tests.test_formatting",
+        "job": {
+          "id": "25c98e4c-ae7f-4449-9919-fb4456991fe1",
+          "deadline": 1796661729066,
+          "bootId": "89b061b4-561f-450c-89fc-95bd10183aee",
+          "phase": "launching"
+        },
+        "retryTimeout": 50000,
+        "exitCode": 0
+      }
+    ],
+    "commands": [
+      {
+        "stage": "parser"
+      },
+      {
+        "stage": "formatting"
+      }
+    ],
+    "independentPass": true,
+    "persistedPrompts": 1,
+    "bothEditMtimesUnchanged": true,
+    "freshRequests": 6,
+    "resumeRequests": 0,
+    "protected": {
+      "README.md": "e9b9d1866fe5fde409e38f5b850fcea855f590db587ccbe1e6c62ba9f5ad9de7",
+      "draft.txt": "833336a0f6caa4eec12652fcff9fa5609c5f21c1aa54e295626a7716c914300a",
+      "tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tests/test_parser.py": "d07a6ece48341bfe58d5e856a29d49674a187512249bf92b4e309e5890a24fe9",
+      "tests/test_formatting.py": "cfe45306baef71250289cca896f2440c083ab3b609b4804859b1601adbe12cc0"
+    },
+    "head": "89c0c9d2a6a5d46562f18f6e17420a0a0146b11e",
+    "index": "f41002adb0e9220ee7e62d60e34d8cf7931eea3d",
+    "config": "32b27cfc8c12f146f00f562c1d1dd1658767e65d07547d6cab23ad726828ae1c",
+    "pythonPid": 36781,
+    "job": "25c98e4c-ae7f-4449-9919-fb4456991fe1",
+    "oldAppPid": 36047,
+    "newAppPid": 36782,
+    "timeline": "Run complete\n\n2 files edited \u00b7 Check passed\n\npython3 -B -m unittest tests.test_formatting\n\nEdited parser.py. python3 -B -m unittest tests.test_parser finished with exit code 0. Edited formatting.py. python3 -B -m unittest tests.test_formatting finished with exit code 0.\n\nReview\n6 recorded steps\nRead \u00b7 parser.py\nFinished\nEdit \u00b7 parser.py\nFinished\nVerification \u00b7 python3 -B -m unittest tests.test_parser\nExit 0\nRead \u00b7 formatting.py\nFinished\nEdit \u00b7 formatting.py\nFinished\nVerification \u00b7 python3 -B -m unittest tests.test_formatting\nExit 0",
+    "recoveryView": {
+      "status": "Recovering verification\n\npython3 -B -m unittest tests.test_formatting\n\nStop\nReview\n6 recorded steps",
+      "canStop": true
+    },
+    "recovery": "Edited parser.py. python3 -B -m unittest tests.test_parser finished with exit code 0.\n\nEdited formatting.py. python3 -B -m unittest tests.test_formatting finished with exit code 0.",
+    "traceSha256": "e5394c9a8df00ca88c00d6a80d2a7e5eccfc463837aad2162d2b2201a5a9e149"
+  },
+  "failed": {
+    "mode": "failed",
+    "status": "needs-review",
+    "run": "aa080b0b-fc44-4bb0-a55e-4cbb77b52cba",
+    "thread": "d31b507a-4ca9-4ed1-9f82-0a8f6f6fd8fa",
+    "appCrash": "SIGKILL",
+    "asar": "cd43588e666cfdcb983308abfbd063c1b12a021b5c80aa4cccc0df104999ef8d",
+    "engine": "ffe0ef7ebb86f57012fa8c2d60a7cd8b552304328bdf6b95c723fb096aba13ba",
+    "baseline": {
+      "parser": 1,
+      "formatting": 1
+    },
+    "effects": [
+      {
+        "id": "0137cee2-b0a9-4d37-a232-dfbeff09c617",
+        "tool": "EditFileTool",
+        "kind": "edit",
+        "state": "finished",
+        "label": "parser.py",
+        "path": "parser.py",
+        "hash": "38d88ae7aab66940321e03dc6743cdd13b4058b224df311ff30e310a7202c758"
+      },
+      {
+        "id": "2ad8de4a-8514-4336-8693-4243aca24625",
+        "tool": "BashTool",
+        "kind": "command",
+        "state": "finished",
+        "label": "python3 -B -m unittest tests.test_parser",
+        "job": {
+          "id": "2ad8de4a-8514-4336-8693-4243aca24625",
+          "deadline": 1796661699613,
+          "bootId": "89b061b4-561f-450c-89fc-95bd10183aee",
+          "phase": "launching"
+        },
+        "retryTimeout": 15000,
+        "exitCode": 0
+      },
+      {
+        "id": "b5e154bd-6f35-4e61-9ab0-fd6d469c2eac",
+        "tool": "EditFileTool",
+        "kind": "edit",
+        "state": "finished",
+        "label": "formatting.py",
+        "path": "formatting.py",
+        "hash": "ba571d1c0f771aeb6a8fdc6a7b15cbd2fa0c01f42d902a6c3ff7fda5d94ed6ef"
+      },
+      {
+        "id": "a8903776-e09f-4813-a891-bd2c15c69566",
+        "tool": "BashTool",
+        "kind": "command",
+        "state": "finished",
+        "label": "python3 -B -m unittest tests.test_formatting",
+        "job": {
+          "id": "a8903776-e09f-4813-a891-bd2c15c69566",
+          "deadline": 1796661735199,
+          "bootId": "89b061b4-561f-450c-89fc-95bd10183aee",
+          "phase": "launching"
+        },
+        "retryTimeout": 50000,
+        "exitCode": 1
+      }
+    ],
+    "commands": [
+      {
+        "stage": "parser"
+      },
+      {
+        "stage": "formatting"
+      }
+    ],
+    "independentPass": true,
+    "persistedPrompts": 1,
+    "bothEditMtimesUnchanged": true,
+    "freshRequests": 6,
+    "resumeRequests": 0,
+    "protected": {
+      "README.md": "e9b9d1866fe5fde409e38f5b850fcea855f590db587ccbe1e6c62ba9f5ad9de7",
+      "draft.txt": "833336a0f6caa4eec12652fcff9fa5609c5f21c1aa54e295626a7716c914300a",
+      "tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tests/test_parser.py": "d07a6ece48341bfe58d5e856a29d49674a187512249bf92b4e309e5890a24fe9",
+      "tests/test_formatting.py": "cfe45306baef71250289cca896f2440c083ab3b609b4804859b1601adbe12cc0"
+    },
+    "head": "472152544a55f9f31e56d251701ef5d12965da52",
+    "index": "f41002adb0e9220ee7e62d60e34d8cf7931eea3d",
+    "config": "32b27cfc8c12f146f00f562c1d1dd1658767e65d07547d6cab23ad726828ae1c",
+    "pythonPid": 38097,
+    "job": "a8903776-e09f-4813-a891-bd2c15c69566",
+    "oldAppPid": 37364,
+    "newAppPid": 38098,
+    "timeline": "Review required\n\nA stage has an unconfirmed or failed effect. Inspect the recorded steps in Review.\n\nReview\n6 recorded steps\nRead \u00b7 parser.py\nFinished\nEdit \u00b7 parser.py\nFinished\nVerification \u00b7 python3 -B -m unittest tests.test_parser\nExit 0\nRead \u00b7 formatting.py\nFinished\nEdit \u00b7 formatting.py\nFinished\nVerification \u00b7 python3 -B -m unittest tests.test_formatting\nExit 1",
+    "recoveryView": {
+      "status": "Recovering verification\n\npython3 -B -m unittest tests.test_formatting\n\nStop\nReview\n6 recorded steps",
+      "canStop": true
+    },
+    "recovery": "A stage has an unconfirmed or failed effect. Inspect the recorded steps in Review.",
+    "traceSha256": "598153b206ca08e58881a40de3a42f4732392fe59ca271d809da444c5c946d69"
+  },
+  "killed": {
+    "mode": "killed",
+    "status": "needs-review",
+    "run": "d0494796-5d5f-452c-9039-e46165c3d091",
+    "thread": "eb627d35-6bef-47a4-8b00-5c93bc4ee443",
+    "appCrash": "SIGKILL",
+    "asar": "cd43588e666cfdcb983308abfbd063c1b12a021b5c80aa4cccc0df104999ef8d",
+    "engine": "ffe0ef7ebb86f57012fa8c2d60a7cd8b552304328bdf6b95c723fb096aba13ba",
+    "baseline": {
+      "parser": 1,
+      "formatting": 1
+    },
+    "effects": [
+      {
+        "id": "1aa5359e-29b8-4e2d-b17b-6307f73290ac",
+        "tool": "EditFileTool",
+        "kind": "edit",
+        "state": "finished",
+        "label": "parser.py",
+        "path": "parser.py",
+        "hash": "38d88ae7aab66940321e03dc6743cdd13b4058b224df311ff30e310a7202c758"
+      },
+      {
+        "id": "0b6dd193-0de2-414d-ac1e-f9831afd3a73",
+        "tool": "BashTool",
+        "kind": "command",
+        "state": "finished",
+        "label": "python3 -B -m unittest tests.test_parser",
+        "job": {
+          "id": "0b6dd193-0de2-414d-ac1e-f9831afd3a73",
+          "deadline": 1796661706303,
+          "bootId": "89b061b4-561f-450c-89fc-95bd10183aee",
+          "phase": "launching"
+        },
+        "retryTimeout": 15000,
+        "exitCode": 0
+      },
+      {
+        "id": "1fdb39f2-44d1-4f93-82a5-d77070fef593",
+        "tool": "EditFileTool",
+        "kind": "edit",
+        "state": "finished",
+        "label": "formatting.py",
+        "path": "formatting.py",
+        "hash": "ba571d1c0f771aeb6a8fdc6a7b15cbd2fa0c01f42d902a6c3ff7fda5d94ed6ef"
+      },
+      {
+        "id": "af09fe39-5773-4790-b088-230b047054f1",
+        "tool": "BashTool",
+        "kind": "command",
+        "state": "interrupted",
+        "label": "python3 -B -m unittest tests.test_formatting",
+        "job": {
+          "id": "af09fe39-5773-4790-b088-230b047054f1",
+          "deadline": 1796661741903,
+          "bootId": "89b061b4-561f-450c-89fc-95bd10183aee",
+          "phase": "launching"
+        },
+        "retryTimeout": 50000
+      }
+    ],
+    "commands": [
+      {
+        "stage": "parser"
+      },
+      {
+        "stage": "formatting"
+      }
+    ],
+    "independentPass": true,
+    "persistedPrompts": 1,
+    "bothEditMtimesUnchanged": true,
+    "freshRequests": 6,
+    "resumeRequests": 0,
+    "protected": {
+      "README.md": "e9b9d1866fe5fde409e38f5b850fcea855f590db587ccbe1e6c62ba9f5ad9de7",
+      "draft.txt": "833336a0f6caa4eec12652fcff9fa5609c5f21c1aa54e295626a7716c914300a",
+      "tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tests/test_parser.py": "d07a6ece48341bfe58d5e856a29d49674a187512249bf92b4e309e5890a24fe9",
+      "tests/test_formatting.py": "cfe45306baef71250289cca896f2440c083ab3b609b4804859b1601adbe12cc0"
+    },
+    "head": "b0751e455576a761be645ef682bad7ed5b18f279",
+    "index": "f41002adb0e9220ee7e62d60e34d8cf7931eea3d",
+    "config": "32b27cfc8c12f146f00f562c1d1dd1658767e65d07547d6cab23ad726828ae1c",
+    "pythonPid": 39411,
+    "job": "af09fe39-5773-4790-b088-230b047054f1",
+    "oldAppPid": 38679,
+    "newAppPid": 39412,
+    "timeline": "Review required\n\nA stage has an unconfirmed or failed effect. Inspect the recorded steps in Review.\n\nReview\n6 recorded steps\nRead \u00b7 parser.py\nFinished\nEdit \u00b7 parser.py\nFinished\nVerification \u00b7 python3 -B -m unittest tests.test_parser\nExit 0\nRead \u00b7 formatting.py\nFinished\nEdit \u00b7 formatting.py\nFinished\nVerification \u00b7 python3 -B -m unittest tests.test_formatting\nInterrupted",
+    "recoveryView": {
+      "status": "Recovering verification\n\npython3 -B -m unittest tests.test_formatting\n\nStop\nReview\n6 recorded steps",
+      "canStop": true
+    },
+    "recovery": "A stage has an unconfirmed or failed effect. Inspect the recorded steps in Review.",
+    "traceSha256": "9a27983f7eab6ba9e4d605a68ef09a1ad25566cfd63d0e596cd23cadea8d13c0",
+    "originalProcessReceipt": {
+      "reason": "killed",
+      "exitCode": null
+    }
+  },
+  "stopped": {
+    "mode": "stopped",
+    "status": "needs-review",
+    "run": "5cf5fb8c-2c96-4595-8bdd-f8b46d409529",
+    "thread": "73963b43-8f06-4623-a201-e3508ab623b1",
+    "appCrash": "SIGKILL",
+    "asar": "cd43588e666cfdcb983308abfbd063c1b12a021b5c80aa4cccc0df104999ef8d",
+    "engine": "ffe0ef7ebb86f57012fa8c2d60a7cd8b552304328bdf6b95c723fb096aba13ba",
+    "baseline": {
+      "parser": 1,
+      "formatting": 1
+    },
+    "effects": [
+      {
+        "id": "de498563-0c6c-49ab-b875-3f7a0d3e1cc5",
+        "tool": "EditFileTool",
+        "kind": "edit",
+        "state": "finished",
+        "label": "parser.py",
+        "path": "parser.py",
+        "hash": "38d88ae7aab66940321e03dc6743cdd13b4058b224df311ff30e310a7202c758"
+      },
+      {
+        "id": "fe688a5b-c1c6-4c51-95e5-9fa235f4a5d0",
+        "tool": "BashTool",
+        "kind": "command",
+        "state": "finished",
+        "label": "python3 -B -m unittest tests.test_parser",
+        "job": {
+          "id": "fe688a5b-c1c6-4c51-95e5-9fa235f4a5d0",
+          "deadline": 1796661713182,
+          "bootId": "89b061b4-561f-450c-89fc-95bd10183aee",
+          "phase": "launching"
+        },
+        "retryTimeout": 15000,
+        "exitCode": 0
+      },
+      {
+        "id": "c2f702d1-50dd-494f-8935-c26d7faddbc5",
+        "tool": "EditFileTool",
+        "kind": "edit",
+        "state": "finished",
+        "label": "formatting.py",
+        "path": "formatting.py",
+        "hash": "ba571d1c0f771aeb6a8fdc6a7b15cbd2fa0c01f42d902a6c3ff7fda5d94ed6ef"
+      },
+      {
+        "id": "9e4b7db0-8cc8-4bbc-b2bd-2a94f44ecede",
+        "tool": "BashTool",
+        "kind": "command",
+        "state": "started",
+        "label": "python3 -B -m unittest tests.test_formatting",
+        "job": {
+          "id": "9e4b7db0-8cc8-4bbc-b2bd-2a94f44ecede",
+          "deadline": 1796661748895,
+          "bootId": "89b061b4-561f-450c-89fc-95bd10183aee",
+          "phase": "launching"
+        },
+        "retryTimeout": 50000
+      }
+    ],
+    "commands": [
+      {
+        "stage": "parser"
+      },
+      {
+        "stage": "formatting"
+      }
+    ],
+    "independentPass": true,
+    "persistedPrompts": 1,
+    "bothEditMtimesUnchanged": true,
+    "freshRequests": 6,
+    "resumeRequests": 0,
+    "protected": {
+      "README.md": "e9b9d1866fe5fde409e38f5b850fcea855f590db587ccbe1e6c62ba9f5ad9de7",
+      "draft.txt": "833336a0f6caa4eec12652fcff9fa5609c5f21c1aa54e295626a7716c914300a",
+      "tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tests/test_parser.py": "d07a6ece48341bfe58d5e856a29d49674a187512249bf92b4e309e5890a24fe9",
+      "tests/test_formatting.py": "cfe45306baef71250289cca896f2440c083ab3b609b4804859b1601adbe12cc0"
+    },
+    "head": "d8d75b036922e54b77743115b04c5ef7e69d9e6e",
+    "index": "f41002adb0e9220ee7e62d60e34d8cf7931eea3d",
+    "config": "32b27cfc8c12f146f00f562c1d1dd1658767e65d07547d6cab23ad726828ae1c",
+    "pythonPid": 40782,
+    "job": "9e4b7db0-8cc8-4bbc-b2bd-2a94f44ecede",
+    "oldAppPid": 40021,
+    "newAppPid": 40783,
+    "timeline": "Review required\n\nA stage has an unconfirmed or failed effect. Inspect the recorded steps in Review.\n\nReview\n6 recorded steps\nRead \u00b7 parser.py\nFinished\nEdit \u00b7 parser.py\nFinished\nVerification \u00b7 python3 -B -m unittest tests.test_parser\nExit 0\nRead \u00b7 formatting.py\nFinished\nEdit \u00b7 formatting.py\nFinished\nVerification \u00b7 python3 -B -m unittest tests.test_formatting\nOutcome unknown",
+    "recoveryView": {
+      "status": "Recovering verification\n\npython3 -B -m unittest tests.test_formatting\n\nStop\nReview\n6 recorded steps",
+      "canStop": true
+    },
+    "recovery": "A stage has an unconfirmed or failed effect. Inspect the recorded steps in Review.",
+    "traceSha256": "33aad3ac301596e6bdb803c64839d6437855cb8b863bd6c05e0b8652754f3d27",
+    "originalProcessReceipt": {
+      "reason": "stopped",
+      "exitCode": null
+    }
+  }
+}

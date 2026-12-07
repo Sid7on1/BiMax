@@ -8,7 +8,7 @@ import { cn } from '../lib/cn';
 import { DiffView } from './DiffView';
 import { SeedMenu, SeedMenuItem } from './ui/morph/SeedMenu';
 import type { GitStatusResult, GitCommitEntry } from '../global';
-import type { ReviewSnapshot, ReviewStateName, UiSnapshotCheckpoint } from '../protocol';
+import { freshTestReport, type ReviewSnapshot, type ReviewStateName, type UiSnapshotCheckpoint } from '../protocol';
 
 function relTs(ts: number): string {
   const s = Math.round((Date.now() - ts) / 1000);
@@ -37,23 +37,31 @@ function ReviewStateIcon({ state }: { state: ReviewStateName }): React.ReactElem
   return <Wrench size={14} className="text-dim" />;
 }
 
-function TaskReviewSummary({ review }: { review: ReviewSnapshot }): React.ReactElement {
+function TaskReviewSummary({ review, pendingCheck, openDiff }: {
+  review: ReviewSnapshot;
+  pendingCheck?: string;
+  openDiff: (file: string) => void;
+}): React.ReactElement {
   const pending = review.approvals.filter((a) => !a.resolution);
   const recentApprovals = review.approvals.slice(-3).reverse();
   const recentVerification = review.verifications.slice(-3).reverse();
   const latestCheckpointAttempt = review.checkpoints[review.checkpoints.length - 1];
+  const reported = review.state === 'unverified' && freshTestReport(review.changes, review.verifications) !== undefined;
   const completedTodos = review.todos.filter((t) => t.status === 'completed').length;
+  const state = pendingCheck && !pending.length ? 'unverified' : review.state;
 
   return (
     <section className="mb-3 shrink-0 rounded-lg border border-line bg-raise/70 p-2.5">
       <div className="flex items-start gap-2">
-        <span className="mt-0.5"><ReviewStateIcon state={review.state} /></span>
+        <span className="mt-0.5"><ReviewStateIcon state={state} /></span>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <span className="font-medium text-ink">{STATE_LABEL[review.state]}</span>
+            <span className="font-medium text-ink">{!pendingCheck && reported ? 'Passing tests reported' : STATE_LABEL[state]}</span>
             {pending.length > 0 && <span className="rounded-full bg-amber/12 px-1.5 py-0.5 text-[9.5px] font-medium text-amber">{pending.length} pending</span>}
           </div>
-          <p className="mt-0.5 text-[11px] leading-relaxed text-dim">{review.nextAction}</p>
+          <p className="mt-0.5 text-[11px] leading-relaxed text-dim [overflow-wrap:anywhere]">
+            {pendingCheck && !pending.length ? <>Run <code>{pendingCheck}</code> to verify the requested changes.</> : review.nextAction}
+          </p>
         </div>
       </div>
 
@@ -61,6 +69,29 @@ function TaskReviewSummary({ review }: { review: ReviewSnapshot }): React.ReactE
         <div className="mt-2 flex items-start gap-1.5 rounded-md border border-amber/25 bg-amber/8 px-2 py-1.5 text-[10.5px] leading-relaxed text-amber">
           <AlertTriangle size={11} className="mt-0.5 shrink-0" />
           A previous approval was interrupted. It was closed safely and was not treated as consent.
+        </div>
+      )}
+
+      {!!review.moduleExports?.length && (
+        <div className="mt-2 border-t border-line pt-2 text-[10.5px]">
+          <div className="flex items-center gap-1.5 font-medium text-amber">
+            <AlertTriangle size={11} className="shrink-0" />
+            Review module export changes
+          </div>
+          <ul className="mt-1 max-h-36 overflow-auto">
+            {review.moduleExports.map(change => (
+              <li key={change.file} className="py-1">
+                <button type="button" className="max-w-full break-all text-left font-mono text-ink underline"
+                  onClick={() => openDiff(change.file)} title="Open file diff">{change.file}</button>
+                {change.added.length > 0 && (
+                  <p className="break-all text-dim">Added <code>{change.added.join(', ')}</code></p>
+                )}
+                {change.removed.length > 0 && (
+                  <p className="break-all text-dim">Removed <code>{change.removed.join(', ')}</code></p>
+                )}
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 
@@ -90,16 +121,28 @@ function TaskReviewSummary({ review }: { review: ReviewSnapshot }): React.ReactE
       {recentVerification.length > 0 && (
         <div className="mt-2 border-t border-line pt-2">
           <div className="mb-1 text-[9.5px] font-medium tracking-[0.08em] text-faint uppercase">Verification</div>
-          {recentVerification.map((verification) => (
-            <div key={`${verification.at}-${verification.command}`} className="flex items-center gap-1.5 py-0.5 text-[10.5px]">
-              {verification.ok ? <CircleCheck size={10} className="shrink-0 text-moss" /> : <CircleX size={10} className="shrink-0 text-rust" />}
-              <span className="min-w-0 flex-1 truncate font-mono text-dim" title={verification.command}>{verification.command}</span>
-              <span className="shrink-0 text-faint">
-                {verification.repoWide ? 'repo-wide' : `${verification.coveredFiles.length} file${verification.coveredFiles.length === 1 ? '' : 's'}`}
-              </span>
-              <span className="shrink-0 text-faint">{relTs(verification.at)}</span>
-            </div>
-          ))}
+          {recentVerification.map(verification => {
+            const files = verification.reportedCoverageFiles ?? [];
+            const scope = files.length ? `${files.length} reported file${files.length === 1 ? '' : 's'}` : 'coverage unknown';
+            return (
+              <div key={`${verification.at}-${verification.command}`} className="py-0.5 text-[10.5px]">
+                <div className="flex items-center gap-1.5">
+                  {verification.ok ? <CircleCheck size={10} className="shrink-0 text-moss" /> : <CircleX size={10} className="shrink-0 text-rust" />}
+                  <span className="min-w-0 flex-1 truncate font-mono text-dim" title={verification.command}>{verification.command}</span>
+                  <span className="shrink-0 text-faint">
+                    {verification.reportedPasses !== undefined ? `${verification.reportedPasses} passed · ${scope}`
+                      : verification.repoWide ? 'repo-wide' : `${verification.coveredFiles.length} file${verification.coveredFiles.length === 1 ? '' : 's'}`}
+                  </span>
+                  <span className="shrink-0 text-faint">{relTs(verification.at)}</span>
+                </div>
+                {files.length > 0 && (
+                  <ul aria-label="Files reported by the test runner" className="ml-4 max-h-28 overflow-auto py-1 font-mono text-dim">
+                    {files.map(file => <li key={file} className="break-all">{file}</li>)}
+                  </ul>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -118,10 +161,11 @@ function TaskReviewSummary({ review }: { review: ReviewSnapshot }): React.ReactE
  * attribution pipeline observe them. Narrow-pane layout: file list ⇄ full-pane diff.
  */
 export function ReviewPanel({
-  status, review, refresh, onCommand, checkpoints,
+  status, review, pendingCheck, refresh, onCommand, checkpoints,
 }: {
   status: GitStatusResult | null;
   review: ReviewSnapshot | null;
+  pendingCheck?: string;
   refresh: () => void;
   onCommand: (cmd: string) => void;
   checkpoints?: UiSnapshotCheckpoint[];
@@ -189,7 +233,7 @@ export function ReviewPanel({
   const attributedPaths = new Set((review?.changes ?? []).map((change) => change.file).filter((file) => file && file !== '(unattributed)'));
   const taskFiles = review ? status.files.filter((file) => attributedPaths.has(file.path)) : status.files;
   const otherFiles = review ? status.files.filter((file) => !attributedPaths.has(file.path)) : [];
-  const canCheckpoint = review?.state === 'verified';
+  const canCheckpoint = review?.state === 'verified' && !pendingCheck;
 
   const fileButton = (f: GitStatusResult['files'][number]) => (
     <button
@@ -298,7 +342,7 @@ export function ReviewPanel({
         </form>
       )}
 
-      {review && <TaskReviewSummary review={review} />}
+      {review && <TaskReviewSummary review={review} pendingCheck={pendingCheck} openDiff={setSelected} />}
 
       {/* Files attributed to this thread are primary. Pre-existing/manual changes stay visible but
           separate, so the task never claims ownership of the whole dirty working tree. */}

@@ -135,7 +135,7 @@ export function buildModelEntries(
     };
   });
 
-  for (const id of servedIds) {
+  for (const id of served) {
     if (seen.has(id)) continue;
     rows.push({
       id,

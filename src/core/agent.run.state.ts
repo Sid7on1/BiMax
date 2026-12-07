@@ -1,3 +1,4 @@
+import { FailedVerificationCache } from './failed.verification';
 import type { LLMProvider } from './llm.provider';
 
 /**
@@ -9,6 +10,9 @@ import type { LLMProvider } from './llm.provider';
  * memory budget (AGENTS.md).
  */
 export class RunState {
+  checkpointBlocked = false;
+  readonly failedChecks = new FailedVerificationCache();
+  readonly readPaths = new Map<string, string>();
   // ── limits ───────────────────────────────────────────────────────────────────────────────────────────────────────
   /**
    * Rounds per run. An env override for headless/benchmark runs: a hard task can legitimately need hundreds of rounds,

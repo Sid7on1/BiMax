@@ -1,5 +1,3 @@
-import type { ComputerRoute } from '../../shared/computer';
-import { CapabilityBanner } from './components/CapabilityBanner';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Group, Panel, Separator, type GroupImperativeHandle } from 'react-resizable-panels';
 import { followFlight, settleCollapse } from './pane.flight';
@@ -13,27 +11,30 @@ import { useWindowChrome } from './useWindowChrome';
 import { MorphRegion } from './components/ui/morph/MorphRegion';
 import { CanvasChrome } from './components/TitleBar';
 import { TaskSidebar } from './components/TaskSidebar';
-import { Inspector } from './components/Inspector';
 import { EngineStatusBanner } from './components/EngineStatusBanner';
 import { CommandPalette } from './components/CommandPalette';
 import { Transcript } from './components/Transcript';
+import { RunTimeline } from './components/RunTimeline';
 import { Composer } from './components/Composer';
 import { clearDraft } from './composer.model';
 import { RequestModal } from './components/RequestModal';
-import { SettingsDialog } from './components/SettingsDialog';
-import { WorkspaceSheet, type WorkspaceSheetTab } from './components/WorkspaceSheet';
-import { dropEditorBuffer, saveEditorBuffer, openEditorSearch } from './components/EditorPane';
+import type { WorkspaceSheetTab } from './components/WorkspaceSheet';
+import { dropEditorBuffer, saveEditorBuffer, openEditorSearch } from './editor.buffers';
 import { closeTabs, cycleTab, neighbourAfterClose } from './workbench.tabs';
 import { HomeView } from './components/HomeView';
 import { ProjectWelcome } from './components/ProjectWelcome';
-import { GalleryView } from './components/GalleryView';
-import { MachineHealthDialog } from './components/MachineHealthDialog';
-import { ModelDialog } from './components/ModelDialog';
 import { Appearance, applyAppearance, savedAppearance } from './appearance';
 import { inspectorTabs, resolveWorkbenchTab, type InspectorTabId, type WorkbenchTab } from './inspector.model';
 import { buildFinalReceipt } from './final.receipt.model';
 import { runSummary } from './run.summary.model';
 import { usePhase9 } from './usePhase9';
+
+const Inspector = React.lazy(() => import('./components/Inspector').then(module => ({ default: module.Inspector })));
+const SettingsDialog = React.lazy(() => import('./components/SettingsDialog').then(module => ({ default: module.SettingsDialog })));
+const WorkspaceSheet = React.lazy(() => import('./components/WorkspaceSheet').then(module => ({ default: module.WorkspaceSheet })));
+const GalleryView = React.lazy(() => import('./components/GalleryView').then(module => ({ default: module.GalleryView })));
+const MachineHealthDialog = React.lazy(() => import('./components/MachineHealthDialog').then(module => ({ default: module.MachineHealthDialog })));
+const ModelDialog = React.lazy(() => import('./components/ModelDialog').then(module => ({ default: module.ModelDialog })));
 
 /**
  * Bimax for Mac — one calm task workspace.
@@ -48,11 +49,22 @@ import { usePhase9 } from './usePhase9';
  * implementation tools, and a right side that was both an icon rail and a full dock.
  */
 
+function useVisited(open: boolean): boolean {
+  const [visited, setVisited] = useState(open);
+  if (open && !visited) setVisited(true);
+  return visited || open;
+}
+
 export function App(): React.ReactElement {
   const {
     state, store, submit, interrupt, setControls, sendCommand, query, ingestAttachment, reply, menuSelect,
     clearCompletions, configGet, configSet, catalogGet,
   } = useEngine();
+  const [pendingRunCheck, setPendingRunCheck] = useState<{ threadId: string; command: string } | null>(null);
+  const pendingCheck = pendingRunCheck?.threadId === state.threadId ? pendingRunCheck?.command : undefined;
+  const onPendingRunCheck = useCallback((threadId: string, command?: string) => {
+    setPendingRunCheck(current => command ? { threadId, command } : current?.threadId === threadId ? null : current);
+  }, []);
   const { status: supervisorStatus, act: supervisorAct } = useSupervisor();
   const { status: gitStatus, refresh: refreshGit } = useGit(state.project);
   const phase9 = usePhase9(state.project);
@@ -81,6 +93,13 @@ export function App(): React.ReactElement {
   useEffect(() => () => peekIntent.dispose(), [peekIntent]);
   const togglePinned = useCallback(() => { setSidebarPinned((v) => !v); peekIntent.close(); }, [peekIntent]);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  // Three panes must fit even at the native window's minimum width.
+  const [inspectorMin, setInspectorMin] = useState(() => Math.min(320, Math.floor(window.innerWidth * 0.38)));
+  useLayoutEffect(() => {
+    const resize = () => setInspectorMin(Math.min(320, Math.floor(window.innerWidth * 0.38)));
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
   /**
    * Both bars collapse back into their own edge, and a panel torn out of the layout on the click
    * cannot animate anything. So each bar has a second flag that LAGS its intent: the panel stays in
@@ -122,7 +141,7 @@ export function App(): React.ReactElement {
   const [wideGrow, setWideGrow] = useState<number | null>(null);
   const wide = wideGrow !== null;
   const [machineHealthOpen, setMachineHealthOpen] = useState(false);
-  const [modelsOpen, setModelsOpen] = useState(false);
+  const [modelsOpen, setModelsOpen] = useState<boolean | 'providers'>(false);
   const [composerRevision, setComposerRevision] = useState(0);
   useEffect(()=>{
     if(settingsOpen || modelsOpen || paletteOpen || machineHealthOpen || workspaceSheet || !inspectorOpen || view!=='chat') window.dispatchEvent(new Event('bimax:stop-preview'));
@@ -170,13 +189,10 @@ export function App(): React.ReactElement {
 
   // --- Evidence lanes, derived from the protocol the task already produced --------------------
 
-  const toolCalls = useMemo(
-    () => state.items.flatMap((item) => (item.kind === 'tool' ? [item.call] : [])),
-    [state.items],
-  );
   const receipt = useMemo(() => buildFinalReceipt({ review: state.review }), [state.review]);
   // What the latest run did, once it has finished — the line the conversation ends on (UI fix list item 41).
-  const runEnd = useMemo(() => runSummary(state.items, state.review, busy), [state.items, state.review, busy]);
+  const runEnd = useMemo(() => runSummary(state.items, state.review, busy, state.history?.lastUser, pendingCheck),
+    [state.items, state.review, busy, state.history, pendingCheck]);
 
   const hasProject = state.project.length > 0;
 
@@ -235,7 +251,6 @@ export function App(): React.ReactElement {
 
   // --- Shell actions --------------------------------------------------------------------------
 
-  const submitTask = useCallback((text: string, engineText?: string, route?: ComputerRoute) => submit(text, engineText, route), [submit]);
 
   const openInspector = useCallback((tab: InspectorTabId) => {
     setRequestedTab({ kind: 'lane', id: tab });
@@ -352,11 +367,10 @@ export function App(): React.ReactElement {
   /** Start a fresh task. One definition, because the sidebar, the palette and ⌘N must agree. */
   const newTask = useCallback(() => {
     // A new thread is a new engine in the same folder; the thread it replaces keeps running (see thread.manager.ts).
-    clearDraft(`${state.project}#${state.threadId ?? ''}`);
     setComposerRevision(value => value + 1);
     void window.bimax.threads.create();
     setView('chat');
-  }, [state.project, state.threadId]);
+  }, []);
 
   const resumeSession = useCallback((id: string) => {
     clearDraft(`${state.project}#${state.threadId ?? ''}`);
@@ -375,26 +389,6 @@ export function App(): React.ReactElement {
     setWideGrow(null);
     setView('chat');
   }, [state.project, state.threadId]);
-
-  /**
-   * The inspector reveals itself the first time this task has evidence, and again whenever a lane
-   * starts needing attention. It does not re-open on every subsequent change: Apple's sidebar
-   * guidance ("avoid hiding it by default to ensure it remains discoverable") argues for showing
-   * it, and the plan's calm-workspace goal argues against a pane that keeps springing back after
-   * the user closes it.
-   */
-  // Files and Terminal are places you go on purpose; Review and GitHub are where evidence lands.
-  // Only the latter may reveal the panel on their own.
-  const utilityLanes = new Set<InspectorTabId>(['files', 'terminal']);
-  const evidenceLanes = tabs.filter((tab) => tab.available && !utilityLanes.has(tab.id));
-  const evidenceKey = evidenceLanes.length > 0 ? 'has-evidence' : '';
-  const attentionKey = evidenceLanes.filter((tab) => tab.attention).map((tab) => tab.id).join(',');
-  useEffect(() => {
-    if (evidenceKey) setInspectorOpen(true);
-  }, [evidenceKey]);
-  useEffect(() => {
-    if (attentionKey) setInspectorOpen(true);
-  }, [attentionKey]);
 
   /**
    * Keyboard map. Every primary surface is reachable without the mouse, which is both the Terminal
@@ -468,6 +462,11 @@ export function App(): React.ReactElement {
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, [openFiles, activeFile, runCommand]);
+
+  const settingsVisited = useVisited(settingsOpen);
+  const workspaceVisited = useVisited(workspaceSheet !== null);
+  const modelsVisited = useVisited(!!modelsOpen);
+  const healthVisited = useVisited(machineHealthOpen);
 
   const showHome = view === 'chat' && state.items.length === 0 && !state.hasActiveStream;
   const latestProblem = [...state.diagnostics].reverse().find((entry) => entry.level !== 'info');
@@ -564,7 +563,7 @@ export function App(): React.ReactElement {
           )}
 
           <Panel id="task" minSize="34%">
-            <div className="app-surface flex h-full flex-col">
+            <div className="app-surface flex h-full min-w-0 flex-col">
               {/* The chrome sits ON this surface, not on a bar above it. The pane therefore paints
                   from y=0 and the controls float in its first 44pt. See TitleBar.tsx's header. */}
               <CanvasChrome
@@ -582,11 +581,12 @@ export function App(): React.ReactElement {
                 inspectorOpen={inspectorOpen}
                 onToggleInspector={() => setInspectorOpen((v) => !v)}
               />
-              <CapabilityBanner notices={Object.values(state.capabilities)} />
               {!hasProject ? (
                 <ProjectWelcome />
               ) : view === 'gallery' ? (
-                <GalleryView project={state.project} onResume={resumeSession} onBack={() => setView('chat')} />
+                <React.Suspense fallback={<div role="status" className="p-4 text-dim">Loading chats…</div>}>
+                  <GalleryView project={state.project} onResume={resumeSession} onBack={() => setView('chat')} />
+                </React.Suspense>
               ) : (
                 <>
                   {supervisorStatus && (
@@ -596,6 +596,8 @@ export function App(): React.ReactElement {
                       onOpenSupport={() => setSettingsOpen(true)}
                     />
                   )}
+                  {state.threadId && <RunTimeline key={state.threadId} threadId={state.threadId} needsInput={state.request !== null}
+                    onReview={() => openInspector('review')} onPendingCheck={onPendingRunCheck} />}
                   {showHome ? (
                     <HomeView
                       project={state.project}
@@ -605,7 +607,9 @@ export function App(): React.ReactElement {
                     />
                   ) : (
                     <Transcript
+                      key={`${state.threadId ?? ''}:${state.history?.revision ?? ''}`}
                       items={state.items}
+                      history={state.history}
                       store={store}
                       onMenuSelect={menuSelect}
                       summary={runEnd}
@@ -618,13 +622,12 @@ export function App(): React.ReactElement {
                     threadId={state.threadId}
                     busy={busy}
                     mode={state.mode}
-                    tier={state.tier}
                     snapshot={state.snapshot}
                     project={state.project}
                     branch={gitStatus?.branch ?? null}
                     streamedChars={state.streamedChars}
                     completions={state.completions.items}
-                    onSubmit={submitTask}
+                    onSubmit={submit}
                     onInterrupt={interrupt}
                     onControls={setControls}
                     onCommand={sendCommand}
@@ -652,7 +655,7 @@ export function App(): React.ReactElement {
                   `[data-flight-…]` rules in styles.css each had to name both ids: the collapse
                   animation keys off the panel element, and a second id is a second thing to keep in
                   step with no test holding them together. Merging the chrome removed that pair. */}
-              <Panel id="inspector" defaultSize="34%" minSize="320px" maxSize="65%">
+              <Panel id="inspector" defaultSize="34%" minSize={inspectorMin} maxSize="65%">
                 {/* NO `pane-surface` on this Panel. `Inspector` renders `.evidence-studio`, which
                     already paints `--pane-veil`, and two translucent layers of the same veil
                     STACK: 0.68 over 0.68 is 1 - 0.32² = 90% opaque. That is exactly why this one
@@ -664,29 +667,32 @@ export function App(): React.ReactElement {
                   onFrame={(frame) => followFlight(groupEl.current, groupRef.current, 'inspector', frame, prefersReducedMotion())}
                   onCollapsed={() => setInspectorMounted(false)}
                 >
-                  <Inspector
-                    threadId={state.threadId}
-                    outputSelection={outputSelection?.owner===state.threadId ? outputSelection : null}
-                    tabs={tabs}
-                    active={activeTab}
-                    onTab={selectTab}
-                    onClose={() => setInspectorOpen(false)}
-                    review={state.review}
-                    gitStatus={gitStatus}
-                    checkpoints={state.snapshot?.checkpoints}
-                    onRefreshGit={refreshGit}
-                    onCommand={sendCommand}
-                    project={state.project}
-                    onOpenFile={openFile}
-                    lastFile={activeFile}
-                    openFiles={openFiles}
-                    dirtyFiles={dirtyFiles}
-                    onCloseFile={closeFile}
-                    onCloseFiles={(paths) => { void closeFiles(paths); }}
-                    onDirty={markDirty}
-                    wide={wide}
-                    onToggleWide={toggleWide}
-                  />
+                  <React.Suspense fallback={<div role="status" className="p-4 text-dim">Loading panel…</div>}>
+                    <Inspector
+                      threadId={state.threadId}
+                      outputSelection={outputSelection?.owner===state.threadId ? outputSelection : null}
+                      tabs={tabs}
+                      active={activeTab}
+                      onTab={selectTab}
+                      onClose={() => setInspectorOpen(false)}
+                      review={state.review}
+                      pendingCheck={pendingCheck}
+                      gitStatus={gitStatus}
+                      checkpoints={state.snapshot?.checkpoints}
+                      onRefreshGit={refreshGit}
+                      onCommand={sendCommand}
+                      project={state.project}
+                      onOpenFile={openFile}
+                      lastFile={activeFile}
+                      openFiles={openFiles}
+                      dirtyFiles={dirtyFiles}
+                      onCloseFile={closeFile}
+                      onCloseFiles={(paths) => { void closeFiles(paths); }}
+                      onDirty={markDirty}
+                      wide={wide}
+                      onToggleWide={toggleWide}
+                    />
+                  </React.Suspense>
                 </MorphRegion>
               </Panel>
             </>
@@ -704,52 +710,39 @@ export function App(): React.ReactElement {
         />
       )}
 
-      {(<SettingsDialog
+      {settingsVisited && <React.Suspense fallback={null}>
+        <SettingsDialog
           engineAvailable={hasProject && engineReady}
           notices={Object.values(state.notices ?? {})}
           open={settingsOpen}
           onClose={() => setSettingsOpen(false)}
           onOpenHealth={() => { setSettingsOpen(false); setMachineHealthOpen(true); }}
           onOpenModels={() => { setSettingsOpen(false); setModelsOpen(true); }}
+          onOpenProviders={() => { setSettingsOpen(false); setModelsOpen('providers'); }}
           onOpenInspector={(tab) => { setSettingsOpen(false); openInspector(tab); }}
           phase9={phase9}
           configGet={configGet}
           configSet={configSet}
+          catalogGet={catalogGet}
         />
-      )}
+      </React.Suspense>}
 
-      <WorkspaceSheet
-        open={workspaceSheet !== null}
-        tab={workspaceSheet ?? 'map'}
-        onTab={setWorkspaceSheet}
-        onClose={() => setWorkspaceSheet(null)}
-        snapshot={state.snapshot}
-        onCommand={sendCommand}
-      />
+      {workspaceVisited && <React.Suspense fallback={null}>
+        <WorkspaceSheet open={workspaceSheet !== null} tab={workspaceSheet ?? 'map'} onTab={setWorkspaceSheet}
+          onClose={() => setWorkspaceSheet(null)} snapshot={state.snapshot} onCommand={sendCommand} />
+      </React.Suspense>}
 
       {state.request && <RequestModal req={state.request} onReply={reply} />}
 
-      <ModelDialog
-        open={modelsOpen}
-        onClose={() => setModelsOpen(false)}
-        configGet={configGet}
-        configSet={configSet}
-        catalogGet={catalogGet}
-      />
+      {modelsVisited && <React.Suspense fallback={null}>
+        <ModelDialog open={!!modelsOpen} openProviders={modelsOpen === 'providers'} onClose={() => setModelsOpen(false)}
+          configGet={configGet} configSet={configSet} catalogGet={catalogGet} engineReady={engineReady} />
+      </React.Suspense>}
 
-      {/*
-        `phase9`, not `trustReport={null}`. The dialog used to take a TrustReport and was always
-        handed null, so it fell through to hardcoded placeholder hardware on every open. The
-        TrustReport channel it was waiting for does not exist — `global.d.ts` declares
-        `trust.trustReport()` but no main-process handler was ever written for it, and the type
-        still describes the Computer Use components that were archived. `phase9` is the feed that
-        is genuinely live here, and this component already sits inside its 30-second refresh.
-      */}
-      <MachineHealthDialog
-        open={machineHealthOpen}
-        onOpenChange={setMachineHealthOpen}
-        phase9={phase9}
-      />
+      {healthVisited && <React.Suspense fallback={null}>
+        <MachineHealthDialog open={machineHealthOpen} onOpenChange={setMachineHealthOpen} phase9={phase9}
+          notices={Object.values(state.capabilities)} />
+      </React.Suspense>}
     </div>
   );
 }

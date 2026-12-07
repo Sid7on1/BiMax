@@ -43,7 +43,7 @@ test('what the user just said is never dropped by the restart back, and nothing 
   f.manager.setTalk(id, false);
   const talking = f.last();
   f.idle(id);
-  expect(talking.sendFromRenderer).toHaveBeenLastCalledWith({ t: 'input', text: 'and a /26?' });
+  expect(talking.sendFromRenderer).toHaveBeenLastCalledWith({ t: 'input', inputId: expect.any(String), text: 'and a /26?' });
   expect(talking.dispose).not.toHaveBeenCalled();
   f.idle(id);
   expect(talking.dispose).toHaveBeenCalled();

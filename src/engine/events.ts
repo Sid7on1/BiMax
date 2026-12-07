@@ -134,6 +134,7 @@ export interface MessageEntry {
 // - todo_update: (todos) => TodoWrite tool updated the task list (appStore → /todos panel)
 // - completion_check: (snapshot) => a task's completion checks or their last result changed (F3)
 // - turn_limit: ({ kind, minutes }) => a run stopped at its time limit (F5)
+// - turn_failure: ({ kind }) => a turn ended because an operation such as a provider request could not recover
 // - wake_request: (WakeRequest) / wake_cancel: ({ id }) => a task asks to be resumed by an event, or drops that (F4)
 // - folder_status: ({ items: FolderStatusItem[] }) => a task reports files against its folder's outcome (FL1 part 2)
 // - organize_plan: ({ id, title, root, moves }) => a task proposes a plan of moves for the person to rearrange (FL2)

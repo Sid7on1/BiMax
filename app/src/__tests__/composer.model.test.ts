@@ -66,8 +66,8 @@ describe('composer submission and recovery', () => {
     expect(replaceMention('Read @src/old.ts please', 10, '@src/new.ts').text).toBe('Read @src/new.ts please');
   });
 
-  test('drafts survive remounts, are isolated by project, and clear on task navigation', () => {
-    const draft = { ...emptyDraft(), text: 'Preserve this unfinished thought' };
+  test('an unsent draft and its retry identity survive remounts in the original conversation', () => {
+    const draft = { ...emptyDraft(), text: 'Preserve this unfinished thought', inputId: '7696ac2c-208f-4c0f-9585-64e3a9d72dec' };
     expect(saveDraft('/project-a', draft)).toBe(true);
     expect(readDraft('/project-a')).toEqual(draft);
     expect(readDraft('/project-b')).toEqual(emptyDraft());

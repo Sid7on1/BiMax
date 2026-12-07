@@ -841,8 +841,13 @@
 @layer components {
   /* Generated chat content (markdown.tsx) — element-level styling beats per-node utilities here. */
   .md {
-    @apply leading-relaxed break-words;
+    @apply leading-relaxed;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    overflow-wrap: anywhere;
   }
+  .md .md-path { max-inline-size: 100%; white-space: normal; overflow-wrap: anywhere; text-align: start; }
+  .md pre { max-inline-size: 100%; overflow-wrap: normal; }
   .md a { @apply text-ember underline-offset-2 hover:underline; }
   .md strong { @apply font-semibold; }
   .md p { @apply my-1.5 first:mt-0 last:mb-0; }
@@ -856,7 +861,7 @@
      panel open) but 119 with the panel closed and 186 on a large window at 100%. Only the text is held back — code
      blocks, tables and tool rows keep the whole column, where width is worth having. 34em ≈ 71 characters of Inter;
      `.md-text` is a reply that is plain text rather than markdown. */
-  .md :is(p, ul, ol, blockquote, .md-h), .md-text { max-width: 34em; }
+  .md :is(p, ul, ol, blockquote, .md-h), .md-text { max-width: min(100%, 34em); }
 
   /* Code in the chat takes the editor's syntax colours (the `--code-*` tokens), so a snippet reads the same in a reply
      as in the file it came from. It was monochrome — every class mapped to a grey — which the owner read as plain white

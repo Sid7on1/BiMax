@@ -1,6 +1,7 @@
 import { ToolDef, buildTool, BuiltTool } from '../tool.factory';
 import { IGovernor } from '../../core/interfaces';
 import { VectorStore } from '../../memory/vector.store';
+import { memoryPassage } from '../../memory/recall';
 
 export function createMemoryQueryTool(governor: IGovernor, vectorStore: VectorStore): BuiltTool {
   const def: ToolDef = {
@@ -30,11 +31,11 @@ Use this tool when you encounter an unfamiliar error, a weird architectural patt
     isDestructive: false,
     isConcurrencySafe: true,
     execute: async (args: { query: string; limit?: number }) => {
-      const results = await vectorStore.semanticSearch(args.query, args.limit || 3);
+      const results = await vectorStore.semanticSearch(args.query, args.limit || 3, 0, { passages: true, requireRelevantEvidence: true });
       if (results.length === 0) {
         return "No relevant memories found in the VectorStore.";
       }
-      return results.map(r => `Memory ID (Path): ${r.id}\nTags: ${r.metadata.tags.join(', ')}\nContent:\n${r.metadata.content}\n---`).join('\n');
+      return results.map(r => `Memory ID (Path): ${r.id}\nTags: ${r.metadata.tags.join(', ')}\nContent:\n${memoryPassage(r, 1_800, args.query).text}\n---`).join('\n');
     }
   };
 

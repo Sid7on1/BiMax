@@ -5,6 +5,8 @@ import type { SupervisorStatus, CrashRecord } from '../../main/supervisor/types'
 import type { TakeoverState } from '../../main/takeover';
 import type { AdaptiveDecision, RenderingDecision, RuntimeSignals } from '../../phase9/adaptive.policy';
 import type { ProcessProvenanceRecord } from '../../phase9/process.provenance';
+import type { TokenUsageView } from '../../shared/token.usage';
+import type { TokenLimits } from '../../../../src/engine/api';
 import type {
   AlchemistCapabilitySnapshot, EnvironmentCapabilitySnapshot,
 } from '../../phase9/workspace.capabilities';
@@ -172,6 +174,7 @@ declare global {
       talk: import("../../preload/index").BimaxApi["talk"];
       organize: import("../../preload/index").BimaxApi["organize"];
       send: (msg: Inbound) => void;
+      submit: import('../../preload/index').BimaxApi['submit'];
       onMessage: (cb: (msg: Outbound, threadId?: string) => void) => () => void;
       onEngineState: (cb: (state: string, detail: string, threadId?: string) => void) => () => void;
       onProject: (cb: (dir: string, generation: number) => void) => () => void;
@@ -208,7 +211,10 @@ declare global {
        */
       stashPaste?: (name: string, bytes: Uint8Array) => Promise<string>;
       restartEngine: () => Promise<string>;
+      tokenUsage: { get: () => Promise<TokenUsageView | null>; setLimits: (limits: TokenLimits) => Promise<boolean> };
       providers: {
+        mediaModels: () => Promise<import('../../shared/media.models').MediaModels>;
+        setMediaModel: (kind: import('../../shared/media.models').MediaKind, model: import('../../shared/media.models').MediaModel | null) => Promise<boolean>;
         localModels: () => Promise<LocalModelReport>;
         credentialStatus: () => Promise<Array<{
           name: string;

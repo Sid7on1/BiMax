@@ -6,7 +6,7 @@ import { ComputerUseService } from '../main/computer.use';
 import { prepareComputerInput, computerTurnActive, claimComputerRoute } from '../main/computer/route';
 import { ThreadManager, type SavedInput, type SavedThread } from '../main/thread.manager';
 import { initialEngineState, engineReducer } from '../renderer/src/engine.state';
-const tools = JSON.parse(readFileSync(path.resolve(__dirname, '../../cu-runtime/operations.json'), 'utf8'));
+const tools = JSON.parse(readFileSync(path.resolve(__dirname, 'fixtures/computer-operations.json'), 'utf8'));
 const target: NativeTarget = { pid: 42, name: 'Fixture', bundle_id: 'org.fixture', window_id: 5, identity: { path: '/fixture', sha256: 'original' }, label: 'Fixture · Main' };
 function fixture() {
   let now = 0, value = '', inputs = 0, windows = [5, 6], identity = target.identity, bundle = target.bundle_id;
@@ -116,7 +116,7 @@ test('expired/restored CU input is refused, never downgraded to coding; next pla
   const second = queue([saved], (_id: string, input: SavedInput) => { if (input.route) throw new Error('Computer Use target expired.'); return { text: input.text }; });
   second.manager.start(id); second.ready(id); expect(second.sent).toHaveLength(0);
   expect(second.messages.some(m => JSON.stringify(m).includes('target expired'))).toBe(true);
-  second.manager.submit(id, 'Code next'); expect(second.sent).toEqual([{ t: 'input', text: 'Code next' }]);
+  second.manager.submit(id, 'Code next'); expect(second.sent).toEqual([{ t: 'input', inputId: expect.any(String), text: 'Code next' }]);
 });
 test('a renderer cannot forge a scope and raw @CU cannot become unscoped steering', () => {
   const f = queue(), id = f.manager.create('/fixture', 'First'); f.ready(id); f.idle(id);

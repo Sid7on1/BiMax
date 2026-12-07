@@ -99,7 +99,7 @@ export function useEngine() {
     const offThread = window.bimax.threads.onSelected((value) => {
       batcher.retire();
       cancelRequests('Thread changed');
-      dispatch({ type: 'restoreThread', state: { ...value.state, threadId: value.id } });
+      dispatch({ type: 'restoreThread', state: { ...value.state, threadId: value.id, history: value.history } });
     });
     window.bimax.rendererReady();
     return () => {
@@ -116,27 +116,13 @@ export function useEngine() {
     return () => clearTimeout(id);
   }, [state.status]);
 
-  const submit = useCallback(async (text: string, engineText = text, route?: ComputerRoute) => {
+  const submit = useCallback(async (threadId: string | undefined, inputId: string, text: string, engineText: string, route?: ComputerRoute) => {
     const trimmed = text.trim();
-    const engineTrimmed = engineText.trim();
-    if (!trimmed) return;
-    if (route || computerRequest(trimmed) !== null) {
-      const id = store.domains.workspace.getSnapshot().threadId;
-      if (!id || !window.bimax.computer) throw new Error('Computer Use is unavailable in this conversation.');
-      const result = await window.bimax.computer.submit(id, trimmed, engineTrimmed, route || { kind: 'computer-use', mode: 'do' });
-      if (!result.ok) throw new Error(result.error || 'Could not send Computer Use task. Choose the target again.');
-      dispatch({ type: 'clearCompletions' });
-      return;
-    }
-    // Painted at once, as before threads: a turn sent to a thread whose engine is still starting, or queued
-    // behind another thread in the same folder, must not vanish until it is dispatched. The thread manager
-    // records the same turn for history and does not echo it back to this window.
-    dispatch({ type: 'localUser', text: trimmed });
-    // 'steer' (F7): while the task works the thread manager hands these words to the running turn, which takes them
-    // at its next step; when it is not working they are an ordinary message, exactly as 'input' was.
-    window.bimax.send({ t: 'steer', text: engineTrimmed || trimmed });
-    dispatch({ type: 'clearCompletions' });
-  }, []);
+    if (!threadId || threadId !== store.getState().threadId) throw new Error('Select the conversation again before sending.');
+    const target = route ?? (computerRequest(trimmed) !== null ? { kind: 'computer-use' as const, mode: 'do' as const } : undefined);
+    const result = await window.bimax.submit(threadId, inputId, trimmed, engineText.trim() || trimmed, target);
+    if (!result.ok) throw new Error(result.error || 'Bimax could not accept your message. Your draft is still here.');
+  }, [store]);
 
   const interrupt = useCallback(() => {
     // The text already arrived from the engine; the user should see it. Flush at the boundary

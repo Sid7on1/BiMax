@@ -1,5 +1,19 @@
 # Frontend plan
 
+## Desktop inspector on launch — 2026-12-06
+
+The right panel starts collapsed, including when reopening a project or conversation with outputs,
+review changes or GitHub updates. Open it through Outputs, a file, or another explicit panel command.
+
+The updated arm64 app and engine were installed locally on 2026-12-06 with the existing signing
+identity. The package gate passed, 76 packaged build files and the engine matched the current
+build, and 922 saved-profile files matched across the closed replacement. The previous bundle
+is retained for rollback. The installed notch helper was carried forward after the new helper's
+self-test stalled in macOS Vision OCR. The installed process launched and waited for Keychain access
+before opening a window. Native window verification is pending. The production renderer fixture
+verified that launch leaves the panel collapsed and the Outputs button opens it.
+
+
 ## Explicit workspace/new-chat flow and canvas — record 114
 
 [Record 114](114_WORKSPACE_CHATS_RETRIEVAL_AND_CANVAS.md) makes New context-sensitive: Phone is standalone; Mac opens a folder picker and creates an empty folder-bound conversation. Show folder identity, reset previous transcript/draft owners, and keep the Desktop live/final message layout identical. Phone supports saved Comfortable/Large reading scale with one code toolbar/table frame. Native visual acceptance remains Target.

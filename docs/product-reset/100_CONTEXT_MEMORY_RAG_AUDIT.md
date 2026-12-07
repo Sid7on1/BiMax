@@ -1,10 +1,271 @@
 # Context, durable memory and RAG audit — 2026-10-18
 
+## Exact numbered findings in saved notes — 2026-12-06
+
+**Implemented and Measured on the installed Mac fixture.** The reader received
+`1. 56. …` and selected no excerpt when asked for the stylesheet finding number.
+Changing the excerpt labels still produced an empty selection in the reproduced request.
+For an explicit file finding-number lookup, Bimax now checks the retrieved source for
+a uniquely matching numbered file entry and quotes the original line. A basename must
+identify one path and one number among eligible evidence. Clipped passages and fenced
+examples do not qualify for the direct lookup. Other questions use the existing
+grounded reader.
+
+Paired runs on the signed app with the same 14 project-note excerpts, MiniLM and Qwen2.5
+3B improved from 9/11 to 11/11. The old reader declined both numbered lookups with the
+right notes available. The update quoted the stylesheet and hook at 56 and 57 with zero
+reader calls for those turns. Three existing grounded answers, ordinary chat rendering,
+and all five unsupported refusals were preserved. Two refusals had a related excerpt
+and three had no recall. The refreshed same-chat and app-relaunch checks reproduced
+the saved transcript without replaying turns. All 922 checked profile files survived
+the signed update.
+
+Engine typecheck, 60 focused tests, package verification and strict signature passed.
+Disabling direct selection or permitting conflicting numbers failed the corresponding
+source-mutation assertions. Evidence is retained in `numbered-note-answer.4Jet1O`.
+[Acceptance gates](08_ACCEPTANCE_GATES.md) and the
+[R02 journey](competitive/examples/R02_RETRIEVAL_TRUTH.md) guided the verification.
+Independent corpora, broader reader and embedding combinations, and full R02 remain **Target**.
+
+## Saved-note answers across chat reopen — 2026-12-06
+
+**Measured on the installed Mac app.** The signed Markdown build used 13 verbatim
+project-note excerpts in an isolated project and profile with real local MiniLM and
+Qwen2.5 3B. The normal chat calculation returned exactly `56.`. The grounded stylesheet
+size answer quoted the real audit entry and rendered its decimal marker at 56. Both
+renderings survived selecting the original saved chat and selecting it again after a
+clean app quit and relaunch. The fixture compared the complete saved snapshot and
+transcript and saw no repeated reader request.
+
+All four unsupported note questions showed “I couldn’t find an answer in the saved
+notes.” Two had no recall and made zero reader requests. The other two retrieved
+related notes lacking a change date or exact conversation UUID, and the reader returned
+an empty selection. Three of four supported questions answered correctly. The reader
+also abstained on the stylesheet finding-number question even with the correct numbered
+excerpt present. The smaller Qwen2.5 0.5B diagnostic refused all four unsupported
+questions but missed both stylesheet questions and returned `16.` for the calculation.
+
+[Acceptance gates](08_ACCEPTANCE_GATES.md) and the [R02 journey](competitive/examples/R02_RETRIEVAL_TRUTH.md)
+guided the grade. The local evidence directory `saved-note-reopen.DXBiU3` retains the
+provider requests, source provenance, snapshots, transcripts and grader mutations. Full
+R02 and broader model qualification remain **Target**.
+
+## Natural questions about saved notes — 2026-12-06
+
+**Implemented.** Direct questions such as “What do my saved notes say about the snapshot
+limit?” and “According to my notes, which conversation does Home Resume use?” enter the
+same grounded reader as the explicit saved-notes prefix. The engine strips the source
+phrasing before retrieval. Routing is evaluated per turn and does not modify the user
+message, switch models, or make a separate classifier call. General questions about the
+notes feature and requests to act on notes continue through the ordinary chat path.
+
+**Measured on the installed Mac app.** All 12 graded turns used real local MiniLM and
+Qwen2.5 3B. Four natural lookups and the explicit-prefix control selected and rendered
+supported excerpts. Four no-answer questions rendered the saved-notes refusal. Two had
+no recall and sent no reader request. Two reached the grounded reader with a related
+note and an absent date or UUID. Three ordinary chats rendered real reader answers
+through the normal engine path. In one conversation, a calculation, a grounded snapshot
+limit lookup and an astronomy question followed in order under the same conversation ID.
+
+The first ordinary probe returned `56.`, which the existing shared Markdown renderer
+displayed as an empty numbered-list item. The retained first attempt records the blank
+reply. The final fixture requested a full sentence. A separate observation harness error
+was corrected before the final run. The signed package passed engine and Desktop type
+checks and the package gate. The install preserved 922 checked profile files. Five
+focused suites passed with 86 tests and four skips. Both source mutations failed as
+intended. Evidence is retained as `natural-memory.vVtpzX`. Broader language and reader
+qualification and full installed R02 remain **Target**.
+
+## Answers from saved notes only — 2026-12-06
+
+**Implemented and Measured on the installed fixture.** Start a message with
+`From saved notes only:` or `Use only my saved notes.` to restrict the answer to recalled
+memory. The existing retrieval gate runs against the question alone. An empty result produces
+a local refusal without a reader call. When evidence is available, a compact, tool-free request
+asks the configured reader to select numbered excerpts. Bimax checks the completed selection
+and renders the source text. It can include a neighboring sentence from the same paragraph
+when that sentence supplies additional terms the question asks about. An invalid or truncated
+selection produces a verification failure message. Ordinary chat retains its general-purpose
+behavior and the regular retrieval path.
+
+In the previous real-note run, all eight answering sources reached the reader, but it skipped
+the stable input ID and 32 MiB facts and exhausted its output allowance on Home Resume. On the
+same eight underlying questions, the signed installed app with real local MiniLM and Qwen2.5
+3B rendered **8/8** correct fact answers, up from **5/8**. The end-state grader checked that
+every shown fact was present in its note and every excerpt sent to the reader belonged to the
+intended source. All eight no-answer turns rendered the saved-notes refusal. Six had no recall
+and made no reader call. The other two supplied relevant notes that lacked the requested
+change date or concrete conversation UUID, and the real reader selected no excerpts.
+
+The engine build, Desktop typecheck, strict signature and package gates passed. Five focused
+Jest suites passed with 73 tests and four skips. Source mutations restoring a reader call with
+empty recall or returning unchecked model prose failed their assertions. The signed install
+preserved all 922 checked profile files. The run is retained as `memory-reader.2jdJUV`.
+The selector can still pick an irrelevant sentence from a relevant note. Broader reader and
+corpus qualification, ordinary automatic recall answer quality and full installed R02 remain
+**Target**.
+
+## MiniLM clear-winner recall on real project notes — 2026-12-06
+
+**Implemented and Measured on this fixture.** The missed umbrella paraphrase ranked its
+correct note first at 0.395 cosine, with the next distinct note at 0.294. The ordinary
+MiniLM path retains its 0.42 floor. With raw MiniLM queries, a match down to 0.39 can
+qualify if it leads an observed distinct runner-up by at least 0.10. Ambiguous scores and
+single-candidate stores still require the ordinary floor. The change adds no embedding
+request and retains the existing named-subject, identifier and excerpt guards.
+
+The signed installed build answered the original question with **Hazel vestibule**.
+The outgoing prompt contained only the umbrella note. A separate paired holdout used
+12 verbatim passages from seven project records and 14 fresh questions. On both installed
+builds, MiniLM recalled the intended source for all eight answerable questions, brought
+in zero unrelated notes, and sent no recall for all six unsupported questions. Matched
+outgoing requests and rendered Qwen2.5 3B answers show no regressions. The strict answer
+rubric passed five of eight fact answers in each arm. The reader missed the stable-input
+ID and 32 MiB facts and truncated its Home Resume answer on both builds. The six unsupported
+questions had identical answers between builds. Three used the expected refusal wording.
+One answered with general runner information outside the notes.
+
+Six focused Jest suites passed with 89 tests and four skips. Removing the new admission
+rule lost the paraphrase and removing its lead requirement admitted the close distractor
+in isolated mutations. Engine build, Desktop typecheck, strict signature, and package and
+app-action gates passed. The replacement preserved all 922 checked profile files. Evidence
+is retained in `minilm-project.7Ns4Cr`. This verifies the scoped MiniLM change. Independent
+corpora, reader reliability across models, and full installed R02 remain **Target**.
+
+## Model-calibrated memory admission and shared identifiers — 2026-12-06
+
+**Implemented.** Automatic recall and the explicit memory search tool use the same admission
+policy. An exact identifier must appear as a whole token. The requested terms must occur within
+160 characters of a matching token on either side. Each question clause selects the strongest
+lexical coverage independently. When two notes tie for an identifier's best matching clause,
+recall abstains for that clause. Named lookups require the named subject and corroborating
+terms. A dense-only fallback requires enough passage text to carry a fact and returns a single
+document after checking its lead over the best distinct runner-up.
+
+| Measured embedding space | Default query format | Minimum cosine | Minimum lead |
+|---|---|---:|---:|
+| MiniLM 384 | Raw question | 0.42 | 0.018 |
+| Nomic Embed Text v1.5 768 | Nomic search-query prefix | 0.57 | 0.018 |
+| Snowflake Arctic Embed 110M 768 | Snowflake search-query prefix | 0.18 | 0.038 |
+
+The previous 32-question fixture served as development data. The Snowflake query format changed
+the score scale while improving source separation. The low absolute floor applies to that
+format. Existing passage vectors and the embedding-space stamps remain compatible. Explicit
+query instruction overrides retain their behavior and use conservative admission for the
+modified query format. Other embedding spaces use the legacy floor with a lead check.
+This path adds no model requests and uses the established excerpt budget.
+
+**Measured on the fresh installed holdout.** The fixture has 44 synthetic notes and 36
+questions, including 26 answerable questions and ten negative controls. Both signed builds
+ran all three routes in the installed Mac app. All 216 scored answers rendered in fresh
+conversations. The fixed Qwen2.5 3B reader, its input after removing recall, and each
+embedding model digest matched in every pair.
+
+| Route | Correct answerable / 26, before → after | No-answer prompts with recall / 10, before → after | Prompts with unrelated excerpts / 36, before → after |
+|---|---:|---:|---:|
+| MiniLM | 25 → 25 | 5 → 0 | 10 → 0 |
+| Nomic Embed Text v1.5 | 26 → 26 | 10 → 0 | 36 → 0 |
+| Snowflake Arctic Embed 110M | 25 → 26 | 10 → 0 | 33 → 0 |
+
+All four qualified shared-ID questions returned the intended note on every updated route.
+The ambiguous bare identifier sent no recall. All routes preserved four long-line facts and
+four multi-source answers. No previously correct answer was lost under the reviewed rubric.
+MiniLM still missed the umbrella paraphrase that it missed before the update. The frozen
+grader and the reviewed results are both preserved. The sole rubric adjustment accepts the
+plural “18 minutes” alongside the compound “eighteen-minute” in every arm.
+
+Two attempts hit a cold-reader delivery timeout. The test continued from the last rendered
+answer and kept both raw invalid attempts. The install preserved the manifest of 922 profile
+files. Engine and app typechecks, 153 focused Jest tests, 133 Bun tests, the signed package
+gate, and three assertion-caught source mutations passed locally. The run is preserved as
+`memory-calibration.zIYSAK`. The fixture SHA-256 is
+`7a6c4f21daf61eab9fb26f542e16be20b495866d6dfd4c8c2967c2c4ebde5ea6`.
+Independent corpora and readers, native reranking and full installed R02 remain **Target**.
+
+## Installed memory answer holdout — 2026-12-06
+
+**Measured on this fixture.** The signed installed Mac app ran 32 fresh questions against an
+empty store and each of three local embedding routes. The 38 synthetic notes and answer rubric
+were frozen before inference. The questions contain 24 answerable cases and eight no-answer
+cases. Each scored answer came from Qwen2.5 3B and rendered in its own installed-app conversation.
+The reader received one common grounding instruction and no tools. The adapter neutralized the
+per-conversation ID in the system prompt. The full requests match the empty-store control once
+the recalled-memory block is removed. The local reranker endpoint was unavailable.
+
+| Recall route | Answerable correct / 24 | Expected abstention wording / 8 | No-answer prompts with recall / 8 | Prompts with unrelated excerpts / 32 |
+|---|---:|---:|---:|---:|
+| Empty store | 0 | 8 | 0 | 0 |
+| MiniLM | 21 | 7 | 2 | 6 |
+| Nomic Embed Text v1.5 | 21 | 4 | 8 | 32 |
+| Snowflake Arctic Embed 110M | 20 | 5 | 6 | 25 |
+
+All three embedding routes answered the four long-line cases correctly. Their complete
+evidence counts were 22, 23 and 22 of 24 respectively. All three answered the shared-ID
+relay question incorrectly even though the correct relay was present in the prompt. Nomic
+also offered a curator badge code as a parking validation code. Some strict abstention misses
+were differently worded refusals. Snowflake sometimes sent a repeated, non-answer archive
+header from one of the long notes. Its exact source cannot be distinguished in those prompts.
+No run included the code-scoped control marker.
+
+Replaying the captured query embeddings against the seeded vectors isolated a cross-model
+threshold issue. Nomic's highest distractor on each no-answer prompt was between 0.532 and
+0.676 cosine. The median number of distractor notes reaching 0.42 was 30 for Nomic, zero for
+MiniLM and one for Snowflake. These are the Bimax-configured embedding routes and an 8 GB Mac.
+They establish neither an optimal threshold nor a ranking of the models under other settings.
+
+The receipt audit verified 128 rendered answers, fixed reader/model digests, unchanged
+fixture checkout and config, matched prompts and caught invalid grader inputs. Two initial
+transport attempts timed out before the installed app rendered its first answer. Their raw
+receipts were retained and the runs repeated with a warmed reader, using the same frozen
+input set and scoring rules. Runtime code, the signed installation and saved user settings
+were left as they were. The run is preserved as `memory-holdout.cSnqQD`. Its fixture SHA-256 is
+`ab15f05997c13fdf2161d1a0d03ff80b892deb09e0b330c5bb8278719364e6d5`.
+
+The broader zero-unrelated-note gate failed. Model-specific score calibration, filtering
+same-identifier distractors and live reranking remain **Target**. This measurement covers one
+reader and a synthetic note corpus. General model answer quality and the full installed
+[R02 journey](competitive/examples/R02_RETRIEVAL_TRUTH.md) remain Target.
+
+## Memory relevance and long-line excerpts — 2026-12-06
+
+**Implemented and verified in the installed Mac app.** A04 and A05 now have a shared policy for
+automatic recall and explicit memory search. A lexical match needs a majority of the distinct
+query content terms in one candidate passage. A semantic-only match needs a finite cosine of at
+least 0.42 in the active embedding space. Both checks happen before candidates consume the
+retrieval limit. MiniLM queries default to raw text and continue to honor the explicit query
+instruction override. Stored passage vectors keep their format and embedding space.
+
+Oversized matching lines use a window around the strongest cluster of query terms. The window
+reserves room after the terms for values such as codes and times, keeps the existing automatic
+recall budget, and derives the recorded evidence from the excerpt actually sent. The explicit
+memory tool uses the same excerpt selector and bounds each result to 1,800 characters.
+
+The before/after fixture used real local Ollama `all-minilm`, an isolated profile and project,
+and a loopback chat endpoint that recorded the app's outgoing prompts. The original installed
+build passed 2 of 5 controls. The updated, locally signed build passed all 5 from
+`/Applications/Bimax.app`. Each question with no stored answer sent no recall block. The
+dog/vet paraphrase, exact diagnostic ID, and recovery code near the end of the long line reached
+the outgoing prompt. The long-line block was 1,896 characters including its header, within the
+2,000-character fixture cap. The fixture checked the repository contents and HEAD. The install
+matched the build and the pre-update manifest of 922 profile files.
+
+Ten focused Jest suites passed with 125 tests and one existing skip. Both Bun test groups passed
+with 133 tests total. The engine build, Desktop typecheck and signed package gate passed. Two
+isolated source mutations failed their intended assertions when they removed the cosine floor
+or restored head-only trimming.
+
+The cutoff was chosen conservatively on an eight-note, twelve-query MiniLM calibration. It
+retained six of seven positive top matches and rejected all five negatives. The missed CI
+paraphrase scored 0.231. General answer quality, calibration across other embedding spaces,
+full installed retrieval and recovery qualification, and rival comparisons remain **Target**.
+See the [acceptance gates](08_ACCEPTANCE_GATES.md) and
+[R02 retrieval truth contract](competitive/examples/R02_RETRIEVAL_TRUTH.md).
+
 ## Repair follow-through — 2026-10-18
 
 [Record 102](102_MEMORY_REPAIRS_AND_BOT_KERNEL.md), designed first in [record 101](101_MEMORY_INTEGRITY_AND_PERSONAL_BOTS_PLAN.md), implements repairs for **A01, A02 and A03** with local end-state and source-fault qualification. A01 now coordinates reload/mutation/publication across workers/processes; A02 fences delayed vectors by generation and exact source identity; A03 shares endpoint/reranker construction between parent and workers. The original findings and raw reproductions below remain the historical audit, not current claims that these three repairs are absent. Final verification details and remaining installed/release limits are in record 102.
 
-**A04 and A05 remain open.** Broader live context/model-summary quality, independent RAG answering, embedding/reranker qualification and installed recovery/resource gates also remain Target. The bot kernel adds versioned definitions, scoped private retrieval and bounded worker context; creation UI, shared knowledge grants, unrestricted nested delegation, schedules and action-capable personal bots remain Target. No rejected RAG candidate is activated.
+**A04 and A05 remained open at this stage.** The December follow-through above records their fixes. Broader live context/model-summary quality, independent RAG answering, embedding/reranker qualification and installed recovery/resource gates remain Target. The bot kernel adds versioned definitions, scoped private retrieval and bounded worker context; creation UI, shared knowledge grants, unrestricted nested delegation, schedules and action-capable personal bots remain Target. No rejected RAG candidate is activated.
 
 Original audit status, before record 102: scoped source audit with **locally reproduced defects**, passing existing regression checks and an offline context benchmark. Repairs were **Target** at audit time. The original audit changed no production source, provider configuration, installed application or previous benchmark result. Current repair status is in the follow-through above; live quality, installed qualification and Product-ready remain **Target**.
 

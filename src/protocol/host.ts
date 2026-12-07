@@ -10,11 +10,11 @@ import { markReady, loadPersistedTimelines } from '../telemetry/perf';
 
 export interface HostHandlers {
   /** A submitted prompt line (user turn or slash command) arrived from the front-end. */
-  onInput?: (text: string, toolScope?: TurnToolScope, displayText?: string) => void;
+  onInput?: (text: string, toolScope?: TurnToolScope, displayText?: string, inputId?: string) => void;
   /** The front-end asked to cancel the in-flight turn. */
   onInterrupt?: () => void;
   /** Words for the running turn, taken at its next step (F7). */
-  onSteer?: (text: string) => void;
+  onSteer?: (text: string, displayText?: string, inputId?: string) => void;
   /** The front-end asked for autocomplete candidates for the current input. */
   onQuery?: (text: string) => CompletionItem[] | Promise<CompletionItem[]>;
   /** The front-end picked an option in a menu the engine emitted — run that menu's onSelect. */
@@ -176,7 +176,7 @@ export class ProtocolHost {
           this.handlers.onInterrupt?.();
           this.cancelPending();
         }
-        this.handlers.onInput?.(msg.text, msg.toolScope, msg.displayText);
+        this.handlers.onInput?.(msg.text, msg.toolScope, msg.displayText, msg.inputId);
         return;
       case 'menuSelect': {
         const { id, value } = msg as MenuSelectMsg;
@@ -188,7 +188,7 @@ export class ProtocolHost {
         this.cancelPending();
         return;
       case 'steer':
-        this.handlers.onSteer?.(String((msg as { text?: unknown }).text ?? ''));
+        this.handlers.onSteer?.(String(msg.text ?? ''), msg.displayText, msg.inputId);
         return;
       case 'ping':
         // Answered synchronously from the ingest path — no engine work is awaited, so a pong only

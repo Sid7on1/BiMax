@@ -413,12 +413,18 @@ describe('AgentLoop — retries transient errors then gives up', () => {
 
     const loop = new AgentLoop(mockLlm, new ToolRegistry(), null as any);
     let out = '';
-    for await (const t of loop.execute([{ role: 'user', content: 'hi' }], 'sys', { maxIterations: 10 })) {
-      out += t;
+    const failed = jest.fn();
+    engineEvents.on('turn_failure', failed);
+    try {
+      for await (const t of loop.execute([{ role: 'user', content: 'hi' }], 'sys', { maxIterations: 10 })) out += t;
+    } finally {
+      engineEvents.off('turn_failure', failed);
     }
 
     // Initial attempt + 2 retries, then the fatal surface — never an infinite spin.
     expect(call).toBe(3);
+    expect(failed).toHaveBeenCalledTimes(1);
+    expect(failed).toHaveBeenCalledWith({ kind: 'provider' });
     expect(out).toContain('The provider returned an error');
   });
 

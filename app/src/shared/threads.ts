@@ -1,5 +1,9 @@
-import type { EngineUiState } from '../renderer/src/engine.state';
+import type { EngineUiState, TranscriptItem } from '../renderer/src/engine.state';
 import type { RequestMsg } from '../renderer/src/protocol';
+
+export function isMessageInputId(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
+}
 
 /** A wake a task registered with the engine's WakeTool (backlog F4): resume the task when this happens. */
 export interface ThreadWake {
@@ -29,6 +33,8 @@ export interface ThreadSummary {
   model?: string;
   /** A talk-mode task (the ⌘2 bar's spoken conversation): its engine writes replies to be read aloud. */
   voice?: boolean;
+  /** Stable ID of the last dispatched project message. */
+  lastInputId?: string;
   /** How the last turn ended (backlog N12). Cleared when the next turn starts. */
   outcome?: 'completed' | 'failed' | 'interrupted' | 'time-limit';
   /**
@@ -46,9 +52,14 @@ export interface ThreadSummary {
   /** Messages accepted and not yet sent to the engine. Filled in for lists; never saved. */
   queued?: number;
   /** Why queued messages wait: folder ownership, engine startup, stopped task or failed saving. Never saved. */
-  waiting?: 'folder' | 'engine' | 'resume' | 'storage';
+  waiting?: 'folder' | 'engine' | 'memory' | 'resume' | 'storage';
 }
-export interface ThreadSelection { id: string; state: EngineUiState }
+export interface ThreadHistoryCursor { revision: number; before: number }
+export interface ThreadHistoryPage { before: number; items: TranscriptItem[] }
+export interface ThreadHistoryView extends ThreadHistoryCursor {
+  lastUser?: { id: string; at: number };
+}
+export interface ThreadSelection { id: string; state: EngineUiState; history?: ThreadHistoryView }
 /** The tallest the ⌘2 bar may grow, as a share of its screen's work area (main clamps, the bar follows text at it). */
 export const QUICK_BAR_MAX_HEIGHT_SHARE = 0.72;
 /** Most recent of at most five binned conversations, recoverable privately for five minutes. */
@@ -58,6 +69,7 @@ export interface ThreadRecoveryEntry {
   id: string;
   archived: boolean;
   backup?: boolean;
+  changes?: boolean;
   bytes: number;
   reason: 'oversized' | 'unreadable' | 'capacity';
 }
@@ -70,8 +82,19 @@ export interface ThreadList {
   shortcutAvailable: boolean;
   /** How many threads are archived (backlog N11); absent from older main processes. */
   archivedCount?: number;
+  memoryBudget?: ThreadMemoryBudget;
   /** The shortcut that opens the ⌘2 bar, as shown to people, e.g. "⌘2" (backlog N14). */
   shortcut?: string;
+}
+export interface ThreadMemoryBudget {
+  resident: number;
+  starting: number;
+  draining: number;
+  queued: number;
+  limit: number;
+  reservationBytes: number;
+  reserveBytes: number;
+  availableBytes?: number;
 }
 /** Something the person had open when they pressed ⌘2, or dropped on the bar, offered to the task as context. */
 /**
@@ -135,6 +158,7 @@ export function threadActivity(t: ActivityFields): { label: string; short: strin
   if (t.status === 'working') return { label: also('Working'), short: 'working' };
   if (t.status === 'needs-you') return { label: also('Needs your decision'), short: 'needs you' };
   if (t.status === 'starting') return { label: also('Starting'), short: 'working' };
+  if (t.waiting === 'memory') return { label: also('Waiting for engine memory'), short: 'waiting for memory' };
   if (t.waiting === 'resume') return { label: `Stopped · ${queued}, sent when it resumes`, short: 'messages kept' };
   if (t.waiting === 'folder') return { label: `Waiting for another task in this folder · ${queued}`, short: 'waiting for its folder' };
   if (n) return { label: `Waiting to start · ${queued}`, short: 'waiting' };

@@ -167,6 +167,8 @@ export interface ReviewChange {
 }
 
 export interface ReviewVerification {
+  reportedPasses?: number;
+  reportedCoverageFiles?: string[];
   command: string;
   ok: boolean;
   settled: number;
@@ -181,6 +183,7 @@ export interface ReviewSnapshot {
   nextAction: string;
   approvals: ReviewApproval[];
   changes: ReviewChange[];
+  moduleExports?: Array<{ file: string; added: string[]; removed: string[] }>;
   verifications: ReviewVerification[];
   checkpoints: { id: string; label: string; ts: number; auto: boolean; ok: boolean }[];
   lastCheckpoint: { id: string; label: string; ts: number; auto: boolean; ok: boolean } | null;

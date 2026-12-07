@@ -65,11 +65,19 @@ describe('UsageCounters', () => {
   test('recording never throws, whatever it is handed', () => {
     // Counting sits inside the tool-execution path. A throw here would fail a real turn, which is
     // a spectacularly bad trade for a statistic.
-    const c = new UsageCounters(path.join(path.sep, 'proc', 'nonexistent-and-unwritable'), () => 1);
-    expect(() => c.record('tool', 'BashTool')).not.toThrow();
-    expect(() => c.flush()).not.toThrow();
-    expect(() => c.record('command', '')).not.toThrow();
-    expect(c.snapshot().commands['']).toBeUndefined();
+    const root = tmpRoot();
+    const blocked = path.join(root, 'file');
+    fs.writeFileSync(blocked, 'unchanged');
+    const c = new UsageCounters(blocked, () => 1);
+    try {
+      expect(() => c.record('tool', 'BashTool')).not.toThrow();
+      expect(() => c.flush()).not.toThrow();
+      expect(() => c.record('command', '')).not.toThrow();
+      expect(c.snapshot().commands['']).toBeUndefined();
+      expect(fs.readFileSync(blocked, 'utf8')).toBe('unchanged');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test('names only — the counter has nowhere to put an argument', () => {

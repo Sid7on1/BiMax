@@ -1,0 +1,74 @@
+{
+  "schema_version": "1.0",
+  "phase": 5,
+  "run_id": "2026-12-07T13-59-42-310Z",
+  "started_at": "2026-12-07T13:59:42.314Z",
+  "ended_at": "2026-12-07T13:59:44.429Z",
+  "product": "bimax-desktop-renderer",
+  "grader": {
+    "version": "1.0",
+    "mutation_pass_ran": false,
+    "mutant_checks_passed": null
+  },
+  "window_sizes": [
+    {
+      "name": "minimum",
+      "width": 720,
+      "height": 480
+    },
+    {
+      "name": "default",
+      "width": 1180,
+      "height": 800
+    },
+    {
+      "name": "large",
+      "width": 1680,
+      "height": 1050
+    }
+  ],
+  "journeys": [
+    {
+      "id": "J11",
+      "name": "Choose one chat model from the live provider catalog",
+      "outcome": "pass",
+      "checks": [
+        {
+          "name": "one selected model and one picker",
+          "pass": true,
+          "observed": "moonshotai/kimi-k3"
+        },
+        {
+          "name": "accessible live provider and readable model name",
+          "pass": true,
+          "observed": "provider and current model"
+        },
+        {
+          "name": "media models and retired IDs are outside the chat list",
+          "pass": true,
+          "observed": "chat-only rows"
+        },
+        {
+          "name": "picker writes one model key and confirms it",
+          "pass": true,
+          "observed": "one selected model"
+        },
+        {
+          "name": "open and refresh both request the latest inventory",
+          "pass": true,
+          "observed": "fresh model rendered after refresh"
+        }
+      ],
+      "pageErrors": [],
+      "accessibilityFindings": [],
+      "error": null
+    }
+  ],
+  "mutations": [],
+  "screenshots": [],
+  "totals": {
+    "journeys": 1,
+    "passed": 1,
+    "failed": 0
+  }
+}

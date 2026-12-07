@@ -40,6 +40,25 @@ const avoided = (slot: 'coding' | 'lite' | 'vision') => {
 };
 
 describe('LlmAdapter.healModels', () => {
+  it('keeps one editable Mac model for short replies and refuses a legacy vision route', async () => {
+    const previous = process.env.BIMAX_DESKTOP_ONE_MODEL;
+    process.env.BIMAX_DESKTOP_ONE_MODEL = '1';
+    try {
+      const a = adapterServing(SERVED(pickable('coding')));
+      a.applyConfig({ model: 'fixture/text-model', liteModel: pickable('lite'), visionModel: 'moonshotai/kimi-k3' });
+      expect(await a.healModels()).toEqual([]);
+      expect(a.readEffective()).toMatchObject({ model: 'fixture/text-model', liteModel: '', visionModel: '' });
+      expect(await a.activeCapabilities(true)).toEqual(await a.activeCapabilities(false));
+      expect(a.canSeeImages()).toBe(false);
+      a.applyConfig({ model: 'moonshotai/kimi-k3' });
+      expect(a.readEffective().model).toBe('moonshotai/kimi-k3');
+      expect(a.canSeeImages()).toBe(true);
+    } finally {
+      if (previous === undefined) delete process.env.BIMAX_DESKTOP_ONE_MODEL;
+      else process.env.BIMAX_DESKTOP_ONE_MODEL = previous;
+    }
+  });
+
   it('never heals or replaces an intentional Desktop strict model', async () => {
     const previous = process.env.BIMAX_DESKTOP_STRICT_MODEL;
     process.env.BIMAX_DESKTOP_STRICT_MODEL = 'stepfun-ai/step-3.7-flash';

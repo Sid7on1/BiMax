@@ -41,10 +41,111 @@ test('recall injects nothing when most of the question is about something no mem
   expect((await recallForTurn(store, 'Where do guests sign in at the office?'))?.text).toContain('reception');
 });
 
-test('with the dense stage on, the rule stays off: a paraphrase can match without shared words', async () => {
-  const embeddings = { id: 'fixture-space', dimensions: 2, embed: async (texts: string[]) => texts.map(() => [1, 0]) };
-  const store = await storeWith(NOTES, embeddings);
-  const recalled = await recallForTurn(store, 'What is the guest wifi password at the office?');
+test('strong paraphrases survive without shared words and weak neighbors never fill the remaining slots', async () => {
+  const text = 'Our beagle Pancake has an appointment at the veterinary clinic on Friday.';
+  const question = 'When are we taking the dog to see the vet?';
+  const embeddings = { id: 'fixture-space', dimensions: 2, embed: async (texts: string[]) => texts.map(value =>
+    value === question ? [1, 0] : value === text ? [0.8, 0.6] : [0, 1]) };
+  const store = await storeWith({ ...NOTES, pet: text }, embeddings);
+  const recalled = await recallForTurn(store, question);
   expect(store.lastSearchMode().dense).toBe(true);
-  expect(recalled).not.toBeNull();
+  expect(recalled?.ids).toEqual(['pet']);
+  expect(recalled?.text).toContain('Friday');
+});
+
+test('zero and near-topic vectors do not bypass lexical sufficiency', async () => {
+  const embeddings = { id: 'fixture-space', dimensions: 2, embed: async (texts: string[], role?: string) => texts.map(value =>
+    role === 'query' ? value.includes('neutrinos') ? [0, 1] : [0.38, Math.sqrt(1 - 0.38 ** 2)] : [1, 0]) };
+  const store = await storeWith(NOTES, embeddings);
+  expect(await recallForTurn(store, 'How do neutrinos oscillate across different flavors?')).toBeNull();
+  expect(await recallForTurn(store, 'What is the guest wifi password at the office?')).toBeNull();
+  expect((await recallForTurn(store, 'What request timeout did we settle on?'))?.text).toContain('60 seconds');
+});
+
+test.each([
+  ['all-minilm@384', 0.43, true],
+  ['all-minilm@384', 0.29, false],
+  ['snowflake-arctic-embed:110m@768', 0.29, true],
+  ['nomic-embed-text:v1.5@768', 0.55, false],
+])('applies the calibrated floor for %s at cosine %s', async (id, score, expected) => {
+  const embeddings = {
+    id, dimensions: 2,
+    embed: async (texts: string[], role: string) => texts.map(() => role === 'query'
+      ? [1, 0]
+      : [score, Math.sqrt(1 - score ** 2)]),
+  };
+  const store = await storeWith({ fruit: 'The orchard parcel contains seven Damson plums.' }, embeddings);
+  expect(Boolean(await recallForTurn(store, 'What was in the shipment from the grower?'))).toBe(expected);
+});
+
+test('a close semantic runner-up abstains instead of injecting either document', async () => {
+  const embeddings = {
+    id: 'nomic-embed-text@768', dimensions: 2,
+    embed: async (texts: string[], role: string) => texts.map((text) => {
+      const score = role === 'query' ? 1 : text.includes('plums') ? 0.64 : 0.63;
+      return [score, Math.sqrt(1 - score ** 2)];
+    }),
+  };
+  const query = 'What was in the shipment from the grower?';
+  const store = await storeWith({
+    fruit: 'The orchard parcel contains seven Damson plums.',
+    pottery: 'The gardening supplies are transported in small clay pots.',
+  }, embeddings);
+  expect(await recallForTurn(store, query)).toBeNull();
+});
+
+test.each([
+  ['all-minilm@384', 0.294, ['umbrella']],
+  ['all-minilm@384', 0.35, []],
+  ['all-minilm@384', null, []],
+  ['unmeasured@384', 0.294, []],
+])('a below-floor paraphrase in %s requires a clear lead over an observed runner-up %s', async (id, rival, expected) => {
+  const embeddings = {
+    id, dimensions: 2,
+    embed: async (texts: string[], role: string) => texts.map((text) => {
+      const score = role === 'query' ? 1 : text.includes('umbrella') ? 0.395 : (rival ?? 0);
+      return [score, Math.sqrt(1 - score ** 2)];
+    }),
+  };
+  const store = await storeWith({
+    umbrella: 'The missing umbrella was placed beside the chair in the vestibule.',
+    ...(rival === null ? {} : { plants: 'The greenhouse shelter protects the seedling trays.' }),
+  }, embeddings);
+  const recall = await recallForTurn(store, 'Where did they put the rain cover someone left behind?');
+  expect(recall?.ids ?? []).toEqual(expected);
+});
+
+test('requires the identifier and its qualifier, and abstains on an ambiguous bare ID', async () => {
+  const embeddings = {
+    id: 'nomic-embed-text@768', dimensions: 2,
+    embed: async (texts: string[]) => texts.map(() => [1, 0]),
+  };
+  const store = await storeWith({
+    playback: 'Identifier RX-8814 uses the Tern relay for snapshot playback.',
+    drain: 'Identifier RX-8814 uses the Kestrel relay for queued message drain.',
+    similar: 'Identifier RX-88140 uses the Petrel relay for queued message drain.',
+    distant: 'Identifier RX-8814 is filed with the intake desk. ' +
+      'Old registry page. '.repeat(20) + 'Queued message drain elsewhere uses the Rook relay.',
+  }, embeddings);
+  const correct = await recallForTurn(store, 'Which relay handles queued message drain for RX-8814?');
+  expect(correct?.ids).toEqual(['drain']);
+  expect(correct?.text).toContain('Kestrel');
+  expect(await recallForTurn(store, 'What is RX-8814?')).toBeNull();
+  const compound = await recallForTurn(store, 'Which relay handles queued message drain for RX-8814 and for RX-88140?');
+  expect(compound?.ids.slice().sort()).toEqual(['drain', 'similar']);
+});
+
+test('asks for more than a related subject and preserves both facets when they have evidence', async () => {
+  const embeddings = {
+    id: 'nomic-embed-text@768', dimensions: 2,
+    embed: async (texts: string[]) => texts.map(() => [1, 0]),
+  };
+  const store = await storeWith({
+    room: 'The Bluebell showcase room is the Ivory Atrium.',
+    credential: 'The Bluebell showcase keypad PIN for guests is 184127.',
+    catering: 'The Bluebell showcase catering delivery is scheduled for the afternoon.',
+  }, embeddings);
+  expect(await recallForTurn(store, 'What is the Bluebell showcase evacuation capacity?')).toBeNull();
+  const twoFacts = await recallForTurn(store, 'What room and keypad PIN should guests use for the Bluebell showcase?');
+  expect(twoFacts?.ids.slice().sort()).toEqual(['credential', 'room']);
 });

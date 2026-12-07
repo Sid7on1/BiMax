@@ -11,7 +11,7 @@
  */
 
 import type { TranscriptItem } from './engine.state';
-import { requiresBuildVerification, verificationState, type ReviewSnapshot } from './protocol';
+import { freshTestReport, requiresBuildVerification, verificationState, type ReviewSnapshot } from './protocol';
 
 export type RunVerdict = 'verified' | 'failed' | 'unchecked' | 'no-check-needed' | 'stopped';
 
@@ -40,17 +40,18 @@ function baseName(file: string): string {
 }
 
 /** The summary of the latest run, or null while it is still running, before any run, or when it changed nothing. */
-export function runSummary(items: TranscriptItem[], review: ReviewSnapshot | null, busy: boolean): RunSummary | null {
+export function runSummary(items: TranscriptItem[], review: ReviewSnapshot | null, busy: boolean,
+  earlierUser?: { id: string; at: number }, pendingCheck?: string): RunSummary | null {
   if (busy || !review) return null;
   // A question waiting on the person is not an ending.
   if (review.state === 'awaiting_approval' || review.state === 'applying') return null;
 
-  let start: { id: string; at: number } | null = null;
+  let start = earlierUser;
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i];
     if (item.kind === 'msg' && item.msg.role === 'user') {
       const at = Date.parse(item.msg.timestamp);
-      if (Number.isFinite(at)) start = { id: item.msg.id, at };
+      start = Number.isFinite(at) ? { id: item.msg.id, at } : undefined;
       break;
     }
   }
@@ -63,7 +64,7 @@ export function runSummary(items: TranscriptItem[], review: ReviewSnapshot | nul
 
   const verdict: RunVerdict = review.interrupted
     ? 'stopped'
-    : !changes.some((change) => requiresBuildVerification(change.file))
+    : pendingCheck ? 'unchecked' : !changes.some((change) => requiresBuildVerification(change.file))
       ? 'no-check-needed'
       : (() => {
         const state = verificationState(changes, review.verifications);
@@ -71,19 +72,23 @@ export function runSummary(items: TranscriptItem[], review: ReviewSnapshot | nul
       })();
 
   const what = changes.length === 1 ? `Changed ${baseName(changes[0].file)}` : `Changed ${changes.length} files`;
-  const last = checks[checks.length - 1];
-  const lastGreen = [...checks].reverse().find((run) => run.ok);
+  const last = [...checks].reverse().find(run => run.reportedPasses === undefined);
+  const lastGreen = [...checks].reverse().find(run => run.reportedPasses === undefined && run.ok);
+  const reported = freshTestReport(changes, checks);
   const headline = {
     verified: `${what} · ${lastGreen ? `${shortCommand(lastGreen.command)} passed` : 'checked'}`,
     failed: `${what} · ${last ? `${shortCommand(last.command)} failed` : 'a check failed'}`,
-    unchecked: `${what} · not checked yet`,
+    unchecked: pendingCheck ? `${what} · requested check pending`
+      : reported === undefined ? `${what} · not checked yet` : `${what} · passing tests reported`,
     'no-check-needed': `${what} · no test needed for text or media`,
     stopped: `Stopped · ${what.charAt(0).toLowerCase()}${what.slice(1)} so far`,
   }[verdict];
   const next = {
     verified: '',
     failed: 'Needs a fix before it can be trusted — the details are in Review.',
-    unchecked: 'Not proven yet: no build or test ran after these edits.',
+    unchecked: pendingCheck ? 'Open Review for the requested check.' : reported === undefined ? 'Review has no passing check that covers these edits.'
+      : checks.at(-1)?.reportedCoverageFiles?.length ? 'Review lists the files the wrapper reported executing.'
+        : 'Review has no coverage evidence for the changed files.',
     'no-check-needed': '',
     stopped: 'The run was stopped before it finished; check what it left.',
   }[verdict];

@@ -46,7 +46,8 @@ export interface ReplayReport {
 function recordedToolRegistry(ep: LoadedEpisode, provider: ReplayProvider) {
   // Recorded tool results, in the order the original loop appended them.
   const results: { id?: string; content: string }[] = [];
-  for (const c of ep.calls) {
+  // The first request's results are already in the starting history, including any local pre-reads.
+  for (const c of ep.calls.slice(1)) {
     for (const m of c.newMessages) {
       if (m.role === 'tool') results.push({ id: m.tool_call_id, content: m.content || '' });
     }

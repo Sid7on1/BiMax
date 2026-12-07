@@ -21,6 +21,7 @@ export interface AppSettings {
   quickBar?: { x: number; y: number };
   /** The model new ⌘2 tasks start with; absent means Bimax's own. */
   quickModel?: string;
+  mediaModels?: import('../shared/media.models').MediaModels;
   /** How long turns have taken with each model on this Mac, for the model menu (thread.models.ts). */
   modelTimes?: Record<string, { avgMs: number; turns: number }>;
   /** Each folder's rules, keyed by its real path (folder.rules.ts) — kept here, never in the folder. */
@@ -50,14 +51,6 @@ export interface AppSettings {
   pushTalkAnswer?: 'voice' | 'notification';
   /** Say out loud when a task finishes while it is not on screen (spoken.updates.ts, backlog N9); off when absent. */
   speakUpdates?: boolean;
-  /** God's Land (docs/product-reset/gods-land): Bimax in the notch. On when absent; the menu bar item turns it off. */
-  notchDeck?: boolean;
-  /** God's Land stage 5: keep a clipboard history in the notch. Off when absent — it is only ever turned on by the person. */
-  clipboardHistory?: boolean;
-  /** God's Land stage 7: how often each one-tap conversion was used, per file type (`family:action`), for the learned order. */
-  transmuteCounts?: Record<string, number>;
-  /** God's Land stage 8: remember what was done with files through the notch (recall.ts). On when absent. */
-  notchRecall?: boolean;
   /** Talk mode keeps listening while Bimax speaks, so the person can interrupt by talking (FL10). Off when absent. */
   talkBargeIn?: boolean;
   /** Folders with an outcome, keyed by real path (folder.outcomes.ts, backlog FL1 part 2). */
@@ -83,13 +76,14 @@ export function loadSettings(): AppSettings {
   }
 }
 
-export function saveSettings(patch: Partial<AppSettings>): void {
+export function saveSettings(patch: Partial<AppSettings>): boolean {
   try {
     const next = { ...loadSettings(), ...patch };
     mkdirSync(path.dirname(settingsPath()), { recursive: true });
     writeFileSync(settingsPath(), JSON.stringify(next, null, 2));
+    return true;
   } catch {
-    /* best-effort — a settings write must never crash the app */
+    return false;
   }
 }
 

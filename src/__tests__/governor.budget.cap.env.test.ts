@@ -11,6 +11,10 @@
  * governor still loaded "$5.07 / $5.00" and vetoed the turn.
  */
 import { SafetyPolicy } from '../governor/policy.engine';
+import { BudgetVeto } from '../governor/budget.veto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 const original = process.env.MAX_DAILY_SPEND;
 afterEach(() => {
@@ -45,5 +49,35 @@ describe('daily spend cap', () => {
   it('a raised cap no longer vetoes the spend that blocked the live run', () => {
     process.env.MAX_DAILY_SPEND = '1000000';
     expect(5.07 > SafetyPolicy.maxDailySpendUsd).toBe(false);
+  });
+
+  it('zero disables the daily ceiling while continuing to record actual spending', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'bimax-budget-zero-'));
+    const prevState = process.env.BIMAX_STATE_DIR;
+    const prevLedger = process.env.BIMAX_SPEND_LEDGER_PATH;
+    process.env.BIMAX_STATE_DIR = directory;
+    delete process.env.BIMAX_SPEND_LEDGER_PATH;
+    try {
+      process.env.MAX_DAILY_SPEND = '0';
+      const budget = new BudgetVeto();
+      await budget.checkVeto(0.25);
+      await budget.releaseReservation(0.25);
+      await expect(budget.executeWithBudget(0.25, async () => ({ actualCostUsd: 0.2, result: 'ok' })))
+        .resolves.toBe('ok');
+      const recorded = JSON.parse(readFileSync(path.join(directory, '.breakglass', 'credits', 'spend.json'), 'utf8'));
+      expect(recorded.spend).toBe(0.2);
+
+      process.env.MAX_DAILY_SPEND = '0.3';
+      await budget.checkVeto(0.05);
+      await expect(budget.checkVeto(0.1)).rejects.toThrow('Daily budget');
+      await expect(budget.executeWithBudget(0.1, async () => ({ actualCostUsd: 0.1, result: 'ok' })))
+        .rejects.toThrow('Daily budget');
+    } finally {
+      if (prevState === undefined) delete process.env.BIMAX_STATE_DIR;
+      else process.env.BIMAX_STATE_DIR = prevState;
+      if (prevLedger === undefined) delete process.env.BIMAX_SPEND_LEDGER_PATH;
+      else process.env.BIMAX_SPEND_LEDGER_PATH = prevLedger;
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });

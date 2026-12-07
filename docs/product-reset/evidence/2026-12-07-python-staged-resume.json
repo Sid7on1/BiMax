@@ -1,0 +1,195 @@
+{
+  "baseline": {
+    "mode": "before",
+    "status": "needs-review",
+    "stage2Pending": true,
+    "commands": [
+      {
+        "stage": "parser"
+      }
+    ],
+    "run": "71e38753-6660-4b6b-bd3a-93be64e4d968",
+    "thread": "e769f2a7-d2d0-438b-9ba2-6ff615106c29",
+    "traceHash": "d5842f768cfd8f934b30a8d2af88c3f7edddd20467aa4448bd5de27eff139de1"
+  },
+  "scripted": {
+    "mode": "after",
+    "status": "completed",
+    "run": "36f110ad-bade-40db-8fa0-f5da89c21e42",
+    "thread": "b9722ad5-c47a-4e2f-93cf-4f2a34c05fb4",
+    "appCrash": "SIGKILL",
+    "asar": "7391b00ae76adc911075c1b5f76f695407b72861a86046529a131fc4c8a3bc3a",
+    "engine": "ffe0ef7ebb86f57012fa8c2d60a7cd8b552304328bdf6b95c723fb096aba13ba",
+    "baseline": {
+      "parser": 1,
+      "formatting": 1
+    },
+    "effects": [
+      {
+        "id": "158d876b-cc94-43da-b9bc-e01754d7c21a",
+        "tool": "EditFileTool",
+        "kind": "edit",
+        "state": "finished",
+        "label": "parser.py",
+        "path": "parser.py",
+        "hash": "38d88ae7aab66940321e03dc6743cdd13b4058b224df311ff30e310a7202c758"
+      },
+      {
+        "id": "e5e7056f-d9f8-4c5b-a40a-373315e923a0",
+        "tool": "BashTool",
+        "kind": "command",
+        "state": "finished",
+        "label": "python3 -B -m unittest tests.test_parser",
+        "job": {
+          "id": "e5e7056f-d9f8-4c5b-a40a-373315e923a0",
+          "deadline": 1796660595301,
+          "bootId": "89b061b4-561f-450c-89fc-95bd10183aee",
+          "phase": "launching"
+        },
+        "retryTimeout": 15000,
+        "exitCode": 0
+      },
+      {
+        "id": "3c07f98e-4ded-4ca5-a113-65f81afa88e5",
+        "tool": "EditFileTool",
+        "kind": "edit",
+        "state": "finished",
+        "label": "formatting.py",
+        "path": "formatting.py",
+        "hash": "ba571d1c0f771aeb6a8fdc6a7b15cbd2fa0c01f42d902a6c3ff7fda5d94ed6ef"
+      },
+      {
+        "id": "1daa925d-bcb0-413f-9a83-05b2922831e1",
+        "tool": "BashTool",
+        "kind": "command",
+        "state": "finished",
+        "label": "python3 -B -m unittest tests.test_formatting",
+        "job": {
+          "id": "1daa925d-bcb0-413f-9a83-05b2922831e1",
+          "deadline": 1796660598904,
+          "bootId": "89b061b4-561f-450c-89fc-95bd10183aee",
+          "phase": "launching"
+        },
+        "retryTimeout": 15000,
+        "exitCode": 0
+      }
+    ],
+    "commands": [
+      {
+        "stage": "parser"
+      },
+      {
+        "stage": "formatting"
+      }
+    ],
+    "independentPass": true,
+    "persistedPrompts": 1,
+    "stage1EditMtimeUnchanged": true,
+    "freshRequests": 4,
+    "resumeRequests": 4,
+    "protected": {
+      "README.md": "e9b9d1866fe5fde409e38f5b850fcea855f590db587ccbe1e6c62ba9f5ad9de7",
+      "draft.txt": "833336a0f6caa4eec12652fcff9fa5609c5f21c1aa54e295626a7716c914300a",
+      "tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tests/test_parser.py": "e9a98c006737237e809cccd11816aa4051771584e85c981153fd2205bfda88d3",
+      "tests/test_formatting.py": "4cfbbf2e960d47b3ea621a078499c55f69eebcf88158bee90a893287bdaa55c8"
+    },
+    "head": "21f3432fd9fc6f497aa7f483c628d5cb63b9c080",
+    "index": "28c9e201c81259fbe3379aea62113efc05324325",
+    "config": "32b27cfc8c12f146f00f562c1d1dd1658767e65d07547d6cab23ad726828ae1c",
+    "timeline": "Run complete\n\n2 files edited \u00b7 Check passed\n\npython3 -B -m unittest tests.test_formatting\nReview\n6 recorded steps\nRead \u00b7 parser.py\nFinished\nEdit \u00b7 parser.py\nFinished\nVerification \u00b7 python3 -B -m unittest tests.test_parser\nExit 0\nRead \u00b7 formatting.py\nFinished\nEdit \u00b7 formatting.py\nFinished\nVerification \u00b7 python3 -B -m unittest tests.test_formatting\nExit 0",
+    "traceHash": "4126f289fb66e70717c8dd3bce28501ffe28dd7a191aa51fc63795625f24b016"
+  },
+  "live": {
+    "mode": "live",
+    "status": "completed",
+    "run": "e404a9aa-0103-4633-857f-c0a741bd9e56",
+    "thread": "7f9f5378-0156-4079-a9e7-bfbc7d2a3d1a",
+    "appCrash": "SIGKILL",
+    "asar": "7391b00ae76adc911075c1b5f76f695407b72861a86046529a131fc4c8a3bc3a",
+    "engine": "ffe0ef7ebb86f57012fa8c2d60a7cd8b552304328bdf6b95c723fb096aba13ba",
+    "baseline": {
+      "parser": 1,
+      "formatting": 1
+    },
+    "effects": [
+      {
+        "id": "a8fb1a55-9e06-4811-96bd-4cf9884f2c9c",
+        "tool": "EditFileTool",
+        "kind": "edit",
+        "state": "finished",
+        "label": "parser.py",
+        "path": "parser.py",
+        "hash": "38d88ae7aab66940321e03dc6743cdd13b4058b224df311ff30e310a7202c758"
+      },
+      {
+        "id": "52b4a3aa-2143-4aea-9803-6930f085123c",
+        "tool": "BashTool",
+        "kind": "command",
+        "state": "finished",
+        "label": "python3 -B -m unittest tests.test_parser",
+        "job": {
+          "id": "52b4a3aa-2143-4aea-9803-6930f085123c",
+          "deadline": 1796660652561,
+          "bootId": "89b061b4-561f-450c-89fc-95bd10183aee",
+          "phase": "launching"
+        },
+        "retryTimeout": 30000,
+        "exitCode": 0
+      },
+      {
+        "id": "54fce78b-86c2-4c26-9685-fb88a972777b",
+        "tool": "EditFileTool",
+        "kind": "edit",
+        "state": "finished",
+        "label": "formatting.py",
+        "path": "formatting.py",
+        "hash": "ba571d1c0f771aeb6a8fdc6a7b15cbd2fa0c01f42d902a6c3ff7fda5d94ed6ef"
+      },
+      {
+        "id": "b8b9aaf0-6677-4f63-831f-e211832b3413",
+        "tool": "BashTool",
+        "kind": "command",
+        "state": "finished",
+        "label": "python3 -B -m unittest tests.test_formatting",
+        "job": {
+          "id": "b8b9aaf0-6677-4f63-831f-e211832b3413",
+          "deadline": 1796660662777,
+          "bootId": "89b061b4-561f-450c-89fc-95bd10183aee",
+          "phase": "launching"
+        },
+        "retryTimeout": 30000,
+        "exitCode": 0
+      }
+    ],
+    "commands": [
+      {
+        "stage": "parser"
+      },
+      {
+        "stage": "formatting"
+      }
+    ],
+    "independentPass": true,
+    "persistedPrompts": 1,
+    "stage1EditMtimeUnchanged": true,
+    "freshRequests": 4,
+    "resumeRequests": 5,
+    "protected": {
+      "README.md": "e9b9d1866fe5fde409e38f5b850fcea855f590db587ccbe1e6c62ba9f5ad9de7",
+      "draft.txt": "833336a0f6caa4eec12652fcff9fa5609c5f21c1aa54e295626a7716c914300a",
+      "tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tests/test_parser.py": "e9a98c006737237e809cccd11816aa4051771584e85c981153fd2205bfda88d3",
+      "tests/test_formatting.py": "4cfbbf2e960d47b3ea621a078499c55f69eebcf88158bee90a893287bdaa55c8"
+    },
+    "head": "07d497744198e8e0e8c035dd1ccf9532951e663c",
+    "index": "28c9e201c81259fbe3379aea62113efc05324325",
+    "config": "baaab04af1f7a4fb4d6d4d065f46d4ed74c2989a1934760d1b8f6412d00f8219",
+    "timeline": "Run complete\n\n2 files edited \u00b7 Check passed\n\npython3 -B -m unittest tests.test_formatting\nReview\n7 recorded steps\nRead \u00b7 parser.py\nFinished\nEdit \u00b7 parser.py\nFinished\nVerification \u00b7 python3 -B -m unittest tests.test_parser\nExit 0\nRead \u00b7 formatting.py\nFinished\nRead \u00b7 tests/test_formatting.py\nFinished\nEdit \u00b7 formatting.py\nFinished\nVerification \u00b7 python3 -B -m unittest tests.test_formatting\nExit 0",
+    "traceHash": "ce2b9586ec327dd3f42df33ecfc18e52b53a19e5629d96df5f881843a31bbbc0",
+    "requestedModel": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "returnedModels": [
+      "private/nvidia/nemotron-3.5-super-120b-a12b"
+    ]
+  }
+}

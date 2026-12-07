@@ -1,5 +1,7 @@
+import type { ModuleExportChange } from './module.exports';
 import * as fs from 'fs';
 import * as path from 'path';
+import { randomUUID } from 'node:crypto';
 import { engineEvents, ToolCallEntry } from '../engine/events';
 import { sessionDir } from '../engine/session';
 import { getSessionRecorder } from '../engine/session.recorder';
@@ -110,7 +112,7 @@ export class ReviewManager {
     this.touch();
   }
 
-  onChange(c: { tool: string; file?: string; callId?: string }): void {
+  onChange(c: { tool: string; file?: string; callId?: string; moduleExports?: ModuleExportChange[] }): void {
     if (!c || !c.tool) return;
     const file = c.file || '(unattributed)';
     const now = Date.now();
@@ -123,20 +125,49 @@ export class ReviewManager {
     } else {
       this.facts.changes.push({ file, tools: [c.tool], edits: 1, lastCallId: c.callId, lastAt: now });
     }
+    if (c.moduleExports?.length) {
+      const pending = this.facts.moduleExports ??= [];
+      for (const change of c.moduleExports) {
+        const file = path.relative(process.cwd(), change.file);
+        const index = pending.findIndex(entry => entry.file === file);
+        const added = new Set(index < 0 ? [] : pending[index].added);
+        const removed = new Set(index < 0 ? [] : pending[index].removed);
+        for (const name of change.added) if (!removed.delete(name)) added.add(name);
+        for (const name of change.removed) if (!added.delete(name)) removed.add(name);
+        if (index >= 0) pending.splice(index, 1);
+        if (added.size || removed.size) pending.push({ file, added: [...added].sort(), removed: [...removed].sort() });
+      }
+    }
     this.touch();
+    if (c.moduleExports?.length) this.saveNow();
   }
 
   onEvidence(e: { command: string; ok: boolean; settled: number; coveredFiles?: string[]; repoWide?: boolean }): void {
     if (!e || !e.command) return;
-    this.facts.verifications.push({
+    this.addVerification({
       command: String(e.command).slice(0, 200), ok: !!e.ok, settled: Number(e.settled) || 0, at: Date.now(),
       coveredFiles: Array.isArray(e.coveredFiles) ? [...new Set(e.coveredFiles.map(String))] : [],
       repoWide: e.repoWide === true || (e.repoWide === undefined && !!e.ok && isRepoWideEvidenceCommand(e.command)),
     });
+  }
+
+  onReportedTests(report: { command: string; passes: number; reportedCoverageFiles?: string[] }): void {
+    if (!report?.command || !Number.isSafeInteger(report.passes) || report.passes < 1) return;
+    this.addVerification({
+      command: report.command.slice(0, 200), ok: true, settled: 0, at: Date.now(),
+      reportedPasses: report.passes, coveredFiles: [], repoWide: false,
+      ...(report.reportedCoverageFiles?.length ? { reportedCoverageFiles: report.reportedCoverageFiles } : {}),
+    });
+  }
+
+  private addVerification(run: ReviewFacts['verifications'][number]): void {
+    this.facts.verifications.push(run);
     if (this.facts.verifications.length > VERIFICATION_CAP) {
       this.facts.verifications.splice(0, this.facts.verifications.length - VERIFICATION_CAP);
     }
     this.touch();
+    // Persist the completed result before the debounced Review update can display it.
+    this.saveNow();
   }
 
   onCheckpointChanged(): void {
@@ -211,8 +242,15 @@ export class ReviewManager {
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
     if (!this.facts.sessionId) return; // nothing durable to attach the facts to yet
     try {
-      fs.mkdirSync(sessionDir(), { recursive: true });
-      fs.writeFileSync(reviewPath(this.facts.sessionId), JSON.stringify(this.facts, null, 2), 'utf8');
+      const file = reviewPath(this.facts.sessionId);
+      const temporary = `${file}.${randomUUID()}.tmp`;
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      try {
+        fs.writeFileSync(temporary, JSON.stringify(this.facts, null, 2), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+        fs.renameSync(temporary, file);
+      } finally {
+        fs.rmSync(temporary, { force: true });
+      }
     } catch { /* persistence is best-effort — never break the live turn */ }
   }
 
@@ -225,6 +263,7 @@ export class ReviewManager {
         sessionId: id,
         approvals: parsed.approvals,
         changes: Array.isArray(parsed.changes) ? parsed.changes : [],
+        moduleExports: Array.isArray(parsed.moduleExports) ? parsed.moduleExports : undefined,
         verifications: Array.isArray(parsed.verifications) ? parsed.verifications.map((v: any) => ({
           ...v,
           coveredFiles: Array.isArray(v.coveredFiles) ? v.coveredFiles.map(String) : [],
@@ -256,6 +295,7 @@ export function startReviewManager(): ReviewManager {
   engineEvents.on('request_pending', (r: any) => manager?.onRequestPending(r));
   engineEvents.on('request_resolved', (r: any) => manager?.onRequestResolved(r));
   engineEvents.on('review_change', (c: any) => manager?.onChange(c));
+  engineEvents.on('review_test_report', (report: any) => manager?.onReportedTests(report));
   engineEvents.on('review_evidence', (e: any) => manager?.onEvidence(e));
   engineEvents.on('timemachine_changed', () => manager?.onCheckpointChanged());
   engineEvents.on('checkpoint_failed', (label: any) => manager?.onCheckpointFailed(String(label ?? '')));

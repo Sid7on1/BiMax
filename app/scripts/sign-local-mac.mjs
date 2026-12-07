@@ -4,6 +4,7 @@ import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { signAsync } from '@electron/osx-sign';
+import { localFrameworkCache } from './local-framework-cache.mjs';
 
 const appArgument = process.argv[2];
 if (!appArgument) throw new Error('usage: node scripts/sign-local-mac.mjs /path/to/Bimax.app');
@@ -48,6 +49,13 @@ function codesignFacts(args) {
 // reset and electron-builder.yml packages exactly one extraResource (engine/). This file used to
 // codesign and then verify Contents/XPCServices/BimaxCuService.xpc, a path the packaged app no
 // longer contains, which made local signing fail as soon as a real identity was in the keychain.
+// Bind reuse to the keychain certificate fingerprint, since a certificate name can be reused.
+const identityLine = identities.split('\n').find(line => line.includes(`"${identity}"`));
+const fingerprint = identityLine?.match(/\b[A-F0-9]{40}\b/i)?.[0];
+const cachePath = process.env.BIMAX_LOCAL_SIGNING_CACHE?.trim();
+const cache = cachePath && fingerprint ? await localFrameworkCache(app, path.resolve(cachePath), fingerprint) : undefined;
+const reusedFrameworks = await cache?.restore();
+if (reusedFrameworks) console.log('Reusing identical locally signed Electron frameworks');
 await signAsync({
   app,
   identity,
@@ -60,6 +68,10 @@ await signAsync({
   preAutoEntitlements: false,
   preEmbedProvisioningProfile: false,
   strictVerify: true,
+  ...(reusedFrameworks && cache ? { ignore: file => {
+    const relative = path.relative(cache.frameworks, file);
+    return relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative));
+  } } : {}),
   optionsForFile: () => ({
     hardenedRuntime: false,
     timestamp: 'none',
@@ -78,6 +90,9 @@ if (identity === '-') {
     throw new Error('stable local signing produced a cdhash-only designated requirement');
   }
 }
+
+// Only publish a cache entry after osx-sign finishes its full bundle verification.
+if (cache && !reusedFrameworks) await cache.save();
 
 console.log(
   `local app signed without hardened runtime (${identity === '-' ? 'ad-hoc' : identity}): ${app}`,

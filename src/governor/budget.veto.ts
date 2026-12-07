@@ -207,6 +207,14 @@ export class BudgetVeto {
     }
   }
 
+  private assertLocalBudget(estimatedCostUsd: number): void {
+    if (!this.enabled) return;
+    const cap = SafetyPolicy.maxDailySpendUsd;
+    if (cap === 0 || !(this.currentDailySpend + this.reservedSpend + estimatedCostUsd > cap)) return;
+    Logger.error(`[Governor: Veto] API call blocked. Exceeds daily limit of $${cap}`);
+    throw new GovernorVetoError(`Daily budget of $${cap.toFixed(2)} reached (spent $${this.currentDailySpend.toFixed(2)}). Disable the cap with /governor off, or raise it via MAX_DAILY_SPEND.`);
+  }
+
   async checkVeto(estimatedCostUsd: number): Promise<void> {
     await this.budgetMutex.runExclusive(async () => {
       this.rolloverIfNewDay();
@@ -216,10 +224,7 @@ export class BudgetVeto {
         throw new GovernorVetoError(refusal);
       }
       // Bypassed governor → reserve (to keep the running estimate honest) but never veto.
-      if (this.enabled && this.currentDailySpend + this.reservedSpend + estimatedCostUsd > SafetyPolicy.maxDailySpendUsd) {
-        Logger.error(`[Governor: Veto] API call blocked. Exceeds daily limit of $${SafetyPolicy.maxDailySpendUsd}`);
-        throw new GovernorVetoError(`Daily budget of $${SafetyPolicy.maxDailySpendUsd.toFixed(2)} reached (spent $${this.currentDailySpend.toFixed(2)}). Disable the cap with /governor off, or raise it via MAX_DAILY_SPEND.`);
-      }
+      this.assertLocalBudget(estimatedCostUsd);
       this.reservedSpend += estimatedCostUsd;
     });
   }
@@ -238,10 +243,7 @@ export class BudgetVeto {
         Logger.error(`[Governor: Veto] API call blocked by the machine-wide budget.`);
         throw new GovernorVetoError(refusal);
       }
-      if (this.enabled && this.currentDailySpend + this.reservedSpend + estimatedCostUsd > SafetyPolicy.maxDailySpendUsd) {
-        Logger.error(`[Governor: Veto] API call blocked. Exceeds daily limit of $${SafetyPolicy.maxDailySpendUsd}`);
-        throw new GovernorVetoError(`Daily budget of $${SafetyPolicy.maxDailySpendUsd.toFixed(2)} reached (spent $${this.currentDailySpend.toFixed(2)}). Disable the cap with /governor off, or raise it via MAX_DAILY_SPEND.`);
-      }
+      this.assertLocalBudget(estimatedCostUsd);
 
       const { actualCostUsd, result } = await action();
       this.currentDailySpend += actualCostUsd;

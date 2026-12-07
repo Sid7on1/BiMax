@@ -1,5 +1,123 @@
 # Acceptance gates
 
+## Memory relevance and excerpt gate — 2026-12-06
+
+- With embeddings enabled, questions with no stored answer must omit the recalled-memory block.
+  Include a same-topic distractor and a genuine paraphrase as controls.
+- A long-line positive must send the exact late fact within the existing recall budget. Its
+  evidence span must match the excerpt. Keep an exact-identifier positive and a lexical-only
+  fallback control.
+- Compare the outgoing request from the installed app to the expected result. Deliberately
+  removing the dense relevance floor or restoring head-only truncation must fail the
+  corresponding focused regression.
+
+The installed Mac fixture and both mutation controls passed for this slice.
+Full installed R02, model answer quality across providers and resource qualification remain
+Target. [Audit 100 follow-through](100_CONTEXT_MEMORY_RAG_AUDIT.md#memory-relevance-and-long-line-excerpts--2026-12-06).
+
+The 32-question installed holdout improved fact answers on all three tested embedding routes.
+Each route admitted distractors, so the broader no-unrelated-note criterion failed.
+[Installed memory answer holdout](100_CONTEXT_MEMORY_RAG_AUDIT.md#installed-memory-answer-holdout--2026-12-06).
+
+For the model-calibrated path, compare both installed builds on a frozen set that differs from
+the calibration set. Use a fixed reader, compare the full requests after removing only the
+recalled block, and count unrelated excerpts independently of answer correctness. A qualified
+shared identifier must select the answering note. An ambiguous bare identifier must abstain.
+The corpus must retain paraphrases, long late facts and multi-source answers. Verify that
+disabling the calibrated floor, removing the lead, or allowing distant qualifiers breaks a
+focused assertion.
+
+The 36-question paired installed run passed the relevance gate on all three measured
+embedding routes. It preserved previously correct fact answers and removed unrelated excerpts
+on this fixture. [Calibration and held-out verification](100_CONTEXT_MEMORY_RAG_AUDIT.md#model-calibrated-memory-admission-and-shared-identifiers--2026-12-06).
+
+For the narrow MiniLM follow-through, verify the original missed paraphrase with a single
+answering excerpt. The same below-floor score with a close rival or no observed rival must
+abstain. Grade the real project-note source and rendered answer independently of one another.
+The fresh 14-question installed relevance gate passed. [MiniLM real-note verification](100_CONTEXT_MEMORY_RAG_AUDIT.md#minilm-clear-winner-recall-on-real-project-notes--2026-12-06).
+
+For a saved-notes-only question, grade the assistant response separately from retrieval.
+Require the rendered answer to match supported source text. Check both empty recall and a
+related note missing the requested detail. Empty recall must issue no reader request.
+Invalid IDs, free-form model text and truncated output must not reach the answer.
+The installed fixture passed all 16 observations. [Saved-notes answer verification](100_CONTEXT_MEMORY_RAG_AUDIT.md#answers-from-saved-notes-only--2026-12-06).
+
+Natural questions about saved notes must enter the same grounded path without the explicit
+prefix. Probe an ordinary → grounded → ordinary sequence in the same installed conversation,
+a generic question that mentions saved notes, the explicit prefix, and both no-answer paths.
+Removing automatic routing or routing on a bare keyword must fail a focused assertion.
+[Natural saved-notes routing](100_CONTEXT_MEMORY_RAG_AUDIT.md#natural-questions-about-saved-notes--2026-12-06).
+
+For the Markdown and memory path together, verify a literal numeric reply and a real
+quoted note with a nondefault list marker against the saved transcript. Select the same
+conversation after switching away and after a process relaunch. Require visible text,
+the correct list start, zero reader replays, and explicit abstention for both empty
+recall and a related note missing the requested fact.
+[Saved-note reopen evidence](100_CONTEXT_MEMORY_RAG_AUDIT.md#saved-note-answers-across-chat-reopen--2026-12-06).
+
+An exact file finding-number lookup must quote the unique numbered source entry without
+a reader call. Conflicting numbers or same-basename paths must abstain. Grade the real
+list start, a new file finding, unsupported questions and the saved transcript after
+relaunch under the same before-and-after provider route.
+[Numbered finding evidence](100_CONTEXT_MEMORY_RAG_AUDIT.md#exact-numbered-findings-in-saved-notes--2026-12-06).
+
+## Clean checkout and interrupted project recovery — record 121, 2026-12-06
+
+Verify the locked engine, app and pinned mobile installs from a fresh workspace. Grade Linux
+dependency resolution and the macOS Desktop build on their own platforms. In an installed fixture,
+grade the actual dirty-file hashes, target diff, test result and one persisted side effect across
+process death. Home Resume must reopen the original interrupted conversation ID. A restored engine
+transcript in a new conversation does not satisfy that requirement.
+A successful Node wrapper with a complete pass summary shows its reported count in Review.
+When the runner also writes LCOV to stdout, show the exact project-relative paths from complete
+records with line hits. Reject missing, escaping, zero-hit, and unfinished records. Keep wrapper
+reports separate from claim settlement and checkpoint eligibility.
+Require actual scope evidence for a Verified verdict and checkpoint. Verify that the report cannot
+erase a failed check or survive a newer edit as the current result.
+Interrupt the app as soon as Review shows the result. After Resume, the original conversation must
+still show the report and the wrapper must have exactly one recorded effect.
+After a recorded edit and check, inject recoverable and sustained provider 503s and a stalled
+delegated worker. Check the final conversation outcome, worker termination, and the original
+session and side effects when the task continues. Independently compare the dirty-file and model
+configuration bytes. An exhausted provider turn must be marked failed.
+[Record 121](121_CLEAN_CHECKOUT_AND_DIRTY_REPO_RECOVERY.md).
+
+For model-tier interruption tests on a dirty checkout, require a real failed
+baseline, the exact patch, the completed test effect and a resolved retry on the
+original conversation. Count post-outage edits and shell calls independently from
+the final prose. Preserve provider preflight denials and model turns that never
+reach the interruption boundary. Record any tool or prompt constraints.
+[Live-model measurement](121_CLEAN_CHECKOUT_AND_DIRTY_REPO_RECOVERY.md#live-model-dirty-repository-provider-interruption--2026-12-06).
+
+An explicit repo task whose model only claims success must fail when the task has
+no required tool evidence. Require the final report to name the actual verification
+command and runner-reported result. In the same installed checkout, interrupt and
+restore the provider after verification and grade one edit and one command total.
+At the native minimum width with the inspector open, measure text fragments against
+the chat pane and keep fenced code scrolling inside its own bounds.
+[Recorded completion and responsive chat](121_CLEAN_CHECKOUT_AND_DIRTY_REPO_RECOVERY.md#recorded-completion-and-responsive-chat--2026-12-06).
+
+
+## God’s Land retirement — record 120, 2026-12-06
+
+Reject the old notch helper directory or retired menu integration in a packaged app. Qualify the
+current arm64 bundle and normal launch through the existing local signing path. Exercise Finder
+file handoff, the ⌘2 bar, voice-related conversation behavior, queue ownership and the Outputs
+panel as separate entry points. Preserve existing profile files across replacement, including
+the retired feature’s records. The fresh-Mac and wider distribution gates still apply.
+[Architecture map and verification](120_DESKTOP_ARCHITECTURE_AND_CODE_AUDIT.md).
+
+## Queued input identity — 2026-12-06, audit 117 A04
+
+Submit first, second, first before dispatch. Each accepted input must have a distinct durable ID.
+Grade the exact ordered IDs and words after resume and after every engine echo, including duplicate
+delivery, a disk save/reopen and the responder's phone history read. Check older snapshots with
+unkeyed optimistic entries and preserve unused steering's original identity across requeue.
+The normal Jest cases live in `thread.queue.test.ts`, `thread.steer.test.ts`,
+`steering.test.ts` and `headless.session.test.ts`. Disabling the reducer's identity match
+in a disposable copy failed the ordered Desktop assertion. Installed C04/R01 recovery, physical
+iPhone reconnect and release qualification remain Target.
+
 ## History admission and recovery local gate — record 119, 2026-10-31
 
 - Every snapshot writer respects the reader's encoded byte bound before replacing last-good bytes.
@@ -21,6 +139,10 @@ paging, aggregate resources, installed recovery and release remain Target; no Pr
 
 ## Persistence and dispatch local gate — record 118, 2026-10-31
 
+- For Desktop project sends, delay acceptance, refuse a queued or steering write, and send to a
+  stale conversation. The draft survives, and the recipient transcript gains no user row until
+  the owning backend saves the input. After explicit retry, grade one durable input ID and one
+  model turn. A second request with that ID must acknowledge the original acceptance.
 - Old coalesced publication cannot replace a newer independently reloaded accepted input, including
   when its async commit would have been in flight after the generation check.
 - Failed queued/sent/steering persistence dispatches zero new input. Retain unsent text, expose the
@@ -37,6 +159,11 @@ paging, aggregate resources, installed recovery and release remain Target; no Pr
 durability, installed responsiveness/recovery and release remain Target; no Product-ready claim.
 
 ## Classic renderer and phone streaming continuity — record 116
+
+[Numeric reply verification](116_CLASSIC_RENDERER_AND_STREAM_RECOVERY.md#standalone-numeric-replies-and-ordered-list-starts--2026-12-06)
+requires literal standalone numbers, decimal ordered lists at 1, 56 and zero, and stable
+empty-item and fenced-code behavior. Grade the visible streaming marker and its transition
+to a populated list. The paired installed Mac fixture passed.
 
 [Record 116](116_CLASSIC_RENDERER_AND_STREAM_RECOVERY.md) requires the original responsive Desktop geometry, one classic renderer source for both hosts, host-specific accessible phone scale, exact Copy/Outputs bytes and literal HTML/unsafe link/network barriers. Grade completed block identity, appended reference definitions, bounded mounted history with retained canonical data, same-peer metadata without reread/reset, real disconnect visibility and generation-fenced bounded WebView-only recovery without model resend. The actual Mac-chat hook must make zero phone HTTP/model calls; account changes while awaiting storage must invalidate the send. Source faults must break these end states. Native process-crash causality, sustained physical iPhone resource/gesture/accessibility/cellular/background and release stay Target despite green component/package checks.
 

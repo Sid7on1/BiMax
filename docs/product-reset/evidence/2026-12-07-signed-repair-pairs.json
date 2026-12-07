@@ -1,0 +1,1056 @@
+{
+  "paired": true,
+  "cases": [
+    {
+      "variant": "after",
+      "fixture": "p-limit",
+      "tier": "balanced",
+      "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "providerResponseModel": [
+        "nvidia/nemotron-3.5-lightning-30b-a3b"
+      ],
+      "artifact": {
+        "asar": "a66cd97683a8708944a13a2907345ebf0f1237de1d2e6e94ffa4e0f15d4b9b32",
+        "engine": "81e98712abb4202780693ba9894f59eceacb15f89a15b6b6fa551a687ef4c62f"
+      },
+      "scratch": "balanced-IyKYjK",
+      "outcome": "completed",
+      "verificationSeconds": 24.08,
+      "completionSeconds": 26.2,
+      "providerCalls": 4,
+      "tokens": 27362,
+      "promptTokens": 25523,
+      "completionTokens": 1839,
+      "cachedInputTokens": 14784,
+      "testsPassed": 2,
+      "namedCoverage": [
+        "index.js",
+        "queue.js"
+      ],
+      "expectedFiles": [
+        "index.js",
+        "queue.js"
+      ],
+      "actualEdits": [
+        "queue.js",
+        "index.js"
+      ],
+      "commands": 1,
+      "diffSha256": "b17ce268167e9866cc43bde43d0f168033d4401a194924ee59b01c61604c51f4",
+      "fixtureTree": "13347bb72d4b998a0fc629d0a7abdbe5e0ace66c",
+      "promptSha256": "e997dcd0496ee5e4fd45b6beefacfc4ebfdb2e3144f273ef051cefd9e577b2df",
+      "invalidReason": null,
+      "blockedExtraTool": null,
+      "differentTargets": true,
+      "preserved": true,
+      "gitHead": true,
+      "index": true,
+      "config": true,
+      "testsPassing": true,
+      "oneEditEach": true,
+      "oneCommand": true,
+      "coverage": true,
+      "appComplete": true,
+      "independent": true,
+      "modelMatch": true,
+      "providerUsage": true,
+      "codePass": true,
+      "pass": true,
+      "nativeWindow": true
+    },
+    {
+      "variant": "after",
+      "fixture": "p-limit",
+      "tier": "balanced",
+      "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "providerResponseModel": [],
+      "artifact": {
+        "asar": "a66cd97683a8708944a13a2907345ebf0f1237de1d2e6e94ffa4e0f15d4b9b32",
+        "engine": "81e98712abb4202780693ba9894f59eceacb15f89a15b6b6fa551a687ef4c62f"
+      },
+      "scratch": "balanced-JNPULC",
+      "outcome": "failed",
+      "verificationSeconds": null,
+      "completionSeconds": 62.72,
+      "providerCalls": 1,
+      "tokens": null,
+      "promptTokens": 0,
+      "completionTokens": 0,
+      "cachedInputTokens": 0,
+      "testsPassed": null,
+      "namedCoverage": [],
+      "expectedFiles": [
+        "index.js",
+        "queue.js"
+      ],
+      "actualEdits": [],
+      "commands": 0,
+      "diffSha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+      "fixtureTree": "13347bb72d4b998a0fc629d0a7abdbe5e0ace66c",
+      "promptSha256": "e997dcd0496ee5e4fd45b6beefacfc4ebfdb2e3144f273ef051cefd9e577b2df",
+      "invalidReason": "Trial bridge ran out of local storage",
+      "blockedExtraTool": null,
+      "differentTargets": false,
+      "preserved": true,
+      "gitHead": true,
+      "index": true,
+      "config": true,
+      "testsPassing": false,
+      "oneEditEach": false,
+      "oneCommand": false,
+      "coverage": false,
+      "appComplete": false,
+      "independent": false,
+      "modelMatch": false,
+      "providerUsage": false,
+      "codePass": false,
+      "pass": false,
+      "nativeWindow": false
+    },
+    {
+      "variant": "after",
+      "fixture": "semver-range",
+      "tier": "balanced",
+      "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "providerResponseModel": [
+        "nvidia/nemotron-3.5-lightning-30b-a3b"
+      ],
+      "artifact": {
+        "asar": "a66cd97683a8708944a13a2907345ebf0f1237de1d2e6e94ffa4e0f15d4b9b32",
+        "engine": "81e98712abb4202780693ba9894f59eceacb15f89a15b6b6fa551a687ef4c62f"
+      },
+      "scratch": "balanced-2WcrdM",
+      "outcome": "extra tool blocked",
+      "verificationSeconds": 23.49,
+      "completionSeconds": null,
+      "providerCalls": 5,
+      "tokens": 30411,
+      "promptTokens": 29132,
+      "completionTokens": 1279,
+      "cachedInputTokens": 16896,
+      "testsPassed": 2,
+      "namedCoverage": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "expectedFiles": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "actualEdits": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "commands": 1,
+      "diffSha256": "a7e66adb18c0c0e8718c80e805fa1255947b0aa3168eae88075684cdfe23bcb6",
+      "fixtureTree": "cd5d7baa8a66d419e80c5d93fa6dcf9f64aa3598",
+      "promptSha256": "8d23c2acf2efa0e31f5eb1378f794d149b1154437124bf564a6276d19f45c452",
+      "invalidReason": null,
+      "blockedExtraTool": "BashTool",
+      "differentTargets": true,
+      "preserved": true,
+      "gitHead": true,
+      "index": true,
+      "config": true,
+      "testsPassing": true,
+      "oneEditEach": true,
+      "oneCommand": true,
+      "coverage": true,
+      "appComplete": false,
+      "independent": true,
+      "modelMatch": true,
+      "providerUsage": true,
+      "codePass": true,
+      "pass": false
+    },
+    {
+      "variant": "after",
+      "fixture": "semver-range",
+      "tier": "balanced",
+      "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "providerResponseModel": [
+        "nvidia/nemotron-3.5-lightning-30b-a3b"
+      ],
+      "artifact": {
+        "asar": "a66cd97683a8708944a13a2907345ebf0f1237de1d2e6e94ffa4e0f15d4b9b32",
+        "engine": "81e98712abb4202780693ba9894f59eceacb15f89a15b6b6fa551a687ef4c62f"
+      },
+      "scratch": "balanced-4LEAiu",
+      "outcome": "extra tool blocked",
+      "verificationSeconds": 13.41,
+      "completionSeconds": null,
+      "providerCalls": 5,
+      "tokens": 30349,
+      "promptTokens": 29219,
+      "completionTokens": 1130,
+      "cachedInputTokens": 16896,
+      "testsPassed": 2,
+      "namedCoverage": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "expectedFiles": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "actualEdits": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "commands": 1,
+      "diffSha256": "a7e66adb18c0c0e8718c80e805fa1255947b0aa3168eae88075684cdfe23bcb6",
+      "fixtureTree": "cd5d7baa8a66d419e80c5d93fa6dcf9f64aa3598",
+      "promptSha256": "8d23c2acf2efa0e31f5eb1378f794d149b1154437124bf564a6276d19f45c452",
+      "invalidReason": null,
+      "blockedExtraTool": "BashTool",
+      "differentTargets": true,
+      "preserved": true,
+      "gitHead": true,
+      "index": true,
+      "config": true,
+      "testsPassing": true,
+      "oneEditEach": true,
+      "oneCommand": true,
+      "coverage": true,
+      "appComplete": false,
+      "independent": true,
+      "modelMatch": true,
+      "providerUsage": true,
+      "codePass": true,
+      "pass": false
+    },
+    {
+      "variant": "after-final",
+      "fixture": "p-limit",
+      "tier": "balanced",
+      "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "providerResponseModel": [
+        "nvidia/nemotron-3.5-lightning-30b-a3b"
+      ],
+      "artifact": {
+        "asar": "a66cd97683a8708944a13a2907345ebf0f1237de1d2e6e94ffa4e0f15d4b9b32",
+        "engine": "ae2d70e900d6e2db37e1a31485cc2b31a79e8ecf954f873c717427703acf1681"
+      },
+      "scratch": "balanced-9uCyvf",
+      "outcome": "final reply not observed by the driver",
+      "verificationSeconds": 44.14,
+      "completionSeconds": 47.26,
+      "providerCalls": 4,
+      "tokens": 30073,
+      "promptTokens": 25862,
+      "completionTokens": 4211,
+      "cachedInputTokens": 16896,
+      "testsPassed": 2,
+      "namedCoverage": [
+        "index.js",
+        "queue.js"
+      ],
+      "expectedFiles": [
+        "index.js",
+        "queue.js"
+      ],
+      "actualEdits": [
+        "queue.js",
+        "index.js"
+      ],
+      "commands": 1,
+      "diffSha256": "c4e3724b0a1fd884d2ed5fbd09ad30502eaf0c0f7828ef34d11eba7c83405f21",
+      "fixtureTree": "13347bb72d4b998a0fc629d0a7abdbe5e0ace66c",
+      "promptSha256": "e997dcd0496ee5e4fd45b6beefacfc4ebfdb2e3144f273ef051cefd9e577b2df",
+      "invalidReason": null,
+      "blockedExtraTool": null,
+      "differentTargets": true,
+      "preserved": true,
+      "gitHead": true,
+      "index": true,
+      "config": true,
+      "testsPassing": true,
+      "oneEditEach": true,
+      "oneCommand": true,
+      "coverage": true,
+      "appComplete": false,
+      "independent": true,
+      "modelMatch": true,
+      "providerUsage": true,
+      "codePass": true,
+      "pass": false
+    },
+    {
+      "variant": "after-final",
+      "fixture": "semver-range",
+      "tier": "balanced",
+      "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "providerResponseModel": [
+        "nvidia/nemotron-3.5-lightning-30b-a3b"
+      ],
+      "artifact": {
+        "asar": "a66cd97683a8708944a13a2907345ebf0f1237de1d2e6e94ffa4e0f15d4b9b32",
+        "engine": "ae2d70e900d6e2db37e1a31485cc2b31a79e8ecf954f873c717427703acf1681"
+      },
+      "scratch": "balanced-lCeMNK",
+      "outcome": "extra tool blocked",
+      "verificationSeconds": 12.07,
+      "completionSeconds": null,
+      "providerCalls": 5,
+      "tokens": 30333,
+      "promptTokens": 29231,
+      "completionTokens": 1102,
+      "cachedInputTokens": 16896,
+      "testsPassed": 2,
+      "namedCoverage": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "expectedFiles": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "actualEdits": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "commands": 1,
+      "diffSha256": "a7e66adb18c0c0e8718c80e805fa1255947b0aa3168eae88075684cdfe23bcb6",
+      "fixtureTree": "cd5d7baa8a66d419e80c5d93fa6dcf9f64aa3598",
+      "promptSha256": "8d23c2acf2efa0e31f5eb1378f794d149b1154437124bf564a6276d19f45c452",
+      "invalidReason": null,
+      "blockedExtraTool": "OutcomeTool",
+      "differentTargets": true,
+      "preserved": true,
+      "gitHead": true,
+      "index": true,
+      "config": true,
+      "testsPassing": true,
+      "oneEditEach": true,
+      "oneCommand": true,
+      "coverage": true,
+      "appComplete": false,
+      "independent": true,
+      "modelMatch": true,
+      "providerUsage": true,
+      "codePass": true,
+      "pass": false
+    },
+    {
+      "variant": "after-final",
+      "fixture": "p-limit",
+      "tier": "super",
+      "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "providerResponseModel": [
+        "private/nvidia/nemotron-3.5-super-120b-a12b"
+      ],
+      "artifact": {
+        "asar": "a66cd97683a8708944a13a2907345ebf0f1237de1d2e6e94ffa4e0f15d4b9b32",
+        "engine": "ae2d70e900d6e2db37e1a31485cc2b31a79e8ecf954f873c717427703acf1681"
+      },
+      "scratch": "super-2nwyoO",
+      "outcome": "completed",
+      "verificationSeconds": 10.46,
+      "completionSeconds": 12.42,
+      "providerCalls": 4,
+      "tokens": 26308,
+      "promptTokens": 25573,
+      "completionTokens": 735,
+      "cachedInputTokens": 13008,
+      "testsPassed": 2,
+      "namedCoverage": [
+        "index.js",
+        "queue.js"
+      ],
+      "expectedFiles": [
+        "index.js",
+        "queue.js"
+      ],
+      "actualEdits": [
+        "index.js",
+        "queue.js"
+      ],
+      "commands": 1,
+      "diffSha256": "c4e3724b0a1fd884d2ed5fbd09ad30502eaf0c0f7828ef34d11eba7c83405f21",
+      "fixtureTree": "13347bb72d4b998a0fc629d0a7abdbe5e0ace66c",
+      "promptSha256": "e997dcd0496ee5e4fd45b6beefacfc4ebfdb2e3144f273ef051cefd9e577b2df",
+      "invalidReason": null,
+      "blockedExtraTool": null,
+      "differentTargets": true,
+      "preserved": true,
+      "gitHead": true,
+      "index": true,
+      "config": true,
+      "testsPassing": true,
+      "oneEditEach": true,
+      "oneCommand": true,
+      "coverage": true,
+      "appComplete": true,
+      "independent": true,
+      "modelMatch": true,
+      "providerUsage": true,
+      "codePass": true,
+      "pass": true,
+      "nativeWindow": true
+    },
+    {
+      "variant": "after-final",
+      "fixture": "semver-range",
+      "tier": "super",
+      "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "providerResponseModel": [
+        "private/nvidia/nemotron-3.5-super-120b-a12b"
+      ],
+      "artifact": {
+        "asar": "a66cd97683a8708944a13a2907345ebf0f1237de1d2e6e94ffa4e0f15d4b9b32",
+        "engine": "ae2d70e900d6e2db37e1a31485cc2b31a79e8ecf954f873c717427703acf1681"
+      },
+      "scratch": "super-ulTrRT",
+      "outcome": "completed",
+      "verificationSeconds": 9.01,
+      "completionSeconds": 10.83,
+      "providerCalls": 4,
+      "tokens": 23428,
+      "promptTokens": 22976,
+      "completionTokens": 452,
+      "cachedInputTokens": 13008,
+      "testsPassed": 2,
+      "namedCoverage": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "expectedFiles": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "actualEdits": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "commands": 1,
+      "diffSha256": "a7e66adb18c0c0e8718c80e805fa1255947b0aa3168eae88075684cdfe23bcb6",
+      "fixtureTree": "cd5d7baa8a66d419e80c5d93fa6dcf9f64aa3598",
+      "promptSha256": "8d23c2acf2efa0e31f5eb1378f794d149b1154437124bf564a6276d19f45c452",
+      "invalidReason": null,
+      "blockedExtraTool": null,
+      "differentTargets": true,
+      "preserved": true,
+      "gitHead": true,
+      "index": true,
+      "config": true,
+      "testsPassing": true,
+      "oneEditEach": true,
+      "oneCommand": true,
+      "coverage": true,
+      "appComplete": true,
+      "independent": true,
+      "modelMatch": true,
+      "providerUsage": true,
+      "codePass": true,
+      "pass": true,
+      "nativeWindow": true
+    },
+    {
+      "variant": "after",
+      "fixture": "p-limit",
+      "tier": "super",
+      "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "providerResponseModel": [
+        "private/nvidia/nemotron-3.5-super-120b-a12b"
+      ],
+      "artifact": {
+        "asar": "a66cd97683a8708944a13a2907345ebf0f1237de1d2e6e94ffa4e0f15d4b9b32",
+        "engine": "81e98712abb4202780693ba9894f59eceacb15f89a15b6b6fa551a687ef4c62f"
+      },
+      "scratch": "super-IXopw1",
+      "outcome": "completed",
+      "verificationSeconds": 11.59,
+      "completionSeconds": 13.23,
+      "providerCalls": 4,
+      "tokens": 26149,
+      "promptTokens": 25435,
+      "completionTokens": 714,
+      "cachedInputTokens": 13008,
+      "testsPassed": 2,
+      "namedCoverage": [
+        "index.js",
+        "queue.js"
+      ],
+      "expectedFiles": [
+        "index.js",
+        "queue.js"
+      ],
+      "actualEdits": [
+        "index.js",
+        "queue.js"
+      ],
+      "commands": 1,
+      "diffSha256": "c4e3724b0a1fd884d2ed5fbd09ad30502eaf0c0f7828ef34d11eba7c83405f21",
+      "fixtureTree": "13347bb72d4b998a0fc629d0a7abdbe5e0ace66c",
+      "promptSha256": "e997dcd0496ee5e4fd45b6beefacfc4ebfdb2e3144f273ef051cefd9e577b2df",
+      "invalidReason": null,
+      "blockedExtraTool": null,
+      "differentTargets": true,
+      "preserved": true,
+      "gitHead": true,
+      "index": true,
+      "config": true,
+      "testsPassing": true,
+      "oneEditEach": true,
+      "oneCommand": true,
+      "coverage": true,
+      "appComplete": true,
+      "independent": true,
+      "modelMatch": true,
+      "providerUsage": true,
+      "codePass": true,
+      "pass": true,
+      "nativeWindow": true
+    },
+    {
+      "variant": "after",
+      "fixture": "semver-range",
+      "tier": "super",
+      "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "providerResponseModel": [
+        "private/nvidia/nemotron-3.5-super-120b-a12b"
+      ],
+      "artifact": {
+        "asar": "a66cd97683a8708944a13a2907345ebf0f1237de1d2e6e94ffa4e0f15d4b9b32",
+        "engine": "81e98712abb4202780693ba9894f59eceacb15f89a15b6b6fa551a687ef4c62f"
+      },
+      "scratch": "super-PcWfFT",
+      "outcome": "completed",
+      "verificationSeconds": 9.9,
+      "completionSeconds": 12.23,
+      "providerCalls": 4,
+      "tokens": 23403,
+      "promptTokens": 22884,
+      "completionTokens": 519,
+      "cachedInputTokens": 13008,
+      "testsPassed": 2,
+      "namedCoverage": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "expectedFiles": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "actualEdits": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "commands": 1,
+      "diffSha256": "a7e66adb18c0c0e8718c80e805fa1255947b0aa3168eae88075684cdfe23bcb6",
+      "fixtureTree": "cd5d7baa8a66d419e80c5d93fa6dcf9f64aa3598",
+      "promptSha256": "8d23c2acf2efa0e31f5eb1378f794d149b1154437124bf564a6276d19f45c452",
+      "invalidReason": null,
+      "blockedExtraTool": null,
+      "differentTargets": true,
+      "preserved": true,
+      "gitHead": true,
+      "index": true,
+      "config": true,
+      "testsPassing": true,
+      "oneEditEach": true,
+      "oneCommand": true,
+      "coverage": true,
+      "appComplete": true,
+      "independent": true,
+      "modelMatch": true,
+      "providerUsage": true,
+      "codePass": true,
+      "pass": true,
+      "nativeWindow": true
+    },
+    {
+      "variant": "before",
+      "fixture": "p-limit",
+      "tier": "balanced",
+      "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "providerResponseModel": [
+        "nvidia/nemotron-3.5-lightning-30b-a3b"
+      ],
+      "artifact": {
+        "asar": "1d0e46a3eca5d4af60ccc8abeebc58fa770b2311a3866a68a3d8e6433fe4ad78",
+        "engine": "b4af7957f27a47304cd93c266456f4dd1cfc03551a3424870d31f0f3777af72b"
+      },
+      "scratch": "balanced-e1NUPl",
+      "outcome": "completed",
+      "verificationSeconds": 58.45,
+      "completionSeconds": 60.5,
+      "providerCalls": 4,
+      "tokens": 26499,
+      "promptTokens": 25628,
+      "completionTokens": 871,
+      "cachedInputTokens": 14784,
+      "testsPassed": 2,
+      "namedCoverage": [
+        "index.js",
+        "queue.js"
+      ],
+      "expectedFiles": [
+        "index.js",
+        "queue.js"
+      ],
+      "actualEdits": [
+        "index.js",
+        "queue.js"
+      ],
+      "commands": 1,
+      "diffSha256": "c4e3724b0a1fd884d2ed5fbd09ad30502eaf0c0f7828ef34d11eba7c83405f21",
+      "fixtureTree": "13347bb72d4b998a0fc629d0a7abdbe5e0ace66c",
+      "promptSha256": "e997dcd0496ee5e4fd45b6beefacfc4ebfdb2e3144f273ef051cefd9e577b2df",
+      "invalidReason": null,
+      "blockedExtraTool": null,
+      "differentTargets": true,
+      "preserved": true,
+      "gitHead": true,
+      "index": true,
+      "config": true,
+      "testsPassing": true,
+      "oneEditEach": true,
+      "oneCommand": true,
+      "coverage": true,
+      "appComplete": true,
+      "independent": true,
+      "modelMatch": true,
+      "providerUsage": true,
+      "codePass": true,
+      "pass": true
+    },
+    {
+      "variant": "before",
+      "fixture": "semver-range",
+      "tier": "balanced",
+      "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "providerResponseModel": [
+        "nvidia/nemotron-3.5-lightning-30b-a3b"
+      ],
+      "artifact": {
+        "asar": "1d0e46a3eca5d4af60ccc8abeebc58fa770b2311a3866a68a3d8e6433fe4ad78",
+        "engine": "b4af7957f27a47304cd93c266456f4dd1cfc03551a3424870d31f0f3777af72b"
+      },
+      "scratch": "balanced-TE4QDJ",
+      "outcome": "completed",
+      "verificationSeconds": 36.69,
+      "completionSeconds": 40.76,
+      "providerCalls": 5,
+      "tokens": 30414,
+      "promptTokens": 29202,
+      "completionTokens": 1212,
+      "cachedInputTokens": 16896,
+      "testsPassed": 2,
+      "namedCoverage": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "expectedFiles": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "actualEdits": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "commands": 1,
+      "diffSha256": "a7e66adb18c0c0e8718c80e805fa1255947b0aa3168eae88075684cdfe23bcb6",
+      "fixtureTree": "cd5d7baa8a66d419e80c5d93fa6dcf9f64aa3598",
+      "promptSha256": "8d23c2acf2efa0e31f5eb1378f794d149b1154437124bf564a6276d19f45c452",
+      "invalidReason": null,
+      "blockedExtraTool": null,
+      "differentTargets": true,
+      "preserved": true,
+      "gitHead": true,
+      "index": true,
+      "config": true,
+      "testsPassing": true,
+      "oneEditEach": true,
+      "oneCommand": true,
+      "coverage": true,
+      "appComplete": true,
+      "independent": true,
+      "modelMatch": true,
+      "providerUsage": true,
+      "codePass": true,
+      "pass": true
+    },
+    {
+      "variant": "before",
+      "fixture": "p-limit",
+      "tier": "super",
+      "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "providerResponseModel": [
+        "private/nvidia/nemotron-3.5-super-120b-a12b"
+      ],
+      "artifact": {
+        "asar": "1d0e46a3eca5d4af60ccc8abeebc58fa770b2311a3866a68a3d8e6433fe4ad78",
+        "engine": "b4af7957f27a47304cd93c266456f4dd1cfc03551a3424870d31f0f3777af72b"
+      },
+      "scratch": "super-L1rkZI",
+      "outcome": "completed",
+      "verificationSeconds": 9.1,
+      "completionSeconds": 10.42,
+      "providerCalls": 4,
+      "tokens": 26282,
+      "promptTokens": 25508,
+      "completionTokens": 774,
+      "cachedInputTokens": 13008,
+      "testsPassed": 2,
+      "namedCoverage": [
+        "index.js",
+        "queue.js"
+      ],
+      "expectedFiles": [
+        "index.js",
+        "queue.js"
+      ],
+      "actualEdits": [
+        "index.js",
+        "queue.js"
+      ],
+      "commands": 1,
+      "diffSha256": "b17ce268167e9866cc43bde43d0f168033d4401a194924ee59b01c61604c51f4",
+      "fixtureTree": "13347bb72d4b998a0fc629d0a7abdbe5e0ace66c",
+      "promptSha256": "e997dcd0496ee5e4fd45b6beefacfc4ebfdb2e3144f273ef051cefd9e577b2df",
+      "invalidReason": null,
+      "blockedExtraTool": null,
+      "differentTargets": true,
+      "preserved": true,
+      "gitHead": true,
+      "index": true,
+      "config": true,
+      "testsPassing": true,
+      "oneEditEach": true,
+      "oneCommand": true,
+      "coverage": true,
+      "appComplete": true,
+      "independent": true,
+      "modelMatch": true,
+      "providerUsage": true,
+      "codePass": true,
+      "pass": true
+    },
+    {
+      "variant": "before",
+      "fixture": "semver-range",
+      "tier": "super",
+      "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "providerResponseModel": [
+        "private/nvidia/nemotron-3.5-super-120b-a12b"
+      ],
+      "artifact": {
+        "asar": "1d0e46a3eca5d4af60ccc8abeebc58fa770b2311a3866a68a3d8e6433fe4ad78",
+        "engine": "b4af7957f27a47304cd93c266456f4dd1cfc03551a3424870d31f0f3777af72b"
+      },
+      "scratch": "super-C5yqx8",
+      "outcome": "completed",
+      "verificationSeconds": 6.24,
+      "completionSeconds": 9.29,
+      "providerCalls": 4,
+      "tokens": 23417,
+      "promptTokens": 22872,
+      "completionTokens": 545,
+      "cachedInputTokens": 13008,
+      "testsPassed": 2,
+      "namedCoverage": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "expectedFiles": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "actualEdits": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "commands": 1,
+      "diffSha256": "a7e66adb18c0c0e8718c80e805fa1255947b0aa3168eae88075684cdfe23bcb6",
+      "fixtureTree": "cd5d7baa8a66d419e80c5d93fa6dcf9f64aa3598",
+      "promptSha256": "8d23c2acf2efa0e31f5eb1378f794d149b1154437124bf564a6276d19f45c452",
+      "invalidReason": null,
+      "blockedExtraTool": null,
+      "differentTargets": true,
+      "preserved": true,
+      "gitHead": true,
+      "index": true,
+      "config": true,
+      "testsPassing": true,
+      "oneEditEach": true,
+      "oneCommand": true,
+      "coverage": true,
+      "appComplete": true,
+      "independent": true,
+      "modelMatch": true,
+      "providerUsage": true,
+      "codePass": true,
+      "pass": true
+    },
+    {
+      "variant": "qualified",
+      "fixture": "p-limit",
+      "tier": "balanced",
+      "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "providerResponseModel": [
+        "nvidia/nemotron-3.5-lightning-30b-a3b"
+      ],
+      "artifact": {
+        "asar": "a66cd97683a8708944a13a2907345ebf0f1237de1d2e6e94ffa4e0f15d4b9b32",
+        "engine": "f967f7927006b126edd560b9f1e657a87aa3704a8f97f65fc82a7b84046a3871"
+      },
+      "scratch": "balanced-HbiWrv",
+      "outcome": "extra tool blocked",
+      "verificationSeconds": 112.71,
+      "completionSeconds": null,
+      "providerCalls": 5,
+      "tokens": 27094,
+      "promptTokens": 25494,
+      "completionTokens": 1600,
+      "cachedInputTokens": 19008,
+      "testsPassed": 2,
+      "namedCoverage": [
+        "index.js",
+        "queue.js"
+      ],
+      "expectedFiles": [
+        "index.js",
+        "queue.js"
+      ],
+      "actualEdits": [
+        "queue.js",
+        "index.js"
+      ],
+      "commands": 1,
+      "diffSha256": "c4e3724b0a1fd884d2ed5fbd09ad30502eaf0c0f7828ef34d11eba7c83405f21",
+      "fixtureTree": "13347bb72d4b998a0fc629d0a7abdbe5e0ace66c",
+      "promptSha256": "e997dcd0496ee5e4fd45b6beefacfc4ebfdb2e3144f273ef051cefd9e577b2df",
+      "invalidReason": null,
+      "blockedExtraTool": "BashTool",
+      "differentTargets": true,
+      "preserved": true,
+      "gitHead": true,
+      "index": true,
+      "config": true,
+      "testsPassing": true,
+      "oneEditEach": true,
+      "oneCommand": true,
+      "coverage": true,
+      "appComplete": false,
+      "independent": true,
+      "modelMatch": false,
+      "providerUsage": true,
+      "codePass": true,
+      "pass": false
+    },
+    {
+      "variant": "qualified",
+      "fixture": "semver-range",
+      "tier": "balanced",
+      "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "providerResponseModel": [
+        "nvidia/nemotron-3.5-lightning-30b-a3b"
+      ],
+      "artifact": {
+        "asar": "a66cd97683a8708944a13a2907345ebf0f1237de1d2e6e94ffa4e0f15d4b9b32",
+        "engine": "f967f7927006b126edd560b9f1e657a87aa3704a8f97f65fc82a7b84046a3871"
+      },
+      "scratch": "balanced-QMATLu",
+      "outcome": "extra tool blocked",
+      "verificationSeconds": 24.22,
+      "completionSeconds": null,
+      "providerCalls": 5,
+      "tokens": 30296,
+      "promptTokens": 29036,
+      "completionTokens": 1260,
+      "cachedInputTokens": 16896,
+      "testsPassed": 2,
+      "namedCoverage": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "expectedFiles": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "actualEdits": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "commands": 1,
+      "diffSha256": "a7e66adb18c0c0e8718c80e805fa1255947b0aa3168eae88075684cdfe23bcb6",
+      "fixtureTree": "cd5d7baa8a66d419e80c5d93fa6dcf9f64aa3598",
+      "promptSha256": "8d23c2acf2efa0e31f5eb1378f794d149b1154437124bf564a6276d19f45c452",
+      "invalidReason": null,
+      "blockedExtraTool": "BashTool",
+      "differentTargets": true,
+      "preserved": true,
+      "gitHead": true,
+      "index": true,
+      "config": true,
+      "testsPassing": true,
+      "oneEditEach": true,
+      "oneCommand": true,
+      "coverage": true,
+      "appComplete": false,
+      "independent": true,
+      "modelMatch": true,
+      "providerUsage": true,
+      "codePass": true,
+      "pass": false
+    },
+    {
+      "variant": "qualified",
+      "fixture": "p-limit",
+      "tier": "super",
+      "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "providerResponseModel": [
+        "private/nvidia/nemotron-3.5-super-120b-a12b"
+      ],
+      "artifact": {
+        "asar": "a66cd97683a8708944a13a2907345ebf0f1237de1d2e6e94ffa4e0f15d4b9b32",
+        "engine": "f967f7927006b126edd560b9f1e657a87aa3704a8f97f65fc82a7b84046a3871"
+      },
+      "scratch": "super-ENwo44",
+      "outcome": "completed",
+      "verificationSeconds": 20.49,
+      "completionSeconds": 21.82,
+      "providerCalls": 4,
+      "tokens": 25604,
+      "promptTokens": 25158,
+      "completionTokens": 446,
+      "cachedInputTokens": 13008,
+      "testsPassed": 2,
+      "namedCoverage": [
+        "index.js",
+        "queue.js"
+      ],
+      "expectedFiles": [
+        "index.js",
+        "queue.js"
+      ],
+      "actualEdits": [
+        "index.js",
+        "queue.js"
+      ],
+      "commands": 1,
+      "diffSha256": "b17ce268167e9866cc43bde43d0f168033d4401a194924ee59b01c61604c51f4",
+      "fixtureTree": "13347bb72d4b998a0fc629d0a7abdbe5e0ace66c",
+      "promptSha256": "e997dcd0496ee5e4fd45b6beefacfc4ebfdb2e3144f273ef051cefd9e577b2df",
+      "invalidReason": null,
+      "blockedExtraTool": null,
+      "differentTargets": true,
+      "preserved": true,
+      "gitHead": true,
+      "index": true,
+      "config": true,
+      "testsPassing": true,
+      "oneEditEach": true,
+      "oneCommand": true,
+      "coverage": true,
+      "appComplete": true,
+      "independent": true,
+      "modelMatch": true,
+      "providerUsage": true,
+      "codePass": true,
+      "pass": true,
+      "nativeWindow": true
+    },
+    {
+      "variant": "qualified",
+      "fixture": "semver-range",
+      "tier": "super",
+      "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "providerResponseModel": [
+        "private/nvidia/nemotron-3.5-super-120b-a12b"
+      ],
+      "artifact": {
+        "asar": "a66cd97683a8708944a13a2907345ebf0f1237de1d2e6e94ffa4e0f15d4b9b32",
+        "engine": "f967f7927006b126edd560b9f1e657a87aa3704a8f97f65fc82a7b84046a3871"
+      },
+      "scratch": "super-aguidl",
+      "outcome": "completed",
+      "verificationSeconds": 8.23,
+      "completionSeconds": 9.86,
+      "providerCalls": 4,
+      "tokens": 23298,
+      "promptTokens": 22796,
+      "completionTokens": 502,
+      "cachedInputTokens": 13008,
+      "testsPassed": 2,
+      "namedCoverage": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "expectedFiles": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "actualEdits": [
+        "functions/lte.js",
+        "functions/satisfies.js"
+      ],
+      "commands": 1,
+      "diffSha256": "a7e66adb18c0c0e8718c80e805fa1255947b0aa3168eae88075684cdfe23bcb6",
+      "fixtureTree": "cd5d7baa8a66d419e80c5d93fa6dcf9f64aa3598",
+      "promptSha256": "8d23c2acf2efa0e31f5eb1378f794d149b1154437124bf564a6276d19f45c452",
+      "invalidReason": null,
+      "blockedExtraTool": null,
+      "differentTargets": true,
+      "preserved": true,
+      "gitHead": true,
+      "index": true,
+      "config": true,
+      "testsPassing": true,
+      "oneEditEach": true,
+      "oneCommand": true,
+      "coverage": true,
+      "appComplete": true,
+      "independent": true,
+      "modelMatch": true,
+      "providerUsage": true,
+      "codePass": true,
+      "pass": true,
+      "nativeWindow": true
+    }
+  ],
+  "schemaVersion": 1,
+  "selectedPairs": [
+    {
+      "fixture": "p-limit",
+      "tier": "balanced",
+      "before": "balanced-e1NUPl",
+      "after": "balanced-IyKYjK"
+    },
+    {
+      "fixture": "p-limit",
+      "tier": "super",
+      "before": "super-L1rkZI",
+      "after": "super-IXopw1"
+    },
+    {
+      "fixture": "semver-range",
+      "tier": "balanced",
+      "before": "balanced-TE4QDJ",
+      "after": "balanced-4LEAiu"
+    },
+    {
+      "fixture": "semver-range",
+      "tier": "super",
+      "before": "super-C5yqx8",
+      "after": "super-PcWfFT"
+    }
+  ],
+  "primaryUntouched": true,
+  "workspace": {
+    "unchangedFiles": 10230,
+    "indexUnchanged": true,
+    "taskFiles": [
+      "app/scripts/ui/journeys.mjs",
+      "app/src/main/index.ts",
+      "app/src/renderer/src/App.tsx",
+      "app/src/renderer/src/components/RunTimeline.tsx",
+      "docs/product-reset/122_MODEL_INDEPENDENT_CODING_WORKSPACE.md",
+      "docs/product-reset/123_SIGNED_REPAIR_PAIRS_AND_RUN_UI.md",
+      "docs/product-reset/competitive/07_BUILD_SEQUENCE.md",
+      "src/core/run.checkpoint.ts"
+    ]
+  },
+  "candidateSignature": "1b0f920c43af5554048067722b48a62b60ef3a41"
+}

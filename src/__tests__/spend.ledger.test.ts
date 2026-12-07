@@ -1,4 +1,4 @@
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -116,18 +116,13 @@ describe('midnight', () => {
 });
 
 describe('cross-process, which an in-process mutex cannot give', () => {
-  test('two processes charging at once cannot both pass the same ceiling', () => {
+  const bunAvailable = spawnSync('bun', ['--version'], { stdio: 'ignore' }).status === 0;
+  const bunTest = bunAvailable || process.env.CI ? test : test.skip;
+
+  bunTest('separate processes cannot each spend up to the same shared ceiling', () => {
     // THE reason this file exists instead of a shared path into BudgetVeto: its mutex is
     // `async-mutex`, in-process, and every Bimax Thread is a separate OS process. Without a file
     // lock both would read $0, both add $3, and both write $3 — with $6 actually spent.
-    const bun = ['/opt/homebrew/bin/bun', '/usr/local/bin/bun'].find((p) => fs.existsSync(p));
-    if (!bun) {
-      // Skipped rather than silently passing: this is the one assertion an in-process mutex cannot
-      // make, so a green run without it would be a false green.
-      console.warn('[spend.ledger] bun not found — cross-process charge test skipped');
-      return;
-    }
-
     const file = tmpLedger();
     const module = path.resolve(__dirname, '..', 'governor', 'spend.ledger.ts');
     const script = `
@@ -137,7 +132,7 @@ describe('cross-process, which an in-process mutex cannot give', () => {
       for (let i = 0; i < 40; i++) if (l.charge(0.25, { daily: 5 }, process.argv[2]).ok) ok++;
       console.log(JSON.stringify({ ok }));
     `;
-    const run = (scope: string) => JSON.parse(execFileSync(bun, ['-e', script, scope], { encoding: 'utf8' }));
+    const run = (scope: string) => JSON.parse(execFileSync('bun', ['-e', script, scope], { encoding: 'utf8', timeout: 10_000 }));
 
     // Two real OS processes, each driving the real O_EXCL lock against the real file. Run one after
     // the other because truly simultaneous spawns are flaky in CI — the property under test is the

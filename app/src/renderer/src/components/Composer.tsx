@@ -13,7 +13,7 @@ import { MicButton } from './MicButton';
 import { useDictation } from '../useDictation';
 import { BASIC_VOICE_TIP, talkIsStatus, talkLine, useTalk } from '../useTalk';
 import { Button } from './ui/button';
-import { SeedMenu, SeedMenuItem, SeedMenuLabel, SeedMenuReadout, SeedMenuSeparator } from './ui/morph/SeedMenu';
+import { SeedMenu, SeedMenuItem, SeedMenuLabel, SeedMenuSeparator } from './ui/morph/SeedMenu';
 import type { SupervisorStatus } from '../global';
 import {
   emptyDraft, readDraft, saveDraft, composeMessage, mentionAt, replaceMention,
@@ -59,19 +59,12 @@ const ADVANCED_AUTONOMY = [
   { id: 'full', level: 'unattended', label: 'Unattended', desc: 'No approval gates. Only for work you are supervising.' },
 ] as const;
 
-const TIERS = [
-  { id: 'auto', short: 'Auto', label: 'Auto tier', desc: 'Router picks lite/heavy per turn' },
-  { id: 'lite', short: 'Low', label: 'Lite tier', desc: 'Fast + cheap, pinned' },
-  { id: 'heavy', short: 'High', label: 'Heavy tier', desc: 'Strongest model, pinned' },
-];
-
 export function Composer({
-  busy, mode, tier, snapshot, streamedChars, completions, project, draftKey = project, branch, threadId,
+  busy, mode, snapshot, streamedChars, completions, project, draftKey = project, branch, threadId,
   onSubmit, onInterrupt, onControls, onCommand, onQuery, onIngest, onClearCompletions, onOpenModels, runtime,
 }: {
   busy: boolean;
   mode: string;
-  tier: string;
   /** Absolute path of the open project — only its last segment is shown. */
   project: string;
   draftKey?: string;
@@ -80,7 +73,7 @@ export function Composer({
   snapshot: UiSnapshot | null;
   streamedChars: number;
   completions: CompletionItem[];
-  onSubmit: (text: string, engineText?: string, route?: ComputerRoute) => void | Promise<void>;
+  onSubmit: (threadId: string | undefined, inputId: string, text: string, engineText: string, route?: ComputerRoute) => Promise<void>;
   onInterrupt: () => void;
   onControls: (controls: Omit<ControlsMsg, 't'>) => void;
   onCommand: (cmd: string) => void;
@@ -95,7 +88,9 @@ export function Composer({
   const [draft, setDraft] = useState<ComposerDraft>(() => readDraft(draftKey));
   const text = draft.text;
   const setText = (value: string | ((previous: string) => string)): void => {
-    setDraft(current => ({ ...current, text: typeof value === 'function' ? value(current.text) : value }));
+    if (sendingRef.current) return;
+    setSendError('');
+    setDraft(current => ({ output: current.output, text: typeof value === 'function' ? value(current.text) : value }));
   };
   const [queued, setQueued] = useState<{ draft: ComposerDraft; attachments: Attachment[]; mode: ComputerMode } | null>(null);
   const [cuMode, setCuMode] = useState<ComputerMode>('do');
@@ -105,6 +100,7 @@ export function Composer({
   useEffect(() => { if (cuRequest === null) setCuMode('do'); }, [cuRequest === null]);
   const [saved, setSaved] = useState(true);
   const [error, setError] = useState('');
+  const [sendError, setSendError] = useState(draft.inputId ? 'Retry this draft to finish sending.' : '');
   const [sel, setSel] = useState(0);
   const [caret, setCaret] = useState(0);
   // What the pill last sent. Only an engine too old to report its gates is described by this; a current
@@ -148,17 +144,18 @@ export function Composer({
   const levelShort = level === 'readOnly' ? 'Read-only' : level === 'unattended' ? 'Unattended' : activeLevel.short;
   const levelTitle = level === 'readOnly' ? 'Read-only: research and propose, never write'
     : level === 'unattended' ? 'Unattended: nothing asks before acting' : activeLevel.label;
-  const activeTier = TIERS.find(t => t.id === (tier || 'auto')) ?? TIERS[0];
-  // Quality is no longer its own pill. The default is silent; a pinned tier is named here, so a
-  // non-default can never hide inside a menu nobody opens.
-  const modelLabel = shortModel(snapshot?.models.coding) + (activeTier.id === 'auto' ? '' : ` · ${activeTier.short}`);
-  const modelTitle = `${snapshot?.models.coding ?? 'Model'} · ${activeTier.desc}`;
+  const modelLabel = shortModel(snapshot?.models.coding);
+  const modelTitle = snapshot?.models.coding ?? 'Choose a model';
   const ctxPct = snapshot && snapshot.contextWindow > 0
     ? Math.min(100, Math.round(((snapshot.tokensBaseline + streamedChars / 4) / snapshot.contextWindow) * 100)) : null;
   const available = runtime?.phase === 'ready' || runtime?.phase === 'degraded';
+  // The host can save an ordinary message and queue that conversation's worker.
+  const canSendMessage = available || Boolean(threadId);
   const unread = attachments.some(a => a.state !== 'read');
   const pendingCommand = attachments.length ? null : slashCommand(text);
-  const canSubmit = !!text.trim() && available && !unread && !queued && !sending && (cuRequest === null || !!cuRequest);
+  const submissionAvailable = pendingCommand || cuRequest !== null ? available : canSendMessage;
+  const queuedAvailable = queued && computerRequest(queued.draft.text.trimStart()) !== null ? available : canSendMessage;
+  const canSubmit = !!text.trim() && submissionAvailable && !unread && !queued && !sending && (cuRequest === null || !!cuRequest);
 
   useEffect(() => {
     mounted.current = true;
@@ -168,19 +165,19 @@ export function Composer({
   useEffect(() => { setSel(0); }, [completions]);
   useEffect(() => { submissionLock.current = false; }, [text, busy, available]);
 
-  // Explicit task navigation resets the composer through its keyed parent. Engine-side /clear and
-  // resume are also task boundaries; stale ingestion promises must not repopulate the new draft.
+  // Explicit task navigation resets the composer through its keyed parent. An automatic engine
+  // restore in this conversation keeps its draft. An explicit clear discards that draft.
   useEffect(() => window.bimax.onMessage?.((msg, sourceThreadId) => {
     if (sourceThreadId !== threadId) return;
-    if (msg.t !== 'event' || (msg.name !== 'clear' && !(msg.name === 'session_restore' && available))) return;
+    if (msg.t !== 'event' || msg.name !== 'clear') return;
     draftEpoch.current++;
     ingestJobs.current.clear();
-    setQueued(null); setCuMode('do'); setAttachments([]); setDraft(emptyDraft()); setError('');
+    setQueued(null); setCuMode('do'); setAttachments([]); setDraft(emptyDraft()); setError(''); setSendError('');
     // History survives a task boundary. Clearing the transcript resets the ENGINE's context; what
     // the person typed is theirs, and ↑ after New Task is how a similar request gets restarted.
     historyRef.current = readHistory(draftKey); histIdxRef.current = -1;
     onClearCompletions();
-  }), [onClearCompletions, available, project, threadId]);
+  }), [onClearCompletions, draftKey, threadId]);
 
   useEffect(() => {
     const insert = (event: Event): void => {
@@ -235,18 +232,27 @@ export function Composer({
   const send = async (next: ComposerDraft, files: Attachment[], mode: ComputerMode): Promise<boolean> => {
     if (sendingRef.current) return false;
     const epoch = draftEpoch.current;
-    sendingRef.current = true; setSending(true);
+    const inputId = draft.inputId ?? crypto.randomUUID();
+    const submitted = { ...next, inputId };
+    sendingRef.current = true; setSending(true); setSendError('');
+    // Retain the same identity across an IPC retry or a visit to another conversation.
+    setDraft(submitted);
+    setSaved(saveDraft(draftKey, submitted));
     try {
       const message = composeMessage(next, files.map(file => file.path));
       const display = composeMessage(next) + (files.length ? `\n\nAttached: ${files.map(f => f.name).join(', ')}` : '');
       const route = computerRequest(next.text.trimStart()) !== null ? { kind: 'computer-use' as const, mode } : undefined;
-      await onSubmit(display, message, route);
+      await onSubmit(threadId, inputId, display, message, route);
+      if (readDraft(draftKey).inputId === inputId) saveDraft(draftKey, emptyDraft());
+      const history = pushHistory(draftKey, next.text);
       if (!mounted.current || draftEpoch.current !== epoch) return true;
-      historyRef.current = pushHistory(draftKey, next.text);
+      historyRef.current = history;
       onClearCompletions();
       return true;
     } catch (error) {
-      if (mounted.current) setError((error as Error).message || 'Your message was not sent. Your draft is still here.');
+      if (mounted.current && draftEpoch.current === epoch) {
+        setSendError((error as Error).message || 'Bimax could not accept your message. Your draft is still here.');
+      }
       return false;
     } finally { sendingRef.current = false; if (mounted.current) setSending(false); }
   };
@@ -277,7 +283,7 @@ export function Composer({
     ingestJobs.current.clear(); histIdxRef.current = -1;
   };
   const sendQueued = async (): Promise<void> => {
-    if (!queued || busy || !available || submissionLock.current) return;
+    if (!queued || busy || !queuedAvailable || submissionLock.current) return;
     submissionLock.current = true;
     const epoch = draftEpoch.current;
     if (await send(queued.draft, queued.attachments, queued.mode)) {
@@ -318,15 +324,20 @@ export function Composer({
     });
   };
   const addPaths = (paths: string[]): void => {
+    if (sendingRef.current) return;
     if (!available || queued) { setError('Wait until Bimax is ready, then attach your files.'); return; }
     const usable = [...new Set(paths.filter(Boolean))].filter(path => !ingestJobs.current.has(path));
     if (!usable.length) return;
+    setDraft(current => ({ text: current.text, output: current.output }));
+    setSendError('');
     setAttachments(current => [...current, ...usable.map(path => ({ path, name: path.split('/').pop() || path, size: 0, state: 'reading' as const }))]);
     usable.forEach(ingest);
     setWellOpen(false);
   };
   const removeAttachment = (path: string): void => {
-    if (queued) return;
+    if (queued || sendingRef.current) return;
+    setDraft(current => ({ text: current.text, output: current.output }));
+    setSendError('');
     ingestJobs.current.delete(path);
     setAttachments(current => current.filter(a => a.path !== path));
   };
@@ -512,9 +523,9 @@ export function Composer({
           <div className="mb-2 flex items-start gap-3 rounded-2xl border border-line bg-raise px-4 py-3" role="status">
             <CornerDownRight size={15} className="mt-0.5 shrink-0 text-dim" />
             <div className="min-w-0 flex-1"><p className="text-[11px] font-medium text-dim">Next message · held for your review</p><p className="mt-1 truncate text-[12px] text-ink">{queued.draft.text}</p></div>
-            <button type="button" onClick={() => { setQueued(null); submissionLock.current = false; taRef.current?.focus(); }} className="text-[11px] text-dim hover:text-ink">Edit</button>
-            {!busy && <button type="button" disabled={!available} onClick={sendQueued} className="text-[11px] font-medium text-ink disabled:opacity-40">Send now</button>}
-            <button type="button" aria-label="Cancel next message" onClick={() => { setQueued(null); submissionLock.current = false; }} className="text-faint hover:text-ink"><X size={13} /></button>
+            <button type="button" disabled={sending} onClick={() => { setQueued(null); submissionLock.current = false; taRef.current?.focus(); }} className="text-[11px] text-dim hover:text-ink">Edit</button>
+            {!busy && !sendError && <button type="button" disabled={!queuedAvailable || sending} onClick={sendQueued} className="text-[11px] font-medium text-ink disabled:opacity-40">Send now</button>}
+            <button type="button" disabled={sending} aria-label="Cancel next message" onClick={() => { setQueued(null); submissionLock.current = false; }} className="text-faint hover:text-ink"><X size={13} /></button>
           </div>
         )}
       <div
@@ -601,7 +612,7 @@ export function Composer({
 
         <ComputerRunControls threadId={threadId} onReuse={change} />
         {cuRequest !== null && <ComputerUseOptions mode={cuMode} onMode={setCuMode} onRecipe={change} threadId={threadId} disabled={!!queued || sending} onRemove={() => change(cuRequest)} />}
-        <div className="flex items-end gap-3 px-4 pt-3.5 pb-1">
+        <div className="flex items-end gap-3 px-4 pt-3.5 pb-1" aria-busy={sending}>
           <textarea
             ref={taRef}
             rows={1}
@@ -727,43 +738,10 @@ export function Composer({
             </span>
           )}
 
-          {/*
-            The first surface on Seed Morph v2 (docs/motion/SEED_MORPH_BRIEF.md, Prompt 2 §72): the
-            pill physically becomes the menu and folds back into it.
-
-            It also stopped being a one-item menu. "Change model…" alone made the pill a button
-            wearing a chevron: the label already showed the work model, so the only thing the menu
-            could tell you was that a window existed. Naming both loaded slots means the common
-            question — *what is actually running right now?* — is answered by the control that
-            claims to show it, and the window is one row further on for the case that needs it.
-          */}
-          <SeedMenu
-            label="Model"
-            width={280}
-            trigger={(open) => <ComposerPill open={open} icon={<Cpu size={13} />} label={modelLabel} title={modelTitle} />}
-          >
-            {(close) => (
-              <>
-                <SeedMenuLabel>Loaded</SeedMenuLabel>
-                {/* Readouts, not disabled controls: the engine picks between these per turn, so
-                    there is nothing to choose — but "which model is actually loaded" is the whole
-                    reason to open this menu, and a disabled style would draw the answer faintest. */}
-                <SeedMenuReadout label="Work" value={snapshot?.models.coding ?? 'not reported'} />
-                <SeedMenuReadout label="Quick" value={snapshot?.models.lite ?? 'not reported'} />
-                <SeedMenuSeparator />
-                <SeedMenuLabel>Model quality</SeedMenuLabel>
-                {TIERS.map((t) => (
-                  <SeedMenuItem key={t.id} selected={(tier || 'auto') === t.id} label={t.label} desc={t.desc} onClick={() => { onControls({ tier: t.id as ControlsMsg['tier'] }); close(); }} />
-                ))}
-                <SeedMenuSeparator />
-                <SeedMenuItem
-                  label="Change model…"
-                  desc="Slots, reasoning effort and what the engine actually kept"
-                  onClick={() => { onOpenModels(); close(); }}
-                />
-              </>
-            )}
-          </SeedMenu>
+          <button type="button" aria-label={`Choose model, ${modelLabel}`} aria-haspopup="dialog"
+            className="min-w-0 rounded-xl focus-visible:outline-2 focus-visible:outline-ember" onClick={onOpenModels}>
+            <ComposerPill open={false} icon={<Cpu size={13} />} label={modelLabel} title={modelTitle} />
+          </button>
           {busy && (
             <Button variant="ghost" size="icon" className="composer-stop ml-1 size-8 shrink-0 rounded-full" aria-label="Stop current task" title="Stop current task" onClick={onInterrupt}>
               <Square size={11} fill="currentColor" />
@@ -797,6 +775,13 @@ export function Composer({
           </div>
         )}
         {error && <p role="alert" className="mt-2 px-2 text-[12px] text-rust">{error}</p>}
+        {sendError && (
+          <div className="mt-2 flex items-center gap-3 px-2 text-[12px]">
+            <p role="alert" className="text-rust">{sendError}</p>
+            <button type="button" disabled={sending || busy || (queued ? !queuedAvailable : !canSubmit)}
+              onClick={queued ? sendQueued : submit} className="shrink-0 font-medium text-ink disabled:opacity-40">Retry send</button>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -1,4 +1,5 @@
 import { inheritRunBudget } from '../core/run.budget';
+import { inheritTokenRun } from '../core/token.usage';
 // The egress perimeter must go up before any module here opens a socket — see
 // security/egress.perimeter.ts for why the guard lives beneath the code rather than beside it.
 import { installEgressPerimeter } from '../security/egress.perimeter';
@@ -71,6 +72,7 @@ async function runSubAgentCore(
   // file tools must be confined too — narrow the governor's workspace boundary to the episode
   // root so Write/Edit/Delete outside the worktree are vetoed in-process.
   inheritRunBudget(config.runBudget instanceof SharedArrayBuffer ? config.runBudget : workerData?.runBudget);
+  inheritTokenRun(config.tokenRunId);
   const episodeFloor = floorRoot();
   if (episodeFloor) SafetyPolicy.allowedWorkspace = episodeFloor;
   const botPolicy = config.botRun ? await import('../bots/worker.policy') : undefined;

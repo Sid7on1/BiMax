@@ -6,7 +6,7 @@ import { Logger } from '../utils';
 import { Mutex } from 'async-mutex';
 import { Bm25Index, tokenize } from './bm25';
 import { BoundedTopK } from '../utils/bounded.top.k';
-import { contentStems } from './sufficiency';
+import { acceptsSemanticRecall, contentStems, recallCalibration, recallQueryEvidence, semanticRecallPassage } from './sufficiency';
 import { reciprocalRankFusion } from './fusion';
 import { chunkDocument } from './chunking';
 import { dot, type EmbeddingBackend } from './embeddings';
@@ -117,6 +117,8 @@ export interface SearchOptions {
    * VectorStore; the code store's documents are single chunks already.
    */
   passages?: boolean;
+  /** Require query-centered lexical evidence or a strong semantic match for memory recall. */
+  requireRelevantEvidence?: boolean;
   /**
    * Which retrievers run. Default 'hybrid'. 'lexical' skips the embedding call entirely (no key,
    * or a caller that wants grep-class results fast); 'dense' skips BM25 — the diagnostic position
@@ -387,6 +389,8 @@ export class VectorStore {
   /** All JSON mutators share one reload/publication authority, including background recency. */
   private async mutateStore<T>(run: () => Promise<T>): Promise<T> {
     return this.rwMutex.runExclusive(() => withMemoryWriteTransaction(this.STORE_PATH, async () => {
+      // A same-size rewrite within one filesystem tick can preserve the cached stat identity.
+      this.diskIdentity = null;
       await this.loadStore(true);
       try { return await run(); }
       catch (error) {
@@ -554,16 +558,26 @@ export class VectorStore {
    *
    * `minScore` is kept for API compatibility and reinterpreted: RRF scores and cross-encoder logits
    * are not similarities, so a cosine floor is meaningless against them. It is applied as a lexical
-   * overlap floor, and ONLY to documents that no semantic stage surfaced — filtering a dense hit by
-   * shared words would delete the capability the dense stage exists to add.
+   * overlap floor, and ONLY to documents that no semantic stage surfaced. Recall may instead use
+   * query-centered lexical coverage, with a separate cosine floor for semantic-only candidates.
    */
   async semanticSearch(query: string, limit: number = 3, minScore: number = 0.25, options: SearchOptions = {}): Promise<VectorDocument[]> {
     if (!query.trim()) return [];
 
     const mode = options.mode ?? 'hybrid';
+    const relevance = options.requireRelevantEvidence ? recallQueryEvidence(query) : null;
+    if (relevance && !relevance.hasTerms) return [];
+    const lexicalEligible = (text: string): boolean => minScore <= 0 || lexicalRelevance(query, text) >= minScore;
     const queryVector = this.embeddings && mode !== 'lexical'
       ? (await this.embeddings.embed([query], 'query').catch(() => null))?.[0] ?? null
       : null;
+    const calibration = recallCalibration(this.embeddings?.id);
+    const denseScore = (chunk: StoredChunk): number | undefined => {
+      if (!queryVector || !chunk.embedding || chunk.embedding.length !== queryVector.length || chunk.space !== this.embeddings?.id) return undefined;
+      const score = dot(queryVector, chunk.embedding);
+      if (!Number.isFinite(score) || score <= 0) return undefined;
+      return score;
+    };
 
     // Stages 1–3 under the lock; stage 4 is another network call and must not hold it.
     const fusedCandidates = await this.rwMutex.runExclusive(async () => {
@@ -592,8 +606,31 @@ export class VectorStore {
       // with corpus reality: 32 was tuned on a memory store of hundreds of chunks; a code index
       // runs to thousands, where a 32-deep window is a sample, not a ranking.
       const depth = Math.max(limit * 8, 64);
-      const lexicalHits = mode === 'dense' ? [] : this.index.search(query).filter(h => allowed(h.id));
+      let lexicalHits = mode === 'dense' ? [] : this.index.search(query).filter(h => allowed(h.id));
+      if (relevance) {
+        const bestByFacet: number[] = [];
+        const ownersByFacet: Set<string>[] = [];
+        const supported = lexicalHits.map(hit => {
+          const owner = this.ownerOf(hit.id)!;
+          const points = relevance.coverage(this.chunkAt(this.chunkOwner.get(hit.id)!, owner)!.text);
+          points.forEach((score, i) => {
+            if (score <= 0) return;
+            if (score > (bestByFacet[i] ?? 0)) {
+              bestByFacet[i] = score;
+              ownersByFacet[i] = new Set([owner.id]);
+            } else if (score === bestByFacet[i]) {
+              ownersByFacet[i].add(owner.id);
+            }
+          });
+          return { hit, points };
+        });
+        lexicalHits = supported.filter(({ points }) => points.some((score, i) =>
+          score > 0 && score === bestByFacet[i] && (!relevance.exactFacets[i] || ownersByFacet[i].size === 1),
+        )).map(({ hit }) => hit);
+      }
       const lexical = lexicalHits.slice(0, depth).map(h => h.id);
+      const supported = relevance ? new Set(lexicalHits.map(hit => hit.id)) : null;
+      const semanticOnly = supported?.size === 0;
       let dense: string[] = [];
       type DenseCandidate = { id: string; score: number; recency: number };
       let denseScored: DenseCandidate[] = [];
@@ -601,17 +638,35 @@ export class VectorStore {
         b.score - a.score
         || b.recency - a.recency
         || a.id.localeCompare(b.id);
-      if (queryVector) {
+      if (queryVector && !(semanticOnly && relevance?.anchored)) {
         const scored = new BoundedTopK<DenseCandidate>(depth, compare);
+        const distinct = new BoundedTopK<DenseCandidate>(2, compare);
         for (const doc of this.store) {
           if (!docAllowed(doc)) continue;
+          let best: DenseCandidate | undefined;
           for (const chunk of doc.chunks ?? []) {
-            if (!chunk.embedding || chunk.space !== this.embeddings?.id) continue;
-            scored.add({ id: chunk.id, score: dot(queryVector, chunk.embedding),
-              recency: (this.duplicateChunkOwners ? this.ownerOf(chunk.id)?.lastUsedAt : doc.lastUsedAt) ?? 0 });
+            if (supported?.size && !supported.has(chunk.id)) continue;
+            if (semanticOnly && !semanticRecallPassage(chunk.text)) continue;
+            const score = denseScore(chunk);
+            if (score === undefined) continue;
+            const candidate = { id: chunk.id, score,
+              recency: (this.duplicateChunkOwners ? this.ownerOf(chunk.id)?.lastUsedAt : doc.lastUsedAt) ?? 0 };
+            if (semanticOnly) {
+              if (!best || compare(candidate, best) < 0) best = candidate;
+            } else {
+              scored.add(candidate);
+            }
           }
+          if (best) distinct.add(best);
         }
-        denseScored = scored.sorted();
+        if (semanticOnly) {
+          const [winner, runnerUp] = distinct.sorted();
+          // Compare complete documents rather than the first two chunks of a single long note.
+          // A close runner-up is a reason to abstain, never a way to fill another recall slot.
+          if (winner && acceptsSemanticRecall(calibration, winner.score, runnerUp?.score)) denseScored = [winner];
+        } else {
+          denseScored = scored.sorted();
+        }
         dense = denseScored.map(s => s.id);
       }
 
@@ -625,7 +680,7 @@ export class VectorStore {
       const primary = candidates(fused);
       const eligible = new Set<string>();
       for (const candidate of primary) {
-        if (!candidate.fromDense && minScore > 0 && lexicalRelevance(query, candidate.text) < minScore) continue;
+        if (!candidate.fromDense && !relevance && !lexicalEligible(candidate.text)) continue;
         eligible.add(candidate.doc.id);
         // Reranking reorders this pool; it never removes a candidate. No backfill is needed.
         if (eligible.size >= limit) return { dense: dense.length > 0, candidates: primary, backfill: [] };
@@ -638,13 +693,13 @@ export class VectorStore {
         const doc = this.ownerOf(hit.id)!;
         if (seenDocuments.has(doc.id)) continue;
         const chunk = this.chunkAt(this.chunkOwner.get(hit.id)!, doc)!;
-        if (minScore > 0 && lexicalRelevance(query, chunk.text) < minScore) continue;
+        if (!relevance && !lexicalEligible(chunk.text)) continue;
         seenDocuments.add(doc.id);
         lexicalDocuments.push(hit.id);
         if (lexicalDocuments.length >= limit) break;
       }
       let denseDocuments: string[] = [];
-      if (queryVector) {
+      if (queryVector && !relevance) {
         const known = new Map<VectorDocument, DenseCandidate>();
         if (!this.duplicateChunkOwners) for (const candidate of denseScored) {
           const doc = this.ownerOf(candidate.id)!;
@@ -657,8 +712,9 @@ export class VectorStore {
           // Reuse it rather than rescoring the long document that crowded out the other sources.
           let best = known.get(doc);
           if (!best) for (const chunk of doc.chunks ?? []) {
-            if (!chunk.embedding || chunk.space !== this.embeddings?.id) continue;
-            const candidate = { id: chunk.id, score: dot(queryVector, chunk.embedding),
+            const score = denseScore(chunk);
+            if (score === undefined) continue;
+            const candidate = { id: chunk.id, score,
               recency: (this.duplicateChunkOwners ? this.ownerOf(chunk.id)?.lastUsedAt : doc.lastUsedAt) ?? 0 };
             if (!best || compare(candidate, best) < 0) best = candidate;
           }
@@ -711,9 +767,7 @@ export class VectorStore {
         if (options.passages) continue;
         break;
       }
-      if (!candidate.fromDense && minScore > 0) {
-        if (lexicalRelevance(query, candidate.text) < minScore) continue;
-      }
+      if (!candidate.fromDense && !relevance && !lexicalEligible(candidate.text)) continue;
       if (chunks) {
         chunks.push(candidate.chunk);
         continue;
@@ -727,7 +781,7 @@ export class VectorStore {
     if (results.length < limit) {
       for (const candidate of fusedCandidates.backfill) {
         if (matched.has(candidate.doc.id)) continue;
-        if (!candidate.fromDense && minScore > 0 && lexicalRelevance(query, candidate.text) < minScore) continue;
+        if (!candidate.fromDense && !relevance && !lexicalEligible(candidate.text)) continue;
         matched.set(candidate.doc.id, [candidate.chunk]);
         results.push(candidate.doc);
         if (results.length >= limit) break;

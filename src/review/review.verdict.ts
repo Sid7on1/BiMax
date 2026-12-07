@@ -32,16 +32,23 @@ export function requiresBuildVerification(file?: string): boolean {
 }
 
 export interface VerdictChange { file: string; lastAt: number }
-export interface VerdictRun { ok: boolean; at: number; repoWide?: boolean; coveredFiles?: string[] }
+export interface VerdictRun { reportedPasses?: number; ok: boolean; at: number; repoWide?: boolean; coveredFiles?: string[] }
 export type VerificationState = 'unverified' | 'verification_failed' | 'verified';
 
 function norm(file: string): string { return String(file || '').replace(/\\/g, '/').replace(/^\.\//, ''); }
+
+/** Show a passing report only while it is newer than the change it describes. */
+export function freshTestReport(changes: VerdictChange[], runs: VerdictRun[]): number | undefined {
+  const changedAt = changes.reduce((latest, change) => Math.max(latest, change.lastAt), 0);
+  const report = runs[runs.length - 1];
+  return report?.ok && report.at >= changedAt ? report.reportedPasses : undefined;
+}
 
 /** Every change a build or test can verify is covered by a green run since `changedAt`. */
 export function verificationCovers(changes: VerdictChange[], runs: VerdictRun[], changedAt: number): boolean {
   const required = changes.filter(change => requiresBuildVerification(change.file)).map(change => norm(change.file));
   if (required.length === 0) return true;
-  const greens = runs.filter(v => v.ok && v.at >= changedAt);
+  const greens = runs.filter(v => v.reportedPasses === undefined && v.ok && v.at >= changedAt);
   if (greens.some(v => v.repoWide)) return true;
   const covered = new Set(greens.flatMap(v => v.coveredFiles || []).map(norm));
   return required.every(file => [...covered].some(candidate => candidate === file || candidate.endsWith(`/${file}`) || file.endsWith(`/${candidate}`)));
@@ -56,7 +63,7 @@ export function verificationCovers(changes: VerdictChange[], runs: VerdictRun[],
  */
 export function verificationState(changes: VerdictChange[], runs: VerdictRun[]): VerificationState {
   const changedAt = changes.reduce((m, c) => Math.max(m, c.lastAt), 0);
-  const last = runs.length ? runs[runs.length - 1] : null;
+  const last = [...runs].reverse().find(run => run.reportedPasses === undefined);
   if (!last || last.at < changedAt) return 'unverified';
   if (!last.ok) return 'verification_failed';
   return verificationCovers(changes, runs, changedAt) ? 'verified' : 'unverified';

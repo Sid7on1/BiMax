@@ -177,6 +177,7 @@ export class CompletionChecks {
   private setThisTurn = false;
   /** Files the current user turn changed, as the tools named them. */
   private changedFiles = new Set<string>();
+  private executed = new Map<string, Awaited<ReturnType<CommandRunner>>>();
 
   constructor(private readonly io: {
     sessionId?: () => string;
@@ -212,14 +213,21 @@ export class CompletionChecks {
     this.changed = false;
     this.asked = false;
     this.setThisTurn = false;
+    this.executed.clear();
     if (!internal) { this.data.attempts = 0; this.changedFiles.clear(); }
   }
 
   /** The turn changed files: a check that passed before this no longer says anything about the result. */
   noteChange(file?: string): void {
     this.changed = true;
+    this.executed.clear();
     if (file) this.changedFiles.add(file);
     if (this.data.checks.length && this.data.state === 'passed') this.update('pending');
+  }
+
+  /** A foreground verification that actually exited in this turn, after the last change. */
+  noteVerification(command: string, cwd: string, exitCode: number, output: string): void {
+    this.executed.set(JSON.stringify([path.resolve(cwd), command.trim()]), { exitCode, output });
   }
 
   /** Set by the model. Refused when a check failed earlier in this same turn: the task may not change its own grader. */
@@ -266,11 +274,16 @@ export class CompletionChecks {
    * The end of a turn. Asks once for a check when the turn changed files and has none; otherwise runs the checks when
    * there is something new to grade, and sends the task back to work while failures remain within the retry limit.
    */
-  async settle(run: CommandRunner, cwd: string): Promise<Verdict> {
+  async settle(run: CommandRunner, cwd: string, { askForCheck = true } = {}): Promise<Verdict> {
     this.syncSession();
     if (!this.data.checks.length) {
       if (!this.changed) return { end: null };
-      if (!this.data.skipped && !this.asked) { this.asked = true; return { continue: ASK_FOR_CHECK }; }
+      if (this.executed.size) {
+        // Review owns the observed evidence and its scope. Do not ask the model to schedule it again.
+        this.update('unchecked');
+        return { end: null };
+      }
+      if (askForCheck && !this.data.skipped && !this.asked) { this.asked = true; return { continue: ASK_FOR_CHECK }; }
       this.update('unchecked');
       return { end: null };
     }
@@ -279,7 +292,12 @@ export class CompletionChecks {
     if (!this.changed && !this.setThisTurn && this.data.state !== 'pending' && this.data.attempts === 0) return { end: null };
 
     const results: CheckResult[] = [];
-    for (const check of this.data.checks) results.push(await evaluate(check, run, cwd));
+    for (const check of this.data.checks) {
+      results.push(await evaluate(check, async command =>
+        this.executed.get(JSON.stringify([path.resolve(cwd), command.trim()])) ?? run(command), cwd));
+    }
+    // Failed checks may legitimately be retried. Observations are only reusable for this settlement.
+    this.executed.clear();
     this.data.results = results;
     this.data.checkedAt = Date.now();
     // A later edit makes this run stale again; until then nothing new needs grading.

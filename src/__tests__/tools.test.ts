@@ -7,6 +7,8 @@ import { createGrepTool, createGlobTool } from '../tools/implementations/search.
 import { createTodoWriteTool, getActiveTodos, todosTouchedThisTurn, beginTodoTurn, clearActiveTodos, getTodoPromptBlock } from '../tools/implementations/todo.tool';
 import { createBashTool } from '../tools/implementations/bash.tool';
 import { detectDegenerateAsk } from '../tools/ask-guard';
+import { registerDiffApprover, setDiffApprovalEnabled, isDiffApprovalEnabled } from '../engine/diffApproval';
+import type { TypedOutcome } from '../tools/outcome';
 import { IGovernor } from '../core/interfaces';
 
 // Governor stub: approve everything so we exercise the tool logic itself.
@@ -31,6 +33,30 @@ describe('EditFileTool', () => {
     const res = await tool.execute({ path: file, oldString: 'hello world', newString: 'hi world' }, { cwd: dir });
     expect(res).toContain('Edited');
     expect(await fs.readFile(file, 'utf8')).toBe('hi world\ngoodbye world\n');
+  });
+
+  it('shows an added export in diff approval and reports it only on a successful edit', async () => {
+    const file = path.join(dir, 'double.cjs');
+    const before = 'exports.double = n => n + 2;\n';
+    await fs.writeFile(file, before);
+    const args = { path: file, oldString: before.trim(), newString: 'exports.double = n => n * 2;\nexports.half = n => n / 2;' };
+    const approval = jest.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const wasEnabled = isDiffApprovalEnabled();
+    let result: TypedOutcome | undefined;
+    const context = { cwd: dir, reportOutcome: (outcome: TypedOutcome) => { result = outcome; } };
+    registerDiffApprover(approval);
+    setDiffApprovalEnabled(true);
+    try {
+      await tool.execute(args, context);
+      expect(approval.mock.calls[0][0]).toContain('Module exports +half');
+      expect(result?.moduleExports).toBeUndefined();
+      expect(await fs.readFile(file, 'utf8')).toBe(before);
+      await tool.execute(args, context);
+      expect(result?.moduleExports).toEqual([{ file, added: ['half'], removed: [] }]);
+    } finally {
+      registerDiffApprover(null);
+      setDiffApprovalEnabled(wasEnabled);
+    }
   });
 
   it('rejects ambiguous matches unless replaceAll', async () => {

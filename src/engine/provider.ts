@@ -204,7 +204,7 @@ export function buildKeyPool(): KeyConfig[] {
   // one provider's exact model id to a different namespace. That does not recover
   // the turn; it leaks the request to a provider the user did not select and produces a misleading
   // model-not-found error. Desktop therefore fails closed until the selected provider has a key.
-  if (String(process.env.BIMAX_DESKTOP_STRICT_MODEL || '').trim()) return [];
+  if (process.env.BIMAX_DESKTOP_ONE_MODEL === '1' || String(process.env.BIMAX_DESKTOP_STRICT_MODEL || '').trim()) return [];
   for (const provider of PROVIDERS) {
     // A keyless local preset must never RESCUE a different provider. It always has a usable pool by
     // construction, so without this guard selecting an unkeyed cloud provider would silently serve

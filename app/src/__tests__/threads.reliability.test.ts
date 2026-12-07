@@ -36,6 +36,22 @@ function fixture(saved: SavedThread[] = [], options: { drainable?: boolean } = {
 }
 
 /** A thread saved with a session to resume. */
+test('an exhausted provider turn is failed and a manual inspection only dispatches the new input', () => {
+  const f = fixture();
+  const id = f.manager.create('/fixture/provider-outage', 'Repair and verify');
+  f.ready(id);
+  f.manager.receive(id, { t: 'event', name: 'turn_failure', args: [{ kind: 'provider' }] });
+  f.idle(id);
+  expect(f.manager.get(id).summary.outcome).toBe('failed');
+  expect(f.manager.get(id).inputs).toEqual([]);
+
+  f.manager.submit(id, 'Inspect the existing result');
+  f.idle(id);
+  expect(f.manager.get(id).summary.outcome).toBe('completed');
+  expect(f.engines.get(id).sendFromRenderer.mock.calls.map(([frame]: [{ text: string }]) => frame.text))
+    .toEqual(['Repair and verify', 'Inspect the existing result']);
+});
+
 function savedWithSession(sessionId: string): SavedThread {
   const first = fixture();
   const id = first.manager.create('/fixture/resume', 'Write a report');
@@ -64,7 +80,7 @@ describe('F9: a resume that cannot happen says so, keeps the message, and asks w
     expect(f.engines.get(id).sendFromRenderer).toHaveBeenCalledTimes(1);
 
     f.manager.send(id, { t: 'reply', id: choice.request.id, value: RESUME_CHOICES.fresh, approvalToken: choice.token });
-    expect(f.engines.get(id).sendFromRenderer.mock.calls.slice(1)).toEqual([[{ t: 'input', text: 'Continue' }]]);
+    expect(f.engines.get(id).sendFromRenderer.mock.calls.slice(1)).toEqual([[{ t: 'input', inputId: expect.any(String), text: 'Continue' }]]);
     expect(f.manager.approvals()).toHaveLength(0);
   });
 
@@ -85,7 +101,7 @@ describe('F9: a resume that cannot happen says so, keeps the message, and asks w
     g.manager.receive(other, { t: 'event', name: 'session_restore', args: [{ id: 'session-ok', entries: [] }] } as any);
     g.fireTimers();
     expect(g.notes(other)).not.toContain("Couldn't pick up");
-    expect(g.engines.get(other).sendFromRenderer).toHaveBeenLastCalledWith({ t: 'input', text: 'Continue' });
+    expect(g.engines.get(other).sendFromRenderer).toHaveBeenLastCalledWith({ t: 'input', inputId: expect.any(String), text: 'Continue' });
   });
 
   test('Show saved conversations asks the engine for its list, and the conversation picked there gets the message', () => {
@@ -99,7 +115,7 @@ describe('F9: a resume that cannot happen says so, keeps the message, and asks w
     f.manager.send(id, { t: 'reply', id: choice.request.id, value: RESUME_CHOICES.sessions, approvalToken: choice.token });
     expect(f.engines.get(id).sendFromRenderer).toHaveBeenLastCalledWith({ t: 'input', text: '/sessions' });
     f.manager.receive(id, { t: 'event', name: 'session_restore', args: [{ id: 'session-picked', entries: [] }] } as any);
-    expect(f.engines.get(id).sendFromRenderer).toHaveBeenLastCalledWith({ t: 'input', text: 'Continue' });
+    expect(f.engines.get(id).sendFromRenderer).toHaveBeenLastCalledWith({ t: 'input', inputId: expect.any(String), text: 'Continue' });
     expect(f.manager.get(id).summary.sessionId).toBe('session-picked');
   });
 });
@@ -136,7 +152,7 @@ test('F11: a stopped task keeps its folder until its engine has exited', async (
   expect(f.engines.get(b).sendFromRenderer).not.toHaveBeenCalled();
   first.exited();
   await new Promise((resolve) => setImmediate(resolve));
-  expect(f.engines.get(b).sendFromRenderer).toHaveBeenCalledWith({ t: 'input', text: 'writer B' });
+  expect(f.engines.get(b).sendFromRenderer).toHaveBeenCalledWith({ t: 'input', inputId: expect.any(String), text: 'writer B' });
 });
 
 test('F12: one failed write neither blocks later saves nor loses the thread, and is reported until it is saved', async () => {

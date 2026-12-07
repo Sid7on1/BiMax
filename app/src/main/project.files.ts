@@ -62,7 +62,7 @@ export class ProjectFiles {
     try {
       return await new Promise<Buffer>((resolve, reject) => {
         const child = spawn(this.helper, [operation, relative], {
-          stdio: ['pipe', 'pipe', 'pipe', this.fd],
+          stdio: [operation === 'write' ? 'pipe' : 'ignore', 'pipe', 'pipe', this.fd],
           env: { PATH: '/usr/bin:/bin' },
         });
         const chunks: Buffer[] = [];
@@ -86,13 +86,13 @@ export class ProjectFiles {
         child.stderr!.on('data', (chunk: Buffer) => {
           stderr = (stderr + chunk.toString()).slice(0, 2000);
         });
-        child.stdin!.on('error', fail);
+        child.stdin?.on('error', fail);
         child.once('close', (code) => {
           clearTimeout(timer);
           if (failure || code !== 0) reject(failure || new Error(stderr || 'Project file operation refused.'));
           else resolve(Buffer.concat(chunks, length));
         });
-        child.stdin!.end(input, 'utf8');
+        child.stdin?.end(input, 'utf8');
       });
     } finally {
       this.active--;

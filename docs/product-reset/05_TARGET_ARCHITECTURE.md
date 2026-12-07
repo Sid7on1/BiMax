@@ -1,5 +1,19 @@
 # Target architecture
 
+## Desktop run-state boundary
+
+Desktop main reads the engine's checkpoint, verification receipts, review facts
+and token ledger through `src/engine/desktop.state.api.ts`. The window and
+preload use type-only IPC contracts from `src/engine/api.ts`. The module-boundary
+tests restrict the run-state entry point to the Desktop main process.
+
+## Desktop engine admission — record 121
+
+The Desktop manager owns the memory budget for project engines. It saves input identity before an
+engine can start, releases slots on confirmed exit, and reopens the saved capacity queue without
+redispatching inputs recorded as sent. Engine workers and sub-agent workers retain their existing
+resource and product boundaries. [Signed workload and recovery evidence](121_CLEAN_CHECKOUT_AND_DIRTY_REPO_RECOVERY.md#concurrent-projects-under-an-engine-memory-budget--2026-12-07).
+
 ## Snapshot admission and retained-history recovery — record 119
 
 [Record 119](119_HISTORY_LIMIT_AND_RECOVERY.md) keeps the existing JSON snapshot format and 32 MiB
@@ -7,7 +21,10 @@ encoded per-file read limit, applies it to every writer before replacement, and 
 unreadable/oversized files through a metadata-only recovery catalog. Main resolves ids/location flags;
 the renderer cannot choose source paths. User-selected raw export streams, independently verifies
 bytes and preserves originals. Bin wrappers reserve metadata overhead without widening inner history
-admission. Full in-app paging and aggregate installed resource qualification remain Target.
+admission. The [Desktop scrolling follow-up](119_HISTORY_LIMIT_AND_RECOVERY.md#paged-desktop-scrollback--2026-12-07)
+pages the renderer's transcript view through a selection-scoped bridge. Full history stays with
+the Desktop main process for saving and recovery. Larger saved histories and aggregate installed
+resource qualification remain Target.
 
 ## Known-folder creation authority — record 114
 

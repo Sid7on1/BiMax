@@ -1,6 +1,9 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import type { ThreadHistoryPage, ThreadSelection } from '../shared/threads';
 import type { WindowChromeState } from '../shared/window.chrome';
 import type { ComputerRoute, ComputerTargets, ComputerRunState, ComputerControl } from '../shared/computer';
+import type { TokenUsageView } from '../shared/token.usage';
+import type { RunTimeline, TokenLimits } from '../../../src/engine/api';
 
 /**
  * The renderer's only door to the engine. Mirrors the NDJSON protocol 1:1 — `send` takes a
@@ -61,7 +64,6 @@ const api = {
     recipes: (threadId?: string): Promise<Array<{ name: string; text: string }>> => ipcRenderer.invoke('computer:recipes', threadId),
     targets: (threadId?: string, pid?: number): Promise<ComputerTargets> => ipcRenderer.invoke('computer:targets', threadId, pid),
     cancelTargets: (threadId?: string): Promise<boolean> => ipcRenderer.invoke('computer:cancel-targets', threadId),
-    submit: (threadId: string, text: string, engineText: string, route: ComputerRoute): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('computer:submit', threadId, text, engineText, route),
   },
   // Dictation (main/voice.ts): events arrive only in the window that started it.
   voice: {
@@ -98,7 +100,13 @@ const api = {
   threads: {
     list: () => ipcRenderer.invoke('threads:list'),
     onList: (cb: (value: any) => void) => subscribe('threads:list', cb),
-    onSelected: (cb: (value: any) => void) => subscribe('threads:selected', cb),
+    runState: (id: string): Promise<RunTimeline | null> => ipcRenderer.invoke('runs:state', id),
+    runAction: (id: string, runId: string, action: 'resume' | 'stop'): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke('runs:action', id, runId, action),
+    reasoning: (id: string, messageId: string): Promise<string | null> => ipcRenderer.invoke('threads:reasoning', id, messageId),
+    olderMessages: (id: string, revision: number, before: number): Promise<ThreadHistoryPage | null> =>
+      ipcRenderer.invoke('threads:older-messages', id, revision, before),
+    onSelected: (cb: (value: ThreadSelection) => void) => subscribe('threads:selected', cb),
     create: () => ipcRenderer.invoke('threads:new'),
     select: (id: string) => ipcRenderer.invoke('threads:select', id),
     start: (id: string) => ipcRenderer.invoke('threads:start', id),
@@ -121,7 +129,7 @@ const api = {
     rename: (id: string, title: string) => ipcRenderer.invoke('threads:rename', id, title),
     search: (query: string) => ipcRenderer.invoke('threads:search', query),
     archived: () => ipcRenderer.invoke('threads:archived'),
-    exportRecovery: (id: string, archived: boolean, backup = false): Promise<{ ok: boolean; error?: string; cancelled?: boolean }> => ipcRenderer.invoke('threads:export-recovery', id, archived, backup),
+    exportRecovery: (id: string, archived: boolean, backup = false, changes = false): Promise<{ ok: boolean; error?: string; cancelled?: boolean }> => ipcRenderer.invoke('threads:export-recovery', id, archived, backup, changes),
     archive: (id: string) => ipcRenderer.invoke('threads:archive', id),
     unarchive: (id: string) => ipcRenderer.invoke('threads:unarchive', id),
     moveToBin: (id: string, archived: boolean) => ipcRenderer.invoke('threads:bin', id, archived),
@@ -180,6 +188,8 @@ const api = {
     rulesPick: () => ipcRenderer.invoke('threads:rules-pick'),
   },
   send: (msg: unknown): void => ipcRenderer.send('engine:send', msg, activeThreadId),
+  submit: (threadId: string, inputId: string, display: string, text: string, route?: ComputerRoute): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('engine:submit', threadId, inputId, display, text, route),
   onMessage: (cb: (msg: unknown, threadId?: string) => void): (() => void) => {
     const h = (_e: unknown, msg: unknown, threadId?: string): void => cb(msg, threadId);
     ipcRenderer.on('engine:msg', h);
@@ -258,7 +268,14 @@ const api = {
   stashPaste: (name: string, bytes: Uint8Array): Promise<string> =>
     ipcRenderer.invoke('app:stash-paste', name, bytes),
   restartEngine: (): Promise<string> => ipcRenderer.invoke('engine:restart'),
+  tokenUsage: {
+    get: (): Promise<TokenUsageView | null> => ipcRenderer.invoke('token-usage:get'),
+    setLimits: (limits: TokenLimits): Promise<boolean> => ipcRenderer.invoke('token-usage:set-limits', limits),
+  },
   providers: {
+    mediaModels: (): Promise<import('../shared/media.models').MediaModels> => ipcRenderer.invoke('models:media-get'),
+    setMediaModel: (kind: import('../shared/media.models').MediaKind, model: import('../shared/media.models').MediaModel | null): Promise<boolean> =>
+      ipcRenderer.invoke('models:media-set', { kind, model }),
     /** What this machine can run locally, and what is merely downloaded. */
     localModels: (): Promise<unknown> => ipcRenderer.invoke('models:local'),
     credentialStatus: (): Promise<unknown[]> => ipcRenderer.invoke('providers:credential-status'),

@@ -15,6 +15,7 @@ import { css } from '@codemirror/lang-css';
 import { html } from '@codemirror/lang-html';
 import { markdown } from '@codemirror/lang-markdown';
 import { yaml } from '@codemirror/lang-yaml';
+import { buffers, resetEditorBuffers, setEditorPath, setEditorView } from '../editor.buffers';
 import { cn } from '../lib/cn';
 import { Markdown } from '../markdown';
 
@@ -129,61 +130,6 @@ function langFor(path: string) {
   }
 }
 
-// Per-file EditorStates live OUTSIDE React so tab switches and pane close/reopen keep each
-// file's undo history and cursor. Cleared when the project changes.
-interface FileBuffer { state: EditorState; savedDoc: string }
-const buffers = new Map<string, FileBuffer>();
-let buffersProject = '';
-
-export function resetEditorBuffers(project: string): void {
-  if (project !== buffersProject) {
-    buffers.clear();
-    buffersProject = project;
-  }
-}
-
-/**
- * The live view, kept in module scope alongside the buffers.
- *
- * The editor's toolbar is no longer inside this component — it is row 2 of the workbench, above
- * whichever tab is showing — so the two need one way to talk. A module-level handle is the same
- * shape `insertIntoComposer` already uses in FilesPanel, and it cannot go stale the way a ref
- * passed through three components can: there is exactly one EditorView at a time.
- */
-let currentView: EditorView | null = null;
-/** The file `currentView` is showing; the others are parked in `buffers`. */
-let currentPath: string | null = null;
-
-/** Drop a file's parked undo history. The tab strip owns closing now, so it owns this too. */
-export function dropEditorBuffer(path: string): void {
-  buffers.delete(path);
-}
-
-/**
- * Save a file from outside the pane: closing a tab with unsaved edits chose Save (App.tsx
- * `closeFiles`). The file on screen lives in the view; any other is its parked buffer — which is why
- * a background tab can be saved without being shown first.
- */
-export async function saveEditorBuffer(path: string): Promise<boolean> {
-  const buffer = buffers.get(path);
-  const doc = currentView && currentPath === path ? currentView.state.doc.toString() : buffer?.state.doc.toString();
-  if (doc === undefined) return false;
-  try {
-    await window.bimax.files.write(path, doc);
-    if (buffer) buffer.savedDoc = doc;
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** Row 2's search control. Returns false when there is no editor to search. */
-export function openEditorSearch(): boolean {
-  if (!currentView) return false;
-  openSearchPanel(currentView);
-  return true;
-}
-
 export function EditorPane({
   active, project, onClose, onDirty, preview,
 }: {
@@ -267,8 +213,8 @@ export function EditorPane({
     if (!host) return;
     const view = new EditorView({ parent: host });
     viewRef.current = view;
-    currentView = view;
-    return () => { view.destroy(); viewRef.current = null; currentView = null; currentPath = null; };
+    setEditorView(view, () => openSearchPanel(view));
+    return () => { view.destroy(); viewRef.current = null; setEditorView(null); };
   }, []);
 
   useEffect(() => {
@@ -279,7 +225,7 @@ export function EditorPane({
       buffers.get(activeRef.current)!.state = view.state;
     }
     activeRef.current = active;
-    currentPath = active;
+    setEditorPath(active);
     if (!active) return;
 
     const buf = buffers.get(active);

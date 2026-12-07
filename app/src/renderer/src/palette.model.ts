@@ -15,7 +15,7 @@ export const PALETTE_COMMANDS = [
   { id: 'toggle-wide', label: 'Expand or restore right panel', group: 'Layout' },
   { id: 'focus-composer', label: 'Write to Bimax', group: 'Task' },
   { id: 'stop-task', label: 'Stop the current task', group: 'Task', requires: 'busy' },
-  { id: 'models', label: 'Choose models and reasoning effort', group: 'App' },
+  { id: 'models', label: 'Choose a model', group: 'App' },
   { id: 'app-health', label: 'Open app health', group: 'App' },
   { id: 'moonlight', label: 'Use Moonlight appearance', group: 'Appearance' },
   { id: 'starlight', label: 'Use Starlight appearance', group: 'Appearance' },

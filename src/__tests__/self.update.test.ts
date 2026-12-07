@@ -194,8 +194,15 @@ describe('UpdateChecker', () => {
   });
 
   it('does not throw on an unwritable cache path', async () => {
-    const c = new UpdateChecker({ currentVersion: '1.0.6', cachePath: '/proc/nonexistent/dir/x.json', now: () => 1, fetchManifest: async () => ({ latest: '9.9.9' }) });
-    const r = await c.check(true);
-    expect(r.updateAvailable).toBe(true); // report still returned; cache write swallowed
+    const blocked = tmpCache();
+    fs.writeFileSync(blocked, 'unchanged');
+    try {
+      const c = new UpdateChecker({ currentVersion: '1.0.6', cachePath: path.join(blocked, 'x.json'), now: () => 1, fetchManifest: async () => ({ latest: '9.9.9' }) });
+      const r = await c.check(true);
+      expect(r.updateAvailable).toBe(true);
+      expect(fs.readFileSync(blocked, 'utf8')).toBe('unchanged');
+    } finally {
+      fs.rmSync(path.dirname(blocked), { recursive: true, force: true });
+    }
   });
 });

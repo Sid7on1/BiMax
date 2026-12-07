@@ -140,6 +140,10 @@ timing/frequency of the visible duplication has not been measured.
 
 ### A07/A08 — memory retrieval is not answer sufficiency
 
+The [December follow-through](100_CONTEXT_MEMORY_RAG_AUDIT.md#memory-relevance-and-long-line-excerpts--2026-12-06)
+records the relevance and excerpt fixes and installed-app controls. The findings below describe
+the code at audit time.
+
 These reconfirm audit 100 A04/A05; they are **not newly discovered or newly repaired**. Dense recall
 asks for a zero score floor and disables lexical abstention whenever dense search is active
 (`src/memory/recall.ts:123,139`). Controlled orthogonal vectors admit an orchard note for a quantum

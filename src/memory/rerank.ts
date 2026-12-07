@@ -30,6 +30,8 @@
  * indistinguishable from one that worked, which is the failure mode this codebase keeps producing.
  */
 
+import { meterRetrieval } from '../core/token.usage';
+import { GovernorVetoError } from '../core/errors';
 import { capabilityDeadline, capabilityEndpoint, reportCapability } from '../core/capability.status';
 import { DEFAULT_RERANK_MODEL, rerankDialectFor } from './settings';
 
@@ -155,17 +157,18 @@ export class RemoteReranker implements Reranker {
             top_n: window.length,
           };
 
-      const response = await capabilityDeadline(async (signal) => {
+      const serialized = JSON.stringify(body);
+      const response = await meterRetrieval('rerank', dialect, this.model, serialized, () => capabilityDeadline(async (signal) => {
         const response = await this.transport(url, {
         headers: {
           'content-type': 'application/json',
           authorization: `Bearer ${credentials.apiKey}`,
         },
-        body: JSON.stringify(body),
+        body: serialized,
         signal,
       });
         return { ok: response.ok, status: response.status, payload: response.ok ? await response.json() : null };
-      }, this.timeoutMs);
+      }, this.timeoutMs));
 
       if (!response.ok) {
         return this.fail(`Reranking service ${capabilityEndpoint(url)} returned HTTP ${response.status}.`, [400, 401, 403, 404, 410, 422].includes(response.status));
@@ -203,7 +206,8 @@ export class RemoteReranker implements Reranker {
       reportCapability({ id: this.statusId, label: 'Search reranking', state: 'ready',
         reason: 'The service returned a complete valid ranking.', impact: '', action: '' });
       return out;
-    } catch {
+    } catch (error) {
+      if (error instanceof GovernorVetoError) return this.fail(error.message);
       return this.fail('Reranking request failed, timed out, or returned unreadable data.');
     }
   }

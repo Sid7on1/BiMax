@@ -93,7 +93,7 @@ export function ThreadsList(): React.ReactElement {
   }
   return <div className="space-y-px pb-1">
     {data.savingError && <p role="alert" className="px-2.5 py-2 text-[12px] text-rust">Conversation changes are not saved. {data.savingError}</p>}
-    <ThreadRecoveryList entries={data.recovery ?? []} exportCopy={(id, archived, backup) => window.bimax.threads.exportRecovery(id, archived, backup)} />
+    <ThreadRecoveryList entries={data.recovery ?? []} exportCopy={(id, archived, backup, changes) => window.bimax.threads.exportRecovery(id, archived, backup, changes)} />
     {(quick.length > 5 || archivedCount > 0) && <label className="mx-1 mb-1 flex items-center gap-1.5 rounded-md bg-hover px-2 py-1 text-[11px] text-dim">
       <Search size={11} className="shrink-0" aria-hidden/>
       <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search threads" aria-label="Search threads" className="min-w-0 flex-1 bg-transparent text-ink outline-none"/>

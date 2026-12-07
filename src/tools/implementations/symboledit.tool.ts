@@ -6,6 +6,7 @@ import { IGovernor } from '../../core/interfaces';
 import { buildTool } from '../tool.factory';
 import { backupFile, unifiedDiff, compactDiff, capDiff } from '../../engine/fileEditor';
 import { shieldEdit } from '../syntax.check';
+import { compareModuleExports, withExportSummary } from '../../review/module.exports';
 import { requestDiffApproval } from '../../engine/diffApproval';
 import { checkBlastRadius } from '../../engine/blastGate';
 import { fileStateCache } from '../../memory/file-state-cache';
@@ -187,8 +188,10 @@ export const createSymbolEditTool = (governor: IGovernor) => buildTool({
     if (!(await checkBlastRadius(fullPath))) {
       return outcomeRejected(`SymbolEdit to ${args.path} cancelled — declined at the blast-radius gate. No changes were made.`);
     }
+    const exportsChanged = compareModuleExports(fullPath, content, updated);
+    const moduleExports = exportsChanged ? [exportsChanged] : [];
     const approved = await requestDiffApproval(
-      `SymbolEdit ${args.path} — ${args.action} ${sym.kind} '${sym.name}'`,
+      withExportSummary(`SymbolEdit ${args.path} — ${args.action} ${sym.kind} '${sym.name}'`, moduleExports),
       unifiedDiff(content, updated, args.path),
     );
     if (!approved) return outcomeRejected(`SymbolEdit to ${args.path} rejected by user. No changes were made.`);
@@ -199,6 +202,6 @@ export const createSymbolEditTool = (governor: IGovernor) => buildTool({
     fileStateCache.invalidate(fullPath);
 
     return outcomeOk(`SymbolEdit applied: ${args.action} ${sym.kind} '${sym.name}' in ${args.path} (was line ${sym.line}):\n` +
-      capDiff(compactDiff(content, updated, args.path)));
+      capDiff(compactDiff(content, updated, args.path)), { moduleExports });
   },
 }, governor);

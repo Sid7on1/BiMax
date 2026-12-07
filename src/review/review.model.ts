@@ -15,7 +15,8 @@
  * thread), and old threads with no facts degrade to 'idle' instead of erroring.
  */
 
-import { requiresBuildVerification, verificationState } from './review.verdict';
+import type { ModuleExportChange } from './module.exports';
+import { freshTestReport, requiresBuildVerification, verificationState } from './review.verdict';
 
 export type ReviewApprovalKind = 'permission' | 'diff' | 'question';
 
@@ -42,6 +43,8 @@ export interface ReviewChange {
 }
 
 export interface ReviewVerification {
+  reportedPasses?: number;
+  reportedCoverageFiles?: string[];
   command: string;
   ok: boolean;
   settled: number;            // how many open claims this evidence run settled
@@ -65,6 +68,7 @@ export interface ReviewFacts {
   sessionId: string;
   approvals: ReviewApproval[];
   changes: ReviewChange[];
+  moduleExports?: ModuleExportChange[];
   verifications: ReviewVerification[];
   checkpoints: ReviewCheckpointFact[];
   todos: ReviewTodo[];
@@ -90,6 +94,7 @@ export interface ReviewSnapshot {
   nextAction: string;
   approvals: ReviewApproval[];
   changes: ReviewChange[];
+  moduleExports?: ModuleExportChange[];
   verifications: ReviewVerification[];
   /** Recent checkpoint attempts, including failures; lastCheckpoint remains the latest success. */
   checkpoints: ReviewCheckpointFact[];
@@ -116,7 +121,7 @@ function lastChangeAt(facts: ReviewFacts): number {
 }
 
 function lastVerification(facts: ReviewFacts): ReviewVerification | null {
-  return facts.verifications.length ? facts.verifications[facts.verifications.length - 1] : null;
+  return [...facts.verifications].reverse().find(run => run.reportedPasses === undefined) ?? null;
 }
 
 
@@ -169,6 +174,11 @@ export function nextActionFor(state: ReviewStateName, facts: ReviewFacts): strin
     case 'applying':
       return 'Applying changes…';
     case 'unverified':
+      if (freshTestReport(facts.changes, facts.verifications) !== undefined) {
+        return facts.verifications.at(-1)?.reportedCoverageFiles?.length
+          ? 'The wrapper reported passing tests and the files listed below. Run a direct check to verify the edits.'
+          : 'The command reported passing tests. Review has no coverage evidence for the changed files.';
+      }
       if (!facts.changes.some(change => requiresBuildVerification(change.file))) {
         return `${facts.changes.length} non-code file${facts.changes.length === 1 ? '' : 's'} changed — no build/test needed.`;
       }
@@ -199,6 +209,7 @@ export function toSnapshot(facts: ReviewFacts, live?: { applying?: boolean }): R
     nextAction: nextActionFor(state, facts),
     approvals: facts.approvals.slice(-30),
     changes: facts.changes,
+    ...(facts.moduleExports?.length ? { moduleExports: facts.moduleExports } : {}),
     verifications: facts.verifications.slice(-10),
     checkpoints: facts.checkpoints.slice(-10),
     lastCheckpoint: lastGoodCheckpoint(facts),

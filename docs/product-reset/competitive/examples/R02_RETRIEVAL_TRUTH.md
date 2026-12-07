@@ -1,5 +1,41 @@
 # R02 — Retrieval Truth Across Restart and Provider Boundaries
 
+## Natural saved-notes routing — 2026-12-06
+
+The installed fixture grades source-supported answers, no-answer abstention and the
+ordinary engine path in the same conversation. It checks absent recall and retrieved
+notes with missing facts separately. Broader R02 code-index and recovery gates remain
+open. [Natural saved-notes routing record](../../100_CONTEXT_MEMORY_RAG_AUDIT.md#natural-questions-about-saved-notes--2026-12-06).
+
+The combined Markdown and saved-note fixture reopens the same installed-app conversation
+after switching away and after a process relaunch. It grades literal numeric text, quoted
+ordered list starts, abstention and reader traffic. A correct excerpt can still produce
+an unnecessary refusal, so grade supported questions separately from no-answer controls.
+[Saved-note reopen evidence](../../100_CONTEXT_MEMORY_RAG_AUDIT.md#saved-note-answers-across-chat-reopen--2026-12-06).
+
+For a numbered audit entry, separate the note's number from its excerpt-selection
+index. Require an exact file match and a unique finding. Grade the rendered
+number and zero reader calls alongside the absent-detail and empty-recall cases.
+[Numbered finding evidence](../../100_CONTEXT_MEMORY_RAG_AUDIT.md#exact-numbered-findings-in-saved-notes--2026-12-06).
+
+## Model-calibrated installed holdout — 2026-12-06
+
+The fresh paired run preserved 216 actual rendered answers from both installed builds across
+MiniLM, Nomic and Snowflake. Grade an ambiguous bare ID, four qualified shared identifiers
+and no-answer cases independently of the positive answers. All three measured routes sent
+zero unrelated notes on this fixture, and the one paraphrase gain and remaining MiniLM miss
+are preserved with the raw receipts. The code-index, live-reranker and restart obligations
+below remain Target. [Calibration and holdout](../../100_CONTEXT_MEMORY_RAG_AUDIT.md#model-calibrated-memory-admission-and-shared-identifiers--2026-12-06).
+
+## Installed memory answer holdout — 2026-12-06
+
+The installed Mac app completed 128 fresh rendered-answer observations over a frozen
+32-question set, an empty-store control, and three real local embedding routes. Keep the
+paired prompt check, the actual reader output, per-question source coverage and unrelated
+notes. Every embedding route improved answerable outcomes while admitting distractors.
+The code-index, live reranker and restart boundary conditions below remain Target.
+[Holdout method and results](../../100_CONTEXT_MEMORY_RAG_AUDIT.md#installed-memory-answer-holdout--2026-12-06).
+
 ## Memory integrity and scoped bot kernel — 2026-10-18, record 102
 
 [Record 102](../../102_MEMORY_REPAIRS_AND_BOT_KERNEL.md) repairs audit A01–A03. Run `memory.integrity.test.ts` and `memory.retrieval.factory.test.ts`: real worker/process contention, killed holders, publication/cache failure, canonical directory aliases, recency/deletion, generation/ABA/legacy backfill and loopback keyless/hosted-route separation must grade actual disk/vector/request outcomes. `scripts/prove-memory-integrity-bots.py` injects faults only in disposable source copies, requires assertion failures and checks untouched working source. `bots.foundation.test.ts` adds private memory, actual AgentLoop/ContextManager recall, bounded handoffs and inherited worker/spend contracts; the full bot product journey remains [B01 Target](B01_PERSONAL_BOT_RUN.md). These mechanisms do not repair audit A04/A05 or adopt records 97–98's rejected recall prototypes. Installed/live-code/reranker R02 and release remain separate open gates.

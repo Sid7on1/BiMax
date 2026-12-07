@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { Worker } from 'node:worker_threads';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { SavedThread } from './thread.manager';
@@ -8,6 +10,18 @@ import type { ThreadSummary, ThreadRecoveryEntry } from '../shared/threads';
 export const THREAD_SNAPSHOT_MAX_BYTES = 32 * 1024 * 1024;
 /** Space for the Bin undo envelope, including the largest safe integer timestamp. */
 export const THREAD_RECOVERY_MAX_BYTES = THREAD_SNAPSHOT_MAX_BYTES + Buffer.byteLength(JSON.stringify({ value: null, archived: false, at: Number.MAX_SAFE_INTEGER })) - 4;
+// A large base is immutable until a replacement snapshot lands. Keep the rewritten tail bounded.
+const DELTA_MIN_BASE_BYTES = 256 * 1024;
+const DELTA_MAX_BYTES = 512 * 1024;
+const deltaFile = (file: string) => file.replace(/\.json$/, '.delta.json');
+const digest = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
+type HistoryBase = { key: string; bytes: number; items: SavedThread['state']['items'] };
+type LoadedThread = { value: SavedThread; base?: HistoryBase };
+type HistoryDelta = { version: 1; base: string; value: SavedThread };
+type HistoryLoadMessage =
+  | { type: 'thread'; record: LoadedThread }
+  | { type: 'done'; recovery: ThreadRecoveryEntry[] };
+type SnapshotWrite = { file: string; text: string; base?: HistoryBase; full: boolean };
 const HISTORY_LIMIT_MESSAGE = 'Conversation history exceeds the 32 MiB saved-history limit. Export this conversation and start a new one. The previous saved copy is unchanged.';
 
 function historySize(info: fs.Stats, maxBytes: number): number {
@@ -22,7 +36,7 @@ function unchangedHistory(before: fs.Stats, after: fs.Stats): void {
 const parseHistory = (bytes: Buffer): unknown => JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
 
 /** Descriptor-bound, bounded reads; growing/special files cannot bypass the snapshot byte limit. */
-export function readBoundedHistoryJson(file: string, maxBytes = THREAD_SNAPSHOT_MAX_BYTES): unknown {
+function readHistoryBytes(file: string, maxBytes: number): Buffer {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
     const info = fs.fstatSync(fd);
@@ -34,8 +48,12 @@ export function readBoundedHistoryJson(file: string, maxBytes = THREAD_SNAPSHOT_
       read += n;
     }
     unchangedHistory(info, fs.fstatSync(fd));
-    return parseHistory(bytes);
+    return bytes;
   } finally { fs.closeSync(fd); }
+}
+
+export function readBoundedHistoryJson(file: string, maxBytes = THREAD_SNAPSHOT_MAX_BYTES): unknown {
+  return parseHistory(readHistoryBytes(file, maxBytes));
 }
 
 function threadSnapshot(raw: unknown, id: string): SavedThread {
@@ -44,8 +62,43 @@ function threadSnapshot(raw: unknown, id: string): SavedThread {
     throw new Error('Saved conversation cannot be read.');
   return value;
 }
+const itemsBytes = (items: HistoryBase['items']) => Buffer.byteLength(JSON.stringify(items)) - 2;
+function fullBase(bytes: Buffer | string, items: HistoryBase['items']): HistoryBase | undefined {
+  return Buffer.byteLength(bytes) >= DELTA_MIN_BASE_BYTES
+    ? { key: digest(bytes), bytes: itemsBytes(items), items }
+    : undefined;
+}
+
+function readHistoryDelta(file: string): HistoryDelta | undefined {
+  try {
+    const delta = readBoundedHistoryJson(deltaFile(file), DELTA_MAX_BYTES) as HistoryDelta;
+    if (delta?.version !== 1 || !/^[a-f0-9]{64}$/.test(delta.base)) {
+      throw new Error('Saved conversation changes cannot be read.');
+    }
+    return delta;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
+function readStoredThread(file: string, id: string): LoadedThread {
+  const bytes = readHistoryBytes(file, THREAD_SNAPSHOT_MAX_BYTES);
+  const value = threadSnapshot(parseHistory(bytes), id);
+  const base = fullBase(bytes, value.state.items);
+  if (!base) return { value };
+  const delta = readHistoryDelta(file);
+  // A full replacement committed before an older tail could be retired. Its digest owns the commit.
+  if (delta?.base !== base.key) return { value, base };
+  const tail = threadSnapshot(delta.value, id);
+  const tailBytes = Buffer.byteLength(JSON.stringify(tail));
+  const separator = base.items.length && tail.state.items.length ? 1 : 0;
+  if (base.bytes + separator + tailBytes > THREAD_SNAPSHOT_MAX_BYTES) throw new Error(HISTORY_LIMIT_MESSAGE);
+  return { value: { ...tail, state: { ...tail.state, items: [...base.items, ...tail.state.items] } }, base };
+}
+
 export function readThreadSnapshot(file: string, id: string): SavedThread {
-  return threadSnapshot(readBoundedHistoryJson(file), id);
+  return readStoredThread(file, id).value;
 }
 /** Interactive archive/restore retains async I/O; only the bounded JSON parse runs in main. */
 async function readThreadSnapshotAsync(file: string, id: string): Promise<SavedThread> {
@@ -84,6 +137,7 @@ export class ThreadStorage {
   private writes: Promise<void> = Promise.resolve();
   private generation = 0;
   private written = new Map<string, number>();
+  private bases = new Map<string, HistoryBase>();
   private failures = 0;
   private failure: string | null = null;
   private retryScheduled = false;
@@ -95,31 +149,88 @@ export class ThreadStorage {
 
   /** The last write error, or null while saving works. */
   lastError(): string | null { return this.failure; }
-  private recoveryKey(id: string, archived: boolean, backup = false): string { return `${backup ? 'bin/' : archived ? 'archive/' : ''}${id}`; }
-  private reportRecovery(file: string, id: string, archived: boolean, reason?: ThreadRecoveryEntry['reason'], backup = false): void {
+  private recoveryKey(id: string, archived: boolean, backup = false, changes = false): string {
+    return `${changes ? 'changes/' : backup ? 'bin/' : archived ? 'archive/' : ''}${id}`;
+  }
+  private reportRecovery(file: string, id: string, archived: boolean, reason?: ThreadRecoveryEntry['reason'], backup = false, changes = false): void {
     let bytes = 0;
     try { bytes = fs.lstatSync(file).size; } catch { /* retain a visible unreadable entry */ }
-    this.recovery.set(this.recoveryKey(id, archived, backup), { id, archived, ...(backup ? { backup: true } : {}), bytes, reason: reason ?? (bytes > (backup ? THREAD_RECOVERY_MAX_BYTES : THREAD_SNAPSHOT_MAX_BYTES) ? 'oversized' : 'unreadable') });
+    const limit = changes ? DELTA_MAX_BYTES : backup ? THREAD_RECOVERY_MAX_BYTES : THREAD_SNAPSHOT_MAX_BYTES;
+    const entry = { id, archived, ...(backup ? { backup: true } : {}), ...(changes ? { changes: true } : {}), bytes,
+      reason: reason ?? (bytes > limit ? 'oversized' : 'unreadable') } satisfies ThreadRecoveryEntry;
+    this.recovery.set(this.recoveryKey(id, archived, backup, changes), entry);
   }
   noteRecoveryBackup(id: string): void {
     if (/^[\w-]{1,80}$/.test(id)) this.reportRecovery(path.join(this.dir, '.bin-recovery', `${id}.json`), id, false, undefined, true);
   }
   recoverable(): ThreadRecoveryEntry[] { return [...this.recovery.values()].map(entry => ({ ...entry })); }
   /** Resolve only a catalogued retained record. The renderer supplies an id and location, never a path. */
-  recoveryFile(id: string, archived: boolean, backup = false): string {
-    if (!/^[\w-]{1,80}$/.test(id) || (archived && backup) || !this.recovery.has(this.recoveryKey(id, archived, backup))) throw new Error('Recovery copy not found.');
-    return path.join(this.dir, ...(backup ? ['.bin-recovery'] : archived ? ['archive'] : []), `${id}.json`);
+  recoveryFile(id: string, archived: boolean, backup = false, changes = false): string {
+    if (!/^[\w-]{1,80}$/.test(id) || (archived && backup) || (changes && (archived || backup))
+      || !this.recovery.has(this.recoveryKey(id, archived, backup, changes))) throw new Error('Recovery copy not found.');
+    const dir = backup ? path.join(this.dir, '.bin-recovery') : archived ? this.archiveDir() : this.dir;
+    return path.join(dir, changes ? `${id}.delta.json` : `${id}.json`);
   }
   recoveryRoot(): string { return this.dir; }
   load(): SavedThread[] {
-    for (const [key, value] of this.recovery) if (!value.archived && !value.backup) this.recovery.delete(key);
     const loaded: SavedThread[] = [];
-    for (const n of fs.readdirSync(this.dir).filter(n => /^[\w-]{1,80}\.json$/.test(n))) {
+    for (const record of this.scan()) { this.remember(record); loaded.push(record.value); }
+    return loaded;
+  }
+
+  /** The Desktop startup scan runs outside Electron main, delivering each record as it is read. */
+  loadInWorker(entry: string, adopt: (value: SavedThread) => void): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const worker = new Worker(entry, { workerData: this.dir, name: 'Bimax History Scan' });
+      let completed = false;
+      worker.on('message', (message: HistoryLoadMessage) => {
+        if (message.type === 'thread') {
+          this.remember(message.record);
+          adopt(message.record.value);
+          worker.postMessage(null);
+          return;
+        }
+        for (const value of message.recovery) this.recovery.set(this.recoveryKey(value.id, value.archived, value.backup, value.changes), value);
+        completed = true;
+        resolve();
+      });
+      worker.on('error', reject);
+      worker.on('exit', code => { if (!completed) reject(new Error(`Conversation history scan exited (${code})`)); });
+    });
+  }
+
+  private remember({ value, base }: LoadedThread): void {
+    if (base) this.bases.set(value.summary.id, base);
+    else this.bases.delete(value.summary.id);
+  }
+
+  *scan(): Generator<LoadedThread> {
+    for (const [key, value] of this.recovery) if (!value.archived && !value.backup) this.recovery.delete(key);
+    let loaded = 0;
+    const names = new Set(fs.readdirSync(this.dir));
+    for (const n of names) {
+      if (!/^[\w-]{1,80}\.json$/.test(n)) continue;
       const file = path.join(this.dir, n), id = n.slice(0, -5);
       try {
-        if (loaded.length >= 200) { this.reportRecovery(file, id, false, 'capacity'); continue; }
-        loaded.push(readThreadSnapshot(file, id));
-      } catch { this.reportRecovery(file, id, false); }
+        if (loaded >= 200) {
+          this.reportRecovery(file, id, false, 'capacity');
+          if (names.has(`${id}.delta.json`)) this.reportRecovery(deltaFile(file), id, false, 'capacity', false, true);
+          continue;
+        }
+        const record = readStoredThread(file, id);
+        loaded++;
+        yield record;
+      } catch {
+        this.reportRecovery(file, id, false);
+        if (names.has(`${id}.delta.json`)) this.reportRecovery(deltaFile(file), id, false, undefined, false, true);
+      }
+    }
+    for (const n of names) {
+      if (!/^[\w-]{1,80}\.delta\.json$/.test(n)) continue;
+      const id = n.slice(0, -11);
+      if (!names.has(`${id}.json`)) {
+        this.reportRecovery(path.join(this.dir, n), id, false, undefined, false, true);
+      }
     }
     // Discover oversized archived files by metadata only, even before Archived is opened.
     if (fs.existsSync(this.archiveDir())) for (const n of fs.readdirSync(this.archiveDir()).filter(n => /^[\w-]{1,80}\.json$/.test(n))) {
@@ -127,7 +238,6 @@ export class ThreadStorage {
       try { if (fs.lstatSync(file).size > THREAD_SNAPSHOT_MAX_BYTES) this.reportRecovery(file, n.slice(0, -5), true); }
       catch { this.reportRecovery(file, n.slice(0, -5), true); }
     }
-    return loaded;
   }
   private archiveDir(): string { return path.join(this.dir, 'archive'); }
 
@@ -143,20 +253,23 @@ export class ThreadStorage {
   async writeFinal(value: SavedThread): Promise<string> {
     const id = value.summary.id;
     if (!/^[\w-]{1,80}$/.test(id)) throw new Error('Thread not found');
-    const text = this.text(this.copy(value));
+    const file = path.join(this.dir, `${id}.json`);
+    const text = this.fullText(this.copy(value), file);
     // From here every save of it (pending, in flight, or retried after a failed write) is skipped when its batch runs.
     this.written.set(id, Number.MAX_SAFE_INTEGER);
     await this.writes;
-    const file = path.join(this.dir, `${id}.json`);
     const temporary = `${file}.final.tmp`;
     await fsp.writeFile(temporary, text, { mode: 0o600 });
     await fsp.rename(temporary, file);
+    this.bases.delete(id);
+    this.retireDelta(file);
     return file;
   }
 
   /** The thread stays in the list after all (archiving or binning it failed): save it again. */
   readmit(id: string): void {
     this.written.delete(id);
+    this.bases.delete(id);
   }
 
   /** Move a thread, with its final state, out of the list into `archive/`. Nothing is deleted. */
@@ -216,30 +329,78 @@ export class ThreadStorage {
   }
 
   private text(value: SavedThread): string {
-    if (this.recovery.has(this.recoveryKey(value.summary.id, false))) throw new Error('Export the recovery copy before replacing this unreadable saved conversation.');
+    if (this.requiresRecovery(value.summary.id)) throw new Error('Export the recovery copy before replacing this unreadable saved conversation.');
     // Secrets entered in approval dialogs are never stored in this transcript snapshot.
     const text = JSON.stringify({ ...value, state: { ...value.state, request: null } });
     if (Buffer.byteLength(text, 'utf8') > THREAD_SNAPSHOT_MAX_BYTES) throw new Error(HISTORY_LIMIT_MESSAGE);
     return text;
   }
 
+  private requiresRecovery(id: string): boolean {
+    return this.recovery.has(this.recoveryKey(id, false)) || this.recovery.has(this.recoveryKey(id, false, false, true));
+  }
+
+  private fullText(value: SavedThread, file: string): string {
+    const text = this.text(value);
+    const delta = readHistoryDelta(file);
+    // Even a byte-identical logical rewrite must invalidate a previously published delta.
+    // Swapping the keys gives it a different digest without adding bytes at the history limit.
+    if (delta && digest(text) === delta.base) {
+      return JSON.stringify({ state: { ...value.state, request: null }, summary: value.summary, inputs: value.inputs });
+    }
+    return text;
+  }
+
+  private prepare(value: SavedThread, file: string): SnapshotWrite {
+    const id = value.summary.id;
+    const base = this.bases.get(id);
+    const items = value.state.items;
+    if (base && !this.requiresRecovery(id) && items.length >= base.items.length
+      && base.items.every((item, index) => item === items[index])) {
+      const tail = { ...value, state: { ...value.state, items: items.slice(base.items.length), request: null } };
+      const text = JSON.stringify({ version: 1, base: base.key, value: tail } satisfies HistoryDelta);
+      if (Buffer.byteLength(text) <= DELTA_MAX_BYTES) {
+        const separator = base.items.length && tail.state.items.length ? 1 : 0;
+        if (base.bytes + separator + Buffer.byteLength(JSON.stringify(tail)) > THREAD_SNAPSHOT_MAX_BYTES)
+          throw new Error(HISTORY_LIMIT_MESSAGE);
+        return { file: deltaFile(file), text, full: false };
+      }
+    }
+    const text = this.fullText(value, file);
+    return { file, text, full: true, base: fullBase(text, items) };
+  }
+
+  private retireDelta(file: string): void {
+    // A stale delta is fenced by its base digest even when cleanup fails or the app exits here.
+    try { fs.rmSync(deltaFile(file), { force: true }); } catch { /* retried after the next full write */ }
+  }
+
+  private commit(id: string, generation: number, temporary: string, write: SnapshotWrite): void {
+    fs.renameSync(temporary, write.file);
+    this.written.set(id, generation);
+    if (write.full) {
+      if (write.base) this.bases.set(id, write.base); else this.bases.delete(id);
+      this.retireDelta(write.file);
+    }
+  }
+
   save(value: SavedThread): void {
     this.pending.set(value.summary.id, { value: this.copy(value), generation: ++this.generation });
-    if (!this.timer) this.timer = setTimeout(() => { this.timer = undefined; void this.flush(); }, 500);
+    if (!this.timer) this.timer = setTimeout(() => { this.timer = undefined; void this.flush(); }, this.bases.has(value.summary.id) ? 180 : 500);
   }
 
   /** Write this thread now, synchronously. Supersedes its pending coalesced save. */
   saveNow(value: SavedThread): void {
     const generation = ++this.generation;
     const file = path.join(this.dir, `${value.summary.id}.json`);
-    const temporary = `${file}.${generation}.tmp`;
+    const write = this.prepare(this.copy(value), file);
+    const temporary = `${write.file}.${generation}.tmp`;
     try {
-      fs.writeFileSync(temporary, this.text(this.copy(value)), { mode: 0o600 });
-      fs.renameSync(temporary, file);
+      fs.writeFileSync(temporary, write.text, { mode: 0o600 });
+      this.commit(value.summary.id, generation, temporary, write);
     } finally {
       fs.rmSync(temporary, { force: true });
     }
-    this.written.set(value.summary.id, generation);
     const pending = this.pending.get(value.summary.id);
     if (pending && pending.generation < generation) this.pending.delete(value.summary.id);
   }
@@ -256,20 +417,21 @@ export class ThreadStorage {
         const id = value.summary.id;
         if ((this.written.get(id) ?? 0) > generation) continue;
         const file = path.join(this.dir, `${id}.json`);
-        const temporary = `${file}.${generation}.tmp`;
+        let temporary: string | undefined;
         try {
+          const write = this.prepare(value, file);
+          temporary = `${write.file}.${generation}.tmp`;
           await fsp.mkdir(this.dir, { recursive: true, mode: 0o700 });
-          await fsp.writeFile(temporary, this.text(value), { mode: 0o600 });
+          await fsp.writeFile(temporary, write.text, { mode: 0o600 });
           // A newer saveNow may have landed while this was being written: never replace it with older state.
           if ((this.written.get(id) ?? 0) > generation) { await fsp.rm(temporary, { force: true }); continue; }
           // The generation check and replacement must share one main-event-loop turn. An async
           // rename can finish AFTER saveNow has committed a newer generation and erase its input.
           // Only the metadata replacement is synchronous; preparing/writing snapshot bytes stays async.
-          fs.renameSync(temporary, file);
-          this.written.set(id, generation);
+          this.commit(id, generation, temporary, write);
         } catch (error) {
           failed = (error as Error).message;
-          await fsp.rm(temporary, { force: true }).catch(() => undefined);
+          if (temporary) await fsp.rm(temporary, { force: true }).catch(() => undefined);
           const newer = this.pending.get(id);
           if (!newer || newer.generation < generation) this.pending.set(id, entry);
         }
