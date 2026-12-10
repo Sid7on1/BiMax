@@ -1,0 +1,40 @@
+{
+  "appAsarSha256": "06f45cad80f818f5104b264b94cd14cc78be787ad0e3bf8fcacbbbf890601812",
+  "scope": "Signed arm64 app, disposable chat and project, 720 x 480",
+  "checks": {
+    "singleCloseAndNoLaneDropdown": true,
+    "reopenedFromCanvas": true,
+    "dragSwitchesOnReleaseWithoutOpeningIntermediatePages": true,
+    "releaseAwayCancels": true,
+    "keyboardAndOpenFileReturn": true,
+    "sidebarDrag": true,
+    "settingsOpensOnClickOnly": true,
+    "leftEdgeRevealsAndDismissesWithoutReflow": true,
+    "singleCloseInWideMode": true
+  },
+  "installedPath": "/Applications/Bimax.app",
+  "verification": {
+    "productionBuild": true,
+    "desktopTypecheck": true,
+    "targetedJest": {
+      "suites": 3,
+      "passed": 97
+    },
+    "strictBundleSignature": true,
+    "desktopPackageGate": true,
+    "appActionsGate": true
+  },
+  "liveProfile": {
+    "identicalFilesAndLinksAtSwap": 999,
+    "savedChats": 170,
+    "identicalSavedChatsAfterLaunch": 170,
+    "desktopAndEngineSettingsMatchedAfterLaunch": true,
+    "artifactFilesMatchedAfterLaunch": true,
+    "normalWindowOpened": true,
+    "oneVisibleCloseControl": true,
+    "laneDropdownAbsent": true,
+    "existingChatsMatchedAfterWindowOpened": true,
+    "desktopAndEngineSettingsMatchedAfterWindowOpened": true,
+    "rollbackBundleRetained": true
+  }
+}

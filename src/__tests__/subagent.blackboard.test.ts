@@ -1,4 +1,32 @@
 import { SubAgentBlackboard, scopesOverlap } from '../core/subagent.blackboard';
+import { peerContext, teamText } from '../core/subagent.context';
+
+test('peer snapshots include saved notes and reports only from the same team', () => {
+  const board = new SubAgentBlackboard();
+  board.register('reader', 'BiMax', 'reader', 'assignment', undefined, 'project-task');
+  board.register('writer', 'BiMax', 'writer', 'assignment', undefined, 'project-task');
+  board.register('foreign', 'BiMax', 'foreign', 'assignment', undefined, 'another-task');
+  board.setMemoryNote('writer', 'Sample facts use the A format.');
+  board.markDone('foreign', 'PRIVATE FROM ANOTHER TASK');
+  let snapshot = peerContext(board.all(), 'project-task', 'reader');
+  expect(snapshot).toContain('Sample facts use the A format.');
+  expect(snapshot).not.toMatch(/reader|PRIVATE FROM ANOTHER TASK/);
+  board.markDone('writer', 'The A format is verified.');
+  snapshot = peerContext(board.all(), 'project-task', 'reader');
+  expect(snapshot).toContain('The A format is verified.');
+});
+
+test('team context masks configured credentials even when they have no recognizable prefix', () => {
+  const previous = process.env.NVIDIA_API_KEY;
+  process.env.NVIDIA_API_KEY = 'synthetic-picker-a, synthetic-picker-b';
+  try {
+    expect(teamText('Keys synthetic-picker-a and synthetic-picker-b.', 150))
+      .toBe('Keys [redacted:provider-key] and [redacted:provider-key].');
+  } finally {
+    if (previous === undefined) delete process.env.NVIDIA_API_KEY;
+    else process.env.NVIDIA_API_KEY = previous;
+  }
+});
 
 describe('scopesOverlap', () => {
   it('detects equal, prefix, and disjoint scopes', () => {

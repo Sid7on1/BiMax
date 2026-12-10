@@ -1,0 +1,72 @@
+{
+  "bundle": "/Applications/Bimax.app",
+  "asarSha256": "cf60315e509e13324c12e03aad3b4a8233a40a638759854892724d82b3b8d48c",
+  "provider": "deterministic loopback HTTP through the real Bimax engine",
+  "requests": [
+    {
+      "kind": "reply",
+      "model": "z-ai/glm-4.7",
+      "sawPrompt": true,
+      "chunks": 54,
+      "done": true
+    },
+    {
+      "kind": "title",
+      "model": "z-ai/glm-4.7",
+      "sawPrompt": true,
+      "chunks": 0,
+      "done": true
+    }
+  ],
+  "reply": {
+    "id": "msg-1796807724184-y4p4f",
+    "bytes": 4711,
+    "sha256": "a1f49ac97a003fff964da0aacd55891cb79d15dce4c45decb6f00081b6934cad"
+  },
+  "switchedBeforeCompletion": true,
+  "artifactsOpenBeforeAndAfterSwitch": true,
+  "previousArtifactPreviewCleared": true,
+  "savedArtifactMatchedAfterRelaunch": true,
+  "bothDraftsReopenedExactly": true,
+  "noCrossChatMessages": true,
+  "noOverflow": true,
+  "appRelaunched": true,
+  "staticProjectCaption": true,
+  "recentsAndWorkspaceInSidebar": true,
+  "liveProfile": {
+    "identicalEntriesAcrossSwap": 1020,
+    "savedChats": 184,
+    "savedChatsMatchedAfterLaunch": 184,
+    "settingsMatchedAfterLaunch": true,
+    "artifactsMatchedAfterLaunch": true,
+    "tokenLimitsMatchedAfterLaunch": true,
+    "macOSKeychainPromptObserved": true,
+    "normalWindowOpened": true
+  },
+  "rollbackBundleRetained": true,
+  "signature": {
+    "deepStrictPassed": true,
+    "sameDesignatedRequirement": true
+  },
+  "verification": {
+    "desktopTypecheck": "passed",
+    "productionBuild": "passed",
+    "desktopPackage": "passed",
+    "appActions": "passed",
+    "jest": {
+      "suites": 7,
+      "passed": 142
+    }
+  },
+  "fixtureSha256": "fc0e16e5e79ece8ca13e439ca3ab1424ec8007040bd3b0b7ba6b9d09f72bd73e",
+  "screenshots": {
+    "streaming": {
+      "path": "/private/tmp/bimax-chat-header.BHyeDe/installed/streaming.png",
+      "sha256": "36e58cb9bec0c342e99ba9aa02bb827ca81d1877e560eb9e715d1ed21cb95ebc"
+    },
+    "reopened": {
+      "path": "/private/tmp/bimax-chat-header.BHyeDe/installed/reopened.png",
+      "sha256": "4b3e4d35f31aae6362947b0b6058d5798d516b13d97e5089658e398bb3956997"
+    }
+  }
+}

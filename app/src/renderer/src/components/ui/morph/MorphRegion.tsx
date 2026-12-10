@@ -16,7 +16,7 @@
  * control triggered it*) and it is the wrong one, for a reason §75 states directly: **hiding and
  * unhiding a persistent sidebar is a structural width transition**, and only *a small button
  * creating a contextual region* is a Seed Morph. These two bars are persistent. They have splitters,
- * they have remembered widths, they are in the layout group, and the user opens and closes them
+ * they are in the layout group, and the user opens and closes them
  * dozens of times a session. A 700px diagonal flight across the workspace every time is the
  * "animation spectacle" §8 rules out, and it also makes the same panel arrive from a different
  * direction depending on which of five controls the user happened to use.
@@ -62,7 +62,7 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { cn } from '../../../lib/cn';
-import type { MorphFrame } from './controller';
+import type { MorphFrame, MorphTiming } from './controller';
 import { edgeOf, type DestinationKind, type MorphGeometry } from './geometry';
 import { paintRegionClip, releaseRegion } from './paint';
 import { useMorphDriver } from './use-morph';
@@ -77,6 +77,7 @@ export interface MorphRegionProps {
   seed?: SeedHandle;
   /** `sidebar` or `inspector`. Decides the spring and the glass, not the placement. */
   kind: Extract<DestinationKind, 'sidebar' | 'inspector'>;
+  timing?: MorphTiming;
   /** Fired when the collapse has finished, so the parent can drop the region from the layout. */
   onCollapsed?: () => void;
   /** Fired when the region has taken ownership of its own geometry. */
@@ -87,7 +88,7 @@ export interface MorphRegionProps {
 }
 
 export function MorphRegion({
-  open, seed, kind, onCollapsed, onSettled, onFrame, className, children,
+  open, seed, kind, timing, onCollapsed, onSettled, onFrame, className, children,
 }: MorphRegionProps): React.ReactElement {
   const [region, setRegion] = useState<HTMLDivElement | null>(null);
   /*
@@ -163,6 +164,7 @@ export function MorphRegion({
   const { active } = useMorphDriver({
     open,
     kind: () => kind,
+    timing,
     resolve,
     elements,
     paint,
@@ -185,7 +187,7 @@ export function MorphRegion({
           aria-hidden
           // Decorative for its whole life: the region underneath owns every interaction, and a
           // shell that ate clicks would produce dead presses along the edge of an opening panel.
-          className="morph-surface liquid-glass pointer-events-none z-50"
+          className="morph-surface liquid-glass pointer-events-none z-[33]"
         />,
         document.body,
       )}

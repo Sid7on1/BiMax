@@ -367,6 +367,46 @@ describe('AgentLoop — honors an AbortSignal', () => {
  * up to a bound. Past the bound it surfaces the error instead of spinning.
  */
 describe('AgentLoop — retries transient errors then gives up', () => {
+  it('settles one Desktop stall and closes the unfinished request in model history', async () => {
+    const env = jest.replaceProperty(process, 'env', { ...process.env, BIMAX_DESKTOP_ONE_MODEL: '1' });
+    const prompt = 'Give me the HTML for an igloo.';
+    const turns: Array<Array<{ role: string; content?: unknown }>> = [];
+    const mockLlm: LLMProvider = {
+      async *chat(messages): AsyncGenerator<ChatEvent> {
+        turns.push(messages.slice());
+        if (turns.length === 1) {
+          yield { type: 'thinking', text: 'Planning the HTML.' };
+          yield { type: 'error', message: 'The provider stream stalled', recoverable: true, kind: 'transient', stallPhase: 'mid-stream', retryAfterSecs: 0 };
+        } else {
+          yield { type: 'token', text: 'Hello again.' };
+          yield { type: 'done' };
+        }
+      },
+    };
+    const loop = new AgentLoop(mockLlm, new ToolRegistry());
+    const failed = jest.fn();
+    engineEvents.on('turn_failure', failed);
+    try {
+      let first = '';
+      for await (const chunk of loop.execute([{ role: 'user', content: prompt }], 'sys', { maxIterations: 5 })) first += chunk;
+      expect(turns).toHaveLength(1);
+      expect(failed).toHaveBeenCalledTimes(1);
+      expect(first).toContain('The provider stream stalled');
+      const next = [...loop.messages, { role: 'user' as const, content: 'hi' }];
+      let second = '';
+      for await (const chunk of loop.execute(next, 'sys', { maxIterations: 5 })) second += chunk;
+      expect(turns[1].slice(-3)).toEqual([
+        { role: 'user', content: prompt },
+        { role: 'assistant', content: 'The provider stopped responding before I could finish this request.' },
+        { role: 'user', content: 'hi' },
+      ]);
+      expect(second).toBe('Hello again.');
+    } finally {
+      engineEvents.off('turn_failure', failed);
+      env.restore();
+    }
+  });
+
   it('re-asks after a transient error and completes on the next attempt', async () => {
     let call = 0;
     const mockLlm: LLMProvider = {

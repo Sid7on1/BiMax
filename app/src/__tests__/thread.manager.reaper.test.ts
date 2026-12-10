@@ -1,4 +1,6 @@
 import { ThreadManager, IDLE_ENGINE_TTL_MS } from '../main/thread.manager';
+import { engineReducer } from '../renderer/src/engine.state';
+import { PROTOCOL_VERSION } from '../renderer/src/protocol';
 
 /**
  * An engine costs 227 MB whether it is working or finished (measured 2026-09-19), and nothing used
@@ -56,6 +58,77 @@ test('the thread on screen, a busy one, and one with queued work are all left al
     expect(threads.reapIdleEngines()).toEqual([]);
     expect((threads as any).records.get(id).engine).toBeDefined();
   }
+});
+
+test('reading an old project renews its idle grace without changing the saved activity order', () => {
+  const { threads } = manager();
+  const id = threads.create('/tmp/old-project');
+  const next = threads.create('/tmp/next-project');
+  threads.start(id);
+  const record = threads.get(id);
+  record.summary.status = 'idle';
+  stale(threads, id);
+  const updatedAt = record.summary.updatedAt;
+
+  threads.select(id);
+  threads.select(next);
+
+  expect(record.summary.updatedAt).toBe(updatedAt);
+  expect(threads.reapIdleEngines()).toEqual([]);
+  expect(threads.reapIdleEngines(Date.now() + IDLE_ENGINE_TTL_MS)).toEqual([id]);
+});
+
+test('warming a reclaimed engine preserves history beyond its replay window and the accepted input', () => {
+  const { threads, engines } = manager();
+  const id = threads.create('/tmp/long-project');
+  threads.start(id);
+  const record = threads.get(id);
+  record.summary.sessionId = 'saved-session';
+  record.summary.status = 'idle';
+  const entries = Array.from({ length: 430 }, (_, index) => ({
+    id: `reply-${index}`, role: 'assistant', content: `Saved reply ${index}`, timestamp: new Date(0).toISOString(),
+  }));
+  record.state = engineReducer(record.state, { type: 'outbound', msg: {
+    t: 'event', name: 'session_restore', args: [{ id: 'saved-session', entries }],
+  } });
+  stale(threads, id);
+  expect(threads.reapIdleEngines()).toEqual([id]);
+
+  threads.submit(id, 'New question');
+  threads.receive(id, { t: 'ready', protocol: PROTOCOL_VERSION });
+  expect(engines[1].sendFromRenderer).toHaveBeenCalledWith({ t: 'resume', id: 'saved-session' });
+  const before = record.state.items;
+  threads.receive(id, { t: 'event', name: 'session_restore', args: [{ id: 'saved-session', entries: entries.slice(-400) }] });
+
+  expect(before).toHaveLength(431);
+  expect(record.state.items).toBe(before);
+  expect(engines[1].sendFromRenderer.mock.calls.filter(([msg]) => msg.t === 'input')).toHaveLength(1);
+});
+
+test('a cold reopen keeps the full saved timeline and merges later engine receipts once', () => {
+  const first = manager();
+  const id = first.threads.create('/tmp/cold-project');
+  const record = first.threads.get(id);
+  record.summary.sessionId = 'saved-session';
+  const timestamp = new Date(0).toISOString();
+  const entries = Array.from({ length: 430 }, (_, sequence) => ({
+    id: `reply-${sequence}`, role: 'assistant', content: `Saved update ${sequence}`, segment: 'commentary', timestamp,
+  }));
+  const firstTool = { id: 'provider-tool', activityId: 'stable-tool', role: 'tool', toolName: 'ReadFileTool',
+    input: '{}', output: 'Tool result', status: 'success', startTime: timestamp, endTime: timestamp };
+  const restore = (entries: any[]) => ({ t: 'event' as const, name: 'session_restore', args: [{ id: 'saved-session', entries }] });
+  record.state = engineReducer(record.state, { type: 'outbound', msg: restore([...entries, firstTool]) });
+  const cold = manager();
+  cold.threads.loadSaved(JSON.parse(JSON.stringify(record)));
+  cold.threads.select(id);
+  cold.threads.start(id);
+  cold.threads.receive(id, { t: 'ready', protocol: PROTOCOL_VERSION });
+  const reply = { id: 'terminal', role: 'assistant', content: 'Confirmed conclusion', segment: 'response', timestamp };
+  cold.threads.receive(id, restore([...entries.slice(-397), firstTool, reply, reply]));
+  const reopened = cold.threads.get(id).state.items;
+  expect(reopened.slice(0, -1)).toEqual(record.state.items);
+  expect(reopened.at(-1)).toMatchObject({ msg: reply });
+  expect(cold.engines[0].sendFromRenderer.mock.calls).toEqual([[{ t: 'resume', id: 'saved-session' }]]);
 });
 
 test('the sweep is not armed by merely constructing a manager', () => {

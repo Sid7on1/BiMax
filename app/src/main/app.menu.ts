@@ -12,11 +12,10 @@ import type { MenuItemConstructorOptions } from 'electron';
  * keeps one handler per key and a menu click sends the same command the key runs. Settings (⌘,) is the
  * one the page does not handle, so the menu owns it.
  *
- * Computer Use is an app-owned feature. Its entry opens a normal task; grants stay contextual.
  */
 export type MenuCommand =
   | 'new-thread' | 'open-project' | 'toggle-sidebar' | 'toggle-panel' | 'command-palette'
-  | 'terminal' | 'settings' | 'app-health' | 'close-tab';
+  | 'terminal' | 'settings' | 'app-health' | 'close-tab' | 'workspace';
 
 export interface AppMenuOptions {
   appName: string;
@@ -27,7 +26,6 @@ export interface AppMenuOptions {
   send: (command: MenuCommand) => void;
   /** Open the ⌘2 bar. Its shortcut is global and user-chosen, so it is not a menu accelerator. */
   openQuickBar: () => void;
-  computerUse: () => void;
   /** The ⌘2 bar's shortcut as shown to people, e.g. "⌘2". */
   quickShortcut: string;
 }
@@ -60,7 +58,6 @@ export function appMenuTemplate(options: AppMenuOptions): MenuItemConstructorOpt
     submenu: [
       shown('New Thread', 'CommandOrControl+N', 'new-thread'),
       { label: `New Task in a Folder (${quickShortcut})`, click: openQuickBar },
-      ...(isMac ? [{ label: 'Computer Use…', click: options.computerUse }] : []),
       { type: 'separator' },
       shown('Open Project…', 'CommandOrControl+O', 'open-project'),
       { type: 'separator' },
@@ -93,6 +90,7 @@ export function appMenuTemplate(options: AppMenuOptions): MenuItemConstructorOpt
     label: 'View',
     submenu: [
       shown('Command Palette…', 'CommandOrControl+K', 'command-palette'),
+      shown('Workspace', 'CommandOrControl+Shift+H', 'workspace'),
       { type: 'separator' },
       shown('Show or Hide Sidebar', 'CommandOrControl+B', 'toggle-sidebar'),
       shown('Show or Hide Right Panel', 'CommandOrControl+J', 'toggle-panel'),

@@ -1,0 +1,148 @@
+{
+  "appAsarSha256": "20c2d29fbb94d8e20dbea5f5f6d3c127a406790ae2fe5e344233f541f3d5d04d",
+  "layout": [
+    {
+      "label": "live",
+      "width": 1180,
+      "height": 800,
+      "chatWidth": 565,
+      "outputsWidth": 401,
+      "previewHeight": 564,
+      "outside": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "fits": true,
+      "liveTables": 12,
+      "bottomGap": 0
+    },
+    {
+      "label": "live with held draft",
+      "width": 720,
+      "height": 480,
+      "chatWidth": 255,
+      "outputsWidth": 273,
+      "previewHeight": 221,
+      "outside": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "fits": true,
+      "liveTables": 24,
+      "bottomGap": 0
+    },
+    {
+      "label": "sending",
+      "width": 720,
+      "height": 480,
+      "chatWidth": 255,
+      "outputsWidth": 273,
+      "previewHeight": 221,
+      "outside": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "fits": true,
+      "liveTables": 0,
+      "bottomGap": 0
+    },
+    {
+      "label": "retry",
+      "width": 720,
+      "height": 480,
+      "chatWidth": 255,
+      "outputsWidth": 273,
+      "previewHeight": 221,
+      "outside": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "fits": true,
+      "liveTables": 0,
+      "bottomGap": 0
+    },
+    {
+      "label": "after successful retry",
+      "width": 720,
+      "height": 480,
+      "chatWidth": 255,
+      "outputsWidth": 273,
+      "previewHeight": 221,
+      "outside": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "fits": true,
+      "liveTables": 0,
+      "bottomGap": 0
+    },
+    {
+      "label": "reopened",
+      "width": 720,
+      "height": 480,
+      "chatWidth": 312,
+      "outputsWidth": 274,
+      "previewHeight": 221,
+      "outside": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "fits": true,
+      "liveTables": 0,
+      "bottomGap": 0
+    }
+  ],
+  "streamedCharacters": 24024,
+  "streamedTables": 24,
+  "calls": {
+    "live": 1,
+    "held": 1,
+    "queue": 1
+  },
+  "sameInputOnRetry": true,
+  "heldSendAcceptedOnce": true,
+  "backendQueueRetriedOnce": true,
+  "savedOutputReopenedExact": true,
+  "upwardScrollPausesFollow": true,
+  "followedAfterRetry": true,
+  "exactVersionComparison": true,
+  "scope": "Locally signed Bimax for Mac arm64, disposable profile, scripted loopback provider",
+  "fault": "The disposable main process rejected the first held draft before acceptance. Retry called the real IPC handler.",
+  "viewportOverflowFields": [
+    "window",
+    "transcript",
+    "composerToolbar",
+    "outputsPanel"
+  ],
+  "baselineRetryBottomGapPx": 107,
+  "fixtureScreenshots": {
+    "stream-narrow.png": {
+      "path": "/private/tmp/bimax-chat-composer-proof-0OJ013/stream-narrow.png",
+      "sha256": "28a3d109da0a489e34ef22fd1e97f1afe093de72f5235e8b692dbf7179a38d00"
+    },
+    "retry-narrow.png": {
+      "path": "/private/tmp/bimax-chat-composer-proof-0OJ013/retry-narrow.png",
+      "sha256": "f1a8b844f27bd31fb9df352b07906605b310e5b7df4417ccdd8cedb60434fe35"
+    },
+    "output-versions.png": {
+      "path": "/private/tmp/bimax-chat-composer-proof-0OJ013/output-versions.png",
+      "sha256": "e154225df9fdd45a16a436874b344463eb98e0d4a110c1a8221788288b6c0970"
+    }
+  },
+  "limits": [
+    "The trial uses synthetic long history and contents.",
+    "The optional browser probe stopped at its Markdown footnote assertion before reaching Outputs."
+  ]
+}

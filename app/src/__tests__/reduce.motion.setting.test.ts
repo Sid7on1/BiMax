@@ -11,8 +11,7 @@ import { prefersReducedMotion } from '../renderer/src/components/ui/motion';
 
 const css = fs.readFileSync(path.resolve(__dirname, '../renderer/src/styles.css'), 'utf8');
 
-/** Every selector inside a `@media (prefers-reduced-motion: reduce)` block, comments stripped. */
-function mediaSelectors(): string[] {
+function reducedMotionBlocks(): string[] {
   const out: string[] = [];
   let at = 0;
   for (;;) {
@@ -25,17 +24,15 @@ function mediaSelectors(): string[] {
       if (css[i] === '{') depth++;
       else if (css[i] === '}' && --depth === 0) break;
     }
-    const body = css.slice(open + 1, i).replace(/\/\*[\s\S]*?\*\//g, '');
-    for (const [, sel] of body.matchAll(/([^{}]+)\{[^{}]*\}/g)) {
-      for (const one of sel.split(',')) if (one.trim()) out.push(one.trim());
-    }
+    out.push(css.slice(open + 1, i).replace(/\/\*[\s\S]*?\*\//g, ''));
     at = i;
   }
   return out;
 }
 
 test('every reduced-motion rule has a twin under the setting', () => {
-  const selectors = mediaSelectors();
+  const selectors = reducedMotionBlocks().flatMap(block => [...block.matchAll(/([^{}]+)\{[^{}]*\}/g)])
+    .flatMap(([, selector]) => selector.split(/,(?![^()]*\))/g).map(value => value.trim()).filter(Boolean));
   expect(selectors.length).toBeGreaterThan(15);
   for (const selector of selectors) {
     const twin = selector === ':root' ? ':root[data-reduce-motion]' : `:root[data-reduce-motion] ${selector}`;
@@ -46,7 +43,7 @@ test('every reduced-motion rule has a twin under the setting', () => {
 });
 
 test('the twin tokens match the media tokens value for value', () => {
-  const media = css.match(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?:root \{([^}]*)\}/)![1];
+  const media = reducedMotionBlocks().join('\n').match(/:root \{([^}]*)\}/)![1];
   const twin = css.match(/:root\[data-reduce-motion\] \{([^}]*)\}/)![1];
   const decls = (block: string): string[] => block.split(';').map((d) => d.replace(/\s+/g, ' ').trim()).filter(Boolean).sort();
   expect(decls(twin)).toEqual(decls(media));

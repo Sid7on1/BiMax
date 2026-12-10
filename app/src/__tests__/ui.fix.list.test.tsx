@@ -5,8 +5,6 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { composerOverflow, COMPOSER_MAX_HEIGHT, approvalLevel } from '../renderer/src/composer.model';
 import { createHoverIntent, HOVER_CLOSE_DELAY_MS } from '../renderer/src/hover.intent';
-import { AttachmentWell } from '../renderer/src/components/AttachmentWell';
-import { QUICK_TOGGLES, toggleValue } from '../renderer/src/quick.settings';
 import { visibleThreads, THREADS_PAGE } from '../renderer/src/threads.list.model';
 import { QuickBarLesson } from '../renderer/src/components/ProjectWelcome';
 import { ancestorsOf, closeTabs, cycleTab, filesToClose, neighbourAfterClose, tabLabel } from '../renderer/src/workbench.tabs';
@@ -20,7 +18,6 @@ import { inspectorTabs, type WorkbenchTab } from '../renderer/src/inspector.mode
 // The renderer's `window.bimax` declaration, which ProjectWelcome compiles against.
 import type {} from '../renderer/src/global';
 import { CONFIG_WIRE_KEYS } from '../../../src/protocol/config.wire';
-import { GATE_KEYS } from '../../../src/engine/gate.flags';
 import { Markdown } from '../renderer/src/markdown';
 
 /**
@@ -44,7 +41,7 @@ describe('item 1 — the placeholder never gets a scrollbar', () => {
   });
   test('the field applies the rule, refits on width changes, and the placeholder is one line', () => {
     const composer = read('app/src/renderer/src/components/Composer.tsx');
-    expect(composer).toContain('ta.style.overflowY = composerOverflow(ta.value, full)');
+    expect(composer).toContain('ta.style.overflowY = composerOverflow(ta.value, full, maxHeight)');
     expect(composer).toContain('new ResizeObserver(');
     expect(css).toMatch(/\.composer-input::placeholder \{ white-space: nowrap; overflow: hidden; text-overflow: ellipsis; \}/);
   });
@@ -67,49 +64,26 @@ describe('items 2, 3, 13 — floating surfaces are readable over live content', 
   });
 });
 
-describe('item 4 — the + that opens the attach tray closes it', () => {
-  test('the tray has no Done button of its own', () => {
-    const tray = renderToStaticMarkup(
-      <AttachmentWell attachments={[]} dragging={false} onPick={() => undefined} onRemove={() => undefined} onClose={() => undefined} />,
-    );
-    expect(tray).not.toContain('Done');
-    expect(tray).toContain('Choose files or drop them here');
-  });
-  test('the composer\'s + toggles: it closes when the tray is open and says so', () => {
-    const composer = read('app/src/renderer/src/components/Composer.tsx');
-    expect(composer).toContain('onClick={wellOpen ? closeWell : openWell}');
-    expect(composer).toContain('aria-expanded={wellOpen}');
-    expect(composer).toContain("aria-label={wellOpen ? 'Close the attach tray' : 'Attach files'}");
-  });
-});
-
-describe('item 5 — Settings hover holds quick switches, not App health', () => {
-  const sidebar = read('app/src/renderer/src/components/TaskSidebar.tsx');
-  test('App health is gone from the sidebar', () => {
+describe('Profile and Settings on the rail', () => {
+  test('Profile gives access to Settings and Appearance', () => {
+    const sidebar = read('app/src/renderer/src/components/TaskSidebar.tsx');
+    const rail = read('app/src/renderer/src/components/SidebarRail.tsx');
+    expect(rail).toContain('aria-label="Home"');
+    expect(rail.match(/<button\b/g)).toHaveLength(1);
+    expect(rail).toContain('label="Profile"');
+    expect(rail).toContain('label="Settings"');
+    expect(rail).toContain('aria-label="Appearance"');
+    expect(sidebar).not.toContain('onOpenSettings');
+    expect(sidebar).not.toContain('Change appearance');
+    expect(sidebar).not.toContain('Quick settings');
     expect(sidebar).not.toMatch(/label: 'App health'/);
-    expect(sidebar).not.toContain('onOpenMachineHealth');
-    expect(sidebar).not.toContain('HardDrive');
-    expect(sidebar).toContain('aria-label="Quick settings"');
   });
-  test('four or five switches, every one of them reaching something live', () => {
-    expect(QUICK_TOGGLES.length).toBeGreaterThanOrEqual(4);
-    expect(QUICK_TOGGLES.length).toBeLessThanOrEqual(5);
-    // Applied by the PAGE, not the engine: each needs a reader in the renderer.
-    const app = read('app/src/renderer/src/App.tsx');
-    const pageApplied: Record<string, boolean> = {
-      reducedMotion: app.includes('applyMotionPreference(config.reducedMotion)'),
-      notificationBell: app.includes('setTurnSound(config.notificationBell === true)') && app.includes('window.bimax.beep?.()'),
-    };
-    for (const toggle of QUICK_TOGGLES) {
-      expect([toggle.key, CONFIG_WIRE_KEYS.includes(toggle.key as never)]).toEqual([toggle.key, true]);
-      const live = (GATE_KEYS as readonly string[]).includes(toggle.key) || pageApplied[toggle.key] === true;
-      expect([toggle.key, live]).toEqual([toggle.key, true]);
+
+  test('the full Settings still exposes all five switches', () => {
+    const settings = read('app/src/renderer/src/components/SettingsDialog.tsx');
+    for (const key of ['notificationBell', 'selfCritic', 'autoVerify', 'gitAutoCommit', 'reducedMotion']) {
+      expect(settings).toContain(`key: '${key}'`);
     }
-  });
-  test('unset reads as off', () => {
-    expect(toggleValue(null, 'selfCritic')).toBe(false);
-    expect(toggleValue({}, 'selfCritic')).toBe(false);
-    expect(toggleValue({ selfCritic: true }, 'selfCritic')).toBe(true);
   });
 });
 
@@ -162,9 +136,8 @@ describe('item 12 — the permission pill states the engine\'s gates', () => {
     expect(approvalLevel({ askBeforeEdits: true, readOnly: true, unattended: true })).toBe('readOnly');
     expect(approvalLevel(undefined)).toBeNull();
   });
-  test('"Custom rules" unfolds its choices instead of closing and sending nothing', () => {
+  test('the permission pill reads the confirmed engine state', () => {
     const composer = read('app/src/renderer/src/components/Composer.tsx');
-    expect(composer).toContain('if (!entry.autonomy) { setCustomOpen((value) => !value); return; }');
     expect(composer).toContain('const engineLevel = approvalLevel(snapshot?.approvals);');
   });
 });
@@ -178,16 +151,24 @@ describe('item 13 — no decorative thinking budget', () => {
   });
 });
 
-describe('item 14 — the peek is readable over the conversation', () => {
-  test('peeking, the sidebar takes the floating density', () => {
-    // The rule, not its exact text: item 10 added the peek's own blur to the same rule.
-    const peek = css.slice(css.indexOf('.sidebar-peek .sidebar-shell {'), css.indexOf('}', css.indexOf('.sidebar-peek .sidebar-shell {')));
-    expect(peek).toContain('background: color-mix(in srgb, var(--glass-solid) 94%, transparent);');
+describe('The sidebar uses one surface in each theme', () => {
+  test('the rail switches between chat and the visible sidebar surface', () => {
+    expect(css).toMatch(/\.sidebar-rail \{[^}]*background-color: var\(--workspace-chat-surface\);/);
+    expect(css).toMatch(/\[data-sidebar-visible\] \.sidebar-rail \{[^}]*background-color: var\(--sidebar-surface\);/);
+    expect(css).toMatch(/\.sidebar-shell \{[^}]*background: var\(--sidebar-surface\);/);
     expect(read('app/src/renderer/src/App.tsx')).toContain('className="sidebar-peek ');
+  });
+
+  test('the rail divider remains visible while the sidebar is closed', () => {
+    const divider = css.match(/\.sidebar-rail::after \{([^}]*)\}/)?.[1];
+    expect(divider).toContain('width: 1px');
+    expect(divider).toContain('background: var(--color-line)');
+    expect(divider).not.toMatch(/opacity:\s*0/);
+    expect(css).not.toContain('[data-sidebar-visible] .sidebar-rail::after');
   });
 });
 
-describe('item 15 — the peek survives the trip from the toggle to the panel', () => {
+describe('The peek survives the trip from the edge to the panel', () => {
   beforeEach(() => jest.useFakeTimers());
   afterEach(() => jest.useRealTimers());
 
@@ -205,8 +186,8 @@ describe('item 15 — the peek survives the trip from the toggle to the panel', 
   test('reaching the panel before the delay keeps it open', () => {
     const seen: boolean[] = [];
     const intent = createHoverIntent((open) => seen.push(open));
-    intent.enter();           // the toggle
-    intent.leave();           // …off the toggle, across the header
+    intent.enter();           // the window edge
+    intent.leave();           // across the rail
     jest.advanceTimersByTime(HOVER_CLOSE_DELAY_MS / 2);
     intent.enter();           // the panel
     jest.advanceTimersByTime(HOVER_CLOSE_DELAY_MS * 4);
@@ -227,7 +208,15 @@ describe('item 15 — the peek survives the trip from the toggle to the panel', 
     const app = read('app/src/renderer/src/App.tsx');
     expect(app).not.toContain('setSidebarPeek(false)');
     expect(app).toContain('onMouseLeave={() => peekIntent.leave()}');
-    expect(app).toContain('onPeekLeave={() => peekIntent.leave()}');
+    const chrome = read('app/src/renderer/src/components/TitleBar.tsx');
+    expect(chrome).toContain('aria-pressed={pinned}');
+    expect(chrome).toContain('onClick={onToggle}');
+    expect(app).not.toContain('onPeekSidebar');
+    expect(app).toContain('className="sidebar-peek-edge no-drag');
+    expect(app).toContain('const sidebarCanPeek = hasProject && !sidebarInLayout;');
+    expect(css).toContain('transition: transform var(--sidebar-close-duration) var(--sidebar-close-ease)');
+    expect(css).toContain('transition: transform var(--sidebar-open-duration) var(--sidebar-open-ease)');
+    expect(read('app/src/renderer/src/pane.flight.ts')).toContain('const timing = open ? sidebarTiming.open : sidebarTiming.close;');
     expect(read('app/src/renderer/src/components/TaskSidebar.tsx')).toContain("!peek && 'drag-region'");
   });
 });
@@ -246,11 +235,12 @@ describe('item 18 — no card that looks like a button and goes nowhere', () => 
   });
 });
 
-describe('item 20 — the welcome says what Bimax does that others do not', () => {
-  test('no generic headline', () => {
+describe('the welcome screen focuses on opening or resuming a project', () => {
+  test('offers the project entry path without the draft or sample dashboard', () => {
     const welcome = read('app/src/renderer/src/components/ProjectWelcome.tsx');
-    const heading = welcome.match(/<h1[^>]*>\s*([^<]+?)\s*<\/h1>/)?.[1];
-    expect(heading).toBe('Work you can verify.');
+    expect(welcome).toContain('Open a project folder to start a chat.');
+    expect(welcome).toContain('await window.bimax.pickFolder()');
+    expect(welcome).not.toMatch(/welcome-draft|welcome-evidence|Run sample check/);
   });
 });
 
@@ -331,7 +321,7 @@ describe('item 8 — open files are tabs, and the tree is one click away', () =>
     return renderToStaticMarkup(
       <Inspector
         tabs={inspectorTabs({ review: null, gitStatus: null, hasProject: true, isRepo: true })}
-        active={active} onTab={() => {}} onClose={() => {}}
+        active={active} onTab={() => {}}
         review={null} gitStatus={null} checkpoints={undefined} onRefreshGit={() => {}} onCommand={() => {}}
         project="/p" onOpenFile={() => {}} lastFile={null}
         openFiles={openFiles} dirtyFiles={new Set(dirty)} onCloseFile={() => {}} onCloseFiles={() => {}} onDirty={() => {}}
@@ -355,6 +345,8 @@ describe('item 8 — open files are tabs, and the tree is one click away', () =>
   test('in the tree the tabs stay, none selected; in Terminal or Review they give the lane its height back', () => {
     const tree = render({ kind: 'lane', id: 'files' });
     expect(tree.match(/role="tab"/g)).toHaveLength(3);
+    expect(tree).toContain('aria-label="Right panel pages"');
+    expect(tree).not.toContain('Choose what this panel shows');
     expect(tree).not.toContain('aria-selected="true"');
     expect(tree).toMatch(/aria-pressed="true"[^>]*title="Show the project’s files"/);
     expect(render({ kind: 'lane', id: 'review' })).not.toContain('role="tablist"');
@@ -442,22 +434,19 @@ describe('item 10 — the sidebar and the conversation are one window', () => {
     return at < 0 ? '' : css.slice(at, css.indexOf('}', at)).replace(/\/\*[\s\S]*?\*\//g, '');
   };
 
-  test('the pinned sidebar carries no blur of its own, like the canvas and the right pane; the peek keeps it', () => {
-    // Measured on the installed window: the sidebar/canvas step is exactly their tints' difference, so the pinned
-    // blur painted nothing — it only cost a compositor pass on a full-height layer while panes fly.
+  test('the sidebar and canvas need no per-pane blur', () => {
     expect(block('.sidebar-shell')).not.toContain('backdrop-filter');
     expect(block('.app-surface')).not.toContain('backdrop-filter');
-    // The unprefixed property itself — `-webkit-backdrop-filter` contains the same text.
-    expect(block('.sidebar-peek .sidebar-shell')).toMatch(/^\s*backdrop-filter: blur\(20px\) saturate\(1\.2\);/m);
+    expect(block('.sidebar-peek .sidebar-shell')).not.toContain('backdrop-filter');
   });
 
   test('the sidebar’s name is shown whole or not at all — never "Bi…"', () => {
     const sidebar = read('app/src/renderer/src/components/TaskSidebar.tsx');
     expect(sidebar).toContain('<span className="sidebar-title shrink-0 ');
     expect(sidebar).not.toMatch(/<span className="truncate[^"]*">Bimax<\/span>/);
-    expect(sidebar).toContain("cn('sidebar-header flex h-11");
+    expect(sidebar).toContain('className="sidebar-header flex h-11');
     expect(css).toContain('.sidebar-header { container-type: inline-size; }');
-    expect(css).toContain('@container (max-width: 117px) { .sidebar-title { display: none; } }');
+    expect(css).toContain('@container (max-width: 90px) { .sidebar-title { display: none; } }');
   });
 });
 
@@ -552,10 +541,9 @@ describe('item 38 — text a comfortable width, numbers that hold still, the cod
 
   test('times, percentages, counts and key badges use the interface face, with digits that hold their width', () => {
     const sidebar = read('app/src/renderer/src/components/TaskSidebar.tsx');
-    expect(sidebar).toContain('<span className="shrink-0 text-[10px] text-faint tabular-nums">');
     expect(sidebar).toContain('<span className="glass-key shrink-0 rounded-[5px] px-1.5 py-px text-[9.5px] leading-[15px] tracking-tight">');
-    expect(read('app/src/renderer/src/components/HomeView.tsx')).toContain('<span className="shrink-0 text-[10px] text-faint tabular-nums">{relTime(task.startedAt)}</span>');
-    expect(read('app/src/renderer/src/components/Composer.tsx')).toContain("cn('shrink-0 text-[10px] tabular-nums', ctxPct >= 85");
+    expect(read('app/src/renderer/src/components/GalleryView.tsx')).toContain("tabular-nums text-dim\">{[date, detail].filter(Boolean).join(' · ')}");
+    expect(read('app/src/renderer/src/components/Composer.tsx')).toContain("cn('composer-context shrink-0 text-[10px] tabular-nums', ctxPct >= 85");
     expect(read('app/src/renderer/src/components/ProjectWelcome.tsx')).toContain('<kbd className="glass-key shrink-0 rounded-md px-2 py-1 text-[13px] text-ink">{shortcut}</kbd>');
     expect(read('app/src/renderer/src/components/MachineHealthDialog.tsx')).toContain('text-[16px] font-semibold tabular-nums');
     for (const rule of ['.evidence-count', '.status-chip']) {
@@ -577,10 +565,6 @@ describe('items 27, 32, 36 — the motion ladder', () => {
     expect(ruleOf('.pressable')).toContain('transition: transform var(--dur-snappy) var(--ease-snappy),');
     for (const rule of ['.glass-pill', '.glass-row', '.pressable']) expect(ruleOf(rule)).not.toContain('120ms ease-out');
   });
-  test('the quick-settings flyout opens with the bounce it had before batches 11-20 (owner, 2026-10-01)', () => {
-    expect(ruleOf('.glass-flyout')).toContain('animation: pop-in var(--dur-bouncy) var(--ease-bouncy) both;');
-    expect(ruleOf('.glass-flyout')).not.toContain('snappy');
-  });
   test('under Reduce Motion a driven surface does not move; it fades in', () => {
     expect(css).toContain('.morph-surface[data-reduced] { animation: fade-in 120ms ease-out both; }');
     expect(read('app/src/renderer/src/components/ui/morph/paint.ts')).toContain("surface.toggleAttribute?.('data-reduced', frame.reduced);");
@@ -590,7 +574,10 @@ describe('items 27, 32, 36 — the motion ladder', () => {
 describe('item 42 — never status by colour alone', () => {
   test('every attention dot says so in words, to a screen reader and on hover', () => {
     const inspector = read('app/src/renderer/src/components/Inspector.tsx');
-    expect(inspector.match(/rounded-full bg-amber" role="img" aria-label="Needs attention" title="Needs attention"/g)).toHaveLength(2);
+    expect(inspector).toContain('aria-label="Needs attention" title="Needs attention"');
+    const dots = read('app/src/renderer/src/components/PaneDots.tsx');
+    expect(dots).toContain("aria-description={page.attention ? 'Needs attention' : undefined}");
+    expect(dots).toContain(' · Needs attention');
     const sidebar = read('app/src/renderer/src/components/TaskSidebar.tsx');
     expect(sidebar).toMatch(/role="img"\s+aria-label="needs attention"\s+title="Needs attention"/);
   });

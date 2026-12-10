@@ -205,21 +205,17 @@ describe('the control that opens the right panel', () => {
   const read = (rel: string): string =>
     readFileSync(join(__dirname, '..', 'renderer', 'src', rel), 'utf8');
 
-  test('CanvasChrome owns it, after the spacer that pushes it to the right edge', () => {
+  test('one chrome control handles both open and close', () => {
     const chrome = read('components/TitleBar.tsx');
-    const spacer = chrome.indexOf('<span className="flex-1" />');
-    const toggle = chrome.indexOf('onToggleInspector');
-    expect(spacer).toBeGreaterThan(-1);
-    expect(chrome.indexOf('onClick={onToggleInspector}')).toBeGreaterThan(spacer);
-    expect(toggle).toBeGreaterThan(-1);
+    expect(chrome.match(/className="panel-toggle inspector-chrome-toggle no-drag"/g)).toHaveLength(1);
+    expect(chrome).toContain('aria-expanded={open} onClick={onToggle}');
+    expect(read('components/Inspector.tsx')).not.toContain('Hide the panel');
   });
 
-  test('App hands it to CanvasChrome and to nothing else', () => {
+  test('App mounts it outside the resizable panels', () => {
     const app = read('App.tsx');
-    const chrome = app.slice(app.indexOf('<CanvasChrome'), app.indexOf('/>', app.indexOf('<CanvasChrome')));
-    expect(chrome).toContain('onToggleInspector');
-    // One handler in the whole shell, and it is the one above.
-    expect(app.match(/onToggleInspector=/g)).toHaveLength(1);
+    expect(app.indexOf('<InspectorToggle open={inspectorOpen} onToggle={toggleInspector}')).toBeGreaterThan(app.indexOf('</Group>'));
+    expect(app.match(/<InspectorToggle\b/g)).toHaveLength(1);
   });
 
   test('the sidebar footer does not carry it any more', () => {

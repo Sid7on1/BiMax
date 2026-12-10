@@ -17,6 +17,9 @@ import {
   SubAgentCapacityLease,
 } from './subagent.capacity';
 import { formatSubAgentResult, SubAgentResultEnvelope } from './subagent.result';
+import { peerContext, teamText, type SubAgentTeam } from './subagent.context';
+import { buildKeyPool } from '../engine/provider';
+import { keyId } from '../credits/key.usage.ledger';
 
 // Line-delimited sentinels the sub-agent SUBPROCESS (bun-compiled binary re-execing itself) writes to
 // stdout, and the parent parses back into the same {type} messages a worker_thread posts. Shared with
@@ -25,15 +28,23 @@ export const SUB_RESULT = '\x00BIMAX_SUB_RESULT\x00';
 export const SUB_ERROR = '\x00BIMAX_SUB_ERROR\x00';
 export const SUB_EVENT = '\x00BIMAX_SUB_EVENT\x00';
 export const SUB_READY = '\x00BIMAX_SUB_READY\x00';
+export const SUB_MEMORY = '\x00BIMAX_SUB_MEMORY\x00';
 
 // The uniform surface both a Worker (Node dev/dist) and a child-process handle (bun binary) expose,
 // so the spawn/timeout/settle logic below is identical for both transports.
 interface WorkerHandle {
   on(event: 'message' | 'error' | 'exit', listener: (arg: any) => void): void;
   terminate(): void | Promise<number>;
+  shareContext?(context: string): void;
 }
 
 export interface SubAgentConfig {
+  /** Parent-owned task identity and bounded user request. */
+  team?: SubAgentTeam;
+  /** Original project memory scope, even when tools run in an isolated worktree. */
+  projectMemoryRoot?: string;
+  /** Assigned at worker launch only. Kept out of recovery checkpoints. */
+  preferredKeyId?: string;
   /** Frozen, host-admitted bot assignment; absent for ordinary sub-agent workers. */
   botRun?: import('../bots/worker.policy').BotAssignment;
   runBudget?: SharedArrayBuffer;
@@ -108,6 +119,7 @@ function translateSentinels(stdout: NodeJS.ReadableStream, emitter: import('even
         if (line.startsWith(SUB_RESULT)) emitter.emit('message', { type: 'success', result: JSON.parse(line.slice(SUB_RESULT.length)).result });
         else if (line.startsWith(SUB_ERROR)) emitter.emit('message', { type: 'error', error: JSON.parse(line.slice(SUB_ERROR.length)).error });
         else if (line.startsWith(SUB_READY)) emitter.emit('message', { type: 'ready' });
+        else if (line.startsWith(SUB_MEMORY)) emitter.emit('message', { type: 'memory_note', note: JSON.parse(line.slice(SUB_MEMORY.length)) });
         else if (line.startsWith(SUB_EVENT)) { const e = JSON.parse(line.slice(SUB_EVENT.length)); emitter.emit('message', { type: 'tool_event', subtype: e.subtype, call: e.call }); }
         // any other line is stray stdout — ignore it
       } catch { /* malformed sentinel line — ignore */ }
@@ -117,6 +129,9 @@ function translateSentinels(stdout: NodeJS.ReadableStream, emitter: import('even
 
 export class SubAgentManager {
   private activeWorkers = new Map<string, WorkerHandle>();
+  private upstreamContext = '';
+  private sentContexts = new Map<string, string>();
+  private preferredKeys = new Map<string, string>();
   private workerScriptPath: string;
   // Extra Node args for the worker thread. In dev the engine runs from TypeScript source via `tsx`,
   // so the worker must load the tsx hooks to parse the .ts entry — otherwise `new Worker(...ts)`
@@ -204,6 +219,7 @@ export class SubAgentManager {
     return {
       on: (ev, fn) => { emitter.on(ev, fn); },
       terminate: () => { void worker.terminate().catch(() => undefined); },
+      shareContext: context => worker.postMessage({ type: 'peer_context', context }),
     };
   }
 
@@ -216,19 +232,51 @@ export class SubAgentManager {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { EventEmitter } = require('events') as typeof import('events');
     const env = { ...(workerOpts.env || process.env), BIMAX_SUBAGENT_CONFIG: JSON.stringify(config) };
-    const child = spawn(process.execPath, [], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+    const child = spawn(process.execPath, [], { env, stdio: [config.team ? 'pipe' : 'ignore', 'pipe', 'inherit'] });
     const emitter = new EventEmitter();
     if (child.stdout) translateSentinels(child.stdout, emitter);
     child.on('error', (e: Error) => emitter.emit('error', e));
     child.on('exit', (code: number | null) => emitter.emit('exit', code ?? 0));
+    child.stdin?.on('error', () => { /* The worker exited before the next update. */ });
     return {
       on: (ev, fn) => { emitter.on(ev, fn); },
       terminate: () => { try { child.kill('SIGKILL'); } catch { /* best-effort */ } },
+      shareContext: context => { child.stdin?.write(JSON.stringify(context) + '\n'); },
     };
   }
 
   // The config each live task was spawned with — the recovery data the checkpoint persists.
   private spawnConfigs = new Map<string, SubAgentConfig>();
+
+  private preferredKey(config: SubAgentConfig): string | undefined {
+    if (!config.team || config.botRun || config.sandboxFloorRoot) return undefined;
+    const pool = [...new Set(buildKeyPool().map(key => keyId(key.keyStr)))];
+    if (pool.length < 2) return undefined;
+    const assigned = new Set(this.preferredKeys.values());
+    const inherited = config.preferredKeyId;
+    return pool.find(id => id !== inherited && !assigned.has(id));
+  }
+
+  public updateUpstreamContext(context: string): void {
+    if (context === this.upstreamContext) return;
+    this.upstreamContext = context;
+    this.shareTeamContext();
+  }
+
+  private shareTeamContext(): void {
+    const claims = globalSubAgentBlackboard.all();
+    for (const [id, worker] of this.activeWorkers) {
+      const team = this.spawnConfigs.get(id)?.team;
+      if (!team) continue;
+      const snapshot = peerContext(claims, team.id, id, this.upstreamContext);
+      if (this.sentContexts.get(id) === snapshot) continue;
+      this.sentContexts.set(id, snapshot);
+      try {
+        if (worker.shareContext) worker.shareContext(snapshot);
+        else (worker as Worker).postMessage({ type: 'peer_context', context: snapshot });
+      } catch { /* The worker may already be exiting. */ }
+    }
+  }
 
   /**
    * Snapshot the blackboard onto the event bus (so the /subagents view + TUI panel stay live)
@@ -242,6 +290,7 @@ export class SubAgentManager {
         .map(c => ({ claim: c, config: this.spawnConfigs.get(c.taskId)! }));
       saveCheckpoint(agents);
     } catch { /* best-effort */ }
+    this.shareTeamContext();
   }
 
   public spawnWorker(taskId: string, config: SubAgentConfig): Promise<SubAgentResultEnvelope> {
@@ -267,6 +316,9 @@ export class SubAgentManager {
       // unisolated — the pre-worktree behavior — never a spawn failure. A floored episode is
       // re-floored to the worktree so the OS sandbox confines it to its own copy.
       const capacityRootCwd = config.recoveryWorktree?.repoRoot || config.cwd;
+      if (!config.botRun && !config.sandboxFloorRoot) {
+        config = { ...config, projectMemoryRoot: config.projectMemoryRoot || capacityRootCwd };
+      }
       let worktree: WorktreeInfo | null = null;
       if (config.isolation === 'worktree') {
         if (config.recoveryWorktree) {
@@ -344,8 +396,10 @@ export class SubAgentManager {
         return changed.filter(file => !owned.some(scope => file === scope || file.startsWith(`${scope}/`)));
       };
 
-      globalSubAgentBlackboard.register(taskId, config.agentType, config.scope || '', config.prompt, config.outcomeTaskId);
-      this.spawnConfigs.set(taskId, config);
+      globalSubAgentBlackboard.prune();
+      globalSubAgentBlackboard.register(taskId, config.agentType, config.scope || '', config.prompt, config.outcomeTaskId, config.team?.id);
+      const { preferredKeyId: _inheritedKey, ...checkpointConfig } = config;
+      this.spawnConfigs.set(taskId, checkpointConfig);
       this.emitBoard();
 
       journalSubagent({
@@ -366,6 +420,8 @@ export class SubAgentManager {
 
       config.runBudget = activeRunBudget();
       config.tokenRunId = activeTokenRun();
+      const preferredKeyId = this.preferredKey(config);
+      config = { ...config, preferredKeyId };
       const workerOpts = {
         workerData: config,
         // Floored episodes get their own env copy with the floor flag — thread-scoped, so the
@@ -388,6 +444,8 @@ export class SubAgentManager {
       }
 
       this.activeWorkers.set(taskId, worker);
+      if (preferredKeyId) this.preferredKeys.set(taskId, preferredKeyId);
+      this.shareTeamContext();
 
       // Watchdog: terminate and reject if the worker produces no result in time. Cleared
       // the moment the promise settles so a healthy worker never trips it.
@@ -397,6 +455,8 @@ export class SubAgentManager {
         settled = true;
         Logger.error(`[SubAgentManager] Worker for task ${taskId} timed out after ${this.workerTimeoutMs}ms. Terminating.`);
         this.activeWorkers.delete(taskId);
+        this.sentContexts.delete(taskId);
+        this.preferredKeys.delete(taskId);
         Promise.resolve(worker.terminate()).catch(() => { /* TTL reclaims the lease */ }).finally(releaseCapacity);
         // Settle the board too — a timed-out agent must not linger as 'running' (it would show
         // forever in /subagents AND look crash-recoverable to the checkpoint).
@@ -415,6 +475,8 @@ export class SubAgentManager {
         settled = true;
         clearTimeout(timer);
         this.activeWorkers.delete(taskId);
+        this.sentContexts.delete(taskId);
+        this.preferredKeys.delete(taskId);
         releaseCapacity();
         fn();
       };
@@ -423,7 +485,14 @@ export class SubAgentManager {
         // Post-settlement guard: after a timeout (or any earlier terminal event) a late
         // success/error message must NOT re-write the board — it would flip a timed-out agent to
         // "done" or overwrite the real failure reason and fire a spurious board refresh.
-        if (settled && (message.type === 'success' || message.type === 'error')) return;
+        if (settled) return;
+        if (message.type === 'memory_note') {
+          if (config.team && typeof message.note === 'string') {
+            globalSubAgentBlackboard.setMemoryNote(taskId, teamText(message.note, 320));
+            this.shareTeamContext();
+          }
+          return;
+        }
         // 'ready' = boot finished, about to make the first llm call. It's OUR overhead and precedes
         // any real work, so record it as its own phase and do NOT let it consume first_event.
         if (message.type === 'ready') {
@@ -510,6 +579,10 @@ export class SubAgentManager {
         } else if (message.type === 'log') {
           Logger.info(`[Worker ${taskId}] ${message.content}`);
         } else if (message.type === 'tool_event' && message.call) {
+          if (message.subtype === 'tool_progress') {
+            engineEvents.emit('tool_progress', message.call);
+            return;
+          }
           // T3 — re-emit a sub-agent's tool activity on the main event bus, tagged so the UI nests
           // it under this spawn. Tag-and-forward only; never settles the spawn promise.
           globalSubAgentBlackboard.incTool(taskId);

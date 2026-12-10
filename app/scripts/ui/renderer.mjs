@@ -9,7 +9,7 @@ import { createServer } from 'node:http';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-export const RENDERER_ROOT = path.join(APP_DIR, 'out/renderer');
+export const RENDERER_ROOT = process.env.BIMAX_UI_RENDERER_ROOT || path.join(APP_DIR, 'out/renderer');
 
 /** Window sizes this product supports: the packaging minimum, the shipped default, and a large Mac. */
 export const WINDOW_SIZES = [
@@ -63,7 +63,7 @@ export async function serveRenderer() {
  */
 export function installBridge(fixture) {
   window.__bimaxHarness = {
-    callbacks: { msg: [], state: [], project: [], supervisor: [], pty: [], takeover: [], files: [], adaptive: [], windowChrome: [], menu: [], threadLists: [], threadSelected: [] },
+    callbacks: { account: [], msg: [], state: [], project: [], supervisor: [], pty: [], files: [], adaptive: [], windowChrome: [], menu: [], threadLists: [], threadSelected: [] },
     calls: [],
     fixture,
   };
@@ -71,6 +71,20 @@ export function installBridge(fixture) {
   const record = (name, payload) => H.calls.push({ name, payload, at: Date.now() });
 
   window.bimax = {
+    account: {
+      state: async () => H.fixture.account ?? { user: { id: 'renderer-fixture', email: null } },
+      onState: callback => {
+        H.callbacks.account.push(callback);
+        return () => { H.callbacks.account = H.callbacks.account.filter(value => value !== callback); };
+      },
+      usage: async () => null,
+    },
+    ...(H.fixture.artifacts && { outputs: {
+      list: async () => H.fixture.artifacts,
+      onChanged: () => () => {},
+      onPreview: () => () => {},
+      cancelPreview: async () => true,
+    } }),
     send: (message) => {
       record('send', message);
       if (message?.t === 'query') {
@@ -126,7 +140,11 @@ export function installBridge(fixture) {
       },
       credentialStatus: async () => H.fixture.catalog.providers.map((provider) => ({
         name: provider.name,
+        label: provider.label,
+        apiKeyEnv: provider.apiKeyEnv,
         hasKey: provider.hasKey,
+        keyCount: provider.keyCount,
+        keyHints: provider.keyHint ? [provider.keyHint] : [],
         keyHint: provider.keyHint,
         storage: provider.hasKey ? 'keychain' : 'none',
         active: provider.active,
@@ -208,7 +226,7 @@ export function installBridge(fixture) {
     phase9: {
       adaptiveState: async () => ({
         signals: {
-          observedAt: Date.now(), architecture: 'arm64', cpuCount: 8, availableMemoryMb: 12_288,
+          observedAt: Date.now(), architecture: 'arm64', cpuCount: 8, availableMemoryMb: 12_288, totalMemoryMb: 16_384,
           thermal: 'nominal', memoryPressure: 'normal', powerSource: 'ac', lowPowerMode: null,
           network: 'unknown', activeInteraction: false, reduceMotion: true,
           simulatorReservationMb: 0, localModelReservationMb: 0,
@@ -269,76 +287,12 @@ export function installBridge(fixture) {
       onChanged: (cb) => { H.callbacks.files.push(cb); return () => {}; },
     },
     sessionsMeta: async () => H.fixture.sessionsMeta,
-    trustReport: async () => H.fixture.trustReport,
-    manualAlpha: {
-      status: async () => H.fixture.manualAlphaStatus,
-      approve: async (codeDirectoryHash) => {
-        record('manualAlpha.approve', codeDirectoryHash);
-        if (codeDirectoryHash !== H.fixture.manualAlphaStatus?.codeDirectoryHash) return H.fixture.manualAlphaStatus;
-        H.fixture.manualAlphaStatus = {
-          ...H.fixture.manualAlphaStatus,
-          state: 'approved-ad-hoc', ready: true, canApprove: false, approvedAt: new Date().toISOString(),
-          detail: 'This exact local Computer Use service build is approved on this Mac.',
-        };
-        return H.fixture.manualAlphaStatus;
-      },
-      revoke: async () => {
-        record('manualAlpha.revoke');
-        H.fixture.manualAlphaStatus = {
-          ...H.fixture.manualAlphaStatus,
-          state: 'approval-required', ready: false, canApprove: true, approvedAt: undefined,
-          detail: 'This local Computer Use service build needs exact-hash approval.',
-        };
-        return H.fixture.manualAlphaStatus;
-      },
-    },
     evidence: {
       timeline: async () => null,
       retentionControls: async () => [],
       remove: async (scope, taskIntentId) => { record('evidence.remove', { scope, taskIntentId }); return 0; },
     },
     exportDiagnostics: async () => { record('exportDiagnostics'); return 'saved'; },
-    permissionCoach: {
-      start: async (which) => { record('permissionCoach.start', which); return true; },
-      startService: async (which) => { record('permissionCoach.startService', which); return false; },
-      stop: async () => { record('permissionCoach.stop'); return true; },
-      setInteractive: () => {},
-      dragBundle: () => {},
-      bundlePath: async () => '/Applications/Bimax.app',
-      probe: async () => ({
-        readings: {
-          accessibility: H.fixture.trustReport?.permissions?.accessibility ?? 'unavailable',
-          screenRecording: H.fixture.trustReport?.permissions?.screenRecording ?? 'unavailable',
-          fullDisk: 'not-determined',
-          microphone: 'not-determined',
-        },
-        responsibleBundle: '/Applications/Bimax.app',
-        responsibleName: 'Bimax',
-        isDevHost: false,
-      }),
-      relaunch: async () => true,
-    },
-    openPermissionSettings: async (which) => { record('openPermissionSettings', which); return true; },
-    takeover: {
-      get: async () => H.fixture.takeover,
-      // Main owns the latch; the stand-in behaves like main does — it applies the change and then
-      // pushes the authoritative state back, so the renderer can never be seen flipping optimistically.
-      set: async (request) => {
-        record('takeover.set', request);
-        if (request.paused !== H.fixture.takeover.paused) {
-          H.fixture.takeover = {
-            paused: request.paused,
-            generation: H.fixture.takeover.generation + 1,
-            reason: request.paused ? (request.reason || 'You took control') : '',
-            actor: 'user',
-            changedAtMs: Date.now(),
-          };
-        }
-        H.callbacks.takeover.forEach((cb) => cb(H.fixture.takeover));
-        return H.fixture.takeover;
-      },
-      onState: (cb) => { H.callbacks.takeover.push(cb); return () => {}; },
-    },
     pty: {
       create: async () => {
         setTimeout(() => H.callbacks.pty.forEach((cb) => cb(1, 'dev@mac bimax % npm test\r\n\r\n  ✓ 605 tests passing\r\n\r\ndev@mac bimax % ')), 60);

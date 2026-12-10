@@ -475,28 +475,11 @@ function GoldenFlowTwo(): React.ReactElement {
  */
 const TOOLBAR_WIDTHS = [1180, 900, 720];
 
-/**
- * The crowding that is actually reachable.
- *
- * `minWidth: 720` on the BrowserWindow means the window itself can never be narrower than the last
- * row above, so a toolbar tested only by shrinking the window would look permanently roomy. The
- * pressure in the shipped app comes from the other side: a deep project path and a long branch name
- * eating the row from the left at a perfectly ordinary window size.
- */
-const CROWDED_BRANCH = 'feature/liquid-glass-seed-morph-v2-inspector-handoff';
-
 function ToolbarTiers(): React.ReactElement {
-  const gitStatus = {
-    branch: 'recover/2026-08-15',
-    files: [{ path: 'app/src/renderer/src/styles.css', insertions: 96, deletions: 4, status: 'M' }],
-    ahead: 2,
-    behind: 0,
-  };
-
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <span style={{ font: '600 10px/1 ui-monospace, monospace', letterSpacing: '.08em', textTransform: 'uppercase', color: '#8a8a85' }}>
-        toolbar priority tiers · same controls, four widths
+        window controls · three widths
       </span>
       {TOOLBAR_WIDTHS.map((width) => (
         <div key={width} style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -505,40 +488,13 @@ function ToolbarTiers(): React.ReactElement {
             <CanvasChrome
               project="/Users/you/Desktop/Bimax"
               protocolMismatch={null}
-              gitStatus={gitStatus as never}
               sidebarHoldsEdge
-              inspectorOpen={false}
-              onToggleSidebar={() => {}}
-              onToggleInspector={() => {}}
-              onOpenChanges={() => {}}
-              onOpenTrust={() => {}}
-              appearance="moonlight"
-              onAppearance={() => {}}
+              inspectorMounted={false}
+              onOpenInspector={() => {}}
             />
           </div>
         </div>
       ))}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-        <span style={{ width: 42, font: '400 10px/1 ui-monospace, monospace', color: '#8a8a85' }}>720†</span>
-        <div data-crowded style={{ width: 720, overflow: 'hidden', borderRadius: 10, border: '1px solid rgba(255,255,255,.10)' }}>
-          <CanvasChrome
-            project="/Users/you/Developer/clients/acme/platform/services/ingest-worker"
-            protocolMismatch={null}
-            gitStatus={{ ...gitStatus, branch: CROWDED_BRANCH } as never}
-            sidebarHoldsEdge
-            inspectorOpen={false}
-            onToggleSidebar={() => {}}
-            onToggleInspector={() => {}}
-            onOpenChanges={() => {}}
-            onOpenTrust={() => {}}
-            appearance="moonlight"
-            onAppearance={() => {}}
-          />
-        </div>
-      </div>
-      <span style={{ font: '400 10px/1.5 ui-monospace, monospace', color: '#8a8a85' }}>
-        † the minimum window width, with a deep path and a long branch — the crowding that actually ships
-      </span>
     </div>
   );
 }

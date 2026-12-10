@@ -48,6 +48,8 @@ export interface ApiKeyManagerOptions {
   store?: KeyUsageStore;
   /** Clock, epoch ms. Injected by tests. */
   now?: () => number;
+  /** A sibling worker's preferred slot, selected from the active provider's pool. */
+  preferredKeyId?: string;
 }
 
 export class ApiKeyManager {
@@ -55,6 +57,7 @@ export class ApiKeyManager {
   private keyRR: number = 0;
   private readonly store: KeyUsageStore;
   private readonly clock: () => number;
+  private readonly preferredKeyId?: string;
 
   private readonly KEY_COOLDOWN_BASE = 2.0;
   private readonly KEY_COOLDOWN_MAX = 60.0;
@@ -68,6 +71,7 @@ export class ApiKeyManager {
   constructor(keys: KeyConfig[], options: ApiKeyManagerOptions = {}) {
     this.store = options.store ?? resolveKeyUsageStore();
     this.clock = options.now ?? Date.now;
+    this.preferredKeyId = options.preferredKeyId;
     this.setKeys(keys);
   }
 
@@ -116,8 +120,7 @@ export class ApiKeyManager {
    * that are usable right now: off this process's cooldown, off any cooldown another engine
    * recorded for the key, and under the key's requests-per-minute limit counted across EVERY
    * engine on the Mac. Among those it prefers, in order:
-   *   1. a key not used in the last MIN_REUSE_SECS (a burst fans out across the pool instead of
-   *      hammering one key into its limit), then
+   *   1. a key not used in the last MIN_REUSE_SECS, or the oldest start when all are warm, then
    *   2. the lowest measured time-to-first-token, weighted up by how much of its minute the key
    *      has already spent — NIM free-tier keys are queued individually server-side (1s on one
    *      key, 40s on a sibling), so blind rotation kept walking calls into the slow lane.
@@ -215,6 +218,8 @@ export class ApiKeyManager {
     const median = known.length ? known[Math.floor(known.length / 2)] : 1000;
     let bestIdx = -1;
     let bestScore = Infinity;
+    let bestWarmStart = Infinity;
+    let fewestWarmStarts = Infinity;
     for (let i = 0; i < n; i++) {
       const idx = (this.keyRR + i) % n;
       if (idx === exclude) continue;
@@ -223,11 +228,19 @@ export class ApiKeyManager {
       if (now < state.cooldown_until || u.cooldownUntil > nowMs) continue;
       const rpm = state.rpm || 0;
       if (rpm > 0 && u.recent >= rpm) continue;
+      if (state.id === this.preferredKeyId) return idx;
       const latency = state.ewma_first_ms > 0 ? state.ewma_first_ms : median;
       const load = rpm > 0 ? u.recent / rpm : 0;
-      const warm = n > 1 && this.MIN_REUSE_SECS > 0 && now - state.last_used < this.MIN_REUSE_SECS;
-      const score = (warm ? 1e12 : 0) + latency * (1 + load);
-      if (score < bestScore) {
+      const lastStart = Math.max(state.last_used, (u.starts.at(-1) ?? 0) / 1000);
+      const warm = n > 1 && this.MIN_REUSE_SECS > 0 && now - lastStart < this.MIN_REUSE_SECS;
+      const warmStart = warm ? lastStart : -Infinity;
+      const recentWarmStarts = warm ? u.recent : 0;
+      const score = latency * (1 + load);
+      if (warmStart < bestWarmStart || (warmStart === bestWarmStart && (
+        recentWarmStarts < fewestWarmStarts || (recentWarmStarts === fewestWarmStarts && score < bestScore)
+      ))) {
+        bestWarmStart = warmStart;
+        fewestWarmStarts = recentWarmStarts;
         bestScore = score;
         bestIdx = idx;
       }

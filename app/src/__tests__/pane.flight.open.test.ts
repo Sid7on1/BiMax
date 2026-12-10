@@ -1,18 +1,4 @@
-import fs from 'fs';
-import path from 'path';
-import { followFlight, layoutWidth } from '../renderer/src/pane.flight';
-
-/**
- * UI fix list item 11: "when the right panel opens … it has a jitter".
- *
- * Measured in the built renderer (Electron, per-frame widths): opening a side pane took its full width in ONE frame —
- * the conversation went 967px → 566px and rewrapped at once — and the glass swept in over it for ~600ms. Closing had
- * followed its shell since 2026-09-13; opening now does the same from the other end. After the fix the largest
- * single-frame step of the conversation was 42px (right panel) and 23px (sidebar), against 401px and 204px.
- *
- * The panel group and its panels are faked here with just what pane.flight.ts touches: attributes, inline custom
- * properties, children, and boxes.
- */
+import { layoutWidth, slidePane } from '../renderer/src/pane.flight';
 
 class FakeElement {
   attributes = new Map<string, string>();
@@ -52,68 +38,78 @@ function makeGroup(inspectorWidth: number) {
 
 const registered = { getLayout: () => ({ sidebar: 18, task: 48, inspector: 34 }), setLayout: () => undefined };
 const unregistered = { getLayout: (): Record<string, number> => { throw new Error('Could not find Group with id ":r0:"'); }, setLayout: () => undefined };
-const frame = (state: 'opening' | 'open' | 'closing' | 'closed', width: number) => ({ state, geometry: { width } });
+let callbacks: Map<number, FrameRequestCallback>;
+const nativeRAF = global.requestAnimationFrame;
+const nativeCAF = global.cancelAnimationFrame;
+beforeEach(() => {
+  callbacks = new Map();
+  let next = 0;
+  global.requestAnimationFrame = callback => { callbacks.set(++next, callback); return next; };
+  global.cancelAnimationFrame = id => { callbacks.delete(id); };
+});
+afterEach(() => {
+  global.requestAnimationFrame = nativeRAF;
+  global.cancelAnimationFrame = nativeCAF;
+});
 
-test('the width a pane is heading for comes from the group’s layout, not from its placeholder box', () => {
-  const { group, el } = makeGroup(11.7); // the library draws a just-mounted pane with `flex: 1` until it lays it out
+function advance(time: number): void {
+  const current = [...callbacks.values()];
+  callbacks.clear();
+  current.forEach(callback => callback(time));
+}
+
+test('the open width comes from the registered group, including separators', () => {
+  const { el } = makeGroup(11.7);
   expect(layoutWidth(el, registered, 'inspector')).toBeCloseTo(0.34 * 1178, 5);
-  expect(layoutWidth(el, registered, 'sidebar')).toBeCloseTo(0.18 * 1178, 5);
-  // Before the group has registered, the handle throws; that is "not known yet", never a crash.
   expect(layoutWidth(el, unregistered, 'inspector')).toBeNull();
-  expect(group.width).toBe(1180);
 });
 
-test('opening: the pane is zero wide from the very first frame, so its full width is never painted', () => {
+test('closing a pane below its default keeps the narrower content width', () => {
+  const { group, el } = makeGroup(180);
+  slidePane(el, registered, 'inspector', false, 307, false, jest.fn());
+  expect(group.props.get('--flight-start-inspector')).toBe('180px');
+});
+
+test('opening starts at zero, passes through an intermediate width and removes the override', () => {
   const { group, el } = makeGroup(0);
-  followFlight(el, unregistered, 'inspector', frame('opening', 2), false);
-  expect(group.hasAttribute('data-flight-inspector')).toBe(true);
+  slidePane(el, registered, 'inspector', true, 218, false, jest.fn());
   expect(group.props.get('--flight-inspector')).toBe('0px');
-  // No target yet, so nothing claims one.
-  expect(group.props.has('--flight-start-inspector')).toBe(false);
-});
-
-test('opening: the pane follows the shell and the content is held at the width it is heading for', () => {
-  const { group, el } = makeGroup(11.7);
-  followFlight(el, unregistered, 'inspector', frame('opening', 2), false);
-  followFlight(el, registered, 'inspector', frame('opening', 150), false);
-  expect(parseFloat(group.props.get('--flight-start-inspector')!)).toBeCloseTo(400.52, 1);
-  expect(group.props.get('--flight-inspector')).toBe('150px');
-  // The other bar is held at the width the layout gives it, so it does not drift while this one grows.
-  expect(parseFloat(group.props.get('--hold-sidebar')!)).toBeCloseTo(212.04, 1);
-  // A shell that overshoots its destination never pulls the pane wider than the layout will leave it.
-  followFlight(el, registered, 'inspector', frame('opening', 404), false);
-  expect(parseFloat(group.props.get('--flight-inspector')!)).toBeCloseTo(400.52, 1);
-});
-
-test('at rest the layout is handed back, and Reduce Motion never takes it', () => {
-  const { group, el } = makeGroup(400);
-  followFlight(el, registered, 'inspector', frame('opening', 200), false);
-  followFlight(el, registered, 'inspector', frame('open', 400.5), false);
+  advance(0);
+  advance(90);
+  expect(parseFloat(group.props.get('--flight-inspector')!)).toBeGreaterThan(0);
+  expect(parseFloat(group.props.get('--flight-inspector')!)).toBeLessThan(401);
+  expect(parseFloat(group.props.get('--flight-start-inspector')!)).toBeCloseTo(400.52);
+  advance(200);
   expect(group.hasAttribute('data-flight-inspector')).toBe(false);
-  expect(group.props.size).toBe(0);
-
-  const reduced = makeGroup(400);
-  followFlight(reduced.el, registered, 'inspector', frame('opening', 200), true);
-  expect(reduced.group.hasAttribute('data-flight-inspector')).toBe(false);
 });
 
-test('closing is unchanged: it follows the shell from the width on screen, and the closed frame leaves it held', () => {
+test('closing keeps the live width until the slide ends, and reversal cancels the close', () => {
   const { group, el } = makeGroup(400);
-  followFlight(el, registered, 'inspector', frame('closing', 300), false);
-  expect(group.props.get('--flight-start-inspector')).toBe('400px');
-  expect(group.props.get('--flight-inspector')).toBe('300px');
-  // `settleCollapse` hands the layout back after the unmount; the `closed` frame comes before it.
-  followFlight(el, registered, 'inspector', frame('closed', 0), false);
-  expect(group.hasAttribute('data-flight-inspector')).toBe(true);
+  const finish = jest.fn();
+  const cancel = slidePane(el, registered, 'inspector', false, 218, false, finish);
+  expect(group.props.get('--flight-inspector')).toBe('400px');
+  advance(0);
+  advance(65);
+  const halfway = parseFloat(group.props.get('--flight-inspector')!);
+  expect(halfway).toBeLessThan(400);
+  expect(halfway).toBeGreaterThan(0);
+  group.children.at(-1)!.width = halfway;
+  cancel();
+  slidePane(el, registered, 'inspector', true, 218, false, finish);
+  expect(group.props.get('--flight-inspector')).toBe(halfway + 'px');
+  advance(65);
+  advance(265);
+  expect(finish).not.toHaveBeenCalled();
+  expect(group.hasAttribute('data-flight-inspector')).toBe(false);
 });
 
-test('both bars use it, with the group’s layout, and the driver re-measures before the first paint', () => {
-  const read = (rel: string) => fs.readFileSync(path.join(__dirname, '..', 'renderer', 'src', rel), 'utf8');
-  const app = read('App.tsx');
-  for (const pane of ['sidebar', 'inspector']) {
-    expect(app).toContain(`onFrame={(frame) => followFlight(groupEl.current, groupRef.current, '${pane}', frame, prefersReducedMotion())}`);
-  }
-  const driver = read('components/ui/morph/use-morph.ts');
-  const observer = driver.slice(driver.indexOf('Both ends of the morph move when the world does'));
-  expect(observer).toMatch(/^[^]*?useLayoutEffect\(\(\) => \{\s*if \(!active\) return;\s*const onResize/);
+test('Reduced Motion skips width animation', () => {
+  const { group, el } = makeGroup(400);
+  const finish = jest.fn();
+  slidePane(el, registered, 'inspector', true, 218, true, finish);
+  expect(group.hasAttribute('data-flight-inspector')).toBe(false);
+  slidePane(el, registered, 'inspector', false, 218, true, finish);
+  expect(group.props.get('--flight-inspector')).toBe('0px');
+  expect(callbacks.size).toBe(0);
+  expect(finish).toHaveBeenCalledTimes(1);
 });

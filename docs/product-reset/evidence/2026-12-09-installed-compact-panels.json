@@ -1,0 +1,48 @@
+{
+  "installedBundle": "/Applications/Bimax.app",
+  "asarSha256": "2176ee9f881e49142977973a0b263d4399e83ddea82c0172b3b87ae64a79d83e",
+  "signature": {
+    "deepStrictPassed": true,
+    "sameDesignatedRequirement": true
+  },
+  "rollbackBundleRetained": true,
+  "existingProfile": {
+    "identicalEntriesAcrossSwap": 1024,
+    "savedChatSnapshotsMatchedAcrossSwap": 185,
+    "regularWindowOpened": true,
+    "matchedAfterRegularLaunch": {
+      "chatSnapshots": 185,
+      "settingsFiles": 3,
+      "artifactFiles": 10
+    }
+  },
+  "separateProfile": {
+    "panelLayout": {
+      "narrow": {
+        "leftMinimum": 190,
+        "rightMinimum": 251,
+        "chatWidth": 231,
+        "leftClosingFrames": 16,
+        "rightClosingFrames": 23
+      },
+      "normal": {
+        "leftMinimum": 190,
+        "rightMinimum": 320,
+        "chatWidth": 622,
+        "leftClosingFrames": 16,
+        "rightClosingFrames": 27
+      }
+    },
+    "dragCapPixels": 260,
+    "artifactsShortcutFollowedActivePage": true,
+    "savedChatTitlesAndExactNavigation": true,
+    "bothDraftsReopenedExactly": true,
+    "savedArtifactMatchedAfterRelaunch": true,
+    "noOverflow": true,
+    "reply": {
+      "bytes": 4711,
+      "sha256": "a1f49ac97a003fff964da0aacd55891cb79d15dce4c45decb6f00081b6934cad"
+    },
+    "provider": "deterministic loopback HTTP through the real Bimax engine"
+  }
+}

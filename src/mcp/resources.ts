@@ -10,6 +10,8 @@ export function buildMcpResourceTools(
   governor: IGovernor,
   timeoutMs: () => number,
   signalFor: (context: any) => AbortSignal,
+  scrub = (text: string) => text,
+  requireExplicitApproval = false,
 ): BuiltTool[] {
   const listName = `mcp__${name}__list_resources`;
   const readName = `mcp__${name}__read_resource`;
@@ -25,6 +27,7 @@ export function buildMcpResourceTools(
       description: `[MCP:${name}] List the resources (documents, files, records) this server can provide, with their URIs. Read one with ${readName}.`,
       schema: { type: 'object', properties: { cursor: { type: 'string', description: 'Pagination cursor from a previous call' } } },
       isDestructive: true,
+      requireExplicitApproval,
       execute: async (args: any, context?: any) => run('resources/list', context, async (signal, remainingMs) => {
         const res = await client.listResources(args?.cursor ? { cursor: String(args.cursor) } : undefined,
           { signal, timeout: remainingMs() });
@@ -43,11 +46,11 @@ export function buildMcpResourceTools(
           remainingMs();
         }
         remainingMs();
-        return outcomeOk([
+        return outcomeOk(scrub([
           lines.length ? lines.join('\n') : 'No resources listed.',
           templates.length ? `\nURI templates (fill in the {placeholders}):\n${templates.join('\n')}` : '',
           res?.nextCursor ? `\nMore: call again with cursor "${res.nextCursor}".` : '',
-        ].join(''));
+        ].join('')));
       }),
     }, governor),
     buildTool({
@@ -55,6 +58,7 @@ export function buildMcpResourceTools(
       description: `[MCP:${name}] Read one resource by its URI (from ${listName}).`,
       schema: { type: 'object', properties: { uri: { type: 'string', description: 'The resource URI' } }, required: ['uri'] },
       isDestructive: true,
+      requireExplicitApproval,
       execute: async (args: any, context?: any) => {
         const uri = String(args?.uri || '');
         if (!uri) return outcomeError('invalid_args', 'uri is required');
@@ -64,7 +68,7 @@ export function buildMcpResourceTools(
           const parts = (res?.contents || []).map((c: any) => typeof c.text === 'string'
             ? c.text
             : `[binary ${c.mimeType || 'content'}, ${Math.round(String(c.blob || '').length * 0.75)} bytes — not shown as text]`);
-          return outcomeOk(parts.join('\n') || '(empty resource)');
+          return outcomeOk(scrub(parts.join('\n') || '(empty resource)'));
         });
       },
     }, governor),

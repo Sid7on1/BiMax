@@ -91,6 +91,7 @@ export interface LogEntry {
 export interface ToolCallEntry {
   parts?: import('../protocol/presentation').PresentationPart[];
   id: string;
+  activityId?: string;
   toolName: string;
   input: string;
   output: string;
@@ -106,6 +107,9 @@ export interface ToolCallEntry {
 
 export interface MessageEntry {
   id: string;
+  turnId?: string;
+  sequence?: number;
+  segment?: import('../protocol/protocol').AssistantSegmentKind;
   role: 'user' | 'assistant' | 'system';
   level?: 'info' | 'warn' | 'error' | 'success';
   uiComponent?: string;
@@ -135,6 +139,7 @@ export interface MessageEntry {
 // - completion_check: (snapshot) => a task's completion checks or their last result changed (F3)
 // - turn_limit: ({ kind, minutes }) => a run stopped at its time limit (F5)
 // - turn_failure: ({ kind }) => a turn ended because an operation such as a provider request could not recover
+// - run_checkpoint_changed: (id: string) => the Desktop run checkpoint was saved
 // - wake_request: (WakeRequest) / wake_cancel: ({ id }) => a task asks to be resumed by an event, or drops that (F4)
 // - folder_status: ({ items: FolderStatusItem[] }) => a task reports files against its folder's outcome (FL1 part 2)
 // - organize_plan: ({ id, title, root, moves }) => a task proposes a plan of moves for the person to rearrange (FL2)

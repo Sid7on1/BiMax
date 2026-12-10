@@ -15,6 +15,7 @@ export interface WorkspaceIpcHost {
   projectFiles(): ProjectFiles;
   /** Rises on every project switch, so a slow git read cannot be applied to the next project. */
   projectGeneration(): number;
+  hiddenProjectSessions?(root: string): readonly string[];
   /** Send to the main window. */
   broadcast(channel: string, ...args: unknown[]): void;
   /** The main window, which the editor tabs' sheet and menu attach to. */
@@ -105,14 +106,20 @@ export function registerWorkspaceIpc(ipc: IpcGate, host: WorkspaceIpcHost): void
     }));
 
   // Home dashboard + Sessions gallery: bounded recent metadata from the engine's JSONL.
-  ipc.handle<unknown>('sessions:meta', [], () => readSessionMeta(host.projectFiles()));
+  ipc.handle<unknown>('sessions:meta', [], async () => {
+    const hidden = new Set(host.hiddenProjectSessions?.(host.projectDir()));
+    return (await readSessionMeta(host.projectFiles())).filter(row => !hidden.has(row.id));
+  });
 
   // Terminal panel — pty lives here so the shell survives renderer tab switches.
-  ipc.handle<number>('pty:create', -1, (_e, cols: unknown, rows: unknown) =>
-    createPty(host.projectDir(), asBoundedInt(cols, 2, 1000, 'cols'), asBoundedInt(rows, 2, 1000, 'rows'), {
+  ipc.handle<number>('pty:create', -1, (_e, cols: unknown, rows: unknown, requestedProject: unknown) => {
+    const project = host.projectDir();
+    if (!project || requestedProject !== project) return -1;
+    return createPty(project, asBoundedInt(cols, 2, 1000, 'cols'), asBoundedInt(rows, 2, 1000, 'rows'), {
       onData: (id, data) => host.broadcast('pty:data', id, data),
       onExit: (id, code) => host.broadcast('pty:exit', id, code),
-    }));
+    });
+  });
   ipc.on('pty:input', (_e, id: unknown, data: unknown) =>
     writePty(asBoundedInt(id, 1, Number.MAX_SAFE_INTEGER, 'pty id'), asPtyInput(data)));
   ipc.on('pty:resize', (_e, id: unknown, cols: unknown, rows: unknown) =>

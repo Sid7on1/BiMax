@@ -1,6 +1,7 @@
 import { app, safeStorage } from 'electron';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { PROVIDER_LABEL } from '../../../src/protocol/protocol';
 
 /**
  * Provider credentials owned by Bimax for Mac.
@@ -42,6 +43,8 @@ interface StoredProviderCredentials {
 
 export interface ProviderCredentialStatus {
   name: string;
+  label: string;
+  apiKeyEnv: string;
   hasKey: boolean;
   /** Number of keys in this provider's pool. */
   keyCount: number;
@@ -203,11 +206,13 @@ export function providerCredentialEnvironment(): Record<string, string> {
 
 export function providerCredentialStatuses(): ProviderCredentialStatus[] {
   loadProviderCredentials();
-  return Object.keys(PROVIDER_ENV).map((name) => {
+  return Object.entries(PROVIDER_ENV).map(([name, apiKeyEnv]) => {
     const pool = keys.get(name) ?? [];
     const hints = pool.map(keyHint);
     return {
       name,
+      label: PROVIDER_LABEL[name] || name,
+      apiKeyEnv,
       hasKey: pool.length > 0,
       keyCount: pool.length,
       keyHints: hints,

@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "build": {
+    "rendererAsarSha256": "e233c3804a78ce37a93082654ead0cd4c53231c889ca8f8963570b84b060b698",
+    "locallySigned": true,
+    "deepSignatureVerified": true,
+    "arm64DesktopPackagePassed": true
+  },
+  "scope": "Desktop welcome with isolated first-launch and returning fixture profiles.",
+  "firstLaunch": {
+    "viewport": [
+      720,
+      480
+    ],
+    "appearance": "starlight",
+    "documentOverflowPx": 0,
+    "homeOverflowPx": 0,
+    "primaryActionBottomPx": 196,
+    "quickTaskBottomPx": 248,
+    "outputsInitiallyOpen": false,
+    "keyboardFocusReachedOpenProject": true
+  },
+  "returning": {
+    "viewport": [
+      1100,
+      760
+    ],
+    "appearance": "moonlight",
+    "documentOverflowPx": 0,
+    "homeOverflowPx": 0,
+    "primaryActionBottomPx": 201,
+    "quickTaskBottomPx": 253,
+    "outputsInitiallyOpen": false
+  },
+  "returningAtMinimumSize": {
+    "viewport": [
+      720,
+      480
+    ],
+    "appearance": "moonlight",
+    "documentOverflowPx": 0,
+    "homeOverflowPx": 0,
+    "primaryActionBottomPx": 196,
+    "quickTaskBottomPx": 248,
+    "outputsInitiallyOpen": false
+  },
+  "actions": {
+    "workspaceRoundTrip": true,
+    "outputsRoundTrip": true,
+    "missingRecentRemovesRowAndShowsError": true,
+    "requestedRecentSelectedAndOpenedOnce": true
+  },
+  "rendererBridgeFixture": {
+    "pickerOpenedOnce": true,
+    "cancelRestoredFocus": true,
+    "quickTaskFailureVisible": true
+  },
+  "alteredEndStatesRejected": 8
+}

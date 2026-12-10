@@ -2,28 +2,27 @@ import { cancelVerification, emptyFacts, normalizeVerificationCommand, readRunCh
   retireVerification, runCheckpointFile, TokenLedger, toSnapshot, validTokenLimits, verificationBootId, writeRunCheckpoint,
   type ReviewSnapshot, type RunCheckpoint, type RunTimeline, type VerificationJob } from '../../../src/engine/desktop.state.api';
 import { OutputsStore } from './outputs.store';
-import { outputBinding, combineBindings } from './outputs.service';
+import { outputBinding } from './outputs.service';
 import { OutputPreview } from './outputs.preview';
 import type { TokenUsageView } from '../shared/token.usage';
 import { CapabilityReplay } from './capability.replay';
-import { app, BrowserWindow, clipboard, ipcMain, dialog, shell, session, systemPreferences, powerMonitor, net, nativeTheme, globalShortcut, screen, Menu, Notification, Tray, nativeImage, webContents as electronWebContents } from 'electron';
+import { app, BrowserWindow, clipboard, ipcMain, dialog, shell, session, systemPreferences, powerMonitor, net, nativeTheme, globalShortcut, screen, Menu, Notification, Tray, nativeImage, safeStorage, webContents as electronWebContents } from 'electron';
+import { DesktopAccount } from './account';
+import type { AccountProvider, AccountResult, AccountState, AccountUsage } from '../shared/account';
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { ThreadManager } from './thread.manager';
+import { isRetiredComputerRequest, ThreadManager } from './thread.manager';
 import type { RealEngineAdapter } from './responder/adapter';
 import { threadCapabilityEnvironment, threadIndexEnvironment, threadVoiceEnvironment, workerCapacityEnvironment, spendLedgerEnvironment } from './thread.environment';
 import { ThreadStorage } from './thread.storage';
 import { ThreadHistoryPages } from './thread.history.pages';
+import { verifyWelcomeSample } from './welcome.sample';
+import { hasRecordedRunWork, runAvailability } from './run.availability';
+import { PROJECT_FINISH_ALERT, type WelcomeEvidence, type WelcomeProject, type WelcomeSample } from '../shared/welcome';
 import { recoveryExportAction } from './thread.recovery.export';
 import { ThreadBinRecovery, BIN_UNDO_MS } from './thread.bin.recovery';
 import { threadBinActions } from './thread.bin.actions';
-import { ComputerRecipes } from './computer/recipes';
-import { ComputerUseService } from './computer.use';
-import { prepareComputerInput, computerTurnActive, claimComputerRoute } from './computer/route';
-import { ComputerTargetPicker } from './computer/targets';
-import { ComputerUseTransport } from './computer/transport';
-import { computerRequest, isComputerRoute } from '../shared/computer';
 import { createThreadBroker } from './thread.broker';
 import { finderContext } from './finder.context';
 import type { QuickAttachment, QuickContext, QuickThread, ThreadApproval, ThreadHistoryPage, ThreadSummary } from '../shared/threads';
@@ -54,9 +53,19 @@ import { shouldSpeakUpdate, spokenUpdate } from './spoken.updates';
 import { alreadyARule, correctionRule, sampleApplications, withRule } from './teach';
 import { applyReport, cleanGoal, filesToCheck, forgetGone, outcomeEnvironment, outcomeQueue, outcomeTaskWords, queueLine, validOutcomes, type FolderOutcome } from './folder.outcomes';
 import { isRevision, revisionHint } from './organize.plan';
-import { loadOrganizeHistory, organizeWebContentsId, receiveOrganizePlan, registerOrganizeIpc, setOrganizeHost } from './organize.window';
+import { hideOrganizePreview, loadOrganizeHistory, organizeWebContentsId, receiveOrganizePlan, registerOrganizeIpc, setOrganizeHost } from './organize.window';
 import { afterNightTurn, dailyCapUsd, isNightShift, nightShiftBudget, nightShiftIds, setNightRunnerHost, startNightShift } from './night.runner';
 import { saveSkill, skillDraft, skillName, type SkillDraft } from './skill.capture';
+import { DesktopSkills } from './skills.settings';
+import { unavailableExtensions, type ExtensionResult } from '../shared/extensions';
+import { ExtensionMarket } from './extension.market';
+import { readLocalSkillPack } from './extension.skill-packs';
+import { desktopExtensionVault } from './extension.credentials';
+import { extensionIdentity, readExtensionSecret, vaultFile, writeExtensionSecret, type McpSecrets } from '../../../src/mcp/secret.store';
+import type { ExtensionUpdate, MarketAction } from '../shared/extension.market';
+import { loadMcpServers } from '../../../src/mcp/config';
+import { MCP_SETTINGS_QUERY, draftMcpSpec, importedMcpSpecs, mcpSettingsRevision, validMcpName,
+  type McpSettingsRequest, type McpSettingsResponse } from '../../../src/mcp/settings.contract';
 import { arrivalsSince, cleanBookmark, whereWasI } from './where.was.i';
 import { randomUUID } from 'node:crypto';
 import { macBin } from './bin';
@@ -83,8 +92,8 @@ import { registerWorkspaceIpc } from './workspace.ipc';
 import { ProjectFiles, configureProjectFileHelper } from './project.files';
 import { pickInitialProject, loadSettings, recordProject, recentProjects, isRealProject, saveSettings } from './settings';
 import {
-  REQUIRED_WEB_PREFERENCES, RENDERER_CSP, InvalidPayloadError,
-  isTrustedSender, isAllowedNavigation, isAllowedPermission,
+  REQUIRED_WEB_PREFERENCES, RENDERER_CSP, RENDERER_IMAGE_SOURCES, InvalidPayloadError,
+  accountChannelAllowed, isTrustedSender, isAllowedNavigation, isAllowedPermission,
   asPastedFileName, asPastedBytes,
   isProtocolFrame,
   type SenderIdentity, type TrustedRenderer,
@@ -141,8 +150,6 @@ let threadStorage: ThreadStorage;
 let binRecovery: ThreadBinRecovery;
 let mobileAdapter: RealEngineAdapter | null = null;
 let stopMobileResponder: (() => Promise<void>) | null = null;
-let computerUse: ComputerUseService | undefined;
-let computerTargets: ComputerTargetPicker | undefined;
 let threadBroker: Awaited<ReturnType<typeof createThreadBroker>>;
 let quickWindow: BrowserWindow | null = null;
 let approvalWindow: BrowserWindow | null = null;
@@ -165,6 +172,8 @@ let quickMoving = false;
 let quickPicking = false;
 const recoveringRuns = new Map<string, { runId: string; job?: VerificationJob }>();
 const threadHistoryPages = new ThreadHistoryPages();
+let welcomeSampleWork: Promise<WelcomeSample> | undefined;
+const projectFinishAlerts = new Map<string, string>();
 
 function recoveredReview(id: string, checkpoint: RunCheckpoint): ReviewSnapshot | undefined {
   const previous = threads.get(id).state.review;
@@ -185,10 +194,78 @@ function checkpointPath(id: string): string {
   return runCheckpointFile(path.join(app.getPath('userData'), 'run-checkpoints'), id);
 }
 
+function matchingCheckpoint(thread: ThreadSummary): RunCheckpoint | null {
+  if (!thread.lastInputId) return null;
+  const checkpoint = readRunCheckpoint(checkpointPath(thread.id), thread.root);
+  return checkpoint?.id === thread.lastInputId ? checkpoint : null;
+}
+
+// Settled runs often appear in repeated list broadcasts. Cache the affordance, including absence,
+// until the dispatched input changes or the worker/main reports another durable save.
+const idleRunActions = new Map<string, Pick<ThreadSummary, 'root' | 'lastInputId' | 'runAction'>>();
+
+function withRunAction(thread: ThreadSummary): ThreadSummary {
+  if (thread.origin !== 'project' || !thread.lastInputId
+    || (thread.status !== 'stopped' && thread.status !== 'idle')
+    || recoveringRuns.has(thread.id) || threads.continuationWaiting(thread.id, thread.lastInputId)) return thread;
+  const cached = idleRunActions.get(thread.id);
+  if (cached?.lastInputId === thread.lastInputId && cached.root === thread.root) {
+    return cached.runAction ? { ...thread, runAction: cached.runAction } : thread;
+  }
+  let runAction: ThreadSummary['runAction'];
+  try {
+    const checkpoint = matchingCheckpoint(thread);
+    if (checkpoint) {
+      const { status, canResume } = runAvailability(checkpoint, thread, false, false);
+      const needsReview = status === 'needs-review' && hasRecordedRunWork(checkpoint);
+      if ((canResume || needsReview) && statSync(thread.root).isDirectory()) runAction = canResume ? 'resume' : 'review';
+    }
+  } catch { /* Unreadable checkpoints and missing folders cannot advertise a Home action. */ }
+  idleRunActions.set(thread.id, { root: thread.root, lastInputId: thread.lastInputId, runAction });
+  return runAction ? { ...thread, runAction } : thread;
+}
+
+function verifiedCheckpoint(checkpoint: RunCheckpoint | null, id?: string): boolean {
+  if (!id || checkpoint?.id !== id || checkpoint.status !== 'completed' || !checkpoint.verification) return false;
+  const receipt = checkpoint.verification;
+  const step = checkpoint.steps.find(candidate => candidate.id === receipt.step);
+  return step?.kind === 'command' && step.state === 'finished' && step.exitCode === 0
+    && normalizeVerificationCommand(step.label) === normalizeVerificationCommand(receipt.command);
+}
+
+async function welcomeEvidence(): Promise<WelcomeEvidence> {
+  const library = threads.list().filter(thread => thread.origin === 'project');
+  const indexed = new Set<string>();
+  const facts = new Map<string, number>();
+  let verified = 0;
+  for (const [index, thread] of library.entries()) {
+    if (index % 8 === 0) await new Promise<void>(resolve => setImmediate(resolve));
+    let current;
+    try { current = threads.get(thread.id); } catch { continue; }
+    const snapshot = current.state.snapshot;
+    if (snapshot?.graph && snapshot.graph.fileCount > 0 && (snapshot.graph.aiGraphBuilt || snapshot.tools?.graphReady)) indexed.add(thread.root);
+    const savedFacts = snapshot?.composer?.facts;
+    if (typeof savedFacts === 'number' && Number.isSafeInteger(savedFacts) && savedFacts >= 0 && !facts.has(thread.root)) {
+      facts.set(thread.root, savedFacts);
+    }
+    if (!thread.lastInputId || thread.check === 'tests-edited' || current.summary.lastInputId !== thread.lastInputId) continue;
+    try { if (verifiedCheckpoint(readRunCheckpoint(checkpointPath(thread.id), thread.root), thread.lastInputId)) verified++; }
+    catch { /* a missing or unreadable receipt never counts */ }
+  }
+  const sample = loadSettings().welcomeSample ?? null;
+  return { sample, verified: verified + Number(Boolean(sample)), indexed: indexed.size,
+    facts: [...facts.values()].reduce((total, count) => total + count, 0) };
+}
+
 function threadList() {
   const undoBin = binRecovery?.latest();
+  const library = threads?.list() ?? [];
+  if (idleRunActions.size > library.length + 64) {
+    const ids = new Set(library.map(thread => thread.id));
+    for (const id of idleRunActions.keys()) if (!ids.has(id)) idleRunActions.delete(id);
+  }
   return {
-    activeId: threads?.activeId ?? null, threads: threads?.list() ?? [], shortcutAvailable, shortcut: shortcutLabel(wantedShortcut),
+    activeId: threads?.activeId ?? null, threads: library.map(withRunAction), shortcutAvailable, shortcut: shortcutLabel(wantedShortcut),
     memoryBudget: threads?.memoryBudget(),
     archivedCount: threadStorage?.archivedCount() ?? 0,
     recovery: threadStorage?.recoverable() ?? [],
@@ -329,11 +406,13 @@ function applyQuickBounds(requestedHeight: number): void {
 }
 /** `context`: a folder chosen in Bimax itself (the welcome screen), used instead of Finder's; it never hides the bar. */
 async function showQuickBar(context?: QuickContext): Promise<void> {
+  if (waitingForAccount) { revealMainWindow(); return; }
   if (quickWindow?.isVisible() && !context) { quickWindow.hide(); return; }
   // Freeze the Finder folder BEFORE taking keyboard focus, so the bar never reads its own window. A bar that
   // is already running a task keeps that task's folder.
   if (context) quickContext = context;
   else if (!quickThreadId) quickContext = await finderContext();
+  if (waitingForAccount) return;
   if (!quickWindow || quickWindow.isDestroyed()) quickWindow = auxiliaryWindow('quick');
   const cursorArea = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
   quickAnchor = quickBarOrigin(loadSettings().quickBar, screen.getAllDisplays().map(d => d.workArea), cursorArea);
@@ -410,6 +489,7 @@ async function showModelMenu(mode: 'switch' | 'retry'): Promise<void> {
 }
 /** Bring a ⌘2 task back into the bar — from the menu bar, a notification, or ⌘[ / ⌘]. */
 function showQuickThread(id: string): void {
+  if (waitingForAccount) { revealMainWindow(); return; }
   if (talkOwner === 'quick' && talk.threadId && talk.threadId !== id) talk.end();
   quickThreadId = id;
   if (quickWindow?.isVisible()) { sendQuickThread(); quickWindow.focus(); return; }
@@ -417,11 +497,13 @@ function showQuickThread(id: string): void {
 }
 /** Open a thread where it lives: a ⌘2 task in the bar, a project in the main window. */
 function openThread(id: string): void {
+  if (waitingForAccount) { revealMainWindow(); return; }
   if (threads.get(id).summary.origin === 'project') { selectThread(id); revealMainWindow(); }
   else showQuickThread(id);
 }
 /** N9: say a finished task out loud, when the person turned spoken updates on and is not looking at it. */
 function speakFinished(id: string): void {
+  if (waitingForAccount) return;
   const { summary, state } = threads.get(id);
   const onScreen = (id === quickThreadId && !!quickWindow?.isVisible()) || (id === threads.activeId && !!win?.isFocused());
   if (!shouldSpeakUpdate({ enabled: loadSettings().speakUpdates === true, onScreen, talking: talk.active, listening: pushTalk.listening })) return;
@@ -430,8 +512,22 @@ function speakFinished(id: string): void {
 }
 /** A task finished while it was not on screen: say so, with the start of its answer. */
 function notifyFinished(id: string, force = false): void {
-  if (!Notification.isSupported()) return;
+  if (waitingForAccount || !Notification.isSupported()) return;
   const { summary, state } = threads.get(id);
+  if (summary.origin === 'project' && !force) {
+    const runId = projectFinishAlerts.get(id);
+    projectFinishAlerts.delete(id);
+    if (!runId || runId !== summary.lastInputId || (threads.activeId === id && win?.isFocused())) return;
+    let valid = false;
+    try { valid = summary.check !== 'tests-edited' && verifiedCheckpoint(readRunCheckpoint(checkpointPath(id), summary.root), runId); }
+    catch { /* review remains available */ }
+    const body = valid ? PROJECT_FINISH_ALERT.passed : summary.outcome === 'completed'
+      ? PROJECT_FINISH_ALERT.completed : PROJECT_FINISH_ALERT.incomplete;
+    const note = new Notification({ title: 'Bimax', body });
+    note.on('click', () => openThread(id));
+    note.show();
+    return;
+  }
   const onScreen = (id === quickThreadId && quickWindow?.isVisible()) || (id === threads.activeId && win?.isFocused());
   if (onScreen && !force) return;
   const answer = [...state.items].reverse().find((item) => item.kind === 'msg' && item.msg.role === 'assistant');
@@ -853,17 +949,12 @@ function installAppMenu(): void {
     isMac: process.platform === 'darwin',
     dev: !app.isPackaged,
     send: (command) => {
+      if (waitingForAccount) { revealMainWindow(); return; }
       if (!win || win.isDestroyed()) return;
       win.show();
       win.webContents.send('menu:command', command);
     },
     openQuickBar: () => { void showQuickBar(); },
-    computerUse: () => {
-      void dialog.showMessageBox({ title: 'Bimax Computer Use', message: 'Use your Mac apps with Bimax',
-        detail: 'Start your message with @CU and describe the task. Bimax finds the app and window. Bimax asks before reading that app and before every input. Stop ends the operation.',
-        buttons: ['Start a Task', 'Cancel'], defaultId: 0, cancelId: 1,
-      }).then(answer => { if (answer.response === 0) void showQuickBar({ ...quickContext, prompt: '@CU ' }); });
-    },
     quickShortcut: shortcutLabel(wantedShortcut),
   })));
 }
@@ -889,8 +980,17 @@ let tray: Tray | null = null;
 /** The menu bar item: running and waiting tasks at a glance, and a menu of recent ones (thread.tray.ts). */
 function updateTray(): void {
   if (process.platform !== 'darwin' || !threads) return;
-  const list = threads.list();
   if (!tray) tray = new Tray(nativeImage.createEmpty());
+  if (waitingForAccount) {
+    tray.setTitle('Bimax');
+    tray.setToolTip('Sign in to Bimax');
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: 'Sign in to Bimax', click: revealMainWindow },
+      { label: 'Quit Bimax', role: 'quit' },
+    ]));
+    return;
+  }
+  const list = threads.list();
   const talkingInBackground = talkOwner === 'quick' && talk.active && !quickWindow?.isVisible();
   tray.setTitle(pushTalkListening ? '● Listening' : (talkingInBackground ? talkTrayTitle(talk.current) : null) ?? trayTitle(list));
   tray.setToolTip(trayTooltip(list, shortcutLabel(wantedShortcut)));
@@ -955,7 +1055,7 @@ function popupApprovals(): ThreadApproval[] {
   return popupDecisions(threads.approvals(), [mainWindowThread(), inBar]);
 }
 function showThreadApproval(): void {
-  if (!popupApprovals().length) return;
+  if (waitingForAccount || !popupApprovals().length) return;
   if (!approvalWindow || approvalWindow.isDestroyed()) approvalWindow = auxiliaryWindow('approval');
   approvalWindow.webContents.send('threads:approvals', popupApprovals());
   approvalWindow.showInactive();
@@ -1019,7 +1119,7 @@ function revealMainWindow(): void {
     win.focus();
     return;
   }
-  if (app.isReady()) createWindow();
+  if (taskLinksReady) createWindow();
 }
 
 app.on('second-instance', revealMainWindow);
@@ -1051,7 +1151,9 @@ function gatherOpenedFiles(): void {
 /** A new ⌘2 task on the files' folder with the files attached; nothing runs until the person sends (finder.action.ts). */
 async function openFilesInBar(files: string[]): Promise<void> {
   if (!files.length) return;
+  if (waitingForAccount) { revealMainWindow(); return; }
   const context = await openedFilesContext(files, os.homedir());
+  if (waitingForAccount) return;
   if (talkOwner === 'quick') talk.end();
   quickThreadId = null; quickDraftGeneration++;
   app.focus({ steal: true });
@@ -1098,7 +1200,10 @@ function tellPushTalk(message: string): void {
   if (Notification.isSupported()) new Notification({ title: 'Bimax', body: message }).show();
 }
 const pushTalk = new PushToTalk({
-  listen: (holdKey) => voice.start(PUSH_TALK_OWNER, { locales: app.getPreferredSystemLanguages(), context: ['Bimax'], hold: holdKey }),
+  listen: (holdKey) => {
+    if (waitingForAccount) pushTalk.onEvent({ event: 'stopped', cancelled: true });
+    else voice.start(PUSH_TALK_OWNER, { locales: app.getPreferredSystemLanguages(), context: ['Bimax'], hold: holdKey });
+  },
   stop: () => voice.stop(PUSH_TALK_OWNER),
   // Read at the press, while the app the person was in is still in front — the same context ⌘2 reads.
   folder: async () => {
@@ -1107,6 +1212,7 @@ const pushTalk = new PushToTalk({
     return root && root !== '/' && root !== os.homedir() ? root : null;
   },
   submit: (root, words) => {
+    if (waitingForAccount) return;
     const answer = pushTalkAnswer(loadSettings().pushTalkAnswer);
     try {
       const id = threads.create(root, '', 'quick', quickModel());
@@ -1122,6 +1228,7 @@ const pushTalk = new PushToTalk({
   tell: tellPushTalk,
 });
 async function pressPushTalk(): Promise<void> {
+  if (waitingForAccount) { revealMainWindow(); return; }
   if (!pushTalkShortcut) return;
   if (!pushTalk.listening) {
     if (!voiceSupported(process.platform, os.release(), existsSync(voiceHelper()))) { tellPushTalk('Talking to Bimax needs macOS 26 or later.'); return; }
@@ -1166,6 +1273,7 @@ function speakAloud(text: string, voiceChoice: { talkVoice?: unknown; talkRate?:
 
 /** Read a task link, check its folder, and start the task only if the person clicks Start (see bimax.link.ts). */
 async function openTaskLink(raw: string): Promise<void> {
+  if (waitingForAccount) { revealMainWindow(); return; }
   const refuse = (detail: string) => { void dialog.showMessageBox({ type: 'warning', message: 'Bimax could not open that link', detail }); };
   const link = parseTaskLink(raw, os.homedir());
   if (!link.ok) { refuse(link.error); return; }
@@ -1181,7 +1289,7 @@ async function openTaskLink(raw: string): Promise<void> {
   const { options, startIndex } = linkConfirmation(root, link.prompt);
   app.focus({ steal: true });
   const { response } = await dialog.showMessageBox(options);
-  if (response !== startIndex) return;
+  if (response !== startIndex || waitingForAccount) return;
   try {
     const id = threads.create(root, '', 'quick', quickModel());
     if (link.prompt) threads.submit(id, link.prompt);
@@ -1237,6 +1345,7 @@ function adaptiveSnapshot(): { signals: RuntimeSignals; decision: AdaptiveDecisi
 }
 
 function broadcast(channel: string, ...args: unknown[]): void {
+  if (waitingForAccount && channel !== 'window:chrome' && channel !== 'adaptive:changed') return;
   if (win && !win.isDestroyed()) win.webContents.send(channel, ...args);
 }
 
@@ -1322,7 +1431,7 @@ function auxiliaryChannelAllowed(event: IpcMainEvent | IpcMainInvokeEvent, chann
       'threads:undo-info', 'threads:undo', 'threads:history', 'threads:bookmark-set', 'threads:where', 'threads:undo-change', 'threads:undo-back-to', 'threads:open-path', 'threads:quick-switch', 'threads:model-menu',
       'threads:more-menu', 'threads:rules-get', 'threads:rules-set', 'threads:rules-pick', 'threads:screenshot', 'threads:paste-picture', 'threads:teach', 'threads:outcome-get', 'threads:outcome-set', 'threads:outcome-clear', 'threads:night-start', 'threads:skill-save',
       'voice:available', 'voice:start', 'voice:stop', 'voice:cancel', 'talk:start', 'talk:end', 'talk:interrupt', 'talk:current',
-      'clipboard:write-text', 'computer:targets', 'computer:cancel-targets', 'computer:state', 'computer:control', 'computer:save', 'computer:recipes']
+      'clipboard:write-text']
     : event.sender.id === organizeWebContentsId()
       ? ['organize:current', 'organize:move', 'organize:move-group', 'organize:keep', 'organize:include', 'organize:apply', 'organize:cancel']
       : ['threads:approvals', 'threads:reply', 'threads:hide', 'threads:stop'];
@@ -1343,16 +1452,19 @@ function refuse(channel: string, reason: string): void {
 const evidenceStore = new DesktopEvidenceStore();
 let outputsStore: OutputsStore;
 let presentationRequestId = 1_500_000_000;
-const presentationWaiters = new Map<number,{owner:string;resolve:(value:any)=>void}>();
-async function presentationRequest(owner:string, request:unknown): Promise<any> {
+const presentationWaiters = new Map<number,{owner:string;label:string;resolve:(value:any)=>void}>();
+async function privateWorkerQuery(owner: string, prefix: string, label: string, request: unknown, timeout = 35_000): Promise<any> {
   const engine = threads.engine(owner) as EngineSupervisor | undefined;
   if (!engine || !['ready','degraded'].includes(engine.status().phase)) throw new Error('The producing engine is stopped. Text and saved outputs remain available.');
   const id=++presentationRequestId;
   return new Promise((resolve,reject)=>{
-    const timer=setTimeout(()=>{presentationWaiters.delete(id);reject(new Error('Tool UI request timed out; it was not replayed.'));},35_000);
-    presentationWaiters.set(id,{owner,resolve:value=>{clearTimeout(timer);presentationWaiters.delete(id);value?.error?reject(new Error(value.error)):resolve(value?.result);}});
-    engine.sendFromRenderer({t:'query',id,text:'\u0000presentation:'+JSON.stringify(request)});
+    const timer=setTimeout(()=>{presentationWaiters.delete(id);reject(new Error('The request timed out. Refresh before trying again.'));},timeout);
+    presentationWaiters.set(id,{owner,label,resolve:value=>{clearTimeout(timer);presentationWaiters.delete(id);value?.error?reject(new Error(value.error)):resolve(value?.result);}});
+    engine.sendFromRenderer({t:'query',id,text:prefix+JSON.stringify(request)});
   });
+}
+function presentationRequest(owner: string, request: unknown): Promise<any> {
+  return privateWorkerQuery(owner, '\u0000presentation:', 'presentation', request);
 }
 const outputPreview = new OutputPreview(event => broadcast('outputs:preview-event', event));
 secureHandle('outputs:app-call', null as unknown, (event, name, args) => outputPreview.callApp(event, name, args), event => outputPreview.acceptsAppSender(event));
@@ -1368,6 +1480,7 @@ function secureHandle<T>(
       refuse(channel, 'untrusted sender');
       return fallback;
     }
+    if (!accountChannelAllowed(!waitingForAccount, channel)) return fallback;
     try {
       return await fn(event, ...args);
     } catch (error) {
@@ -1387,6 +1500,7 @@ function secureOn(channel: string, fn: (event: IpcMainEvent, ...args: unknown[])
       refuse(channel, 'untrusted sender');
       return;
     }
+    if (!accountChannelAllowed(!waitingForAccount, channel)) return;
     try {
       fn(event, ...args);
     } catch (error) {
@@ -1432,7 +1546,6 @@ function createSupervisor(threadId?: string): EngineSupervisor {
     spawn: (project, extraEnv, callbacks) => {
       const adaptive = adaptiveSnapshot();
       const brokerEnv = threadId ? threadBroker.environment(threadId) : {};
-      if (threadId) computerUse?.end(threadId);
       return spawnEngine(project, {
         ...extraEnv,
         ...adaptivePolicy.engineEnvironment(adaptive.decision),
@@ -1463,14 +1576,11 @@ function createSupervisor(threadId?: string): EngineSupervisor {
           ...threadVoiceEnvironment(threads.talkState(threadId).voice),
           ...(threads.talkState(threadId).model ? { BIMAX_THREAD_MODEL: threads.talkState(threadId).model } : {}),
         } : {}),
-      }, callbacks, threadId ? combineBindings(
-        !isNightShift(threadId) ? computerUse?.binding(threadId) : undefined,
-        outputBinding(outputsStore, threadId, () => {
-          const items = threads.get(threadId).state.items;
-          const user = [...items].reverse().find((item: any) => item.kind === 'msg' && item.msg?.role === 'user') as any;
-          return user?.msg?.id || `engine:${threadId}`;
-        }, () => broadcast('outputs:changed', null)),
-      ) : undefined);
+      }, callbacks, threadId ? outputBinding(outputsStore, threadId, () => {
+        const items = threads.get(threadId).state.items;
+        const user = [...items].reverse().find((item: any) => item.kind === 'msg' && item.msg?.role === 'user') as any;
+        return user?.msg?.id || `engine:${threadId}`;
+      }, () => broadcast('outputs:changed', null)) : undefined);
     },
     now: () => Date.now(),
     setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -1492,7 +1602,7 @@ function createSupervisor(threadId?: string): EngineSupervisor {
     },
     onMessage: (msg: any) => {
       if(msg?.t==='queryResult' && presentationWaiters.get(msg.id)?.owner===threadId) {
-        const value=msg.items?.find((item:any)=>item.label==='presentation')?.value;
+        const value=msg.items?.find((item:any)=>item.label===presentationWaiters.get(msg.id)?.label)?.value;
         try { presentationWaiters.get(msg.id)?.resolve(JSON.parse(value || '{"error":"Tool UI is unavailable."}')); } catch { presentationWaiters.get(msg.id)?.resolve({error:'Invalid tool UI reply.'}); }
         return;
       }
@@ -1521,6 +1631,7 @@ function selectThread(id: string): void {
   // Talking in the main window follows the conversation on screen: moving to another one ends it.
   if (talkOwner === 'main' && talk.threadId && talk.threadId !== id) { talkLog('ending: the main window moved to another conversation'); talk.end(); }
   const root = threads.get(id).summary.root;
+  if (root !== projectDir()) killAllPtys();
   const files = new ProjectFiles(root);
   const previousFiles = selectedProjectFiles;
   selectedProjectFiles = files;
@@ -1550,10 +1661,11 @@ function selectThread(id: string): void {
  * Opening a repo starts fresh; history resumes only through explicit conversation selection.
  * A credential restart keeps the selected Bimax Thread and its queued messages.
  */
-function startEngine(projectDir: string, options: { restart?: boolean } = {}): void {
+function startEngine(projectDir: string, options: { restart?: boolean } = {}): string {
   const root = realpathSync(projectDir);
   const id = threads.openProject(root, options);
   selectThread(id);
+  return id;
 }
 
 /**
@@ -1561,9 +1673,22 @@ function startEngine(projectDir: string, options: { restart?: boolean } = {}): v
  * from a folder. Only these become Recent Projects. A folder a thread works in (a ⌘2 task, a thread
  * switch, "Open in Bimax", an engine restart) was never chosen as a project, so it stays off the welcome.
  */
-function openProject(projectDir: string): void {
-  startEngine(projectDir);
+function openProject(projectDir: string): string {
+  const id = startEngine(projectDir);
   recordProject(realpathSync(projectDir));
+  return id;
+}
+
+async function pickProjectFolder(): Promise<WelcomeProject | null> {
+  if (!win) return null;
+  const result = await dialog.showOpenDialog(win, {
+    title: 'Open Project',
+    message: 'Choose the folder Bimax will use for this project.',
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  if (result.canceled || !result.filePaths.length) return null;
+  const id = openProject(result.filePaths[0]);
+  return { id, root: threads.get(id).summary.root };
 }
 
 // The active project for native git/files/pty reads. Empty string when no project is open (the
@@ -1605,15 +1730,7 @@ function createWindow(): void {
   // Keep the renderer's chrome-dependent styling in step with the real window state. `resize` is
   // deliberately not in this list: zoom and full screen already emit their own events, and a
   // per-frame broadcast during a drag would repaint the sidebar continuously for no new fact.
-  const sendChrome = (): void => {
-    const chrome = windowChrome();
-    // Full screen and zoomed windows have nothing behind them worth sampling, and the renderer
-    // paints the sidebar solid there anyway — so stop paying for the material as well as hiding it.
-    if (process.platform === 'darwin' && win && !win.isDestroyed()) {
-      win.setVibrancy(chrome.fullScreen || chrome.maximized ? null : 'sidebar');
-    }
-    broadcast('window:chrome', chrome);
-  };
+  const sendChrome = (): void => broadcast('window:chrome', windowChrome());
   win.on('enter-full-screen', sendChrome);
   win.on('leave-full-screen', sendChrome);
   win.on('maximize', sendChrome);
@@ -1676,7 +1793,7 @@ function hardenSession(): void {
   ses.webRequest.onHeadersReceived((details, callback) => {
     const devUrl = process.env.ELECTRON_RENDERER_URL;
     const csp = devUrl
-      ? `default-src 'self' ${devUrl}; script-src 'self' 'unsafe-eval' 'unsafe-inline' ${devUrl}; style-src 'self' 'unsafe-inline' ${devUrl}; img-src 'self' data: file: ${devUrl}; font-src 'self' data: ${devUrl}; connect-src 'self' ${devUrl} ws: http:; object-src 'none'; frame-src 'none'; worker-src 'self' blob:; base-uri 'none'; form-action 'none';`
+      ? `default-src 'self' ${devUrl}; script-src 'self' 'unsafe-eval' 'unsafe-inline' ${devUrl}; style-src 'self' 'unsafe-inline' ${devUrl}; img-src ${RENDERER_IMAGE_SOURCES} ${devUrl}; font-src 'self' data: ${devUrl}; connect-src 'self' ${devUrl} ws: http:; object-src 'none'; frame-src 'none'; worker-src 'self' blob:; base-uri 'none'; form-action 'none';`
       : RENDERER_CSP;
     callback({
       responseHeaders: {
@@ -1693,7 +1810,44 @@ function hardenSession(): void {
   ses.setPermissionCheckHandler(() => isAllowedPermission());
 }
 
+let waitingForAccount = true;
+
+function updateAccountAccess(state: AccountState): void {
+  const locked = !state.user;
+  if (locked === waitingForAccount) return;
+  waitingForAccount = locked;
+  if (locked) {
+    if (quickWindow && !quickWindow.isDestroyed()) quickWindow.hide();
+    if (approvalWindow && !approvalWindow.isDestroyed()) approvalWindow.hide();
+    hideOrganizePreview();
+    outputPreview.stop();
+    talk.end();
+    voice.cancel(PUSH_TALK_OWNER);
+  }
+  updateTray();
+}
+
 app.whenReady().then(async () => {
+  const profile = app.getPath('userData');
+  const account = new DesktopAccount(path.join(profile, 'account-session.v1'), safeStorage,
+    url => shell.openExternal(url), state => {
+      updateAccountAccess(state);
+      win?.webContents.send('account:changed', state);
+    });
+  const accountUnavailable: AccountResult = { ok: false, error: 'Bimax sign-in is unavailable.' };
+  secureHandle<AccountState>('account:state', { user: null }, async () => {
+    const state = await account.state();
+    updateAccountAccess(state);
+    return state;
+  });
+  secureHandle<Record<AccountProvider, boolean> | null>('account:providers', null, () => account.providers());
+  secureHandle<AccountResult>('account:send-code', accountUnavailable, (_event, email) => account.sendCode(email));
+  secureHandle<AccountResult>('account:verify-code', accountUnavailable, (_event, email, code) => account.verifyCode(email, code));
+  secureHandle<AccountResult>('account:sign-in', accountUnavailable, (_event, provider) => account.signIn(provider));
+  secureHandle<void>('account:cancel', undefined, () => account.cancelSignIn());
+  secureHandle<AccountResult>('account:sign-out', accountUnavailable, () => account.signOut());
+  secureHandle<AccountUsage | null>('account:usage', null, () => account.usage());
+  app.once('before-quit', () => account.cancelSignIn());
   configureProjectFileHelper(app.isPackaged
     ? path.join(process.resourcesPath, 'project-files/bimax-project-files')
     : path.join(app.getAppPath(), 'project-files/bimax-project-files'));
@@ -1727,11 +1881,6 @@ app.whenReady().then(async () => {
   binRecovery = new ThreadBinRecovery(path.join(app.getPath('userData'), 'threads'), macBin, Date.now, id => threadStorage.noteRecoveryBackup(id));
   threads = new ThreadManager({
     engine: id => createSupervisor(id), changed: threadChanged,
-    ended: id => computerUse?.end(id),
-    prepareInput: (id, input) => {
-      if (input.route && isNightShift(id)) throw new Error('Computer Use is unavailable for unattended tasks.');
-      return prepareComputerInput(id, input, computerUse, computerTargets);
-    },
     wakesChanged: () => wakes?.sync(threads.wakeEntries()),
     // F6: what a turn cut off by a crash or quit had already done, from the thread's undo journal, checked on disk.
     madeSince: (summary, since) => changesSince(threadStateRoot(app.getPath('userData'), summary.root, summary.origin), since),
@@ -1742,6 +1891,7 @@ app.whenReady().then(async () => {
     onScreen: () => [quickThreadId],
     selected: value => { broadcast('threads:selected', threadHistoryPages.select(value)); },
     message: (id, msg) => {
+      if (msg.t === 'event' && msg.name === 'run_checkpoint_changed') idleRunActions.delete(id);
       if (msg.t === 'event' && msg.name === 'clear') threadHistoryPages.retire(id);
       mobileAdapter?.notifyConversationChanged(id);
       if (msg.t === 'event' && msg.name === 'stream_token' && typeof msg.args[0] === 'string')
@@ -1764,6 +1914,7 @@ app.whenReady().then(async () => {
     // thread it shows; everything else gets the popup.
     approval: (value) => {
       mobileAdapter?.handleThreadApproval(value);
+      if (waitingForAccount) return;
       if (value.threadId === quickThreadId && quickWindow?.isVisible()) return;
       showThreadApproval();
       // Away from Bimax: say so where the person will see it; the popup is already waiting when they come back.
@@ -1781,6 +1932,7 @@ app.whenReady().then(async () => {
         });
         if (choices) {
           note.on('action', (_event, index) => {
+            if (waitingForAccount) { revealMainWindow(); return; }
             const answer = answerFromNotification(value, index, choices);
             if (!answer) return;
             // Already answered on the card, or the task moved on: show what is waiting now instead.
@@ -1799,7 +1951,7 @@ app.whenReady().then(async () => {
     saveNow: value => threadStorage.saveNow(value),
     // A talk change restarted this thread's engine: re-attach the main window when it is the one on screen.
     restarted: (id) => { if (id === threads.activeId) selectThread(id); },
-    organizePlan: (id, plan) => receiveOrganizePlan(id, plan),
+    organizePlan: (id, plan) => { if (!waitingForAccount) receiveOrganizePlan(id, plan); },
     // FL1 part 2: a run's FolderStatusTool report becomes its folder's queue.
     folderStatus: (id, items) => {
       const root = threads.get(id).summary.root;
@@ -1924,36 +2076,6 @@ app.whenReady().then(async () => {
     },
   });
   void folderTriggers.sync(loadTriggers());
-  const cuRuntime = app.isPackaged ? path.join(process.resourcesPath, 'cu-runtime') : path.join(app.getAppPath(), 'cu-runtime');
-  const computerRecipes = new ComputerRecipes(path.join(app.getPath('userData'), 'computer-workflows'));
-  computerUse = new ComputerUseService({
-    changed: (id, state) => {
-      for (const window of [win, quickWindow]) if (window && !window.isDestroyed()) window.webContents.send('computer:state', { id, state });
-    },
-    saveRecipe: (name, text) => computerRecipes.save(name, text),
-    runtime: cuRuntime,
-    requireTarget: true,
-    tools: JSON.parse(readFileSync(path.join(cuRuntime, 'operations.json'), 'utf8')),
-    active: (id, input) => {
-      try {
-        const current = threads.get(id);
-        return computerTurnActive(current, input, isNightShift(id));
-      } catch { return false; }
-    },
-    accessibility: prompt => systemPreferences.isTrustedAccessibilityClient(prompt === true),
-    approve: (id, application, operation, signal) => computerUse!.requestApproval(id, application, operation, signal),
-  });
-  computerTargets = new ComputerTargetPicker({
-    driver: () => new ComputerUseTransport(path.join(cuRuntime, 'bimax-cu', 'bimax-cu')),
-    accessibility: () => systemPreferences.isTrustedAccessibilityClient(true),
-    approve: async (application, signal) => {
-      const result = await dialog.showMessageBox({ type: 'question', title: 'Choose Computer Use target',
-        message: `Read window names in ${application}?`,
-        detail: 'This permission lists windows for the picker only. Your task will ask separately before reading this app and before each input.',
-        buttons: ['Cancel', 'Allow once'], defaultId: 0, cancelId: 0, signal });
-      return !signal.aborted && result.response === 1;
-    },
-  });
   threadBroker = await createThreadBroker(threads, async (from, to) => {
     const a = threads.get(from).summary, b = threads.get(to).summary;
     const result = await dialog.showMessageBox({ type: 'question', title: 'Link Bimax threads?',
@@ -1981,11 +2103,11 @@ app.whenReady().then(async () => {
       return { moved, error: null };
     },
   });
-  // Task links can be handled now that threads exist; one that launched Bimax has been waiting (backlog N2).
+  createWindow();
+  // Present the main window before a launch link can try to reveal sign-in.
   taskLinksReady = true;
   for (const url of pendingTaskLinks.splice(0)) void openTaskLink(url);
   if (openedFiles.length) gatherOpenedFiles();
-  createWindow();
   // Let the first screen mount before scanning history. A broken or closed renderer must
   // still leave the tray, saved wake-ups and other entry points able to recover.
   let registeredTaskLinks = false;
@@ -2049,13 +2171,13 @@ app.whenReady().then(async () => {
     await showQuickBar({ root, source: 'Selected folder' });
     return true;
   });
-  const computerOwner = (event: IpcMainInvokeEvent, expected: unknown): string => {
+  const conversationOwner = (event: IpcMainInvokeEvent, expected: unknown): string => {
     const id = event.sender.id === win?.webContents.id ? threads.activeId : quickThreadId;
-    if ((expected ?? null) !== (id ?? null)) throw new InvalidPayloadError('This conversation changed. Choose the Computer Use target again.');
+    if ((expected ?? null) !== (id ?? null)) throw new InvalidPayloadError('This conversation changed. Select it again.');
     return `${event.sender.id}:${id || `draft:${quickDraftGeneration}:${quickContext.root || ''}`}`;
   };
   const outputOwner = (event: IpcMainInvokeEvent, expected: unknown): string => {
-    computerOwner(event, expected);
+    conversationOwner(event, expected);
     if (typeof expected !== 'string' || !threads.get(expected)) throw new InvalidPayloadError('Select a conversation before saving an output.');
     return expected;
   };
@@ -2096,28 +2218,6 @@ app.whenReady().then(async () => {
   secureHandle('outputs:preview-resize', false, (event, expected, token, bounds) => outputPreview.resize(String(token), outputOwner(event, expected), bounds));
   secureHandle('outputs:preview-cancel', false, (event, expected) => {outputOwner(event,expected);return outputPreview.stop();});
   secureHandle('outputs:preview-stop', false, (event, expected, token) => outputPreview.stop(String(token), outputOwner(event, expected)));
-  secureHandle('computer:state', null, (event, expected: unknown) => {
-    computerOwner(event, expected); return typeof expected === 'string' ? computerUse?.state(expected) : null;
-  });
-  secureHandle('computer:control', false, (event, expected: unknown, revision: unknown, action: unknown, candidate: unknown) => {
-    computerOwner(event, expected);
-    if (typeof expected !== 'string' || typeof revision !== 'string' || typeof action !== 'string' || !['pause', 'takeover', 'resume', 'check', 'correct', 'stop', 'allow', 'deny'].includes(action)
-      || (candidate !== undefined && (!Number.isInteger(candidate) || Number(candidate) < 0 || Number(candidate) >= 8))) return false;
-    return computerUse?.control(expected, revision, action as import('../shared/computer').ComputerControl, candidate as number | undefined) || false;
-  });
-  secureHandle('computer:save', false, (event, expected: unknown, revision: unknown, name: unknown) => {
-    computerOwner(event, expected);
-    return typeof expected === 'string' && typeof revision === 'string' && typeof name === 'string' ? computerUse?.saveRecipe(expected, revision, name) : false;
-  });
-  secureHandle('computer:recipes', [], (event, expected: unknown) => { computerOwner(event, expected); return computerRecipes.list(); });
-  secureHandle('computer:targets', { ok: false, error: 'Computer Use is unavailable.' }, async (event, expected: unknown, pid: unknown) => {
-    const owner = computerOwner(event, expected);
-    if (pid !== undefined && (!Number.isSafeInteger(pid) || Number(pid) <= 0)) throw new InvalidPayloadError('Invalid app target');
-    const result = await computerTargets?.discover(owner, pid as number | undefined, () => { try { return computerOwner(event, expected) === owner; } catch { return false; } });
-    if (computerOwner(event, expected) !== owner) return { ok: false, error: 'Conversation changed. Choose again.' };
-    return result;
-  });
-  secureHandle('computer:cancel-targets', false, (event, expected: unknown) => { if (expected !== undefined && (typeof expected !== 'string' || expected.length > 80)) return false; computerTargets?.cancelSender(`${event.sender.id}:`); return true; });
   secureHandle<{ ok: boolean; error?: string }>('engine:submit', { ok: false }, (event, expected, inputId, display, engineText, rawRoute) => {
     if (event.sender.id !== win?.webContents.id || typeof expected !== 'string' || expected !== threads.activeId) {
       return { ok: false, error: 'The conversation changed before Bimax accepted your message.' };
@@ -2128,17 +2228,9 @@ app.whenReady().then(async () => {
     }
     if (engineText.trimStart().startsWith('/')) return { ok: false, error: 'Send slash commands without attachments.' };
     try {
+      if (rawRoute !== undefined) return { ok: false, error: 'Computer Use has been removed from Bimax.' };
       if (threads.acknowledgeComposerRetry(expected, inputId, display)) return { ok: true };
-      if (rawRoute === undefined) {
-        threads.steer(expected, engineText, display, true, inputId, true);
-      } else {
-        const request = computerRequest(engineText);
-        if (!isComputerRoute(rawRoute) || !request || computerRequest(display) === null) {
-          return { ok: false, error: 'Start this message with @CU and describe the task.' };
-        }
-        const route = claimComputerRoute(computerTargets!, computerOwner(event, expected), rawRoute, expected);
-        threads.submit(expected, request, display, true, route, inputId, true);
-      }
+      threads.steer(expected, engineText, display, true, inputId, true);
       return { ok: true };
     } catch (error) {
       return { ok: false, error: (error as Error).message };
@@ -2152,14 +2244,10 @@ app.whenReady().then(async () => {
     try {
       // Attachments provide engine context (quick.context.ts); the host echoes the person's words when
       // the queued turn starts, so the floating bar and saved conversation share one visible message.
-      const owner = computerOwner(_e, opts.threadId);
-      const request = computerRequest(prompt);
-      if (opts.route !== undefined && !isComputerRoute(opts.route)) throw new Error('Invalid Computer Use target.');
-      if (request !== null && !request) throw new Error('Describe the task after @CU.');
-      if (opts.route && request === null) throw new Error('Start a Computer Use message with @CU.');
+      const owner = conversationOwner(_e, opts.threadId);
+      if (opts.route !== undefined || isRetiredComputerRequest(prompt)) throw new Error('Computer Use has been removed from Bimax.');
       const attachments = await validAttachments(opts.attachments);
-      if (computerOwner(_e, opts.threadId) !== owner) throw new Error('Conversation changed before sending.');
-      const routed = isComputerRoute(opts.route) ? opts.route : request !== null ? { kind: 'computer-use' as const } : undefined;
+      if (conversationOwner(_e, opts.threadId) !== owner) throw new Error('Conversation changed before sending.');
       if (quickThreadId && quickThreadSnapshot()) {
         const { root } = threads.get(quickThreadId).summary;
         const outside = attachments.find((item) => item.path && needsFolder(item) && !insideFolder(root, item.path));
@@ -2168,10 +2256,7 @@ app.whenReady().then(async () => {
         // FL3: "Actually, by project" after a plan was applied here: tell the task to revise from the current state.
         const applied = isRevision(prompt) ? loadOrganizeHistory()[root] : undefined;
         const revision = applied && Date.now() - applied.at < 24 * 60 * 60 * 1000 ? `\n\n${revisionHint(applied)}` : '';
-        if (routed) {
-          const route = claimComputerRoute(computerTargets!, owner, routed, quickThreadId);
-          threads.submit(quickThreadId, withContext(request!, attachments), prompt, true, route);
-        } else threads.steer(quickThreadId, `${withContext(prompt, attachments)}${revision}`, prompt, true);
+        threads.steer(quickThreadId, `${withContext(prompt, attachments)}${revision}`, prompt, true);
         offerRule(root, prompt);
         return { ok: true, id: quickThreadId };
       }
@@ -2182,13 +2267,10 @@ app.whenReady().then(async () => {
       if (root === '/' || root === os.homedir()) return { ok: false, error: 'Choose a specific folder rather than your whole home folder.' };
       const outside = attachments.find((item) => item.path && needsFolder(item) && !insideFolder(root, item.path));
       if (outside) return { ok: false, error: `“${outside.label}” is outside ${path.basename(root)}. Choose its folder instead.` };
-      if (computerOwner(_e, opts.threadId) !== owner) throw new Error('Conversation changed before sending.');
+      if (conversationOwner(_e, opts.threadId) !== owner) throw new Error('Conversation changed before sending.');
       const id = threads.create(root, '', 'quick', quickModel());
       quickThreadId = id;
-      if (routed) {
-        const route = claimComputerRoute(computerTargets!, owner, routed, id);
-        threads.submit(id, withContext(request!, attachments), prompt, true, route);
-      } else threads.submit(id, withContext(prompt, attachments), prompt, true);
+      threads.submit(id, withContext(prompt, attachments), prompt, true);
       sendQuickThread();
       offerRule(root, prompt);
       return { ok: true, id };
@@ -2562,22 +2644,27 @@ app.whenReady().then(async () => {
     revealMainWindow();
     quickWindow?.hide();
   });
-  secureHandle('threads:new', null as string | null, () => {
+  secureHandle('threads:new', null as string | null, (_event, raw: unknown) => {
     const root = projectDir(); if (!root) return null;
     const origin = threads.activeId ? threads.get(threads.activeId).summary.origin : undefined;
-    const id = threads.create(root, '', origin === 'project' ? 'project' : 'quick'); threads.start(id, { warm: true }); selectThread(id); return id;
+    const reserved = Array.isArray(raw) ? new Set(raw.filter((id): id is string => typeof id === 'string')) : new Set<string>();
+    const reused = origin === 'project' ? threads.blankProjectChat(root, reserved) : undefined;
+    if (reused === threads.activeId) return reused;
+    const id = reused ?? threads.create(root, '', origin === 'project' ? 'project' : 'quick');
+    threads.start(id, { warm: true });
+    selectThread(id);
+    return id;
   });
   secureHandle('threads:select', false, (_e, id: unknown) => { if (typeof id !== 'string') return false; selectThread(id); return true; });
   secureHandle('runs:state', null as RunTimeline | null, (_event, id) => {
     if (typeof id !== 'string' || id !== threads.activeId) return null;
     const { summary } = threads.get(id);
-    const checkpoint = readRunCheckpoint(checkpointPath(id), summary.root);
-    if (!checkpoint || checkpoint.id !== summary.lastInputId) return null;
-    const busy = summary.status === 'working' || summary.status === 'needs-you' || summary.status === 'starting';
-    const recovering = recoveringRuns.get(id)?.runId === checkpoint.id;
-    const status = recovering ? 'recovering' : checkpoint.status === 'running' && !busy
-      ? checkpoint.planApproval === 'pending' ? 'needs-review' : 'interrupted' : checkpoint.status;
-    const recovery = checkpoint.recovery ?? (!busy && checkpoint.planApproval === 'pending'
+    const checkpoint = matchingCheckpoint(summary);
+    if (!checkpoint) return null;
+    const recovering = recoveringRuns.get(id);
+    const { status, canResume, canStop } = runAvailability(checkpoint, summary, recovering?.runId === checkpoint.id,
+      threads.continuationWaiting(id, checkpoint.id));
+    const recovery = checkpoint.recovery ?? (status === 'needs-review' && checkpoint.planApproval === 'pending'
       ? 'Submit the repair again to review a fresh plan.' : undefined);
     let usage: RunTimeline['usage'];
     try { usage = getTokenUsageLedger().runPhases(id, checkpoint.id); } catch { /* Usage lookup must stay independent of recovery. */ }
@@ -2590,8 +2677,7 @@ app.whenReady().then(async () => {
       steps: checkpoint.steps.map(({ id, label, kind, state, exitCode, passedTests, checkConfirmed, retryOf, job }) => ({
         id, label, kind, state, exitCode, passedTests, checkConfirmed, retryOf, verifying: job?.phase === 'launching',
       })),
-      canResume: !busy && !threads.continuationWaiting(id, checkpoint.id) && (status === 'interrupted' || status === 'failed'),
-      canStop: (recovering && !!recoveringRuns.get(id)?.job) || (busy && checkpoint.status === 'running') };
+      canResume, canStop: status === 'recovering' ? Boolean(recovering?.job) : canStop };
   });
   secureHandle('runs:action', { ok: false } as { ok: boolean; error?: string }, async (_event, id, runId, action) => {
     if (typeof id !== 'string' || id !== threads.activeId || typeof runId !== 'string') return { ok: false };
@@ -2616,9 +2702,12 @@ app.whenReady().then(async () => {
       if (summary.status !== 'stopped' && summary.status !== 'idle')
         throw new Error('Wait for the current engine to stop before resuming.');
       if (recoveringRuns.has(id)) throw new Error('This run is already resuming.');
+      if (!runAvailability(checkpoint, summary, false, threads.continuationWaiting(id, runId)).canResume)
+        throw new Error('No saved work is available to resume for this message.');
       const step = checkpoint.steps.findLast(step => step.kind !== 'read');
       const job = step?.state === 'started' ? step.job : undefined;
       recoveringRuns.set(id, { runId, job });
+      broadcast('engine:msg', { t: 'event', name: 'run_checkpoint_changed', args: [runId] }, id);
       threadChanged();
       try {
         const receipt = job && await recoverVerification(file, checkpoint, await verificationBootId());
@@ -2642,6 +2731,8 @@ app.whenReady().then(async () => {
         return { ok: true };
       } finally {
         recoveringRuns.delete(id);
+        idleRunActions.delete(id);
+        if (threads.activeId === id) broadcast('engine:msg', { t: 'event', name: 'run_checkpoint_changed', args: [runId] }, id);
         threadChanged();
       }
     } catch (error) { return { ok: false, error: (error as Error).message }; }
@@ -2757,11 +2848,54 @@ app.whenReady().then(async () => {
     if (binRecovery.latest()) setTimeout(() => { binRecovery.prune(); threadChanged(); }, BIN_UNDO_MS + 1).unref();
     return result;
   });
+  secureHandle('threads:bin-project-chat', { ok: false } as ThreadAction, async (event, root: unknown, id: unknown, legacy: unknown) => {
+    if (event.sender.id !== win?.webContents.id || typeof root !== 'string' || !root || root !== projectDir()
+      || typeof id !== 'string' || typeof legacy !== 'boolean') return { ok: false, error: 'Select the project again before deleting the chat.' };
+
+    const hide = (sessionId: string, hidden: boolean): boolean => {
+      const sessions = loadSettings().hiddenProjectSessions ?? {};
+      const names = new Set(sessions[root] ?? []);
+      if (hidden === names.has(sessionId)) return false;
+      if (hidden) names.add(sessionId); else names.delete(sessionId);
+      if (!saveSettings({ hiddenProjectSessions: { ...sessions, [root]: [...names] } })) throw new Error('Could not update Browse chats.');
+      return true;
+    };
+
+    try {
+      if (legacy) {
+        const file = sessionFile(root, id);
+        if (!file || (await fsp.realpath(file)) !== file || !(await fsp.lstat(file)).isFile()) throw new Error('The saved session could not be found.');
+        const archived = await threadStorage.archived();
+        if (root !== projectDir() || [...threads.list(), ...archived].some(chat => chat.root === root && chat.sessionId === id)) {
+          throw new Error('This session belongs to a saved chat. Delete it from the chat list.');
+        }
+        const hidden = hide(id, true);
+        try { await shell.trashItem(file); } catch (error) { if (hidden) hide(id, false); throw error; }
+        return { ok: true };
+      }
+
+      await threads.prepareProjectChatRemoval(id, root);
+      if (root !== projectDir()) throw new Error('Select the project again before deleting the chat.');
+      const { summary } = threads.get(id);
+      if (threads.activeId === id) {
+        const replacement = threads.blankProjectChat(root, new Set([id])) ?? threads.create(root, '', 'project');
+        selectThread(replacement);
+      }
+      const hidden = summary.sessionId ? hide(summary.sessionId, true) : false;
+      const result = await binActions.move(id, false);
+      if (!result.ok && hidden && summary.sessionId) hide(summary.sessionId, false);
+      if (result.ok) setTimeout(() => { binRecovery.prune(); threadChanged(); }, BIN_UNDO_MS + 1).unref();
+      return result;
+    } catch (error) { return refused(error); }
+  });
   secureHandle('threads:undo-bin', { ok: false } as ThreadAction, (_event, id: unknown) => binActions.undo(id));
 
   secureOn('engine:send', (_e, msg: unknown, threadId: unknown) => {
     if (!isProtocolFrame(msg)) throw new InvalidPayloadError('not a protocol frame');
     const frame = msg as { t?: unknown; text?: unknown };
+    if (frame.t === 'query' && typeof frame.text === 'string' && frame.text.startsWith(MCP_SETTINGS_QUERY)) {
+      throw new InvalidPayloadError('Use the MCP Servers settings channel');
+    }
     if (frame.t === 'input' && typeof frame.text === 'string' && frame.text.trimStart().startsWith('/bimax-resume-run'))
       throw new InvalidPayloadError('Use Resume on the saved run');
     // Frames are addressed to a thread. One from a renderer still showing a thread it has left is dropped
@@ -2771,16 +2905,264 @@ app.whenReady().then(async () => {
     supervisor = (threads.engine(threadId) as EngineSupervisor | undefined) ?? null;
   });
 
-  secureHandle<string | null>('app:pick-folder', null, async () => {
-    if (!win) return null;
-    const res = await dialog.showOpenDialog(win, {
-      title: 'Open Project',
-      properties: ['openDirectory', 'createDirectory'],
-    });
-    if (res.canceled || res.filePaths.length === 0) return null;
-    const dir = res.filePaths[0];
-    openProject(dir);
-    return dir;
+  secureHandle<string | null>('app:pick-folder', null, async () => (await pickProjectFolder())?.root ?? null);
+  const desktopSkills = new DesktopSkills();
+  const extensionMarket = new ExtensionMarket(path.join(profile, 'extensions', 'market-cache'));
+  const cachedUpdates = new Map<string, { at: number; updates: ExtensionUpdate[]; incomplete: boolean }>();
+  const refreshUpdates = async (root: string) => {
+    const updates: ExtensionUpdate[] = [];
+    const installed = [
+      ...(root ? loadMcpServers(root).filter(item => item.registry).slice(0, 24).map(async item => {
+        const entry = await extensionMarket.latestServer(item.registry!.name);
+        if (entry?.available && entry.version !== item.registry!.version) updates.push({ entry, installedVersion: item.registry!.version, name: item.name });
+      }) : []),
+      ...desktopSkills.list(root).skills.filter(skill => skill.provenance && !skill.shared && skill.scope !== 'builtin').slice(0, 12).map(async skill => {
+        const origin = skill.provenance!;
+        const entries = await extensionMarket.githubSkills(origin.repository);
+        const entry = entries.find(item => extensionMarket.skill(item.id).file === origin.file);
+        if (entry && extensionMarket.skill(entry.id).revision !== origin.revision) {
+          updates.push({ entry, installedVersion: origin.revision.slice(0, 8), name: skill.folder, scope: skill.scope === 'project' ? 'project' : 'home' });
+        }
+      }),
+    ];
+    const checked = await Promise.allSettled(installed);
+    updates.sort((a, b) => a.entry.name.localeCompare(b.entry.name));
+    const result = { updates, incomplete: checked.some(item => item.status === 'rejected'), at: Date.now() };
+    if (cachedUpdates.size >= 12) cachedUpdates.delete(cachedUpdates.keys().next().value!);
+    cachedUpdates.set(root, result);
+    return result;
+  };
+  extensionMarket.start(() => { if (!waitingForAccount) void refreshUpdates(projectDir()).catch(() => {}); });
+  function extensionResult<T>(action: () => T): ExtensionResult<T> {
+    try { return { ok: true, value: action() }; }
+    catch (error) {
+      return { ok: false, error: error instanceof Error && !(error instanceof SyntaxError) && !('code' in error)
+        ? error.message : 'Could not access the skill files.' };
+    }
+  }
+  secureHandle('skills:list', unavailableExtensions as ExtensionResult<ReturnType<DesktopSkills['list']>>,
+    () => extensionResult(() => desktopSkills.list(projectDir())));
+  secureHandle('skills:details', unavailableExtensions as ExtensionResult<ReturnType<DesktopSkills['details']>>,
+    (_event, project, scope, folder) => extensionResult(() => {
+      if (project !== projectDir() || (scope !== 'project' && scope !== 'home' && scope !== 'builtin') || typeof folder !== 'string') {
+        throw new Error('Open the current project and try again.');
+      }
+      return desktopSkills.details(project, scope, folder);
+    }));
+  secureHandle('skills:pick', unavailableExtensions as ExtensionResult<ReturnType<DesktopSkills['preview']>>, async () => {
+    const project = projectDir();
+    if (!win) return unavailableExtensions;
+    const choice = await dialog.showOpenDialog(win, { title: 'Preview SKILL.md', properties: ['openFile'], filters: [{ name: 'Markdown', extensions: ['md'] }] });
+    if (choice.canceled) return { ok: false, error: '', cancelled: true };
+    if (project !== projectDir()) return { ok: false, error: 'The project changed. Choose the skill again.' };
+    return extensionResult(() => desktopSkills.preview(project, choice.filePaths[0]));
+  });
+  secureHandle('skills:import', unavailableExtensions as ExtensionResult<ReturnType<DesktopSkills['list']>>,
+    (_event, project, scope, token) => extensionResult(() => {
+      if (project !== projectDir() || (scope !== 'project' && scope !== 'home')) throw new Error('Choose a skill scope in the current project.');
+      return desktopSkills.import(project, scope, token);
+    }));
+  secureHandle('skills:enable', unavailableExtensions as ExtensionResult<ReturnType<DesktopSkills['list']>>,
+    (_event, project, scope, folder, enabled) => extensionResult(() => {
+      if (project !== projectDir() || (scope !== 'project' && scope !== 'home') || typeof folder !== 'string' || typeof enabled !== 'boolean') {
+        throw new Error('Open the current project and try again.');
+      }
+      return desktopSkills.setEnabled(project, scope, folder, enabled);
+    }));
+
+  const sendExtensionMcp = (id: string, message: McpSettingsRequest): Promise<McpSettingsResponse> =>
+    privateWorkerQuery(id, MCP_SETTINGS_QUERY, 'mcp-settings', message, message.action === 'login' ? 360_000 : 65_000);
+
+  async function retireExtensionSiblings(owner: string, project: string, name: string): Promise<void> {
+    const siblings = threads.list().filter(chat => chat.id !== owner && chat.root === project
+      && ['ready', 'degraded'].includes((threads.engine(chat.id) as EngineSupervisor | undefined)?.status().phase ?? ''));
+    const disconnected = await Promise.allSettled(siblings.map(chat => sendExtensionMcp(chat.id, { action: 'revoke', name })));
+    if (disconnected.some(result => result.status === 'rejected' || !result.value.ok)) {
+      throw new Error('The setting was saved. Restart the other open chats to release the server there.');
+    }
+  }
+
+  secureHandle<ExtensionResult<unknown>>('extensions:market', unavailableExtensions, async (event, root, raw) => {
+    if (!win || event.sender.id !== win.webContents.id || root !== projectDir() || typeof root !== 'string' || !raw || typeof raw !== 'object') {
+      return unavailableExtensions;
+    }
+    const owner = threads.activeId;
+    const action = raw as MarketAction;
+    const requireCurrent = () => {
+      if (root !== projectDir() || owner !== threads.activeId) throw new Error('The current project changed. Try again.');
+    };
+    const scope = (value: unknown) => {
+      if (value !== 'home' && (value !== 'project' || !root)) throw new Error('Choose an available skill destination.');
+      return value;
+    };
+    const request = async (message: McpSettingsRequest) => {
+      requireCurrent();
+      if (!owner || !root || threads.get(owner).summary.status === 'working') throw new Error('Open an idle project to change its servers.');
+      const response = await sendExtensionMcp(owner, message);
+      if (!response.ok) throw new Error(response.error);
+      return response.value;
+    };
+    try {
+      let value: unknown;
+      if (action.action === 'list') {
+        const page = await extensionMarket.page(action.query);
+        const servers = action.query.kind === 'mcp' && root ? loadMcpServers(root) : [];
+        const skills = action.query.kind === 'skill' ? desktopSkills.list(root).skills : [];
+        value = { ...page, entries: page.entries.map(entry => {
+          const installedVersion = entry.kind === 'mcp' ? servers.find(server => server.registry?.id === entry.id)?.registry?.version
+            : skills.find(skill => skill.provenance?.repository === entry.source
+              && skill.provenance?.file === extensionMarket.skill(entry.id).file)?.provenance?.revision.slice(0, 8);
+          return { ...entry, installedVersion };
+        }) };
+      }
+      else if (action.action === 'repository' && typeof action.url === 'string' && action.url.length < 240) value = await extensionMarket.githubSkills(action.url);
+      else if (action.action === 'icon' && typeof action.id === 'string' && /^[a-f0-9]{24}$/.test(action.id)) {
+        value = await extensionMarket.icon(action.id);
+        requireCurrent();
+      }
+      else if (action.action === 'previewSkill' && typeof action.id === 'string') {
+        const source = extensionMarket.skill(action.id);
+        const files = await extensionMarket.download(source);
+        requireCurrent();
+        value = desktopSkills.previewPack(root, files, source);
+      } else if (action.action === 'localSkill' || action.action === 'importMcp') {
+        const skill = action.action === 'localSkill';
+        const choice = await dialog.showOpenDialog(win, { title: skill ? 'Choose a skill folder' : 'Import MCP JSON',
+          properties: skill ? ['openDirectory'] : ['openFile'], filters: skill ? undefined : [{ name: 'JSON', extensions: ['json'] }] });
+        if (choice.canceled) return { ok: false, cancelled: true, error: '' };
+        requireCurrent();
+        const file = choice.filePaths[0];
+        if (skill) value = desktopSkills.previewPack(root, readLocalSkillPack(file));
+        else {
+          const stat = statSync(file);
+          if (!stat.isFile() || stat.size > 512 * 1024) throw new Error('Choose a JSON file up to 512 KB.');
+          value = await request({ action: 'import', specs: importedMcpSpecs(JSON.parse(await fsp.readFile(file, 'utf8'))) });
+        }
+      } else if (action.action === 'installSkill') {
+        value = desktopSkills.installPack(root, scope(action.scope), action.token, action.replace === true);
+        cachedUpdates.delete(root);
+      } else if (action.action === 'removeSkill' && typeof action.name === 'string') {
+        value = desktopSkills.remove(root, scope(action.scope), action.name);
+        cachedUpdates.delete(root);
+      } else if (action.action === 'rollbackSkill' && typeof action.name === 'string') {
+        value = desktopSkills.rollback(root, scope(action.scope), action.name);
+        cachedUpdates.delete(root);
+      } else if (action.action === 'createSkill') {
+        value = desktopSkills.create(root, scope(action.scope), action);
+      } else if (action.action === 'installMcp' && typeof action.id === 'string') {
+        const selected = await extensionMarket.server(action.id);
+        if (selected.revision !== action.version) throw new Error('The registry version changed. Refresh before installing.');
+        const name = 'registry-' + action.id;
+        if (action.replace && action.replace !== name) throw new Error('Choose the installed server again.');
+        const spec = draftMcpSpec({ name, transport: selected.endpoint ? 'http' : 'stdio',
+          target: selected.endpoint ?? 'npx', args: selected.npm ? ['--yes', '--ignore-scripts', selected.npm] : [] });
+        const definition = { ...spec,
+          type: selected.sse ? 'sse' : spec.type, registry: { id: action.id, name: selected.name, publisher: selected.publisher,
+            version: selected.revision, description: selected.description } } as const;
+        value = await request({ action: 'import', replace: action.replace, specs: [definition] });
+        cachedUpdates.delete(root);
+        if (action.replace && owner) await retireExtensionSiblings(owner, root, name);
+        if (selected.endpoint && !action.replace && owner && threads.activeId === owner && projectDir() === root) {
+          const preview = await sendExtensionMcp(owner, { action: 'probe', name, revision: mcpSettingsRevision(definition) });
+          if (preview.ok) value = preview.value;
+        }
+      } else if (action.action === 'credential' && validMcpName(action.name) && typeof action.key === 'string'
+        && /^[a-z][a-z0-9_-]{0,79}$/i.test(action.key) && !/^(BIMAX_|NODE_|DYLD_|LD_|npm_config_)/i.test(action.key)
+        && typeof action.value === 'string' && action.value.length <= 4096 && !/[\r\n\0]/.test(action.value)) {
+        const spec = loadMcpServers(root).find(item => item.name === action.name);
+        if (!root || !owner || !spec) throw new Error('Choose a project server.');
+        const vault = desktopExtensionVault();
+        await request({ action: 'disable', name: action.name });
+        await retireExtensionSiblings(owner, root, action.name);
+        requireCurrent();
+        const file = vaultFile(vault, 'credentials', extensionIdentity(root, spec.name, spec.url ?? spec.command ?? ''));
+        const previous = readExtensionSecret<McpSecrets>(vault, file) ?? {};
+        const field = spec.url ? 'headers' : 'env';
+        const values = { ...previous[field] };
+        if (action.value) values[action.key] = action.value;
+        else delete values[action.key];
+        writeExtensionSecret(vault, file, { ...previous, [field]: values });
+        value = true;
+      } else if (action.action === 'updates') {
+        const cached = cachedUpdates.get(root);
+        value = !action.refresh && cached && Date.now() - cached.at < 60 * 60_000 ? cached : await refreshUpdates(root);
+      } else throw new Error('Choose a valid extension action.');
+      return { ok: true, value };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error && !(error instanceof SyntaxError) && !('code' in error)
+        ? error.message : 'Could not complete the extension action.' };
+    }
+  });
+
+  secureHandle('mcp:settings', unavailableExtensions as McpSettingsResponse, async (_event, project, raw) => {
+    const owner = threads.activeId;
+    if (!owner || !project || project !== projectDir() || !raw || typeof raw !== 'object') {
+      return { ok: false, error: 'Open the project whose MCP servers you want to manage.' };
+    }
+    const input = raw as McpSettingsRequest;
+    try {
+      let request: McpSettingsRequest;
+      if (input.action === 'list') request = { action: 'list' };
+      else {
+        if (threads.get(owner).summary.status === 'working') throw new Error('Wait until the current reply finishes to change MCP servers.');
+        if (input.action === 'add') {
+          const spec = draftMcpSpec(input.draft);
+          request = { action: 'add', draft: { name: spec.name, transport: spec.url ? 'http' : 'stdio',
+            target: spec.url || spec.command!, args: spec.args ?? [], networkAccess: spec.networkAccess } };
+        } else {
+          if (!validMcpName('name' in input ? input.name : undefined)) throw new Error('Choose a valid server.');
+          if (input.action === 'probe') {
+            const spec = loadMcpServers(project as string).find(server => server.name === input.name);
+            if (!spec || !win) throw new Error('This project server is unavailable.');
+            const revision = mcpSettingsRevision(spec);
+            const detail = spec.url
+              ? 'Bimax will briefly contact the endpoint saved in this project to discover available tools.'
+              : spec.registry ? 'Bimax will run a pinned npm package in a sandbox with network access.'
+                : spec.networkAccess ? 'Bimax will run the local command in a sandbox with read access to this project and network access.'
+                  : 'Bimax will briefly run the local command in a sandbox with network access disabled.';
+            const result = await dialog.showMessageBox(win, { type: 'question', message: `Test ${spec.name}?`,
+              detail: detail + '\n\nReview the project’s MCP configuration if you did not set up this server.', buttons: ['Cancel', 'Test server'], cancelId: 0, defaultId: 0 });
+            if (result.response !== 1) return { ok: false, error: '' };
+            if (threads.activeId !== owner || project !== projectDir() || threads.get(owner).summary.status === 'working') {
+              throw new Error('The current chat changed or started working. Try again when it is idle.');
+            }
+            request = { action: 'probe', name: input.name, revision };
+          } else if (input.action === 'connect' || input.action === 'disable' || input.action === 'disconnect'
+            || input.action === 'login' || input.action === 'remove' || input.action === 'rollback') {
+            request = { action: input.action, name: input.name };
+          } else throw new Error('Unknown server action.');
+        }
+      }
+      const answer = await sendExtensionMcp(owner, request);
+      if (answer.ok && (request.action === 'disable' || request.action === 'disconnect' || request.action === 'remove' || request.action === 'rollback')) {
+        cachedUpdates.delete(project as string);
+        await retireExtensionSiblings(owner, project as string, request.name);
+      }
+      return answer;
+    } catch (error) { return { ok: false, error: error instanceof Error && !('code' in error) ? error.message : 'Could not update MCP servers.' }; }
+  });
+  secureHandle<WelcomeProject | null>('welcome:pick-project', null, event =>
+    event.sender.id === win?.webContents.id ? pickProjectFolder() : null);
+  secureHandle<WelcomeEvidence | null>('welcome:evidence', null, async event => {
+    if (event.sender.id !== win?.webContents.id) return null;
+    await loadHistory();
+    return welcomeEvidence();
+  });
+  secureHandle<WelcomeSample | null>('welcome:sample', null, event => {
+    if (event.sender.id !== win?.webContents.id) return null;
+    const saved = loadSettings().welcomeSample;
+    if (saved) return saved;
+    return welcomeSampleWork ??= verifyWelcomeSample(app.getPath('userData')).then(result => {
+      if (!saveSettings({ welcomeSample: result })) throw new Error('The check passed but Bimax could not save its receipt.');
+      return result;
+    }).finally(() => { welcomeSampleWork = undefined; });
+  });
+  secureHandle<boolean>('welcome:finish-alert', false, (event, id: unknown) => {
+    if (event.sender.id !== win?.webContents.id || typeof id !== 'string' || !Notification.isSupported()) return false;
+    const thread = threads.list().find(candidate => candidate.id === id);
+    if (thread?.origin !== 'project' || thread.status !== 'working' || !thread.lastInputId) return false;
+    projectFinishAlerts.set(id, thread.lastInputId);
+    return true;
   });
 
   secureHandle<string>('engine:restart', '', () => {
@@ -2837,7 +3219,7 @@ app.whenReady().then(async () => {
       });
       // A child cannot have its environment mutated in place. Start a new generation with the
       // Keychain-backed key and provider route; the provider pane waits for ready before refresh.
-      const dir = supervisor?.currentProject || pickInitialProject(loadSettings().lastProject);
+      const dir = projectDir();
       if (dir) startEngine(dir, { restart: true });
       return { ok: true };
     } catch (error) {
@@ -2852,7 +3234,7 @@ app.whenReady().then(async () => {
     try {
       removeProviderKey({ name: request.name, index: request.index });
       // The removed key must stop being used now, not at the next launch: restart with the new pool.
-      const dir = supervisor?.currentProject || pickInitialProject(loadSettings().lastProject);
+      const dir = projectDir();
       if (dir) startEngine(dir, { restart: true });
       return { ok: true };
     } catch (error) {
@@ -2959,6 +3341,7 @@ app.whenReady().then(async () => {
     projectDir: () => projectDir(),
     projectFiles: () => { if (!selectedProjectFiles) throw new InvalidPayloadError('No project is open.'); return selectedProjectFiles; },
     projectGeneration: () => projectGeneration,
+    hiddenProjectSessions: root => loadSettings().hiddenProjectSessions?.[root] ?? [],
     broadcast,
     window: () => (win && !win.isDestroyed() ? win : null),
   });
@@ -2977,7 +3360,7 @@ app.whenReady().then(async () => {
       : 'system';
   });
 
-  // "Sound when a task finishes" (quick settings). The renderer decides when — a turn ended while the
+  // "Sound when a task finishes" (Settings). The renderer decides when — a turn ended while the
   // window was not focused — and main plays the system alert sound; the renderer cannot.
   secureOn('app:beep', () => { shell.beep(); });
 
@@ -3005,9 +3388,9 @@ app.whenReady().then(async () => {
       for (const notice of capabilityReplay.snapshot()) broadcast('engine:msg', notice);
       return;
     }
-    if (!initialDir) { broadcast('app:project', ''); return; }
+    if (!initialDir || waitingForAccount) { broadcast('app:project', ''); return; }
     await savedHistory;
-    if (!threads.activeId && !quitCleanupDone) openProject(initialDir);
+    if (!waitingForAccount && !threads.activeId && !quitCleanupDone) openProject(initialDir);
   });
 
   app.on('activate', () => {
@@ -3041,7 +3424,7 @@ app.on('before-quit', (event) => {
   voice.dispose();
   globalShortcut.unregisterAll();
   quickWindow?.destroy(); approvalWindow?.destroy();
-  threads?.dispose(); computerUse?.close(); computerTargets?.close(); threadBroker?.close();
+  threads?.dispose(); threadBroker?.close();
   if (threadStorage) {
     // Wait for the last thread writes (backlog F12), but never hold quitting for more than three seconds.
     event.preventDefault();

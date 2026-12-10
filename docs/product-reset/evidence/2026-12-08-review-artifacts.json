@@ -1,0 +1,49 @@
+{
+  "scope": "Locally signed arm64 Desktop build with one disposable dirty repository and a scripted loopback provider",
+  "appAsarSha256": "c90f984b668eeebbc8139c77bfa361d3dc524a7be4b240eaa47674d07d91a158",
+  "inlineApprovalsAccepted": 6,
+  "crashAfterFirstRecordedCheck": true,
+  "resumedFromReview": true,
+  "recordedCheckOrder": [
+    "invoice",
+    "transit"
+  ],
+  "recordedChecksInReview": "Recorded checks\nnode quality/gateway.cjs invoice\nConfirmed \u00b7 Exit 0\nnode quality/gateway.cjs transit\nConfirmed \u00b7 Exit 0",
+  "coverageWordingMatched": true,
+  "protectedFilesUnchanged": true,
+  "firstStageEditsUnchangedOnResume": true,
+  "independentMutationsCaught": 3,
+  "artifactAndPaneChecks": {
+    "chatSelectionExact": true,
+    "fileSelectionExact": true,
+    "rightDots": true,
+    "sidebarPages": true,
+    "minimumOverflow": {
+      "window": 0,
+      "panel": 0
+    }
+  },
+  "exactDiff": "diff --git a/src/arrival.cjs b/src/arrival.cjs\nindex 53fc954..ae91f67 100644\n--- a/src/arrival.cjs\n+++ b/src/arrival.cjs\n@@ -1,2 +1,2 @@\n-function arrival(hours) { return hours === 0 ? '0 hours' : hours + ' hours'; }\n+function arrival(hours) { return hours === 0 ? 'Ready now' : hours + ' hours'; }\n module.exports = { arrival };\ndiff --git a/src/bracket.cjs b/src/bracket.cjs\nindex 672a9a3..3f1809d 100644\n--- a/src/bracket.cjs\n+++ b/src/bracket.cjs\n@@ -1,2 +1,2 @@\n-function percentage(kind) { return kind === 'partner' ? 7 : 9; }\n+function percentage(kind) { return kind === 'partner' ? 4 : 9; }\n module.exports = { percentage };\ndiff --git a/src/tally.cjs b/src/tally.cjs\nindex 7eab2c5..bd56f54 100644\n--- a/src/tally.cjs\n+++ b/src/tally.cjs\n@@ -1,3 +1,3 @@\n const { percentage } = require('./bracket.cjs');\n-function total(cents, kind) { return Math.floor(cents * (100 + percentage(kind)) / 100); }\n+function total(cents, kind) { return Math.round(cents * (100 + percentage(kind)) / 100); }\n module.exports = { total };\n",
+  "desktopTests": {
+    "passed": 1236,
+    "suites": 139
+  },
+  "screenshots": {
+    "approval.png": {
+      "path": "/private/tmp/bimax-review-artifacts-proof-P50fIp/approval.png",
+      "sha256": "9f8c4b07c63839a9c0e1f5a304776efdaa7b0c7efb081d1d5350a8c073d43b1b"
+    },
+    "before-resume.png": {
+      "path": "/private/tmp/bimax-review-artifacts-proof-P50fIp/before-resume.png",
+      "sha256": "f69607a323e0ae37ca0020e622f8b4f4ca89e20181e224382327a2f1db2def24"
+    },
+    "completed-review.png": {
+      "path": "/private/tmp/bimax-review-artifacts-proof-P50fIp/completed-review.png",
+      "sha256": "07e100ee6af25c85bd3f266ff84f150124244a0408430df3a81f82b06a902267"
+    },
+    "artifact-selection.png": {
+      "path": "/private/tmp/bimax-review-artifacts-proof-P50fIp/artifact-selection.png",
+      "sha256": "811ce677fb4d7179626b95f340aea9f2c5cc4f53bdb87f68645e04f44bddb86d"
+    }
+  }
+}

@@ -1,0 +1,93 @@
+{
+  "date": "2026-12-09",
+  "renderer": {
+    "720": {
+      "leftDefault": 156,
+      "rightDefault": 214,
+      "leftMinimum": 136,
+      "rightMinimum": 180,
+      "maximumRight": 308,
+      "widenedRight": 250,
+      "chatWidth": 302,
+      "leftClosingFrames": 16,
+      "rightClosingFrames": 16
+    },
+    "1180": {
+      "leftDefault": 183,
+      "rightDefault": 307,
+      "leftMinimum": 136,
+      "rightMinimum": 180,
+      "maximumRight": 611,
+      "widenedRight": 343,
+      "chatWidth": 642,
+      "leftClosingFrames": 16,
+      "rightClosingFrames": 16
+    },
+    "1680": {
+      "leftDefault": 200,
+      "rightDefault": 320,
+      "leftMinimum": 136,
+      "rightMinimum": 180,
+      "maximumRight": 941,
+      "widenedRight": 356,
+      "chatWidth": 1112,
+      "leftClosingFrames": 16,
+      "rightClosingFrames": 16
+    }
+  },
+  "installed": {
+    "bundle": "/Applications/Bimax.app",
+    "asarSha256": "e7ad42e7c85317b6395975b7f5b2bea6c9dfa3795fde8722b33fb5123ff6363b",
+    "panelLayout": {
+      "narrow": {
+        "leftDefault": 156,
+        "rightDefault": 214,
+        "leftMinimum": 136,
+        "rightMinimum": 180,
+        "maximumRight": 308,
+        "widenedRight": 250,
+        "chatWidth": 301.9921875,
+        "leftClosingFrames": 16,
+        "rightClosingFrames": 16
+      },
+      "normal": {
+        "leftDefault": 183,
+        "rightDefault": 307,
+        "leftMinimum": 136,
+        "rightMinimum": 180,
+        "maximumRight": 611,
+        "widenedRight": 343,
+        "chatWidth": 642,
+        "leftClosingFrames": 16,
+        "rightClosingFrames": 16
+      }
+    },
+    "noOverflow": true,
+    "draftPersistencePassed": true,
+    "artifactSelectionPassed": true,
+    "readingColumn": {
+      "leftGutter": 202,
+      "rightGutter": 212,
+      "replyWidth": 720,
+      "composerWidth": 720,
+      "leftAlignment": 5
+    }
+  },
+  "profile": {
+    "matchedEntriesAcrossSwap": 1074,
+    "matchedChatsAfterLaunch": 200,
+    "settingsMatched": true,
+    "providerCredentialsMatched": true
+  },
+  "verification": {
+    "desktopTypecheck": true,
+    "productionBuild": true,
+    "animationTestsPassed": 5,
+    "strictSignatureAndPackageChecks": true,
+    "previousRendererRejectedForOldDefaultWidth": true,
+    "reruns": [
+      "An initial signed candidate run missed the final animation sample on the expanded workbench close. The same candidate passed on repeat.",
+      "The first installed run passed the panel checks and timed out selecting transcript text. The identical installed bundle passed the complete fixture on repeat."
+    ]
+  }
+}

@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { RunTimeline as Timeline } from '../../../../../src/engine/api';
 import type { ThreadList } from '../../../shared/threads';
+import type { Outbound } from '../protocol';
 import { Button } from './ui/button';
+import { FinishAlert } from './FinishAlert';
 
 const STEP = { read: 'Read', edit: 'Edit', command: 'Command', other: 'Tool' };
 const ACTIVE_STEP = { read: 'Reading files', edit: 'Editing files', command: 'Running a command', other: 'Using a tool' };
@@ -11,77 +13,82 @@ const STATUS: Record<Timeline['status'], string> = {
   failed: 'Run incomplete', interrupted: 'Run interrupted', 'needs-review': 'Review required',
 };
 type Action = 'resume' | 'stop' | 'retry';
-type Waiting = NonNullable<ThreadList['threads'][number]['waiting']>;
+type Waiting = NonNullable<ThreadList['threads'][number]['waiting']> | 'turn';
 const testsPassed = (count: number) => `${count} ${count === 1 ? 'test' : 'tests'} passed`;
 const USAGE_PHASES = { planning: 'Planning', repair: 'Repair', resume: 'Resume' } as const;
 const number = new Intl.NumberFormat();
 const QUEUE_STATUS: Record<Waiting, string> = {
-  memory: 'Queued until engine memory is available',
-  engine: 'Message saved. Waiting for Bimax to start.',
-  resume: 'Messages saved for retry',
-  folder: 'Waiting for another run in this folder',
-  storage: 'Queued messages are waiting for storage',
+  memory: 'Waiting for memory to free up.',
+  engine: 'Waiting for Bimax to start.',
+  resume: 'Retry when you’re ready.',
+  folder: 'Waiting for the other run in this folder.',
+  storage: 'Waiting for storage.',
+  turn: 'Waiting for the current reply to finish.',
 };
 
-export function RunTimeline({ threadId, needsInput, onReview, onPendingCheck }: {
+export function RunTimeline({ threadId, needsInput, onReview, onEvidence, compact = false }: {
   threadId: string;
   needsInput: boolean;
   onReview: () => void;
-  onPendingCheck: (threadId: string, command?: string) => void;
+  onEvidence: (threadId: string, command: string | undefined, recordedCheck: boolean) => void;
+  compact?: boolean;
 }) {
   const [run, setRun] = useState<Timeline | null>(null);
   const [pending, setPending] = useState<ReadonlySet<Action>>(() => new Set());
   const inFlight = useRef(new Set<Action>());
   const requestRefresh = useRef<() => void>(() => {});
   const [error, setError] = useState('');
-  const [waiting, setWaiting] = useState<Waiting>();
+  const [queue, setQueue] = useState<{ waiting: Waiting; count: number }>();
   const active = run?.status === 'running' || run?.status === 'recovering';
 
   useEffect(() => {
-    let active = true;
+    let live = true;
     let read = Promise.resolve();
     let queued = false;
     const refresh = () => {
-      if (queued) return;
+      if (!live || queued) return;
       queued = true;
       read = read.then(async () => {
         queued = false;
+        if (!live) return;
         try {
           const state = await window.bimax.threads.runState(threadId);
-          if (active) setRun(state);
-        } catch { if (active) setError('The saved run timeline could not be opened.'); }
+          if (live) setRun(state);
+        } catch { if (live) setError('The saved run timeline could not be opened.'); }
       });
     };
     let listed = false;
+    let selected: ThreadList['threads'][number] | undefined;
     const updateQueue = (list: ThreadList) => {
-      if (active) setWaiting(list.threads.find(thread => thread.id === threadId)?.waiting);
+      if (!live) return;
+      const next = list.threads.find(thread => thread.id === threadId);
+      const count = next?.queued ?? 0;
+      const waiting = next?.waiting ?? (count ? 'turn' : undefined);
+      setQueue(current => current?.waiting === waiting && current?.count === count ? current
+        : waiting ? { waiting, count } : undefined);
+      if (selected?.status !== next?.status || selected?.lastInputId !== next?.lastInputId) refresh();
+      selected = next;
     };
     const off = window.bimax.threads.onList((list: ThreadList) => {
       listed = true;
       updateQueue(list);
-      refresh();
+    });
+    const offCheckpoint = window.bimax.onMessage((event: unknown, owner?: string) => {
+      const msg = event as Outbound;
+      if (owner === threadId && msg?.t === 'event' && msg.name === 'run_checkpoint_changed') refresh();
     });
     void window.bimax.threads.list().then((list: ThreadList) => { if (!listed) updateQueue(list); }).catch(() => {});
     requestRefresh.current = refresh;
     refresh();
-    return () => { active = false; off(); };
+    return () => { live = false; off(); offCheckpoint(); };
   }, [threadId]);
 
+  const recordedCheck = run?.status === 'completed' && !!run.verification;
   useEffect(() => {
-    if (!active) return;
-    // Running commands can remain silent for minutes. Refresh the small saved checkpoint
-    // while this timeline is visible, with at most one follow-up read already queued.
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') requestRefresh.current();
-    }, 750);
-    return () => window.clearInterval(timer);
-  }, [active]);
+    onEvidence(threadId, run?.pendingCheck, recordedCheck);
+  }, [onEvidence, threadId, run?.pendingCheck, recordedCheck]);
 
-  useEffect(() => {
-    onPendingCheck(threadId, run?.pendingCheck);
-  }, [onPendingCheck, threadId, run?.pendingCheck]);
-
-  if (!run && !error && !waiting) return null;
+  if (!run && !error && !queue && !(needsInput && compact)) return null;
   const act = async (action: Action) => {
     const actions = inFlight.current;
     const stopRecovery = action === 'stop' && run?.status === 'recovering' && run.canStop && actions.has('resume');
@@ -112,25 +119,36 @@ export function RunTimeline({ threadId, needsInput, onReview, onPendingCheck }: 
     : passes ? `${testsPassed(passes)}${multipleChecks ? ` across ${stagedChecks.length} checks` : ''}` : 'Check passed';
   const current = active ? run?.steps.findLast(step => step.state === 'started') : undefined;
   const changed = new Set(run?.steps.filter(step => step.kind === 'edit' && step.state === 'finished').map(step => step.label)).size;
-  const queueStatus = waiting ? QUEUE_STATUS[waiting] : '';
+  const title = needsInput ? 'Waiting for you' : run?.status === 'recovering' ? STATUS.recovering
+    : current?.verifying ? 'Running verification' : current ? ACTIVE_STEP[current.kind] : run ? STATUS[run.status] : undefined;
+  const declaredChecks = new Set([run?.pendingCheck, run?.verification?.command, ...(run?.approvedStages?.map(stage => stage.command) ?? [])]);
+  const checks = compact ? [] : run?.steps.filter(step => step.kind === 'command'
+    && (declaredChecks.has(step.label) || step.verifying || step.passedTests !== undefined || step.checkConfirmed)) ?? [];
   return (
-    <section aria-label="Run timeline" className="mx-4 my-2 min-w-0 rounded-xl border border-line bg-raise/50 px-3 py-2.5 text-xs text-ink">
-      {queueStatus && (
+    <section aria-label={run || needsInput ? 'Run timeline' : 'Message delivery'}
+      className={`my-2 min-w-0 rounded-xl border border-line bg-raise/50 px-3 py-2.5 text-xs text-ink ${compact ? 'mx-4' : ''}`}>
+      {queue && (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p role="status" className="text-dim">{queueStatus}</p>
-          {waiting === 'resume' && <Button variant="accent" size="sm" disabled={pending.size > 0}
+          <div role="status" className="min-w-0 [overflow-wrap:anywhere]">
+            <strong>{queue.count > 0 ? `${queue.count} ${queue.count === 1 ? 'message' : 'messages'} queued` : 'Run waiting to resume'}</strong>
+            <p className="mt-0.5 text-dim">{QUEUE_STATUS[queue.waiting]}</p>
+          </div>
+          {queue.waiting === 'resume' && <Button variant="accent" size="sm" disabled={pending.size > 0}
             onClick={() => void act('retry')}>{pending.has('retry') ? 'Retrying…' : 'Retry queued messages'}</Button>}
         </div>
       )}
-      {run && <div className={queueStatus ? 'mt-2 border-t border-line pt-2' : undefined}>
+      {compact && title && <div className={`flex flex-wrap items-center justify-between gap-2 ${queue ? 'mt-2 border-t border-line pt-2' : ''}`}>
+        <strong role="status">{title}</strong>
+        <Button variant={needsInput || run?.canResume ? 'accent' : 'ghost'} size="sm" onClick={onReview}>
+          {needsInput ? 'Review approval' : 'Review run'}
+        </Button>
+      </div>}
+      {!compact && run && <div className={queue ? 'mt-2 border-t border-line pt-2' : undefined}>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <div role="status" className="min-w-0 flex-1 basis-36 [overflow-wrap:anywhere]">
             <p className="flex items-center gap-2 text-[13px] font-semibold">
               <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${verification ? 'bg-moss' : active ? 'bg-ember' : 'bg-dim'}`}/>
-              {run.status === 'recovering' ? STATUS.recovering
-                : active && needsInput ? 'Waiting for you'
-                : current?.verifying ? 'Running verification'
-                  : current ? ACTIVE_STEP[current.kind] : STATUS[run.status]}
+              {title}
             </p>
             {current && !needsInput && <p className="mt-0.5 text-dim"><code>{current.label}</code></p>}
             {verification && <div data-run-receipt="" className="mt-1 text-dim">
@@ -149,9 +167,23 @@ export function RunTimeline({ threadId, needsInput, onReview, onPendingCheck }: 
             {run.canStop && <Button variant="outline" size="sm"
               disabled={pending.has('stop') || (pending.size > 0 && !(run.status === 'recovering' && pending.has('resume')))}
               onClick={() => void act('stop')}>{pending.has('stop') ? 'Stopping…' : 'Stop'}</Button>}
-            <Button variant={run.status === 'needs-review' ? 'accent' : 'ghost'} size="sm" onClick={onReview}>Review</Button>
           </div>
         </div>
+        {checks.length > 0 && <section aria-label="Recorded checks" className="mt-3 border-t border-line pt-2">
+          <h3 className="font-semibold">Recorded checks</h3>
+          <ul className="mt-1 divide-y divide-line">
+            {checks.map(step => <li key={step.id} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 py-1.5">
+              <code className="min-w-0 flex-1 basis-28 [overflow-wrap:anywhere]">{step.label}</code>
+              <span className={step.exitCode === 0 ? 'text-moss' : step.exitCode !== undefined ? 'text-rust' : 'text-dim'}>
+                {step.exitCode === 0 && step.passedTests !== undefined ? testsPassed(step.passedTests)
+                  : step.exitCode === 0 && step.checkConfirmed ? 'Confirmed · Exit 0'
+                  : step.exitCode !== undefined ? `Exit ${step.exitCode}`
+                    : step.state === 'started' ? active ? 'Running' : 'Result pending' : 'Result unavailable'}
+              </span>
+            </li>)}
+          </ul>
+        </section>}
+        {run.status === 'running' && <FinishAlert key={run.id} id={threadId} />}
         {!!run.usage?.length && <details className="mt-1.5 min-w-0">
           <summary className="w-fit cursor-pointer rounded-sm py-1.5 text-dim hover:text-ink">Model usage by phase</summary>
           <dl className="space-y-1 py-1 [overflow-wrap:anywhere]">
@@ -174,7 +206,7 @@ export function RunTimeline({ threadId, needsInput, onReview, onPendingCheck }: 
             Approved repair plan
           </summary>
           <ol className="ml-4 max-h-28 list-decimal space-y-2 overflow-y-auto [overflow-wrap:anywhere]">
-            {run.approvedStages.map(stage => <li key={stage.file}>
+            {run.approvedStages.map((stage, index) => <li key={`${index}:${stage.file}`}>
               {stage.packageDir && <p className="font-semibold">{stage.packageDir}</p>}
               <p className="font-medium">{[stage.file, ...(stage.additionalFiles ?? [])].join(', ')}{stage.goal ? ` · ${stage.goal}` : ''}</p>
               <code className="text-dim">{stage.command}</code>

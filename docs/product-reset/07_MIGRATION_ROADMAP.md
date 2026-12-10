@@ -1,5 +1,11 @@
 # Migration roadmap
 
+## Computer Use retirement — 2026-12-09
+
+The optional Computer Use return is closed. Use the package and compatibility
+refusal gates from [record 131](131_COMPUTER_USE_RETIREMENT_AND_TOOL_AUDIT.md).
+Earlier Computer Use rollout stages and live records document the former product.
+
 ## Bounded messaging verification — 2026-10-11, record 84
 
 [Record 84](84_MESSAGING_RELIABILITY.md) adds a Mac-owned SEND_MESSAGE workflow:

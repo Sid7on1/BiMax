@@ -1,6 +1,519 @@
 # Bimax gap register
 
+## Interleaved agent commentary
+
+**Implemented** on the Desktop agent path. The existing model rounds classify visible prose
+at the tool-dispatch boundary and preserve it alongside the final reply. The same event stream
+carries tool activity, redacted foreground shell previews, and approval decisions. Recovery keeps
+settled rows in their original positions and marks unknown results as interrupted. Tool-only
+rounds can include `ReportProgress` in their normal call batch. The installed engine's loopback
+provider emitted two updates through this path and preserved the repair's passing receipt.
+
+**Measured** in one signed Desktop run with live Nemotron Ultra. Three public commentary blocks,
+six successful tools, one approval and a 2,131-word reply survived app quit and cold engine restore
+with the same ordered transcript. Wider provider, native phone and release qualification remain
+**Target**. Durable verification jobs retain their saved-result output path, and background commands
+show continuing output in the existing task view.
+[Acceptance gate](../08_ACCEPTANCE_GATES.md#interleaved-agent-commentary).
+[Cold reopen evidence](../119_HISTORY_LIMIT_AND_RECOVERY.md#cold-reopen-of-an-interleaved-timeline--2026-12-11).
+
+## Parallel coding assignments with a shared key pool
+
+**Implemented and Measured** in the Desktop engine with a loopback provider.
+Sibling coding workers prefer distinct usable keys from the selected provider.
+The shared ledger still gates cooldown and requests per minute. Each worker
+receives a bounded user request, peer notes and peer reports from its current
+task. Isolated worktrees read and write the original project's memory store.
+The parent verifies delegated work under the existing approval and worktree
+rules.
+
+A fixture held two actual worker requests open and observed different keys.
+The reader in a worktree received the writer's note and completion report,
+looked the note up in project memory, and reported back to the parent. The
+fixture's source stayed byte-identical. The same fixture passed on the locally
+signed candidate and the installed engine. Strict package verification and
+78 focused tests passed. Full nested parallel feature integration and live
+multi-key provider behavior remain **Target**.
+[Parallel assignment gate](../08_ACCEPTANCE_GATES.md#parallel-coding-assignments).
+
+## Desktop release readiness — 2026-12-10
+
+The installed arm64 1.1.0 build passed the packaged-runtime gate and strict
+signature verification. Gatekeeper rejected it and staple validation found no
+ticket. The release preflight found no Developer ID Application certificate
+or configured notarization credentials. The standalone stable release
+script still expects the retired executable engine path. The package gate
+checks the current JavaScript worker and its WebAssembly assets.
+
+The current working tree passed both type checks, 91 focused Jest tests, the
+seven Bun registry contract tests for 54 built-ins, and three release script
+tests. The scanned-PDF test returned empty text. npm's production dependency
+audits flagged one critical dependency entry in each lockfile and six engine
+and three Desktop high-severity entries. Packaged reachability was not assessed.
+The last hosted green build covers the committed revision. The local
+Extensions changes still need same-revision release CI. Desktop distribution,
+full tool action coverage and comparative wins remain **Target**.
+[Distribution gates](../08_ACCEPTANCE_GATES.md#distribution-channels) ·
+[Tool verification](../131_COMPUTER_USE_RETIREMENT_AND_TOOL_AUDIT.md) ·
+[Source review](08_SOURCE_LEDGER.md#2026-12-10--desktop-release-readiness-review).
+
+## Desktop sign-in shared with mobile
+
+**Implemented and Measured** in locally signed Desktop builds. Fresh and
+existing signed-out profiles open the dedicated sign-in page. Welcome and
+Desktop workspace requests stay locked until authentication. The signed fixture verified that an
+incorrect code leaves Welcome hidden, a valid code unlocks it, a relaunch
+restores the same account, and sign-out restores the gate while retaining the
+saved project, chat content and settings. The fixture also
+exercised encrypted session storage, loopback cancellation and a gateway JWT
+held in main. The production Supabase project rejected an incorrect code in the
+initial login check. The dedicated page's production check observed both Google
+and GitHub enabled and selectable. Hosted email verification with a real user,
+completed social-provider logins and broader release qualification remain
+**Target**. [Desktop account receipt](../evidence/2026-12-09-desktop-account.json).
+
+## One-line automatic edits and deleting chats
+
+**Implemented and Measured** in the installed, locally signed Mac app. A live
+NVIDIA NIM Nemotron Ultra run held an existing-file edit through both approval
+steps in Ask before changes. Approve for me applied the next exact one-line edit
+to the same file with zero prompts. Focused engine tests retained approval for
+multiline and Replace All changes. Native gallery checks verified Cancel, moving
+saved and legacy chats to the Bin, Undo for a saved chat, and Recents without ages.
+Both swaps preserved all 200 saved chats. Broader provider and full X01 coverage
+remain **Target**. [Live and native evidence](../evidence/2026-12-09-inline-edit-and-chat-bin.json).
+
+## Desktop terminal sessions and custom approval rules
+
+**Implemented and Measured** in the installed, locally signed Mac build. With two real
+PTYs open, the first shell kept its environment and output when switching tabs,
+and the second started with a clean environment in the same folder. In a
+disposable project with a loopback model, Read-only blocked a proposed write,
+Ask held the file until approval, and Approve for me wrote a routine file without
+a prompt. An engine fixture also verified that automatic work still asks before
+replacing an existing project file. The regular profile matched byte for byte
+across the upgrade and isolated test. Normal relaunch preserved all 200 saved
+chats and settings. A live NVIDIA NIM Nemotron Ultra run on the installed build
+also held an existing file through the permission prompt and diff in Ask mode.
+Automatic mode created a new file without approval and still requested permission
+before changing an existing file. Declining preserved the file. The initial new
+file lacked its requested final newline. The retest graded the requested Python
+statement. Wider provider coverage and full X01 remain **Target**.
+[Live approval evidence](../evidence/2026-12-09-live-nemotron-approvals.json).
+[Frontend plan](../04_FRONTEND_PLAN.md#composer) · [Chat acceptance checks](../08_ACCEPTANCE_GATES.md#chat-delivery-and-outputs-layout).
+
+## Collapsed Desktop tool activity
+
+**Implemented and Measured** in the packaged renderer with a simulated desktop bridge.
+The same saved fixture showed 11 individual commands in the previous build and one collapsed
+row with two failures in the signed candidate. At both window sizes, keyboard disclosure
+revealed the original output, live updates kept the group open, and the Output action stayed
+available. An installed native relaunch and a live provider run remain **Target** for this change.
+[Frontend plan](../04_FRONTEND_PLAN.md#visual-direction) · [Chat acceptance checks](../08_ACCEPTANCE_GATES.md#chat-delivery-and-outputs-layout).
+
+## Existing-file edits in ordinary folders
+
+**Implemented and Measured** in a signed Mac candidate. A live Nemotron Ultra
+follow-up changed the existing file after approval in a non-Git folder and
+answered the next status question with zero tools. The tracked-repository
+repair fixture still completed with recorded verification.
+[Implementation and evidence](../129_MODEL_DISCOVERED_REPAIR_PLANS.md#edits-in-folders-without-tracked-files--2026-12-09).
+
+## Code requested in chat
+
+**Implemented and Measured** in a signed Mac fixture. The exact Python
+snippet request produced one reply with zero tools and zero file changes.
+A following project repair still used approval and verified the edited
+file. One live NVIDIA NIM Nemotron Ultra turn on the installed bundle also
+returned one code reply with zero tool calls and no project changes.
+Broader provider and clean-Mac qualification remain **Target**.
+[Implementation and verification](../122_MODEL_INDEPENDENT_CODING_WORKSPACE.md#inline-code-replies-inside-a-project--2026-12-09).
+
+## Default Desktop tools and retired Computer Use
+
+**Implemented and Measured** in a locally signed Mac candidate. It registers
+54 built-ins and rejects stale Computer Use before provider dispatch. The
+registered schemas and cancellation guard passed across all 54. Eight tools
+ran in a disposable live app fixture, with a protected dirty file, a real test
+and exact saved artifact content graded independently. The scanned-PDF OCR
+fixture still returns no text. Full live coverage of all operations and
+deployment through the installed app remain **Target**.
+[Record 131](../131_COMPUTER_USE_RETIREMENT_AND_TOOL_AUDIT.md).
+
+## Desktop provider stall and next reply
+
+**Implemented and Measured** in the signed installed Mac app with one
+selected model. A loopback response that emitted reasoning and then stalled
+used three requests in the previous build and one in the updated build.
+The connection closed and the app saved a failed outcome. A greeting in the
+same chat used the same model with zero tools, received an explicit boundary
+for the failed exchange and displayed its own reply. This qualifies the
+single-machine failure path. Provider responsiveness across accounts and
+sustained outages remains **Target**.
+[Chat acceptance](../08_ACCEPTANCE_GATES.md#chat-delivery-and-outputs-layout) ·
+[Installed provider-stall evidence](../evidence/2026-12-09-installed-provider-stall.json).
+
+## Desktop reply width and scroll position
+
+The desktop reply and composer return to the earlier 720-pixel centered width
+at the owner's request. Inline reasoning, the floating scroll control and the
+selection action carry forward.
+[Chat layout](../04_FRONTEND_PLAN.md#chat-rendering-during-concurrent-project-work).
+
+**Implemented and Measured** the follow-up on the signed Mac build. With the
+panels closed at 1180 × 800, the reply and composer use a 960-pixel centered
+column. Expanded reasoning uses inline text. Jump to latest floats above the
+transcript without resizing it, and the live-to-saved reply swap preserves
+follow state. The hovered Save as artifact button is opaque and follows the
+end of forward and reverse selection. Chat and Files selections saved their
+exact bytes. A renderer mutation that put Jump back in the document flow
+failed the viewport check.
+[Chat delivery and Artifacts acceptance](../08_ACCEPTANCE_GATES.md#chat-delivery-and-outputs-layout) ·
+[Signed chat controls evidence](../evidence/2026-12-09-installed-chat-controls.json).
+
+**Implemented and Measured** in a locally signed Mac fixture. At 1180 × 800,
+the reply and composer both measured 720 CSS pixels wide. The previous build
+measured 459 pixels of prose beside a 780-pixel composer. At 720 × 480 and
+1180 × 800, scrolling up exposed Jump to latest below the transcript. Clicking
+it brought the entire last line into view. Minor scrolls near the end kept
+following active. The streamed reply and both drafts reopened exactly.
+[Chat and scroll acceptance](../08_ACCEPTANCE_GATES.md#clean-checkout-and-interrupted-project-recovery--record-121-2026-12-06) ·
+[Signed reply layout evidence](../evidence/2026-12-09-installed-reply-viewport.json).
+
+## New-project composer and chat code
+
+**Implemented** empty new-project drafts, one-time carryover for text
+entered on Welcome, and removal of the composer's folder path row. Fenced
+code has a toolbar above its local scroller, and prose links are underlined.
+**Measured** in a locally signed fixture at 720 × 480 and 1180 × 800.
+The composer starts empty, code actions stay outside the scrolling snippet,
+and a saved code artifact reads back byte-for-byte after relaunch. A
+renderer fixture checks folder-pick cancellation, explicit draft carryover,
+and exact Copy text.
+[Welcome and chat acceptance](../08_ACCEPTANCE_GATES.md#welcome-screen).
+
+**Implemented and Measured** empty project chat reuse in the locally signed,
+installed Mac app. New and ⌘N refocused the same blank composer and left one
+saved snapshot. Browse chats hid an unused record while preserving saved chats
+and their drafts. A streamed reply and both drafts reopened byte-for-byte. All
+200 existing chat snapshots and the settings matched across the bundle swap.
+[Welcome and chat acceptance](../08_ACCEPTANCE_GATES.md#welcome-screen) ·
+[Installed empty-chat and NVIDIA evidence](../evidence/2026-12-09-installed-empty-chats-nim.json).
+
+**Implemented** a layered Welcome entrance for Open Project, Continue Project,
+and Resume Mission. The locally signed update opened a normal window after
+installation with the same signing identity and all 205 saved chats intact. The
+previous bundle is retained for rollback. A local Electron fixture using the
+installed renderer bytes checks sidebar-first motion, the exact destination,
+picker cancellation, in-project chat switching, and both Reduce Motion preferences
+at supported window sizes. The full clean-Mac first-task journey remains **Target**.
+[Welcome acceptance](../08_ACCEPTANCE_GATES.md#welcome-screen) ·
+[Renderer check](../../../app/scripts/ui/welcome-transition.mjs).
+
+**Implemented** a centered composer for an empty project chat. Local renderer
+checks at 720 × 480 and 1180 × 800 verify that a pending or rejected send
+keeps the draft centered, and that the accepted retry docks the same composer.
+The grader rejects a build with the empty composer forced to the bottom.
+The installed signed bundle opened on retry after the first startup timed out.
+All 205 saved chats and Desktop settings matched after launch.
+[Chat acceptance](../08_ACCEPTANCE_GATES.md#chat-delivery-and-outputs-layout) ·
+[Renderer check](../../../app/scripts/ui/chat-composer-profile.mjs).
+
+**Measured** a live NVIDIA NIM reply rendered and saved with the Keychain
+credential on the selected Nemotron Ultra, plus Nemotron Bolt and MiniMax
+Flash, in the same installed binary. The GLM route timed out in the app and
+in a minimal direct request. NVIDIA returned HTTP 410 for GPT-OSS 20B. These
+observations cover one key and short test replies.
+[Installed empty-chat and NVIDIA evidence](../evidence/2026-12-09-installed-empty-chats-nim.json).
+
+## Desktop account and usage
+
+**Implemented** the desktop rail's local usage panel, direct links to usage
+limits and provider pools, and provider access from welcome. The workspace
+shares one translucent palette and keeps system vibrancy across windowed,
+zoomed, and fullscreen modes. **Measured** on a locally signed Mac fixture:
+the native green button retained identical pane tints and dividers after
+entering and leaving fullscreen. The usage panel's remaining tokens matched
+the local ledger after a limit change. The renderer checked both appearances
+and the Reduce Transparency fallback.
+**Implemented** provider photos and a Profile menu with the signed-in email at
+the top, Settings, Themes, Help, API keys, Usage, and Sign out at the bottom.
+Help is a placeholder. Local account fixtures
+verify the GitHub OAuth response and the Google photo lookup for an older
+encrypted session. Renderer checks exercise both photo sources, the fallback
+icon, and the menu destinations. Live provider sign-in, a subscription-backed
+model route, and server-side usage and plan management remain **Target**.
+[Desktop account design](../04_FRONTEND_PLAN.md#desktop-accounts-and-usage) ·
+[Account acceptance](../08_ACCEPTANCE_GATES.md#desktop-accounts-and-included-usage--target).
+
+The Profile menu signs out directly and shows a failed attempt in place for
+retry. The email and sign-out controls also appear on the Account page in
+Settings. Renderer checks exercised menu order, successful sign-out, failure
+and retry at 720 × 480 and 1180 × 800, and retained the centered 20 CSS px
+photo crop. An earlier oversized-photo control failed the geometry check.
+The signed update reopened at 1180 × 800 with all 205 saved chats and its
+saved sign-in preserved. The package gate passed against the installed bundle.
+
+**Implemented** incremental visible replies on consecutive turns when a
+provider sends reasoning in a separate SSE field. **Measured** with the
+packaged engine and chat renderer against a loopback provider that kept the
+connection open until each visible prefix appeared. The previous engine
+stalled on turn two. The updated engine rendered two prefixes per turn, with
+exact final answers and no private reasoning in the transcript. Reader tests
+also covered providers that combine inline and separate reasoning. Live
+provider cadence remains unmeasured for this change.
+
+## Mac Workspace activity
+
+**Implemented** cross-project activity, with a direct path to the owning
+approval, Review and saved Resume. A production-renderer fixture grades the
+minimum window, cross-project routing and out-of-order diff results. A locally
+signed Mac trial resumes a disposable dirty-repo fixture through Workspace.
+VoiceOver, native appearance breadth and public release remain **Target**.
+[Workspace validation](../122_MODEL_INDEPENDENT_CODING_WORKSPACE.md#workspace-activity-and-review).
+
+**Implemented** Home recovery admission uses the latest durable run checkpoint.
+Ordinary chat failures remain in the conversation and Workspace history. A
+provider access rejection offers the Desktop Providers panel from the failed
+turn. This records the provider response and leaves access decisions with the
+provider. [Welcome and provider acceptance](../08_ACCEPTANCE_GATES.md#welcome-screen).
+
+**Implemented and Measured** on a signed Mac fixture: labeled composer actions,
+approval before dispatching a held follow-up, one-ID retry, and readable
+streaming with the Outputs pane open at 720 × 480. Saved Outputs use separate
+library and detail views. The exact version reopen and comparison passed in
+the fixture. The wider O01 recovery and export matrix remains **Target**.
+[Chat and Outputs evidence](../119_HISTORY_LIMIT_AND_RECOVERY.md#chat-delivery-and-saved-outputs-in-the-signed-mac-app).
+
+**Implemented and Measured** on a signed Desktop dirty-repository fixture:
+inline approvals, a crash after the first confirmed check, and Resume from
+Review. The fixture completes two scoped checks in order with no repeated
+first-stage effects. Review displays those results separately from current
+working-tree coverage. Exact selections from chat and a source file saved as
+artifacts, and the labeled pane controls fit at 720 × 480.
+[Review and Artifacts evidence](../evidence/2026-12-08-review-artifacts.json).
+
+The same signed bundle was installed over the previous app and 999 profile
+entries matched across the swap, including 170 saved chat snapshots. The live
+window opened and switched between Home and Threads and between Review,
+Artifacts and Files. A disposable profile in the installed bundle verified
+all four right-pane dots, pointer activation of Save as artifact for exact
+chat and source selections, and zero horizontal overflow at 720 × 480.
+[Installed update evidence](../evidence/2026-12-08-installed-review-artifacts.json).
+
+**Implemented and Measured** on the installed signed arm64 app: a single
+close control in normal and expanded view, drag-to-select on both panes,
+full Settings directly from its button, and a left-edge sidebar peek
+without resizing the chat. The gesture checks ran at 720 × 480 in a
+disposable profile. The existing profile opened with one visible close
+control after the bundle swap.
+[Pane interaction evidence](../evidence/2026-12-08-panel-controls.json).
+
+**Implemented and Measured** in a separate locally signed arm64 instance at
+720 × 480. Both pane strips switch while dragging and select their end pages
+beyond the dots. The renderer slides in both directions and respects reduced
+motion. The picker reaches off-screen editor tabs and preserves an unsaved
+buffer. A real PTY fit 34 columns alongside chat, refit to 31 at the larger
+text size, and retained its output across page switches. The current installed
+app was left running with its open terminal session.
+[Files, Terminal and pane evidence](../evidence/2026-12-08-files-terminal-live-panes.json).
+
+**Implemented and Measured** on a locally signed Mac fixture at 720 × 480:
+the navigation rail stayed available while the sidebar was closed and the
+workbench enlarged. The left edge started a 360 ms entrance and a 320 ms
+exit, with a visible intermediate position in each direction. Pin-button
+hover left the sidebar closed, re-entry reversed the exit, Reduced Motion
+skipped translation, and the pane corners measured 7 px.
+[Sidebar rail and peek evidence](../evidence/2026-12-08-sidebar-rail-and-peek.json).
+
+The signed rail, Files and Terminal update was installed locally. All 999
+profile entries matched across replacement, and 170 chat snapshots, settings
+and saved artifacts matched after launch. The live rail appeared. A
+disposable profile in the installed bundle verified both edge transitions,
+re-entry, Reduced Motion, and live drag selection past both ends of each dot
+strip at 720 × 480.
+[Installed rail and gesture evidence](../evidence/2026-12-09-installed-rail-files-terminal.json).
+
+**Implemented and Measured** in the locally signed Home-only rail build.
+The rail and both sidebar states use the reference charcoal in Moonlight.
+At 720 × 480, Home returned from Workspace, Settings opened from the wider
+sidebar, and both edge transitions and dot gestures passed.
+[Home rail evidence](../evidence/2026-12-09-home-only-rail.json).
+
+The Home-only build was installed over the previous signed app. All 1,000
+profile entries matched at the swap. All 171 saved chats, settings and
+artifacts matched after launch. The live navigation rail exposed only
+Home. In a disposable profile, the installed app rendered the Moonlight
+rail and sidebar at the reference charcoal value.
+[Installed Home rail evidence](../evidence/2026-12-09-installed-home-only-rail.json).
+
+**Implemented and Measured** in a locally signed 720 × 480 fixture: the
+welcome screen keeps its full width and opens Settings without a project.
+The pin removed and reopened the docked sidebar three times. Providers,
+Chat model and Usage & limits occupy the first three Settings entries.
+The provider manager returns to Settings, the chosen chat model is read
+back from the engine, and both token limits persist after reopening
+Settings. The fixture used a loopback provider catalog.
+[Sidebar and Settings evidence](../evidence/2026-12-09-settings-sidebar.json).
+
+The signed Settings update was installed over the previous build. All 1,000
+profile entries matched at replacement. After launch, 171 saved chats,
+settings, saved artifacts, and the token ledger matched. The installed
+bundle passed the welcome rail check, three sidebar close/reopen cycles,
+and saving and rereading both token limits in a disposable profile.
+[Installed Settings verification](../evidence/2026-12-09-installed-settings-sidebar.json).
+
+**Implemented** the 13-page Settings redesign. Settings groups related controls,
+keeps Support available while the section list scrolls, and routes search
+results to their owning page and disclosure. Support reads diagnostics in the
+same Settings surface. **Measured** on the production renderer at 720 × 480
+and 1180 × 800 with a controlled preload. All 13 pages fit without horizontal
+overflow. The fixture also verified theme changes, provider manager return,
+saved token limits, explicit phone enablement, voice preview selection, and
+loading the engine log on demand.
+[Settings plan](../04_FRONTEND_PLAN.md#settings-navigation) ·
+[Settings acceptance](../08_ACCEPTANCE_GATES.md#settings-access-and-saved-limits).
+This covers the Settings and provider navigation slice of
+[I01](examples/I01_FRESH_MAC.md). Fresh-Mac setup remains **Target**.
+The signed update passed the package gate at `/Applications/Bimax.app` and
+reopened at 1180 × 800. All 205 saved chats and the saved sign-in survived
+the update. The previous signed bundle is retained for rollback.
+
+**Measured** the Desktop reply presentation with the same 107-character
+burst. The previous renderer showed the whole burst in one update. The new
+renderer showed seven increasing prefixes and kept the exact final message.
+A long Markdown reply retained its final table and bottom following, and
+Reduce Motion exposed the available burst directly. The Desktop chat journey
+also verified that scrolling away pauses following while the reply grows.
+A later **Measured** live reply through the installed app on NVIDIA Nemotron
+3 Ultra showed 388 visible updates across 250 incoming batches. First text
+took 34.48 s, and the longest visible gap was 2.80 s. The next text reached
+the renderer 35–46 ms before paint during the eight longest pauses. The
+585-word answer appeared through its final marker and matched the saved
+reply exactly. Repeated runs, separate provider/network/engine attribution,
+longer live Markdown, native VoiceOver and resource sampling remain **Target**.
+[Installed live cadence](../119_HISTORY_LIMIT_AND_RECOVERY.md#installed-live-reply-cadence--2026-12-10).
+
+**Implemented** resettable streaming, repair and integration projects and
+Skills and MCP Servers in Desktop Settings. The 15-page renderer journey
+checked project skill preview, disable and enable, a personal import request,
+and MCP save, preview, connect and disable at both window sizes. The packaged
+worker connected to the real fixture over stdio after catalog approval.
+A catalog expansion test withheld the extra tool. The repair fixture has two
+reproduced baseline failures and three passing checks after the scoped fix.
+The dirty README matched byte-for-byte. Native repair interruption and Resume,
+hosted connector sign-in, and physical VoiceOver remain **Target**.
+
+**Implemented and Measured** the extension privacy and control changes in the
+signed installed app. The Skills list withheld bodies until disclosure. The
+native MCP review approved one fixture tool and disabling removed it. The
+server list and confirmation withheld fixture command paths. Bundle relocation
+removed the build home path and kept the bundled WebAssembly assets resolvable.
+The Account page showed email and sign-out with no account ID or usage error.
+The package scan covered 101 app-owned text assets and found two example URLs
+with placeholder passwords. Hosted connectors, clean-Mac release, and the full
+X01 journey remain **Target**.
+[Installed extension privacy receipt](../evidence/2026-12-10-installed-extension-privacy.json).
+
+**Implemented** the four-page Extensions marketplace in Desktop
+Settings. **Measured** two live Registry pages and pinned version lookup,
+Vercel skill discovery and a commit-pinned archive installation, the
+renderer Settings journey, and a sandboxed MCP fixture through the compiled
+engine. **Measured** HTTPS browser consent, issuer validation, token exchange
+and approval-gated discovery with the public Arcvane Labs demo before
+installing the same locally signed build. Native checks covered all four
+Extensions pages. OAuth token refresh uses a fixture. Production-provider
+accounts, live token refresh and distribution remain **Target**.
+[Extensions behavior and verification](../132_EXTENSIONS_MARKETPLACE.md).
+
+**Implemented and Measured** responsive discovery cards and extension icons
+in the locally signed build. The first Registry page supplied five rendered
+raster images of 30 entries. Automated Settings checks covered fallback
+glyphs, keyboard disclosure and both window sizes. The native review opened
+all four Extensions pages.
+
+**Measured** the live streaming mini project in the installed app with the
+same model. The 8,800-character answer crossed the long Markdown threshold
+and matched the saved reply. Forty-eight gaps exceeded 500 ms. The longest
+was 2.28 s, of which 2.24 s elapsed before the next batch reached the renderer.
+The model returned 1,154 words against a requested minimum of 1,800. Separate
+provider and network timing and repeatability across model routes remain
+unmeasured. The deterministic fixture emitted 9,658 characters and both
+programmed pauses. [Mini project receipt](../evidence/2026-12-10-mini-project-live-stream.json).
+
+**Implemented and Measured** in a locally signed arm64 workspace at 720 × 480.
+The rail matched the docked sidebar and edge peek, and matched chat while
+closed in both appearances. The sidebar animations finished within one frame
+of each other in each direction. The panel toggles shared dimensions and
+vertical position, including beside the native traffic lights. Both dot
+strips and the Settings rail button aligned at the bottom. General saved
+Appearance across a full relaunch. This fixture covers the local interface
+and the preference persistence subcase of M03. Clean-Mac qualification and
+full M03 remain **Target**.
+[Workspace chrome evidence](../evidence/2026-12-09-panel-finish.json).
+
+The signed panel update was installed at `/Applications/Bimax.app` with the
+previous bundle retained for rollback. All 1,015 profile entries matched at
+replacement. The regular window reopened and all 179 saved chats, settings,
+artifacts and the token ledger matched. The installed bundle passed rail color,
+edge animation, and live dot alignment and dragging at 720 × 480 in a
+disposable profile. Clean-Mac update qualification remains **Target**.
+[Installed panel verification](../evidence/2026-12-09-installed-panel-finish.json).
+
+**Implemented and Measured** in the installed arm64 app. The rail divider
+stays visible through both sidebar transitions. Screenshots confirmed the
+closed divider in both appearances. The edge and button paths both opened in
+200 ms and closed in 183 ms in the 720 × 480 fixture. The edge retained its
+pointer grace period and left chat width fixed. All 1,015 profile entries
+matched at replacement. All 179 saved chats, settings, artifacts, and the
+token ledger matched after the user reopened Bimax.
+[Installed divider and motion evidence](../evidence/2026-12-09-installed-fast-sidebar.json).
+
+**Implemented and Measured** in the built chat renderer with a controlled
+preload fixture at 720 × 480 and 1180 × 800. New chat and the transcript
+use one viewport. The fixture rejects late frames from a previous chat,
+restores drafts, opens an older page after hidden notices, and checks that
+Jump to latest stays outside the transcript. A wide table fits within its
+own scroller while the workbench is open. The fixture holds a follow-up
+until the explicit send action becomes available and verifies one accepted
+message after a rejected send. Live provider recovery and VoiceOver remain
+**Target**.
+[Chat workspace evidence](../evidence/2026-12-09-chat-workspace-redesign.json).
+
+**Implemented and Measured** in the installed arm64 app. The header
+switcher selected a second chat before a 54-chunk reply finished. Artifacts
+stayed open and returned from the previous preview to the library. After a
+full process relaunch, both drafts, one 4,711-byte reply, and the saved
+artifact matched exactly. The real engine made one reply request and one
+separate title request against the loopback provider. All 1,020 profile
+entries matched across the signed bundle swap, with the previous bundle
+retained for rollback.
+[Installed chat redesign evidence](../evidence/2026-12-09-installed-chat-redesign.json).
+
+The next signed update removed the duplicate chat menu. At 1180 × 800 the
+installed app showed a non-interactive folder label and kept Recents and
+Workspace in the sidebar. The real-engine fixture reopened the saved chat
+through Workspace and verified the reply, both drafts, and Artifacts through
+the same-folder switch. [Installed chat header evidence](../evidence/2026-12-09-installed-chat-header.json).
+
+**Implemented and Measured** in the installed arm64 app. Both side panes
+reopen at their minimum widths. The sidebar drag reaches its 260 px cap
+where space permits. At 720 and 1180 px, both toggle hit targets stayed fixed
+through closing, and the Artifacts shortcut followed the visible pane page.
+All 1,024 audited entries, including 185 saved chat snapshots, matched
+across replacement. Clean-Mac update qualification remains **Target**.
+[Installed compact-panel evidence](../evidence/2026-12-09-installed-compact-panels.json).
+
 ## Reviewable plans for ordinary repair requests
+
+**Implemented** for model-led Desktop project turns. The model requests repair
+planning from the normal conversation, and project evidence drives the approved
+scope and checks. The fixed layout recognizers and numbered prompt parser have
+been retired from new repair planning. Stage-scoped receipts support intentionally
+revisiting files and checks. Live-model reliability and cost remain **Target**.
+[Current repair contract](../129_MODEL_DISCOVERED_REPAIR_PLANS.md#model-led-desktop-repairs).
+
+### Historical layout-based comparisons
 
 **Implemented and Measured** for conventional Python unittest pairs and bounded
 JavaScript and TypeScript `node:test` groups. The engine derives eligible files and
@@ -9,8 +522,7 @@ requires approval before repair tools run. Resume reads the stored plan and
 confirmed effects. Discovery for an installed Jest or Vitest CLI in a conventional
 root package is also **Implemented and Measured**. Declared root-package
 workspaces have package-bound stages and durable phase usage, **Implemented and
-Measured** on a signed two-package crash and Resume journey. Custom wrappers,
-broader workspace layouts and plans that revisit the same file remain **Target**.
+Measured** on a signed two-package crash and Resume journey.
 [Python record](../125_REVIEWABLE_REPAIR_PLANS.md) ·
 [Grouped-stage record](../126_JS_TS_GROUPED_REPAIR_STAGES.md).
 
@@ -26,7 +538,10 @@ task and model-tier qualification remains **Target**.
 The model-discovered fallback is **Implemented and Measured** on a custom-command
 and shortcut-import fixture. The model chooses files and checks from read-only
 project evidence, while the saved approved plan governs execution and Resume.
-Broader repository layouts and proof from opaque or external checks remain **Target**.
+Content search and focused excerpts are **Implemented**, including long tracked
+documents that describe their checks past the opening excerpt. A signed scripted
+Desktop trial passed approval and crash recovery. Live-model cost, broader
+repository layouts and proof from opaque or external checks remain **Target**.
 [Model-discovered plans](../129_MODEL_DISCOVERED_REPAIR_PLANS.md).
 
 ## Resume between explicit repair stages
@@ -1006,6 +1521,15 @@ bypass is introduced. Health, local tests and actual email/provider/phone outcom
 qualification dimensions; see the service end-state receipt before claiming live recovery.
 
 ### Desktop long conversation performance — 2026-12-06
+
+The [signed concurrent-project follow-up](../119_HISTORY_LIMIT_AND_RECOVERY.md#signed-desktop-performance-with-concurrent-projects--2026-12-08)
+covers Desktop rendering while three engines work, idle engine release and
+restored chat content. Sustained workloads with build subprocesses, first launch
+on a clean Mac and public release qualification remain Target.
+
+The [Desktop chat follow-up](../119_HISTORY_LIMIT_AND_RECOVERY.md#desktop-chat-following-and-timeline-updates--2026-12-08)
+qualifies bottom following, table scroll with Outputs open and checkpoint-driven
+timeline updates in the local signed package.
 
 **Implemented** in [record 119](../119_HISTORY_LIMIT_AND_RECOVERY.md). Conversation discovery
 runs off Electron main. Large chat selection loads collapsed reasoning on demand. Incremental

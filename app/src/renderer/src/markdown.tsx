@@ -143,7 +143,7 @@ const Block = memo(function Block({
     case 'table': {
       const t = token as Tokens.Table;
       return (
-        <div className="my-2 overflow-x-auto rounded-lg border border-line">
+        <div className="md-table-scroll my-2 overflow-x-auto rounded-lg border border-line">
           <table className="w-full border-collapse text-[12.5px]">
             <thead>
               <tr className="border-b border-line bg-raise">
@@ -324,9 +324,52 @@ export const CodeBlock = memo(function CodeBlock({
       setCopied(true);
     });
   };
+  const saving = keepState === 'Saving…';
+  const saved = keepState === 'Saved';
+  const saveError = saving || saved ? '' : keepState;
+
   return (
-    <div className="group relative my-2">
-      <pre className="overflow-x-auto rounded-lg border border-line bg-[var(--code-block)] px-3.5 py-3 font-mono text-xs leading-normal whitespace-pre">
+    <div className="chat-code">
+      <div className="chat-code-header">
+        <span className="chat-code-language" title={lang || undefined}>{lang || 'Code'}</span>
+        <div className="chat-code-actions">
+          <button
+            type="button"
+            title={copied ? 'Copied' : 'Copy code'}
+            aria-label="Copy code"
+            onClick={copy}
+          >
+            {copied ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />}
+          </button>
+          {host.keepOutput && !streaming && code.length <= 192 * 1024 && (
+            <button
+              type="button"
+              className="classic-keep-output"
+              disabled={saving || saved}
+              onClick={() => {
+                const key = (keepKey.current ??= crypto.randomUUID());
+                setKeepState('Saving…');
+                window.dispatchEvent(
+                  new CustomEvent('bimax:keep-output', {
+                    detail: {
+                      key,
+                      content: code,
+                      language: lang,
+                      complete: (error?: string) => {
+                        if (keepKey.current === key) setKeepState(error || 'Saved');
+                      },
+                    },
+                  }),
+                );
+              }}
+            >
+              {saving || saved ? keepState : 'Save as artifact'}
+            </button>
+          )}
+        </div>
+      </div>
+      {saveError && <div className="chat-code-error" role="status">{saveError}</div>}
+      <pre className="chat-code-content" tabIndex={0} data-artifact-code={lang}>
         {html ? (
           // hljs output is generated from escaped text by our own local library — not remote HTML.
           <code dangerouslySetInnerHTML={{ __html: html }} />
@@ -334,41 +377,6 @@ export const CodeBlock = memo(function CodeBlock({
           <code>{code}</code>
         )}
       </pre>
-      <div className="absolute top-1.5 right-2 flex items-center gap-1.5 opacity-0 transition-opacity group-hover:opacity-100">
-        {lang ? <span className="text-[10px] text-faint uppercase">{lang}</span> : null}
-        <button
-          title="Copy code"
-          aria-label="Copy code"
-          onClick={copy}
-          className="flex size-6 cursor-pointer items-center justify-center rounded border border-line bg-raise text-dim hover:text-ink"
-        >
-          {copied ? <Check size={12} className="text-moss" /> : <Copy size={12} />}
-        </button>
-        {host.keepOutput && !streaming && code.length <= 192 * 1024 && (
-          <button
-            className="classic-keep-output text-[10px] text-faint"
-            disabled={keepState === 'Saving…' || keepState === 'Saved'}
-            onClick={() => {
-              const key = (keepKey.current ??= crypto.randomUUID());
-              setKeepState('Saving…');
-              window.dispatchEvent(
-                new CustomEvent('bimax:keep-output', {
-                  detail: {
-                    key,
-                    content: code,
-                    language: lang,
-                    complete: (error?: string) => {
-                      if (keepKey.current === key) setKeepState(error || 'Saved');
-                    },
-                  },
-                }),
-              );
-            }}
-          >
-            {keepState || 'Keep output'}
-          </button>
-        )}
-      </div>
     </div>
   );
 });

@@ -61,7 +61,7 @@ const UNSAFE_SHELL = /[;&<>`\n\r]|\$\(|\$\{|\|\||&&|>>/;
  * Split a pipeline on `|`, ignoring `|` inside single or double quotes. Returns null when the
  * quoting is unbalanced, which is itself a reason to refuse.
  */
-function splitPipeline(command: string): string[] | null {
+function splitPipeline(command: string, inspectList = false): string[] | null {
   const segments: string[] = [];
   let current = '';
   let quote: '"' | "'" | null = null;
@@ -74,7 +74,13 @@ function splitPipeline(command: string): string[] | null {
       continue;
     }
     if (c === '"' || c === "'") { quote = c; current += c; continue; }
-    if (c === '|') { segments.push(current); current = ''; continue; }
+    if (inspectList && c === '\\') return null;
+    if (c === '|' || (inspectList && (c === ';' || (c === '&' && command[i + 1] === '&')))) {
+      if (c === '&') i++;
+      segments.push(current);
+      current = '';
+      continue;
+    }
     current += c;
   }
   if (quote) return null;
@@ -128,8 +134,9 @@ export function isReadOnlyShellCommand(command: unknown): boolean {
 
 /** Stricter permission question: concurrency classification alone cannot waive an approval. */
 export function isApprovalReadOnlyShellCommand(command: unknown): boolean {
-  if (!isReadOnlyShellCommand(command)) return false;
-  return splitPipeline(String(command))!.every(segment => {
+  if (typeof command !== 'string') return false;
+  if (!isReadOnlyShellCommand(command)) return isInspectionList(command);
+  return splitPipeline(command)!.every(segment => {
     const [program, ...args] = tokenize(segment);
     // A project can put an arbitrary executable at /tmp/ls; never approve it by basename.
     if (program.includes('/') && !/^\/(?:usr\/)?bin\/[^/]+$/.test(program)) return false;
@@ -150,5 +157,25 @@ export function isApprovalReadOnlyShellCommand(command: unknown): boolean {
     if (binary === 'file') return !args.some(a => a === '--compile' || /^-[^-]*C/.test(a));
     if (['sort', 'yq', 'uniq'].includes(binary)) return false; // output files/in-place forms need approval
     return true;
+  });
+}
+
+// Keep compound auto-approval narrower than the single-command rules. In particular no Git,
+// interpreters, hooks, cwd changes, expansions, or arbitrary redirections enter this path.
+const LIST_READERS = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'nl', 'pwd', 'grep', 'fgrep', 'egrep', 'echo']);
+
+function isInspectionList(command: string): boolean {
+  // Exclude shell variables, substitutions, comments, control characters and line continuations.
+  if (command.length > 2000 || /[$`#\p{Cc}]/u.test(command)) return false;
+  const segments = splitPipeline(command, true);
+  if (!segments || segments.length > 12) return false;
+  return segments.every(segment => {
+    const simple = segment.trim().replace(/ +2> *\/dev\/null$/, '');
+    // Every segment must independently satisfy the original single-command rules. In this
+    // branch a bare literal stderr sink is the only redirection removed before validation.
+    if (!isReadOnlyShellCommand(simple)) return false;
+    const [program] = tokenize(simple);
+    return /^(?:\/(?:usr\/)?bin\/)?[a-z]+$/.test(program)
+      && LIST_READERS.has(program.split('/').pop()!);
   });
 }

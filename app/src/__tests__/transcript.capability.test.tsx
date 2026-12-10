@@ -1,6 +1,8 @@
 import { buildRows } from '../renderer/src/components/Transcript';
 import { EngineStore } from '../renderer/src/engine.store';
-import { Outbound } from '../renderer/src/protocol';
+import type { Outbound } from '../renderer/src/protocol';
+import type { TranscriptItem } from '../renderer/src/engine.state';
+import type {} from '../renderer/src/global';
 
 /**
  * Opening any folder printed "Code index: degraded. Indexing 1 changed or new files. Search results are
@@ -51,4 +53,33 @@ test('an ordinary warning still reaches the chat', () => {
   } as unknown as Outbound);
   const rows = buildRows(store.domains.transcript.getSnapshot().items);
   expect(rows.map((r) => r.key)).toEqual(['w1']);
+});
+
+test('terminal and mixed tool runs share one row while messages and actionable results retain their places', () => {
+  const tool = (id: string, name: string, status: 'running' | 'success' | 'error' = 'success', parentId?: string) =>
+    ({ kind: 'tool', call: { id, toolName: name, status, input: '', output: '', startTime: '', parentId } }) as const;
+  const first = tool('one', 'BashTool');
+  const commands = [first, tool('two', 'BashTool', 'error'), tool('three', 'BashTool', 'running')];
+  const message: TranscriptItem = {
+    kind: 'msg', msg: { id: 'progress', role: 'assistant', content: 'Checking the files.', timestamp: '' },
+  };
+  const rich: TranscriptItem = { ...tool('artifact', 'OutputTool'),
+    call: { ...tool('artifact', 'OutputTool').call,
+      parts: [{ kind: 'output', id: 'version', outputId: 'example', versionId: 'v1', title: 'Example' }] } };
+
+  expect(buildRows(commands)).toEqual([{
+    kind: 'group', key: buildRows([first])[0].key, kindOf: 'command', calls: commands.map(item => item.call),
+  }]);
+
+  const read = tool('read', 'ReadFileTool');
+  const edit = tool('edit', 'EditFileTool');
+  const worker = tool('worker', 'BashTool', 'success', 'subagent');
+  expect(buildRows([...commands, message, read, edit, rich, worker, tool('after', 'BashTool')])).toEqual([
+    expect.objectContaining({ kind: 'group', key: 't-one' }),
+    expect.objectContaining({ kind: 'msg', key: 'progress' }),
+    expect.objectContaining({ kind: 'group', key: 't-read', kindOf: 'mixed', calls: [read.call, edit.call] }),
+    expect.objectContaining({ kind: 'tool', key: 't-artifact', call: rich.call }),
+    expect.objectContaining({ kind: 'tool', key: 't-worker' }),
+    expect.objectContaining({ kind: 'tool', key: 't-after' }),
+  ]);
 });

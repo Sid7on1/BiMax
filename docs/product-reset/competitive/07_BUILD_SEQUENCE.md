@@ -37,10 +37,11 @@ Declared package workspaces extend those stages to monorepos. Checkpoints bind
 each check’s working directory, and the run timeline shows planning, repair and
 Resume usage from the same persistent ledger. [Monorepo record](../128_MONOREPO_REPAIR_AND_PHASE_USAGE.md).
 
-The general fallback now discovers an unfamiliar project through tracked paths
-and text reads, then runs the reviewed checks through the existing checkpoint.
-Track planning cost and verification strength separately as more custom workflows
-are qualified. [Signed comparison](../129_MODEL_DISCOVERED_REPAIR_PLANS.md#measured-in-the-signed-mac-trial).
+The selected model now requests project repair planning from the ordinary
+Desktop turn. One discovery path works from tracked project evidence and the
+checkpoint binds every approved effect. Use held-out requests across model
+tiers to measure discovery, verification strength and spend.
+[Current repair contract](../129_MODEL_DISCOVERED_REPAIR_PLANS.md#model-led-desktop-repairs).
 
 ## After the focused coding-loop comparison — 2026-12-07
 

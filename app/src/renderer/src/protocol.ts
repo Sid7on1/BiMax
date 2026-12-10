@@ -73,6 +73,7 @@ export interface EngineConfig {
 export interface ToolCallEntry {
   parts?: import('../../../../src/protocol/protocol').PresentationPart[];
   id: string;
+  activityId?: string;
   toolName: string;
   input: string;
   output: string;
@@ -85,6 +86,9 @@ export interface ToolCallEntry {
 
 export interface MessageEntry {
   id: string;
+  turnId?: string;
+  sequence?: number;
+  segment?: import('../../../../src/protocol/protocol').AssistantSegmentKind;
   role: 'user' | 'assistant' | 'system';
   level?: 'info' | 'warn' | 'error' | 'success';
   uiComponent?: string;

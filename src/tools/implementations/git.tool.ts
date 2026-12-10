@@ -48,7 +48,7 @@ Does NOT push. Use commit to checkpoint a logical unit of work.`,
       case 'status': {
         const s = getGitStatus(cwd);
         if (!s) return 'Repository has no commits yet (unborn HEAD). Stage and commit to create the first commit.';
-        return `On ${s.branch} · staged +${s.added.length} modified ~${s.modified.length} deleted -${s.deleted.length} untracked ?${s.unstaged.length}`;
+        return `On ${s.branch} · added +${s.added.length} modified ~${s.modified.length} deleted -${s.deleted.length} untracked ?${s.untracked.length}`;
       }
       case 'log':
         return gitLog(cwd, 15) || 'No commits yet.';

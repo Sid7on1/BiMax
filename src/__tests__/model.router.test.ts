@@ -1,4 +1,4 @@
-import { heuristicTier, localTier, decideTier, isConversational } from '../engine/model.router';
+import { heuristicTier, localTier, decideTier, isConversational, isInlineCodeRequest, isActionStatusQuestion } from '../engine/model.router';
 
 describe('model.router — heuristicTier', () => {
   it('short-circuits obvious chat/acks to lite (no LLM)', () => {
@@ -156,4 +156,45 @@ describe('model.router — isConversational (lite conversation lane gate)', () =
     expect(d.via).toBe('heuristic');
     expect(llm.chatCompletion).not.toHaveBeenCalled();
   });
+});
+
+describe('model.router — inline code', () => {
+  it.each([
+    'give me the code for hello world in python here',
+    'give me a html code for i love you',
+    'Could you show me a short Rust example of async channels?',
+    'Write a Python function in this chat.',
+    'Show me a shell command to count lines.',
+    'just the code',
+  ])('answers in chat for %s', prompt => {
+    expect(isInlineCodeRequest(prompt)).toBe(true);
+  });
+
+  it.each([
+    'Create hello.py and run it.',
+    'Give me the code for a greeting and run it.',
+    'Give me a greeting script\nSave it in the workspace.',
+    'Show me the Python code in this repo.',
+    'Show me the script in src/setup.py.',
+    'Show me how this function works.',
+    'Show me how the router works.',
+    'Give me a code review.',
+    'Create a shell script to configure logs.',
+    'Give me an HTML example as an artifact.',
+    'Give me a code snippet, then update the configuration.',
+    'Show me a command and search for current versions first.',
+  ])('keeps access to project tools for %s', prompt => {
+    expect(isInlineCodeRequest(prompt)).toBe(false);
+  });
+});
+
+test.each([
+  ['did you change it ?', true],
+  ['Did you edit hello.py?', true],
+  ['What did you run?', true],
+  ['Did you change it? Please apply the patch now.', false],
+  ['Can you change it?', false],
+  ['Run it and tell me what happened.', false],
+])('classifies action status for %s', (prompt, expected) => {
+  expect(isActionStatusQuestion(prompt)).toBe(expected);
 });

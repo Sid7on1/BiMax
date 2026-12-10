@@ -1,0 +1,63 @@
+{
+  "scope": "Production-built renderer with the controlled preload fixture in app/scripts/ui/chat-workspace.mjs",
+  "rendererEntrySha256": "c3da30913169e1970e5be25f75da6366810d60a236286d4433194ff93dd714fb",
+  "fixtureSha256": "64a430ca4e232c7cc51996c2eb4f797e34ae5f8f60da13fcc0778094f853a056",
+  "verification": {
+    "minimum": {
+      "fullWidth": 720,
+      "viewportWidth": 720,
+      "fieldFits": true,
+      "sendFits": true,
+      "composerBelowChat": true,
+      "tableFits": true,
+      "scrollAndStreamPassed": true,
+      "providerCardsPassed": true,
+      "draftSurvivedChatSwitch": true,
+      "retryUsedSameId": true,
+      "acceptedMessageCount": 1,
+      "heldFollowUpWaited": true,
+      "olderPageOpened": true
+    },
+    "default": {
+      "fullWidth": 1180,
+      "viewportWidth": 1180,
+      "fieldFits": true,
+      "sendFits": true,
+      "composerBelowChat": true,
+      "tableFits": true,
+      "scrollAndStreamPassed": true,
+      "providerCardsPassed": true,
+      "draftSurvivedChatSwitch": true,
+      "retryUsedSameId": true,
+      "acceptedMessageCount": 1,
+      "heldFollowUpWaited": true,
+      "olderPageOpened": true
+    },
+    "regressionChecks": {
+      "overlapMutationRejected": true,
+      "savedNumericReplyVisible": true
+    }
+  },
+  "screenshots": {
+    "new-chat": {
+      "path": "/private/tmp/bimax-chat-redesign-qa/new-chat.png",
+      "sha256": "50415036c91c1952db5647fc53234dd7d3e1c409bef59d36fde3036386383b17"
+    },
+    "default": {
+      "path": "/private/tmp/bimax-chat-redesign-qa/default.png",
+      "sha256": "3afec506f49b41452c17ca21e2552b7687bb8dc7ae65fa5b9b10c02dd615f20b"
+    },
+    "minimum": {
+      "path": "/private/tmp/bimax-chat-redesign-qa/minimum.png",
+      "sha256": "049216a769667125584a34974261f8293e56d1030c9f3fcef12ecd6382f3990c"
+    }
+  },
+  "desktopTypecheck": "passed",
+  "productionBuild": "passed",
+  "jest": {
+    "suites": 7,
+    "passed": 142
+  },
+  "signedAppInstalled": false,
+  "liveProviderUsed": false
+}

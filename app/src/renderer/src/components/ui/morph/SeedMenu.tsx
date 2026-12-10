@@ -35,6 +35,7 @@ export interface SeedMenuProps {
   trigger: (open: boolean) => React.ReactNode;
   children: (close: () => void) => React.ReactNode;
   label: string;
+  triggerId?: string;
   /** Preferred menu width. The window still gets the final say. */
   width?: number;
   /**
@@ -57,14 +58,15 @@ export interface SeedMenuProps {
 }
 
 export function SeedMenu({
-  trigger, children, label, width = 268, motion = 'seeded', className, triggerClassName,
+  trigger, children, label, triggerId, width = 268, motion = 'seeded', className, triggerClassName,
 }: SeedMenuProps): React.ReactElement {
   const [open, setOpen] = useState(false);
   const seed = useSeedRef();
   const panelRef = useRef<HTMLDivElement | null>(null);
   // Names this menu's button on its panel, so a surface opened from one of its rows can fold home into the button once
   // the row is gone (`homeOf` in use-seed.ts).
-  const triggerId = useId();
+  const generatedId = useId();
+  const id = triggerId ?? generatedId;
 
   const close = useCallback(() => setOpen(false), []);
 
@@ -100,7 +102,7 @@ export function SeedMenu({
       <button
         type="button"
         ref={seed.ref}
-        id={triggerId}
+        id={id}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={label}
@@ -129,7 +131,7 @@ export function SeedMenu({
           ref={panelRef}
           role="menu"
           aria-label={label}
-          data-seed-trigger={triggerId}
+          data-seed-trigger={id}
           onKeyDown={onKeyDown}
           className="flex min-h-0 flex-1 flex-col gap-0.5 p-1.5"
         >
@@ -142,9 +144,10 @@ export function SeedMenu({
 
 /** A row in a `SeedMenu`. Same shape as the dropdown's item, with the keyboard contract added. */
 export function SeedMenuItem({
-  selected, disabled, onClick, label, desc, icon, trailing,
+  selected, checked, disabled, onClick, label, desc, icon, trailing,
 }: {
   selected?: boolean;
+  checked?: boolean;
   disabled?: boolean;
   onClick: () => void;
   label: string;
@@ -155,7 +158,8 @@ export function SeedMenuItem({
   return (
     <button
       type="button"
-      role="menuitem"
+      role={checked === undefined ? 'menuitem' : 'menuitemradio'}
+      aria-checked={checked}
       data-menuitem
       disabled={disabled}
       // Roving: only the focused item is tabbable, so Tab leaves the menu instead of walking it.
@@ -165,7 +169,7 @@ export function SeedMenuItem({
         'flex w-full cursor-pointer items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px]',
         'focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ember',
         disabled && 'cursor-default opacity-45',
-        selected ? 'bg-ember/15 text-ink' : 'text-dim not-disabled:hover:bg-hover not-disabled:hover:text-ink',
+        (checked ?? selected) ? 'bg-ember/15 text-ink' : 'text-dim not-disabled:hover:bg-hover not-disabled:hover:text-ink',
       )}
     >
       {icon ? <span className="mt-0.5 shrink-0 text-ember">{icon}</span> : null}

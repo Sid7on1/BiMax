@@ -1,5 +1,6 @@
 import { buildEngineChildEnv } from '../main/coding.runtime.paths';
 import { ThreadManager } from '../main/thread.manager';
+import { initialEngineState } from '../renderer/src/engine.state';
 
 test('parent and explicitly supplied retired settings cannot reach an engine', () => {
   const keys = ['BIMAX_COMPUTER_LOOK', 'BIMAX_COMPUTER_USE', 'BIMAX_COMPUTER_PRESS',
@@ -25,5 +26,27 @@ test('the app denies an old engine host request without showing an approval or c
       error: 'Computer Use has been removed from Bimax.', value: { code: 'unavailable' } });
   }
   expect(approval).not.toHaveBeenCalled();
+  manager.dispose();
+});
+
+test('a recovered Computer Use request is skipped and the next ordinary message is delivered', () => {
+  const engine = { sendFromRenderer: jest.fn(), dispose: jest.fn(), openProject: jest.fn() };
+  const message = jest.fn();
+  const manager = new ThreadManager({ engine: () => engine, save: jest.fn(), changed: jest.fn(), message,
+    selected: jest.fn(), approval: jest.fn() }, [{
+    summary: { id: 'older', root: '/project', title: 'Old project', status: 'stopped', updatedAt: 3, peers: [] },
+    state: initialEngineState,
+    inputs: [
+      { id: 'retired', display: 'Open Finder', text: 'Open Finder', route: {}, state: 'queued', at: 1 },
+      { id: 'coding', display: 'Check this file', text: 'Check this file', state: 'queued', at: 2 },
+    ],
+  }]);
+  expect(() => manager.steer('older', '@CU open Finder')).toThrow('Computer Use has been removed');
+  manager.start('older');
+  manager.receive('older', { t: 'ready', protocol: 3 });
+  expect(engine.sendFromRenderer.mock.calls.map(([payload]) => payload).filter(payload => payload.t === 'input'))
+    .toEqual([{ t: 'input', text: 'Check this file', inputId: 'coding' }]);
+  expect(JSON.stringify(manager.get('older').state.items)).toContain('The queued request “Open Finder” was skipped');
+  expect(manager.get('older').inputs?.map(input => input.id)).toEqual(['coding']);
   manager.dispose();
 });

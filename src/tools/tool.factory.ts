@@ -33,6 +33,7 @@ export interface ToolDef<TArgs = any> {
   isConcurrencySafe?: boolean | ((args: any) => boolean);
   /** The implementation performs a richer, resolved-target Governor check before mutation. */
   approvalHandledInternally?: boolean;
+  requireExplicitApproval?: boolean;
   /**
    * A refusal that needs no one's answer, checked before the Governor raises any card: return the reason (an Error is
    * thrown with it, classified as a permission block) or nothing. Measured 2026-10-02: BashTool's GUI-automation refusal
@@ -126,7 +127,7 @@ export function buildTool(def: ToolDef, governor: IGovernor): BuiltTool {
         // WS5 step 3: time each guard phase so a slow guard is visible before it's blamed (see /perf).
         if (!def.approvalHandledInternally) {
           const tApprove = Date.now();
-          await governor.approveTaskExecution(taskType, payload);
+          await governor.approveTaskExecution(taskType, def.requireExplicitApproval ? { ...payload, requireExplicitApproval: true } : payload);
           recordGuard('governor:approve', Date.now() - tApprove);
           context?.signal?.throwIfAborted();
         }

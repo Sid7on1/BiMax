@@ -187,77 +187,8 @@ export function baseFixture(overrides = {}) {
     },
     fileContent: 'export const DEFAULT_ATTEMPTS = 3;\n',
     sessionsMeta: [],
-    trustReport: grantedTrustReport(),
-    manualAlphaStatus: {
-      state: 'developer-id',
-      ready: true,
-      canApprove: false,
-      serviceVersion: 'fixture-1',
-      permissions: { accessibility: 'granted', screenRecording: 'granted' },
-      detail: 'The Computer Use service has a production signing identity.',
-    },
-    takeover: { paused: false, generation: 0, reason: '', actor: 'system', changedAtMs: 0 },
     ...overrides,
   };
-}
-
-export function grantedTrustReport() {
-  return {
-    generatedAt: iso(),
-    build: {
-      packaged: true,
-      appVersion: '1.1.0',
-      electron: '43.3.0',
-      chrome: '150',
-      node: '24.18.1',
-      platform: 'darwin',
-      osRelease: '25.5.0',
-      minimumMacOS: '13.0',
-    },
-    permissions: { accessibility: 'granted', screenRecording: 'granted' },
-    components: [
-      {
-        name: 'engine',
-        label: 'Coding engine',
-        present: true,
-        path: '/Applications/Bimax.app/Contents/Resources/engine/bimax-engine',
-        source: 'bundle',
-        computerUseOnly: false,
-      },
-      {
-        name: 'macCapability',
-        label: 'Mac capability provider',
-        present: true,
-        path: '/Applications/Bimax.app/Contents/Resources/mac-capability',
-        source: 'bundle',
-        computerUseOnly: true,
-      },
-      {
-        name: 'cuService',
-        label: 'Mac service',
-        present: true,
-        path: '/Applications/Bimax.app/Contents/XPCServices/BimaxCuService.xpc',
-        source: 'bundle',
-        computerUseOnly: true,
-      },
-    ],
-    coding: { available: true, requiresPermissions: [] },
-    computerUse: { available: true, blockers: [] },
-    unknowns: [],
-  };
-}
-
-export function deniedTrustReport() {
-  const report = grantedTrustReport();
-  report.permissions = { accessibility: 'denied', screenRecording: 'not-determined' };
-  report.computerUse = {
-    available: false,
-    blockers: ['Accessibility permission is not granted', 'Screen Recording permission has not been decided'],
-  };
-  report.unknowns = ['whether this build is signed with a Developer ID identity'];
-  // The invariant that must survive every permission state.
-  report.coding = { available: true, requiresPermissions: [] };
-  return report;
 }
 
 export const uiSnapshot = (overrides = {}) => ({
@@ -380,108 +311,6 @@ export const failedReviewSnapshot = () =>
     ],
   });
 
-// --- Mac lane -----------------------------------------------------------------------------------
-
-/**
- * A `mac_control` result as the Desktop provider actually emits it. `ageMs` moves the recorded
- * timestamp so a journey can produce genuinely stale evidence without waiting.
- */
-/**
- * The engine registers provider tools as `mcp__<server>__<tool>` (src/mcp/client.ts), so a
- * production `tool_call` event names `mcp__bimax-mac__mac_control` — never the bare name the
- * provider declares over stdio. Fixtures use the production shape by default; `toolName` can still
- * be overridden to cover the bare form and the negative cases.
- */
-export const QUALIFIED_MAC_CONTROL = 'mcp__bimax-mac__mac_control';
-export const QUALIFIED_MAC_ACTION_TOOL = 'mcp__bimax-mac__BimaxActionTool';
-
-export function macToolCall({
-  id,
-  action = 'click',
-  app = 'Notes',
-  pid = 4211,
-  windowId = 88,
-  frameId = 'f7-4211-88',
-  ageMs = 2_000,
-  ok = true,
-  executor = 'semantic',
-  mechanism = 'accessibility',
-  postcondition = { query: 'Reminder saved', matched: true },
-  label = 'Save',
-  status = 'success',
-  screenshot = '',
-  code = undefined,
-  toolName = QUALIFIED_MAC_CONTROL,
-}) {
-  const at = Date.now() - ageMs;
-  const output = code
-    ? JSON.stringify({
-        ok: false,
-        code,
-        action,
-        app,
-        pid,
-        windowId,
-        error: 'computer use is paused because you took control',
-      })
-    : JSON.stringify(
-        {
-          ok,
-          action,
-          app,
-          pid,
-          windowId,
-          frameId,
-          driver: 'bimax-native',
-          ...(screenshot ? { screenshot } : {}),
-          targeting: { query: label, confidence: 'high', margin: 0.4, label, role: 'AXButton', reasons: ['label'] },
-          executor: { level: executor, mechanism, description: `${executor} native action (${mechanism})` },
-          actionResult: {
-            delivered: ok,
-            observed: ok ? 'changed' : 'failed',
-            confidence: ok ? 'proven' : 'unknown',
-            postcondition,
-          },
-          actionReceipt: {
-            kind: 'pointer',
-            target: { app, pid, windowId, element: label, role: 'AXButton' },
-            preflight: {
-              recipientPid: pid,
-              recipientApp: app,
-              windowMatched: true,
-              elementMatched: true,
-              elementConfidence: 'high',
-              stable: true,
-              reason: 'recipient matched by role + label',
-            },
-            commit: { delivered: ok, recipientApp: app },
-            postcondition,
-          },
-        },
-        null,
-        2,
-      );
-  return {
-    id,
-    toolName,
-    input: JSON.stringify({ action, query: label }),
-    output,
-    status,
-    startTime: new Date(at - 400).toISOString(),
-    endTime: new Date(at).toISOString(),
-  };
-}
-
-export const browserToolCall = ({ id, url = 'http://localhost:5173/checkout', action = 'navigate' }) => ({
-  id,
-  toolName: 'BrowserTool',
-  input: JSON.stringify({ action, url }),
-  output: JSON.stringify({ ok: true, action, url, title: 'Checkout' }),
-  status: 'success',
-  startTime: iso(-8_000),
-  endTime: iso(-7_000),
-});
-
 export const codingToolCall = ({ id, toolName = 'Edit', input = 'src/api/retry.ts — add retry()', output = 'ok' }) => ({
   id,
   toolName,
@@ -525,7 +354,7 @@ export const MALFORMED_FRAMES = [
     args: [
       {
         id: 'bad-1',
-        toolName: 'mac_control',
+        toolName: 'ReadFileTool',
         input: '{',
         output: 'not json at all',
         status: 'success',
@@ -539,7 +368,7 @@ export const MALFORMED_FRAMES = [
     args: [
       {
         id: 'bad-2',
-        toolName: 'mac_control',
+        toolName: 'ReadFileTool',
         input: '{}',
         output: JSON.stringify({ ok: true, action: 'click' }),
         status: 'success',

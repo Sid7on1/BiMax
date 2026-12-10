@@ -57,6 +57,19 @@ describe('engine domain subscriptions', () => {
     expect(observations).toBe(1);
   });
 
+  test('settling an interrupted stream discards its live text and reasoning before the next reply', () => {
+    const store = new EngineStore();
+    store.dispatch(event('thinking', 'Planning an igloo.'));
+    store.dispatch(event('stream_token', 'unfinished HTML'));
+    store.dispatch(event('spinner_state', 'idle', 'Ready'));
+    expect(store.domains.stream.getSnapshot()).toMatchObject({ streaming: '', thinking: '' });
+    store.dispatch(event('thinking', 'Answer the greeting.'));
+    store.dispatch(event('message', { role: 'assistant', id: 'greeting', content: 'Hi.' }));
+    expect(store.getState().items).toEqual([
+      { kind: 'msg', msg: { role: 'assistant', id: 'greeting', content: 'Hi.' }, thought: 'Answer the greeting.' },
+    ]);
+  });
+
   test('requests, reviews and settings are delivered without waiting for text', () => {
     const store = new EngineStore();
     const task = jest.fn(); const review = jest.fn(); const settings = jest.fn();
@@ -98,6 +111,17 @@ describe('engine domain subscriptions', () => {
     expect(store.domains.workspace.getSnapshot().project).toBe('/new');
     expect(store.domains.stream.getSnapshot().streaming).toBe('');
     expect(other.getState()).toBe(initialEngineState);
+  });
+
+  test('a same-folder selection retires the old chat before its replacement arrives', () => {
+    const store = new EngineStore({ ...initialEngineState, project: '/same', threadId: 'old', streaming: 'old answer' });
+    store.dispatch({ type: 'project', dir: '/same' });
+    expect(store.getState()).toMatchObject({ threadId: undefined, selectingThread: true, streaming: '' });
+    store.dispatch({ type: 'outbound', threadId: 'old', msg: { t: 'event', name: 'stream_token', args: ['late'] } });
+    expect(store.getState().streaming).toBe('');
+    store.dispatch({ type: 'restoreThread', state: { ...initialEngineState, project: '/same', threadId: 'new' } });
+    expect(store.domains.workspace.getSnapshot()).toMatchObject({ threadId: 'new', hasActiveStream: false });
+    expect(store.getState().selectingThread).toBeUndefined();
   });
 
   test('unsubscribe is idempotent and a newly mounted subscriber sees the latest state', () => {

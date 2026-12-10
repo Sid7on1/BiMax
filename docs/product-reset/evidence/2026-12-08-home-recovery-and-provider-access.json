@@ -1,0 +1,64 @@
+{
+  "product": "Bimax for Mac, locally signed arm64",
+  "fixture": "Disposable Desktop profiles and an OpenAI-compatible loopback provider",
+  "baseline": {
+    "asarSha256": "cbca74be53fec60a104142c128fe3b9762db7780546875d83be6d8a367a95b9c",
+    "action": "Resume mission",
+    "attention": 25
+  },
+  "fix": {
+    "asarSha256": "00f20647271e59480132f180d26b0631442f4322f11ccb1e00875255badc3381",
+    "home": {
+      "savedConversations": 26,
+      "action": "Continue project",
+      "attention": 0
+    },
+    "providerActionForSavedErrors": true,
+    "provider": {
+      "requestAttempts": [
+        {
+          "model": "bimax-fixture/work-model",
+          "denied": true
+        },
+        {
+          "model": "bimax-fixture/work-model",
+          "denied": false
+        }
+      ],
+      "configuredModelPreserved": true,
+      "persistedNoDuplicates": true
+    },
+    "resume": {
+      "recovered": true,
+      "originalChecks": 1,
+      "repeatedChecks": 0,
+      "codeUnchanged": true,
+      "providerCalls": 0
+    }
+  },
+  "desktopAndTargetedEngineTests": {
+    "passedTests": 1285,
+    "passedSuites": 142
+  },
+  "verification": [
+    "Desktop TypeScript",
+    "Git diff whitespace check",
+    "codesign deep strict",
+    "Desktop package gate",
+    "Packaged app actions"
+  ],
+  "limits": [
+    "No live provider credentials or entitlements tested",
+    "Reconciliation test started from a saved successful receipt"
+  ],
+  "artifacts": {
+    "welcome.png": {
+      "path": "/private/tmp/bimax-home-recovery-proof-4OGOTw/welcome.png",
+      "sha256": "01828263a9b1d688506aae1132b0091d27b9f0756a004fc27d3d742cc6d933a2"
+    },
+    "provider-403.png": {
+      "path": "/private/tmp/bimax-home-recovery-proof-4OGOTw/provider-403.png",
+      "sha256": "5afc83e9267c69d534caaf63991de0767fbcd025a157b40e8cfe2761350d2d0f"
+    }
+  }
+}

@@ -1,0 +1,211 @@
+{
+  "date": "2026-12-08",
+  "scope": "Fresh dirty repositories in an isolated profile in the locally signed arm64 Mac app. A scripted loopback provider exercised the actual Desktop approval and Resume path. Provider reply counts and elapsed prototype time are fixture observations only. The stub reports no token usage.",
+  "appAsarSha256": "dd2c7087a41110a840b5569409f1b28838eb269070f7cf934d7a1b7f159ad19d",
+  "engineSha256": "70c74287bfa428e770f2f755131051b807b10f42c55b6e14c15799e4a8b74707",
+  "liveModel": {
+    "name": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "requests": [
+      {
+        "phase": "planning",
+        "status": 403
+      },
+      {
+        "phase": "planning",
+        "status": 403
+      }
+    ],
+    "outcome": "invalid due to provider access failure"
+  },
+  "exactDiff": "diff --git a/src/arrival.cjs b/src/arrival.cjs\nindex 53fc954..ae91f67 100644\n--- a/src/arrival.cjs\n+++ b/src/arrival.cjs\n@@ -1,2 +1,2 @@\n-function arrival(hours) { return hours === 0 ? '0 hours' : hours + ' hours'; }\n+function arrival(hours) { return hours === 0 ? 'Ready now' : hours + ' hours'; }\n module.exports = { arrival };\ndiff --git a/src/bracket.cjs b/src/bracket.cjs\nindex 672a9a3..3f1809d 100644\n--- a/src/bracket.cjs\n+++ b/src/bracket.cjs\n@@ -1,2 +1,2 @@\n-function percentage(kind) { return kind === 'partner' ? 7 : 9; }\n+function percentage(kind) { return kind === 'partner' ? 4 : 9; }\n module.exports = { percentage };\ndiff --git a/src/tally.cjs b/src/tally.cjs\nindex 7eab2c5..bd56f54 100644\n--- a/src/tally.cjs\n+++ b/src/tally.cjs\n@@ -1,3 +1,3 @@\n const { percentage } = require('./bracket.cjs');\n-function total(cents, kind) { return Math.floor(cents * (100 + percentage(kind)) / 100); }\n+function total(cents, kind) { return Math.round(cents * (100 + percentage(kind)) / 100); }\n module.exports = { total };\n",
+  "recognized": {
+    "script": "bimax-fixture/repair",
+    "approval": "1. Edit src/tally.cjs, src/bracket.cjs — Fix invoice totals\n   Run node --test --test-reporter=tap tests/tally.test.cjs\n\n2. Edit src/arrival.cjs — Fix arrival wording\n   Run node --test --test-reporter=tap tests/arrival.test.cjs\n\nEdits and commands still follow the usual approval rules.",
+    "approvedStages": [
+      {
+        "file": "src/tally.cjs",
+        "additionalFiles": [
+          "src/bracket.cjs"
+        ],
+        "command": "node --test --test-reporter=tap tests/tally.test.cjs",
+        "goal": "Fix invoice totals"
+      },
+      {
+        "file": "src/arrival.cjs",
+        "command": "node --test --test-reporter=tap tests/arrival.test.cjs",
+        "goal": "Fix arrival wording"
+      }
+    ],
+    "responsesByPhase": {
+      "planning": 1,
+      "repair": 3,
+      "resume": 2
+    },
+    "milliseconds": 5890,
+    "intentionallyHeldBeforeCrash": 1,
+    "executionOrder": [
+      "invoice",
+      "transit"
+    ],
+    "steps": [
+      {
+        "kind": "read",
+        "label": "src/tally.cjs",
+        "state": "finished"
+      },
+      {
+        "kind": "read",
+        "label": "src/bracket.cjs",
+        "state": "finished"
+      },
+      {
+        "kind": "read",
+        "label": "tests/tally.test.cjs",
+        "state": "finished"
+      },
+      {
+        "kind": "edit",
+        "label": "src/tally.cjs",
+        "state": "finished"
+      },
+      {
+        "kind": "edit",
+        "label": "src/bracket.cjs",
+        "state": "finished"
+      },
+      {
+        "kind": "command",
+        "label": "node --test --test-reporter=tap tests/tally.test.cjs",
+        "state": "finished",
+        "exitCode": 0,
+        "passedTests": 1
+      },
+      {
+        "kind": "read",
+        "label": "src/arrival.cjs",
+        "state": "finished"
+      },
+      {
+        "kind": "read",
+        "label": "tests/arrival.test.cjs",
+        "state": "finished"
+      },
+      {
+        "kind": "edit",
+        "label": "src/arrival.cjs",
+        "state": "finished"
+      },
+      {
+        "kind": "command",
+        "label": "node --test --test-reporter=tap tests/arrival.test.cjs",
+        "state": "finished",
+        "exitCode": 0,
+        "passedTests": 1
+      }
+    ],
+    "status": "completed",
+    "protectedFilesAndGitIndexConfigUnchanged": true,
+    "completedEditsHashesAndMtimesUnchangedOnResume": true,
+    "mutationsCaught": 3
+  },
+  "fallback": {
+    "script": "bimax-fixture/repair",
+    "approval": "1. Edit src/tally.cjs, src/bracket.cjs — Fix invoice totals\n   Run node quality/gateway.cjs invoice\n   Check source: handbook/field-journal.md\n   Require exit code 0 and the output line \"INVOICE GATE PASSED\"\n\n2. Edit src/arrival.cjs — Fix arrival wording\n   Run node quality/gateway.cjs transit\n   Check source: handbook/field-journal.md\n   Require exit code 0 and the output line \"TRANSIT GATE PASSED\"\n\nEdits and commands still follow the usual approval rules.",
+    "approvedStages": [
+      {
+        "file": "src/tally.cjs",
+        "additionalFiles": [
+          "src/bracket.cjs"
+        ],
+        "goal": "Fix invoice totals",
+        "command": "node quality/gateway.cjs invoice",
+        "generalCheck": {
+          "cwd": ".",
+          "argv": [
+            "node",
+            "quality/gateway.cjs",
+            "invoice"
+          ],
+          "evidenceFile": "handbook/field-journal.md",
+          "successLine": "INVOICE GATE PASSED"
+        }
+      },
+      {
+        "file": "src/arrival.cjs",
+        "goal": "Fix arrival wording",
+        "command": "node quality/gateway.cjs transit",
+        "generalCheck": {
+          "cwd": ".",
+          "argv": [
+            "node",
+            "quality/gateway.cjs",
+            "transit"
+          ],
+          "evidenceFile": "handbook/field-journal.md",
+          "successLine": "TRANSIT GATE PASSED"
+        }
+      }
+    ],
+    "responsesByPhase": {
+      "planning": 4,
+      "repair": 3,
+      "resume": 2
+    },
+    "milliseconds": 4530,
+    "intentionallyHeldBeforeCrash": 1,
+    "executionOrder": [
+      "invoice",
+      "transit"
+    ],
+    "steps": [
+      {
+        "kind": "read",
+        "label": "src/tally.cjs",
+        "state": "finished"
+      },
+      {
+        "kind": "read",
+        "label": "src/bracket.cjs",
+        "state": "finished"
+      },
+      {
+        "kind": "edit",
+        "label": "src/tally.cjs",
+        "state": "finished"
+      },
+      {
+        "kind": "edit",
+        "label": "src/bracket.cjs",
+        "state": "finished"
+      },
+      {
+        "kind": "command",
+        "label": "node quality/gateway.cjs invoice",
+        "state": "finished",
+        "exitCode": 0,
+        "checkConfirmed": true
+      },
+      {
+        "kind": "read",
+        "label": "src/arrival.cjs",
+        "state": "finished"
+      },
+      {
+        "kind": "edit",
+        "label": "src/arrival.cjs",
+        "state": "finished"
+      },
+      {
+        "kind": "command",
+        "label": "node quality/gateway.cjs transit",
+        "state": "finished",
+        "exitCode": 0,
+        "checkConfirmed": true
+      }
+    ],
+    "status": "completed",
+    "protectedFilesAndGitIndexConfigUnchanged": true,
+    "completedEditsHashesAndMtimesUnchangedOnResume": true,
+    "mutationsCaught": 3
+  }
+}

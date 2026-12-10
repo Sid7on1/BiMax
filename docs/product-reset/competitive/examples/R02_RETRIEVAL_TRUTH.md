@@ -174,5 +174,9 @@ upgrade this journey to Measured or Product-ready.
 - Local implementation and regression journey: **Implemented**; locally verified on 2026-08-17.
 - RAM ledger and hand-labelled stand-in corpus: useful engineering measurements, not live quality
   or rival-comparison proof.
+- The local RAM ledger populates the same 4,000-chunk corpus for both stores and
+  measures each reopened index in a fresh runtime after its first retrieval.
+  It requires full embedding counts, the same expected hit, the original 75%
+  heap ratio and the SQLite resident metadata bound on Node and Bun.
 - Live-provider journey: **Target** until a preserved passing artifact is reviewed.
 - Rival head-to-head retrieval comparison: **Target**.

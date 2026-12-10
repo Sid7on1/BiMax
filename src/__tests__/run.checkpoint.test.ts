@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { readRunCheckpoint, reconcileRun, recoverVerification, RunRecorder, type RunCheckpoint } from '../core/run.checkpoint';
 import { cancelVerification, runCheckpointVerification } from '../core/run.verification';
-import { repairStages } from '../core/run.stages';
+import { validRepairStages } from '../core/run.stages';
 import { setTimeout as delay } from 'node:timers/promises';
 
 let root: string, file: string;
@@ -12,6 +12,23 @@ beforeEach(() => {
   file = path.join(root, 'private', 'run.json');
 });
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+test('checkpoint notifications observe durable writes through tool start and settlement', () => {
+  const snapshots: Array<RunCheckpoint | null> = [];
+  const notify = jest.fn((id: string) => {
+    expect(id).toBe('input');
+    snapshots.push(readRunCheckpoint(file, root));
+  });
+  const run = new RunRecorder(file, { version: 1, id: 'input', root, title: 'Run check',
+    status: 'running', repair: false, verify: true, steps: [] }, false, undefined, notify);
+  const check = run.begin('BashTool', { command: 'npm test' });
+  run.finish(check, true, 0);
+  run.settle('completed');
+  expect(notify).toHaveBeenCalledTimes(4);
+  expect(snapshots.map(value => [value?.status, value?.steps[0]?.state])).toEqual([
+    ['running', undefined], ['running', 'started'], ['running', 'finished'], ['completed', 'finished'],
+  ]);
+});
 
 function verifiedRun(): { run: RunRecorder; checkpoint: RunCheckpoint } {
   const run = new RunRecorder(file, { version: 1, id: 'input', root, title: 'Fix and verify',
@@ -79,14 +96,12 @@ test('focused completion requires fresh disk hashes and coverage of all named ed
 });
 
 test('Resume advances an explicit staged repair and refuses to repeat saved effects', async () => {
-  const steps = [
-    '1. Edit `parser.py` to preserve whitespace; verify with `python3 -B -m unittest tests.test_parser`.',
-    '2. Edit `formatting.py` to preserve zeroes; verify with `python3 -B -m unittest tests.test_formatting`.',
-  ].join('\n');
-  const stages = repairStages(steps)!;
-  expect(stages).toHaveLength(2);
-  expect(repairStages(steps.replace('formatting.py', 'parser.py'))).toBeUndefined();
-  expect(repairStages(steps.replace('tests.test_parser', 'tests.test_parser && pwd'))).toBeUndefined();
+  const stages = [
+    { file: 'parser.py', command: 'python3 -B -m unittest tests.test_parser' },
+    { file: 'formatting.py', command: 'python3 -B -m unittest tests.test_formatting' },
+  ];
+  expect(validRepairStages(stages)).toBe(true);
+  expect(validRepairStages([{ ...stages[0], command: stages[0].command + ' && pwd' }, stages[1]])).toBe(false);
   const initial = new RunRecorder(file, {
     version: 1, id: 'input', root: fs.realpathSync(root), title: 'Staged repair',
     status: 'running', repair: true, verify: true, stages, steps: [],
@@ -127,6 +142,47 @@ test('a command with a failing exit cannot produce a passing checkpoint', async 
   const failed = readRunCheckpoint(file, root)!;
   expect(failed.verification).toBeUndefined();
   await expect(reconcileRun(failed)).resolves.toMatchObject({ complete: false });
+});
+
+function approvedTwoFileRun() {
+  for (const target of ['home.tsx', '[id].tsx']) fs.writeFileSync(path.join(root, target), 'original');
+  return new RunRecorder(file, {
+    version: 1, id: 'two-files', root: fs.realpathSync(root), title: 'Two edits and lint',
+    status: 'running', repair: true, verify: true, planApproval: 'approved', steps: [],
+    stages: [{ file: 'home.tsx', additionalFiles: ['[id].tsx'], command: 'npm run lint',
+      generalCheck: { cwd: '.', argv: ['npm', 'run', 'lint'], evidenceFile: 'package.json' } }],
+  });
+}
+
+test('an unchanged validation rejection can be retried after reopening without consuming the pending edit', async () => {
+  const run = approvedTwoFileRun();
+  const home = run.begin('EditFileTool', { path: 'home.tsx' });
+  fs.writeFileSync(path.join(root, 'home.tsx'), 'fixed');
+  run.finish(home, true);
+  const broken = run.begin('EditFileTool', { path: path.join(root, '[id].tsx') });
+  run.finish(broken, false, undefined, 'Invalid JSX', true);
+  expect(broken).toMatchObject({ state: 'failed', path: '[id].tsx', rejectedEditFingerprint: expect.stringMatching(/^[0-9a-f]{64}$/) });
+  const saved = readRunCheckpoint(file, fs.realpathSync(root))!;
+  await expect(reconcileRun(saved)).resolves.toMatchObject({ complete: false, resumable: true });
+  const reopened = new RunRecorder(file, saved, true);
+  expect(() => reopened.begin('BashTool', { command: 'npm run lint' })).toThrow('only pending edit');
+  expect(() => reopened.begin('EditFileTool', { path: 'home.tsx' })).toThrow('only pending edit');
+  const corrected = reopened.begin('EditFileTool', { path: '[id].tsx' });
+  fs.writeFileSync(path.join(root, '[id].tsx'), 'corrected');
+  reopened.finish(corrected, true);
+  reopened.finish(reopened.begin('BashTool', { command: 'npm run lint' }), true, 0, '{"stdout":"lint completed"}');
+  await expect(reopened.confirmedCompactRepairReceipt()).resolves.toContain('finished with exit code 0');
+});
+
+test.each(['during', 'after', 'unclassified'] as const)('blocks retry for %s changes or missing validation proof', async (when) => {
+  const run = approvedTwoFileRun();
+  const attempt = run.begin('EditFileTool', { path: '[id].tsx' });
+  const target = path.join(root, '[id].tsx');
+  if (when === 'during') fs.writeFileSync(target, 'intervening edit');
+  run.finish(attempt, false, undefined, 'Failed', when !== 'unclassified');
+  if (when === 'after') fs.writeFileSync(target, 'intervening edit');
+  expect(() => run.begin('EditFileTool', { path: '[id].tsx' })).toThrow(/changed on disk|no pending staged edit/);
+  await expect(run.stagedResult()).resolves.not.toHaveProperty('resumable');
 });
 
 test('background commands cannot be treated as finished even after a later passing test', async () => {

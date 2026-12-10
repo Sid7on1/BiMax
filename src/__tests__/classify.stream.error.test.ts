@@ -53,6 +53,8 @@ describe('classifyStreamError', () => {
   });
 
   it('treats genuine client errors as fatal', () => {
+    expect(classifyStreamError({ status: 403, message: 'Authorization failed for tool calls' }))
+      .toEqual({ status: 403, recoverable: false });
     expect(classifyStreamError({ status: 401, message: 'invalid api key' }))
       .toMatchObject({ recoverable: false });
     expect(classifyStreamError({ status: 400, message: 'invalid request: unknown field' }))

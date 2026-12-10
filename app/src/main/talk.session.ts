@@ -168,6 +168,11 @@ export class TalkSession {
       return;
     }
     if (msg.t !== 'event') return;
+    if (msg.name === 'stream_discard') {
+      this.reply = new SpokenReply();
+      this.streamed = false;
+      return;
+    }
     if (msg.name === 'stream_token') {
       this.streamed = true;
       for (const said of this.reply.push(String(msg.args?.[0] ?? ''))) this.say(said);

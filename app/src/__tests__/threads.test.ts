@@ -100,7 +100,7 @@ test('an idle engine heartbeat neither rewrites the thread nor floats it up the 
   for (let i=1;i<=5;i++) f.manager.receive(a,{ t:'health',uptimeMs:3000*i,rssMb:180,heapMb:40,eventLoopDelayMs:1,activeTurn:false,phase:'ready' } as any);
   expect(f.save.mock.calls.length).toBe(saves);
   expect(f.manager.get(a).summary.updatedAt).toBe(updatedAt);
-  f.manager.receive(a,{ t:'event',name:'stream_token',args:['real output'] });
+  f.manager.receive(a,{ t:'event',name:'message',args:[{ id:'reply',role:'assistant',content:'real output' }] });
   expect(f.save.mock.calls.length).toBe(saves+1);
 });
 

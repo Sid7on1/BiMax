@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { ACCOUNT_AVATAR_ORIGINS } from '../shared/account';
 
 /**
  * Desktop IPC and navigation security policy — deliberately Electron-free so the whole matrix runs
@@ -35,17 +36,19 @@ export const REQUIRED_WEB_PREFERENCES = {
   navigateOnDragDrop: false,
 } as const;
 
+export const RENDERER_IMAGE_SOURCES = "'self' data: file: " + ACCOUNT_AVATAR_ORIGINS.join(' ');
+
 /**
  * Content-Security-Policy for renderer documents. `default-src 'self'` with no `connect-src`
- * widening means the renderer cannot reach the network at all — every model call belongs to the
- * engine child, never the window. Styles need 'unsafe-inline' because CodeMirror and xterm inject
+ * widening keeps API calls in the app and engine processes. Provider photo origins are allowed
+ * only for images. Styles need 'unsafe-inline' because CodeMirror and xterm inject
  * style attributes at runtime; scripts deliberately do not get the same allowance.
  */
 export const RENDERER_CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: file:",
+  'img-src ' + RENDERER_IMAGE_SOURCES,
   "font-src 'self' data:",
   "connect-src 'self'",
   "object-src 'none'",
@@ -57,6 +60,16 @@ export const RENDERER_CSP = [
 
 // ------------------------------------------------------------------------------------------------
 // Sender and navigation
+
+/** A signed-out renderer can sign in and apply window appearance. Workspace IPC stays locked. */
+const SIGNED_OUT_CHANNELS = new Set([
+  'account:state', 'account:providers', 'account:send-code', 'account:verify-code',
+  'account:sign-in', 'account:cancel', 'app:appearance', 'phase9:adaptive-state',
+]);
+
+export function accountChannelAllowed(signedIn: boolean, channel: string): boolean {
+  return signedIn || SIGNED_OUT_CHANNELS.has(channel);
+}
 
 /** The minimum an IPC event must expose for us to judge it. Mirrors Electron's IpcMainEvent. */
 export interface SenderIdentity {

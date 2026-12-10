@@ -1,14 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
-import { RotateCw } from 'lucide-react';
+import { Minus, Plus, RotateCw, X } from 'lucide-react';
 import '@xterm/xterm/css/xterm.css';
 
 /**
  * Terminal panel — xterm.js view over a main-process pty (node-pty). The xterm instance and its
  * DOM element live in module scope, NOT React state: unmounting the panel (tab switch, dock
  * toggle) detaches the element but keeps the buffer and the pty, and remounting reattaches it.
- * One session per project; switching projects kills and respawns the shell in the new cwd.
+ * Each tab owns a shell and its scrollback. The open project's tabs live across pane switches.
  */
 
 // Moonlight ANSI map — black, white and stepped silver, never neon (TUI parity).
@@ -36,122 +36,227 @@ const THEME = {
   brightWhite: '#ffffff',
 };
 
+const DEFAULT_FONT_SIZE = 12;
+const MIN_FONT_SIZE = 10;
+const MAX_FONT_SIZE = 18;
+
+type ShellStatus = 'idle' | 'starting' | 'running' | 'exited' | 'failed';
+
 interface Session {
-  project: string;
+  number: number;
   term: Terminal;
   fit: FitAddon;
   el: HTMLDivElement;
   ptyId: number | null;
-  exited: boolean;
+  status: ShellStatus;
+  onStatus?: (status: ShellStatus) => void;
+  disposed: boolean;
   cleanup: () => void;
 }
 
-let session: Session | null = null;
-
-function disposeSession(): void {
-  if (!session) return;
-  session.cleanup();
-  if (session.ptyId !== null) window.bimax.pty.kill(session.ptyId);
-  session.term.dispose();
-  session.el.remove();
-  session = null;
+interface TerminalWorkspace {
+  project: string;
+  tabs: Session[];
+  active: Session | null;
+  nextNumber: number;
+  unsubscribe: () => void;
 }
 
-async function spawnShell(s: Session): Promise<void> {
-  s.exited = false;
-  s.ptyId = await window.bimax.pty.create(s.term.cols, s.term.rows);
+let workspace: TerminalWorkspace | null = null;
+
+function disposeSession(current: Session): void {
+  current.disposed = true;
+  current.cleanup();
+  if (current.ptyId !== null) window.bimax.pty.kill(current.ptyId);
+  current.term.dispose();
+  current.el.remove();
 }
 
-function createSession(project: string, onExitChange: () => void): Session {
+function openWorkspace(project: string): TerminalWorkspace {
+  const first = createSession(1);
+  const current: TerminalWorkspace = {
+    project, tabs: [first], active: first, nextNumber: 2,
+    unsubscribe: window.bimax.onProject(root => {
+      if (root === project) return;
+      current.unsubscribe();
+      current.tabs.forEach(disposeSession);
+      if (workspace === current) workspace = null;
+    }),
+  };
+  workspace = current;
+  return current;
+}
+
+function setShellStatus(current: Session, status: ShellStatus): void {
+  current.status = status;
+  current.onStatus?.(status);
+}
+
+async function spawnShell(current: Session, project: string): Promise<void> {
+  if (current.disposed || current.status === 'starting' || current.ptyId !== null) return;
+  setShellStatus(current, 'starting');
+  try {
+    const id = await window.bimax.pty.create(current.term.cols, current.term.rows, project);
+    if (id < 1) throw new Error('Shell process did not start');
+    if (current.disposed) {
+      window.bimax.pty.kill(id);
+      return;
+    }
+    current.ptyId = id;
+    setShellStatus(current, 'running');
+  } catch {
+    if (!current.disposed) setShellStatus(current, 'failed');
+  }
+}
+
+function createSession(number: number): Session {
   const el = document.createElement('div');
   el.style.width = '100%';
   el.style.height = '100%';
   const term = new Terminal({
     theme: THEME,
     fontFamily: "ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace",
-    fontSize: 12,
-    letterSpacing: 0,
+    fontSize: DEFAULT_FONT_SIZE,
+    lineHeight: 1.2,
     cursorBlink: true,
     scrollback: 10000,
-    allowProposedApi: true,
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open(el);
 
-  const s: Session = { project, term, fit, el, ptyId: null, exited: false, cleanup: () => {} };
-
+  const current: Session = { number, term, fit, el, ptyId: null, status: 'idle', disposed: false, cleanup: () => {} };
   const offData = window.bimax.pty.onData((id, data) => {
-    if (id === s.ptyId) term.write(data);
+    if (id === current.ptyId) term.write(data);
   });
   const offExit = window.bimax.pty.onExit((id, code) => {
-    if (id !== s.ptyId) return;
-    s.ptyId = null;
-    s.exited = true;
-    term.write(`\r\n\x1b[38;5;180m[shell exited (${code})]\x1b[0m\r\n`);
-    onExitChange();
+    if (id !== current.ptyId) return;
+    current.ptyId = null;
+    term.write(`\r\n[shell exited (${code})]\r\n`);
+    setShellStatus(current, 'exited');
   });
-  const onInput = term.onData((data) => {
-    if (s.ptyId !== null) window.bimax.pty.input(s.ptyId, data);
+  const onInput = term.onData(data => {
+    if (current.ptyId !== null) window.bimax.pty.input(current.ptyId, data);
   });
   const onResize = term.onResize(({ cols, rows }) => {
-    if (s.ptyId !== null) window.bimax.pty.resize(s.ptyId, cols, rows);
+    if (current.ptyId !== null) window.bimax.pty.resize(current.ptyId, cols, rows);
   });
-  s.cleanup = () => { offData(); offExit(); onInput.dispose(); onResize.dispose(); };
-
-  return s;
+  current.cleanup = () => { offData(); offExit(); onInput.dispose(); onResize.dispose(); };
+  return current;
 }
 
-export function TerminalPanel({ project, visible }: { project: string; visible: boolean }): React.ReactElement {
+function fitVisible(current: Session): void {
+  if (current.el.clientWidth > 0 && current.el.clientHeight > 0) current.fit.fit();
+}
+
+export function TerminalPanel({ project, interactive }: { project: string; interactive: boolean }): React.ReactElement {
   const hostRef = useRef<HTMLDivElement>(null);
-  const [exited, setExited] = useState(false);
+  const [status, setStatus] = useState<ShellStatus>('idle');
+  const [fontSize, setFontSize] = useState(DEFAULT_FONT_SIZE);
+  const [, setTabsVersion] = useState(0);
+  const focusNew = useRef<Session | null>(null);
+  const currentWorkspace = workspace?.project === project ? workspace : null;
+  const current = currentWorkspace?.active ?? null;
+
+  useEffect(() => {
+    // Passing through Terminal can reveal an existing session without creating a new shell.
+    if (!interactive || !project || workspace?.project === project) return;
+    if (workspace) {
+      workspace.unsubscribe();
+      workspace.tabs.forEach(disposeSession);
+    }
+    openWorkspace(project);
+    setTabsVersion(version => version + 1);
+  }, [project, interactive]);
 
   useEffect(() => {
     const host = hostRef.current;
-    if (!host || !project) return;
-
-    if (session && session.project !== project) disposeSession();
-    if (!session) {
-      session = createSession(project, () => setExited(true));
-      void spawnShell(session).then(() => setExited(false));
+    if (!host || !current) return undefined;
+    current.onStatus = setStatus;
+    setStatus(current.status);
+    setFontSize(current.term.options.fontSize ?? DEFAULT_FONT_SIZE);
+    host.appendChild(current.el);
+    fitVisible(current);
+    if (interactive && current.status === 'idle') void spawnShell(current, project);
+    if (focusNew.current === current) {
+      focusNew.current = null;
+      current.term.focus();
     }
-    setExited(session.exited);
 
-    host.appendChild(session.el);
-    // Fit only while actually laid out — fitting a display:none pane collapses it to 2 cols.
-    const ro = new ResizeObserver(() => {
-      if (session && session.el.isConnected && session.el.offsetWidth > 0) {
-        try { session.fit.fit(); } catch { /* mid-teardown */ }
-      }
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => fitVisible(current));
     });
-    ro.observe(host);
-    if (visible) {
-      try { session.fit.fit(); } catch { /* not laid out yet */ }
-      session.term.focus();
-    }
-
+    observer.observe(host);
     return () => {
-      ro.disconnect();
-      if (session && session.el.parentElement === host) host.removeChild(session.el);
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      current.onStatus = undefined;
+      if (current.el.parentElement === host) host.removeChild(current.el);
     };
-  }, [project, visible]);
+  }, [current, project, interactive]);
+
+  const addTerminal = (): void => {
+    if (!currentWorkspace || !interactive) return;
+    const tab = createSession(currentWorkspace.nextNumber++);
+    currentWorkspace.tabs.push(tab);
+    currentWorkspace.active = tab;
+    focusNew.current = tab;
+    setTabsVersion(version => version + 1);
+  };
+
+  const closeTerminal = (): void => {
+    if (!currentWorkspace || !current) return;
+    const index = currentWorkspace.tabs.indexOf(current);
+    currentWorkspace.tabs.splice(index, 1);
+    currentWorkspace.active = currentWorkspace.tabs[index] ?? currentWorkspace.tabs[index - 1] ?? null;
+    disposeSession(current);
+    setTabsVersion(version => version + 1);
+  };
+
+  const resizeText = (next: number): void => {
+    if (!current) return;
+    current.term.options.fontSize = next;
+    setFontSize(next);
+    requestAnimationFrame(() => { if (!current.disposed) fitVisible(current); });
+  };
+
+  const canRestart = current && (status === 'exited' || status === 'failed');
 
   return (
-    <div className="relative h-full min-h-0">
-      <div ref={hostRef} // No frame. `border-line` drew a rule around the terminal and `bg-well` is an opaque
-        // recess; it is a surface in a glass app, so it takes the same tint as everything else.
-        className="h-full min-h-0 overflow-hidden rounded-lg bg-[var(--pane-veil)] p-1.5" />
-      {exited && (
-        <button
-          onClick={() => {
-            if (!session) return;
-            setExited(false);
-            void spawnShell(session);
-            session.term.focus();
-          }}
-          className="absolute bottom-3 left-1/2 flex -translate-x-1/2 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--float-solid)] px-3 py-1.5 text-xs text-ink shadow-[0_6px_20px_rgba(0,0,0,0.4)] hover:bg-hover"
-        >
-          <RotateCw size={12} className="text-ember" /> Restart shell
+    <div className="workbench-terminal">
+      <div className="workbench-terminal-bar">
+        {current && currentWorkspace ? (
+          <select aria-label="Terminal session" title={project} className="workbench-terminal-select" value={current.number}
+            onChange={event => {
+              const next = currentWorkspace.tabs.find(tab => tab.number === Number(event.target.value));
+              if (!next) return;
+              currentWorkspace.active = next;
+              setTabsVersion(version => version + 1);
+            }}>
+            {currentWorkspace.tabs.map(tab => <option key={tab.number} value={tab.number}>Terminal {tab.number}</option>)}
+          </select>
+        ) : <span className="min-w-0 flex-1 truncate">No terminal open</span>}
+        <button type="button" className="workbench-tool" title="New terminal" aria-label="New terminal"
+          disabled={!currentWorkspace || !interactive} onClick={addTerminal}><Plus size={14} aria-hidden /></button>
+        {current && <button type="button" className="workbench-tool" title="Close terminal" aria-label="Close terminal"
+          onClick={closeTerminal}><X size={13} aria-hidden /></button>}
+        <div role="group" aria-label="Terminal text size" className="flex shrink-0 items-center gap-1">
+          <button type="button" className="workbench-tool" title="Decrease terminal text size"
+            aria-label="Decrease terminal text size" disabled={!current || fontSize <= MIN_FONT_SIZE}
+            onClick={() => resizeText(fontSize - 1)}><Minus size={13} /></button>
+          <span className="tabular-nums">{fontSize}</span>
+          <button type="button" className="workbench-tool" title="Increase terminal text size"
+            aria-label="Increase terminal text size" disabled={!current || fontSize >= MAX_FONT_SIZE}
+            onClick={() => resizeText(fontSize + 1)}><Plus size={13} /></button>
+        </div>
+      </div>
+      <div ref={hostRef} className="workbench-terminal-screen" />
+      {current && status === 'failed' && <div role="status" className="px-2 py-1 text-xs">The shell could not start.</div>}
+      {canRestart && (
+        <button type="button" onClick={() => void spawnShell(current, project)} className="workbench-terminal-restart">
+          <RotateCw size={12} aria-hidden /> Restart shell
         </button>
       )}
     </div>

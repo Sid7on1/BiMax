@@ -80,11 +80,15 @@ const SENSITIVE_KEY = /key|token|secret|password|authorization|credential|cookie
 // without it "task-runner-20260929" read as an `sk-` key and was stored as "ta[redacted]".
 const SENSITIVE_VALUE = /\b(nvapi-|sk-|ghp_|gho_|xox[bap]-|AKIA)[\w-]{8,}/g;
 
+export function redactLedgerText(text: string): string {
+  return redactSecrets(text).replace(SENSITIVE_VALUE, '[redacted]');
+}
+
 /** Redact sensitive fields and bound string sizes — applied to every record before append. */
 export function redactForLedger<T>(value: T, depth = 0): T {
   if (depth > 6) return undefined as unknown as T;
   if (typeof value === 'string') {
-    const s = redactSecrets(value).replace(SENSITIVE_VALUE, '[redacted]');
+    const s = redactLedgerText(value);
     return (s.length > MAX_STRING ? s.slice(0, MAX_STRING) + '…[truncated]' : s) as unknown as T;
   }
   if (Array.isArray(value)) return value.slice(0, 50).map(v => redactForLedger(v, depth + 1)) as unknown as T;

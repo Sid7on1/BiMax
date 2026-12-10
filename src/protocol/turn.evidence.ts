@@ -3,6 +3,7 @@ import { checkpointVerificationCommand, normalizeVerificationCommand } from '../
 import { redactForLedger } from '../core/execution.ledger';
 import { isRepoWideEvidenceCommand } from '../mind/epistemic.ledger';
 import type { CheckSnapshot } from '../outcome/completion.check';
+import type { ProviderAccessStatus } from './provider.access';
 
 interface Verification {
   command: string;
@@ -59,6 +60,7 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
   const checks = new Map<string, Verification>();
   let sawTool = recoveredFiles.length > 0;
   let failure: string | undefined;
+  let providerAccess: ProviderAccessStatus | undefined;
   let limited = false;
   let attempted = false;
   let steered = false;
@@ -72,7 +74,10 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
     } catch { /* No structured command was observed. */ }
   };
   const onTool = () => { sawTool = true; };
-  const onFailure = ({ kind }: { kind?: string } = {}) => { failure = kind ?? 'unknown'; };
+  const onFailure = ({ kind, accessStatus }: { kind?: string; accessStatus?: ProviderAccessStatus } = {}) => {
+    failure = kind ?? 'unknown';
+    if (kind === 'provider') providerAccess = accessStatus;
+  };
   const onLimit = () => { limited = true; };
   const onChange = ({ file }: { file?: string }) => {
     files.add(file ?? '');
@@ -104,6 +109,7 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
 
   return {
     get failed() { return failure !== undefined || limited; },
+    get providerAccess() { return providerAccess; },
     get canReport() { return !limited && (failure === undefined || (failure === 'empty_response' && !sawTool)); },
     get limited() { return limited; },
     get hasSteering() { return steered; },

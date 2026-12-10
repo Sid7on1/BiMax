@@ -4,6 +4,7 @@ import * as path from 'path';
 import { MessageEntry } from './events';
 import { redactSecretsDeep } from '../security/secret.scan';
 import { Message } from '../core/llm.provider';
+import { recoverTimelineEntries } from '../protocol/presentation';
 
 /**
  * Convert persisted UI transcript entries (MessageEntry) into clean LLM history (Message[]).
@@ -116,7 +117,7 @@ export class SessionStore {
         }
       }
     } catch { /* no session dir yet */ }
-    return items;
+    return recoverTimelineEntries(items);
   }
 
   async listSessions(): Promise<string[]> {
@@ -135,7 +136,7 @@ export class SessionStore {
         try { items.push(JSON.parse(line)); } catch { /* skip malformed line */ }
       }
     } catch { /* session file missing or unreadable */ }
-    return items;
+    return recoverTimelineEntries(items);
   }
 
   // --- Branch support ---
@@ -168,7 +169,7 @@ export class SessionStore {
         try { items.push(JSON.parse(line)); } catch { /* skip malformed */ }
       }
     } catch { /* branch missing */ }
-    return items;
+    return recoverTimelineEntries(items);
   }
 
   /** Delete a named branch. */

@@ -20,7 +20,7 @@ import yaml from 'js-yaml';
 
 import {
   REQUIRED_WEB_PREFERENCES, RENDERER_CSP, InvalidPayloadError,
-  isTrustedSender, isTrustedRendererUrl, isAllowedNavigation, isAllowedPermission,
+  accountChannelAllowed, isTrustedSender, isTrustedRendererUrl, isAllowedNavigation, isAllowedPermission,
   asBoundedInt, asBoundedString, asFileContent, asPtyInput,
   asGitPathspec, asSupervisorAction, isProtocolFrame, resolveWithinRoot,
   asPastedFileName, asPastedBytes,
@@ -140,6 +140,16 @@ describe('renderer is constructed with the sandbox contract', () => {
     expect(main).toContain('setPermissionRequestHandler');
     expect(main).toContain('setPermissionCheckHandler');
   });
+});
+
+test('signed-out Desktop keeps auth channels available and workspace channels locked', () => {
+  for (const channel of ['account:state', 'account:sign-in', 'account:verify-code', 'account:cancel']) {
+    expect(accountChannelAllowed(false, channel)).toBe(true);
+  }
+  for (const channel of ['app:renderer-ready', 'app:recent-projects', 'app:open-project', 'threads:list', 'threads:quick-open', 'outputs:app-call', 'pty:input']) {
+    expect(accountChannelAllowed(false, channel)).toBe(false);
+    expect(accountChannelAllowed(true, channel)).toBe(true);
+  }
 });
 
 describe('sender identity gates every privileged channel', () => {

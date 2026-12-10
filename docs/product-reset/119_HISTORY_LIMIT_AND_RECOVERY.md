@@ -1,5 +1,42 @@
 # 119 — Bounded history admission and visible recovery
 
+## Cold reopen of an interleaved timeline — 2026-12-11
+
+**Implemented.** On automatic restart of the selected saved session, Desktop reconciles the
+engine's bounded replay with its full saved transcript. Commentary, tool activity, approvals
+and final replies retain their original positions. Only missing entries and newly confirmed
+results are imported. If new receipts change the visible history, the host issues a fresh
+paged selection. The capped replay still restores model context. Explicit selection of a
+different saved engine session still opens that conversation.
+
+**Measured locally.** The cold-start regression preserves 430 saved entries, imports a later final
+response once, and confirms that reopening submits no user prompt. Removing the merge fails the
+full-history assertion. The compiled renderer exercise renders the same tool and commentary rows
+in order from a new history selection. Both typechecks and 82 focused tests passed. The arm64
+bundle passed the package gate and strict local signature verification. Installation left the
+280 checked existing history and account files byte-identical and retained a rollback. The
+[frontend plan](04_FRONTEND_PLAN.md), [Mac architecture](05_TARGET_ARCHITECTURE.md),
+[acceptance gates](08_ACCEPTANCE_GATES.md#interleaved-agent-commentary) and
+[R01 history invariant](competitive/examples/R01_CRASH_AND_PROVIDER_RECOVERY.md) guide this check.
+
+**Measured on the installed Mac app.** The first live Nemotron Ultra run finished all six tools
+without emitting commentary alongside tool calls. The signed follow-up gives a tool-only round a
+public `ReportProgress` entry. Its install preserved all 283 checked account and history files.
+In the disposable library fixture, Nemotron produced three commentary blocks, six successful
+tools, one approval and a 2,131-word final response over 203 seconds. The audit command passed
+and the fixture source files stayed byte-identical. After a full app quit and launch, the selected
+chat kept all 12 ordered items through a cold engine restore with zero new model deltas. The four
+assistant blocks were visible in saved scrollback, and the before/after timeline hashes matched.
+This qualifies the observed route and Mac. Wider provider and release qualification remain Target.
+
+The first-run native graph download exposed a signature failure by creating a file inside the
+installed bundle. The Desktop engine now uses a shared, versioned per-user cache for this dependency.
+From a cold cache, the final installed engine verified the release archive and published its
+executable outside the bundle. Strict signature verification passed before and after provisioning.
+Installation preserved 284 checked account and history files and retained a signed rollback.
+In the final installed bundle, the live chat again matched its pre-quit hash. All 12 items were
+visible in order after scrolling the restored conversation and expanding its tool groups.
+
 Date: 2026-10-31. **Implemented and locally verified**, addressing audit 117 A03. This closes the
 successful-save/silent-reload-omission defect through compatible byte limits and explicit recovery.
 It does not implement unlimited or paged in-app histories above the retained 32 MiB snapshot limit.
@@ -289,3 +326,195 @@ is `0eb6ca93722e1b9ab383f22df53dcf5af37f19a28fbb9d8795b5907655b4411a`. The engin
 
 First-readable-text timing is scoped to this fixture. Time to an interactive scrollback, aggregate
 history-library loading, paging above the saved-history cap, and full R01 remain unmeasured or Target.
+## Signed Desktop performance with concurrent projects — 2026-12-08
+
+The Mac app keeps Electron and its current project memory budget. A background
+engine becomes eligible for release after 30 seconds of inactivity. The periodic
+sweep runs every 15 seconds. Selecting a conversation renews its grace period.
+The existing protections for working engines, selected conversations, queued
+inputs and approvals still apply. When a released engine confirms it resumed
+the same session, the host keeps the complete saved transcript and accepted
+input. The engine's bounded replay can otherwise replace older messages.
+
+The Desktop transcript updates Markdown at most once per 80 ms once a reply
+reaches 8,192 characters. Presentation updates yield to input, short replies
+retain their usual update cadence and the final saved reply keeps every byte.
+The sidebar now imports its Settings button anchor without importing the dialog.
+
+The [signed performance receipt](evidence/2026-12-08-signed-chat-performance.json)
+compares production bundles with disposable profiles. A loopback provider held
+three real project engines in work concurrently. The selected project streamed
+tables, ordered lists and code while the actual Electron composer received the
+same keystrokes. Timing from input to a second animation frame estimates screen
+responsiveness. Process-tree RSS includes shared resident pages and helper
+processes.
+
+**Measured** on an 8 GiB M3 MacBook Air running macOS 27.2.1.
+
+| Measurement | Previous signed build | Updated signed build |
+|---|---:|---:|
+| Average of the last two warm Home launches | 486 ms | 483 ms |
+| Home idle process-tree RSS, same warm samples | 462 MiB | 462 MiB |
+| Project engines still resident about 51 seconds after all three settled | 3 | 1 |
+| Process-tree RSS at that idle sample | 864 MiB | 733 MiB |
+| Median renderer time sampled in the Markdown lexer per 2.7 s typing window | 180 ms | 72 ms |
+| Median of the three active typing p95 samples | 30.3 ms | 32.4 ms |
+| Packaged main renderer entry | 1,476,563 bytes | 1,373,740 bytes |
+
+The first launch of the newly signed package reached Home in 1.28 s. A
+matched first-launch baseline was unavailable. No renderer long task over 50 ms
+was observed during the measured typing windows. The typing comparison shows no
+speedup. RSS varied with helper and OS activity, while the engine counts confirmed
+the background releases.
+
+All three active chats completed. The restored background conversation sent one
+follow-up with its prior reply in context and made one auxiliary title request.
+The reopened chat retained 115 tables, ordered lists and code blocks. The numeric
+reply `56.` appeared once before and after reopening. Opening Outputs at 720 px and
+1,040 px left the chat within its panel. A wide code block scrolled within its own
+container at 720 px. The Settings module loaded when the dialog was opened.
+Desktop typecheck, 1,231 tests, motion tokens, package and deep signature verification
+passed. The receipt's end-state grader rejected ten altered observations.
+
+The renderer review found that a stream delta can publish a thread list and
+refresh the active run timeline even when its checkpoint has no new evidence.
+The workspace facade also carries raw cost counters used for a rounded composer
+display. The composer reads saved history on each render even though it retains
+the result in a ref. Very large individual Markdown messages still require a
+full parse and a full message layout. At minimum width with both sidebars open,
+dense tables wrap ordinary labels into fragments. One long-chat follow-up
+required scrolling to the newest reply before it was visible.
+
+The [frontend plan](04_FRONTEND_PLAN.md), [target architecture](05_TARGET_ARCHITECTURE.md),
+[Mac vision](vision/BIMAX_MAC_BUDDY_PRODUCT_VISION.md#3-performance-philosophy),
+[acceptance gates](08_ACCEPTANCE_GATES.md), and [X01](competitive/examples/X01_BUILD_RUN_PROVE.md)
+guided the scope. The local comparison measures UI work on one Mac. Full coding
+build loads, a clean-Mac launch, physical reboot and public release remain Target.
+
+## Desktop chat following and timeline updates — 2026-12-08
+
+The Desktop transcript follows the bottom when its live footer grows and when
+the final reply replaces it. Moving upward pauses following. Jump to latest and
+scrolling back to the bottom resume it. Shared Markdown tables keep a readable
+column width and scroll horizontally inside the message in a narrow chat.
+
+The thread manager keeps streaming text and reasoning available to live chat
+views. A settled message still goes through normal saving. The run timeline
+reads the current checkpoint after a durable checkpoint write, a relevant
+selected-run status change, or a local run action. The checkpoint remains the
+source of the displayed command, state and receipt.
+
+**Measured** in both locally signed arm64 bundles with disposable project
+profiles. The fixture began at the bottom of a 25,460-character chat reply.
+Seventy streamed chunks left the old viewport 3,043 px behind the tail. In the
+update the newest line was visible at the bottom. Scrolling upward held the
+same scroll position as more text arrived. Jump to latest followed live text
+again. A new reply of `56.` remained visible after reopening the conversation.
+
+With Outputs open at 720 px, the table heading occupied one line and the table
+scrolled 29 px inside the chat pane. The pane and the window had no horizontal
+overflow. During the measured 70-chunk interval the sidebar received zero
+list updates and the timeline made zero checkpoint reads, down from 18 and
+22 on the baseline. The updated fixture included a health heartbeat. The
+timeline still showed `npm test` in progress and then showed its saved passing
+receipt. The fixture executed the command once with exit code zero.
+
+Desktop and focused engine tests passed 1,269 checks. The J13 renderer journey
+passed and rejected two altered recovery states. The signed package and app
+action gates passed. Eleven altered observations failed the local evidence
+grader. Physical phone rendering and wider release qualification remain Target.
+[Signed before-and-after evidence](evidence/2026-12-08-signed-chat-follow.json).
+
+## Chat delivery and saved Outputs in the signed Mac app
+
+A follow-up held during streaming remains an editable draft until Send now.
+The app separately shows how many messages the backend accepted into its
+queue. A rejected send keeps the text and input identity for Retry. The
+composer toolbar and transcript share a bounded reading width.
+
+The signed arm64 fixture streamed 24,024 characters and 24 tables beside
+an open output. At 1180 × 800 and 720 × 480, the window, transcript,
+composer toolbar, and Outputs panel had zero horizontal overflow. The
+reader could scroll up and wait at that position as more content arrived.
+The original retry test left a 107 px gap after acceptance. The updated
+build followed the successful retry to the end while preserving the upward
+scroll behavior.
+
+The first admission attempt for the held draft was rejected in the disposable
+test process. Retry used the same ID, called the normal handler, and produced
+one saved request and reply. A separately seeded backend queue dispatched its
+one accepted message once. After relaunch the app reopened the exact saved
+output, saved an edit as a new version, and compared the new and original
+bytes in the panel. The older browser probe stopped at its Markdown footnote
+assertion before reaching its Outputs checks.
+[Signed evidence](evidence/2026-12-08-chat-composer-and-outputs.json).
+
+### Installed update and existing conversation
+
+The verified arm64 bundle replaced the previous app under the same signing
+requirement. All 995 audited entries matched across the swap. Desktop and
+engine settings matched on relaunch. The Keychain prompt required the user to
+complete normal startup before the live chat could be opened.
+
+An existing conversation with a 9,693-character reply and three code blocks
+was opened in the live window with a saved output in Preview. An isolated
+copy of the same conversation and saved output files in the installed app
+had zero horizontal overflow at 1180 × 800 and 720 × 480. Wide code scrolled
+inside its blocks. The live check preserved all 169 original conversation
+snapshots and saved outputs. The app wrote its Desktop settings file during
+subsequent live use. The previous bundle is retained for rollback.
+[Installed layout evidence](evidence/2026-12-08-installed-chat-and-outputs.json).
+
+The [frontend plan](04_FRONTEND_PLAN.md), [acceptance gates](08_ACCEPTANCE_GATES.md),
+[Mac vision](vision/BIMAX_MAC_BUDDY_PRODUCT_VISION.md#3-performance-philosophy),
+and [X01](competitive/examples/X01_BUILD_RUN_PROVE.md) guided the work.
+
+## Installed live reply cadence — 2026-12-10
+
+**Measured** one real reply in `/Applications/Bimax.app` with the saved NVIDIA
+NIM connection and `nvidia/nemotron-3-ultra-550b-a55b`. The request went
+through the ordinary composer in a separate empty project. The engine used
+the selected heavy route and emitted zero tool calls. The 4,376-character
+reply reached its requested end marker, with byte-identical engine stream,
+final reply and saved conversation content. The model returned 585 words
+against a requested 900–1,100.
+
+| Measurement | Observed |
+| --- | ---: |
+| Probe start to first visible answer | 34.48 s |
+| First visible answer to last live update | 59.64 s |
+| Incoming text batches / visible updates | 250 / 388 |
+| Median / p95 gap between visible updates | 33.1 ms / 549.6 ms |
+| Gaps over 500 ms / longest visible gap | 22 / 2.80 s |
+
+The third quarter had only nine visible updates. Across the eight longest
+pauses, the next text batch arrived 35–46 ms before the paint. The sampled
+animation-frame intervals stayed below 35 ms and the renderer recorded no main
+thread task longer than 50 ms during the visible interval. At sampled paints,
+the bottom gap reached 78 px, with a 43 px p95. The exercise did not time
+scroll settling or capture separate provider, network and engine clocks.
+The sustained tail interruptions begin upstream of painting in this run.
+Live Markdown above the 8,192-character cadence threshold, repeatability
+and other model routes remain **Target** for qualification.
+
+[Live receipt](evidence/2026-12-10-installed-live-stream.json) ·
+[Repeatable projects and extension controls](04_FRONTEND_PLAN.md#mini-projects-and-integrations).
+
+### Longer live reply from the streaming mini project
+
+The installed app used the same saved NVIDIA Nemotron 3 Ultra selection and a
+4,096-token setting. The answer reached **8,800 characters and 1,154 words**,
+crossing the 8,192-character rendering threshold. It ended with the requested
+closing words, omitting the period expected by the original checker. The raw
+stream, final message and stored reply matched by SHA-256. The answer fell short
+of the requested 1,800 words.
+
+First visible text took 27.10 s. The reply had 588 incoming batches and 785
+visible updates across 101.98 s. The median paint gap was 33.4 ms, the p95 was
+550 ms, and the longest pause was 2.28 s. Forty-eight pauses exceeded 500 ms.
+During the longest pause the next batch waited 2.24 s to reach the renderer
+and appeared 46 ms later. The renderer recorded no long task over 50 ms during
+the live interval. The fixed loopback server separately emitted 9,658 characters
+across 128 chunks with both programmed pauses and the exact end marker.
+
+[Long live run receipt](evidence/2026-12-10-mini-project-live-stream.json).

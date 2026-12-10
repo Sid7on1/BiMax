@@ -7,7 +7,7 @@ import { TranscriptPreview } from './transcript';
 import { MotionPreview } from './motion';
 import { MotionLab } from './lab';
 import { WorkbenchPreview } from './workbench';
-import type { UiSnapshot, UiSnapshotSession } from '../src/renderer/src/protocol';
+import type { ThreadSummary } from '../src/shared/threads';
 import '@fontsource-variable/inter';
 import '../src/renderer/src/styles.css';
 
@@ -75,34 +75,31 @@ function previewProviders() {
   },
 };
 
-const session = (id: string, title: string, minutesAgo: number, current = false): UiSnapshotSession => ({
+const chat = (id: string, title: string, minutesAgo: number): ThreadSummary => ({
   id,
   title,
-  startedAt: new Date(Date.now() - minutesAgo * 60_000).toISOString(),
-  messageCount: 12,
-  cwd: '/Users/you/Desktop/Bimax',
-  current,
+  updatedAt: Date.now() - minutesAgo * 60_000,
+  root: '/Users/you/Desktop/Bimax',
+  origin: 'project',
+  status: 'idle',
+  peers: [],
 });
 
-const SNAPSHOT = {
-  sessions: [
-    session('a', 'Redesign the left panel', 2, true),
-    session('b', 'Flash exact-state controller', 48),
-    session('c', 'Why do clicks land on window chrome?', 190),
-    session('d', 'Package the sidecar for release', 1500),
-  ],
-} as unknown as UiSnapshot;
-
-const EMPTY = { sessions: [] } as unknown as UiSnapshot;
+const CHATS = [
+  chat('a', 'Redesign the left panel', 2),
+  chat('b', 'Flash exact-state controller', 48),
+  chat('c', 'Why do clicks land on window chrome?', 190),
+  chat('d', 'Package the sidecar for release', 1500),
+];
 
 const noop = (): void => {};
 
 function Stage({
-  theme, chrome, snapshot, label,
+  theme, chrome, chats, label,
 }: {
   theme: 'moonlight' | 'starlight';
   chrome: 'windowed' | 'expanded';
-  snapshot: UiSnapshot;
+  chats: ThreadSummary[];
   label: string;
 }): React.ReactElement {
   return (
@@ -125,15 +122,11 @@ function Stage({
         }}
       >
         <TaskSidebar
-          snapshot={snapshot}
+          chats={chats}
+          activeChatId={chats[0]?.id}
           onNewTask={noop}
-          onOpenPalette={noop}
-          onResume={noop}
-          onOpenTrust={noop}
-          onOpenInspector={noop}
-          onOpenSettings={noop}
-          onOpenMachineHealth={noop}
-          computerUseBlocked={false}
+          onOpenChat={noop}
+          onBrowseChats={noop}
         />
       </div>
     </figure>
@@ -216,11 +209,11 @@ function Preview(): React.ReactElement {
         </div>
       ) : (
       <div style={{ display: 'flex', gap: 28, flexWrap: 'wrap', alignItems: 'flex-start' }}>
-        <Stage theme="moonlight" chrome="windowed" snapshot={SNAPSHOT} label="moonlight · windowed (glass)" />
-        <Stage theme="moonlight" chrome="expanded" snapshot={SNAPSHOT} label="moonlight · expanded (solid)" />
-        <Stage theme="starlight" chrome="windowed" snapshot={SNAPSHOT} label="starlight · windowed (glass)" />
-        <Stage theme="starlight" chrome="expanded" snapshot={SNAPSHOT} label="starlight · expanded (solid)" />
-        <Stage theme="moonlight" chrome="windowed" snapshot={EMPTY} label="moonlight · no history" />
+        <Stage theme="moonlight" chrome="windowed" chats={CHATS} label="moonlight · windowed (glass)" />
+        <Stage theme="moonlight" chrome="expanded" chats={CHATS} label="moonlight · expanded (solid)" />
+        <Stage theme="starlight" chrome="windowed" chats={CHATS} label="starlight · windowed (glass)" />
+        <Stage theme="starlight" chrome="expanded" chats={CHATS} label="starlight · expanded (solid)" />
+        <Stage theme="moonlight" chrome="windowed" chats={[]} label="moonlight · no history" />
         <figure style={{ margin: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
           <figcaption style={{ font: '600 11px/1 ui-monospace, monospace', letterSpacing: '0.08em', textTransform: 'uppercase', color: '#8a8a85' }}>
             chat · @shadcn/helpers/ai-sdk

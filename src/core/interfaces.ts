@@ -4,6 +4,9 @@
  * enabling dependency injection and testability.
  */
 
+/** Internal evidence from EditFileTool after resolving a unique, one-line replacement. */
+export const EXACT_SINGLE_LINE_EDIT = Symbol('exactSingleLineEdit');
+
 export interface IGovernor {
   approveTaskExecution(taskType: string, payload: any): Promise<void>;
 }

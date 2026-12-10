@@ -1,7 +1,7 @@
 {
   "name": "bimax",
   "version": "1.1.0",
-  "description": "Bimax engine \u2014 the headless agent core the Bimax desktop app spawns",
+  "description": "Bimax engine — the headless agent core the Bimax desktop app spawns",
   "main": "dist/index.js",
   "engines": {
     "node": ">=24.15.0 <25"
@@ -21,7 +21,6 @@
     "app:dev": "npm --prefix app run dev",
     "app:dist:mac": "npm --prefix app run dist:mac",
     "test:leaks": "jest --coverage=false --detectOpenHandles",
-    "benchmark:models": "tsx scripts/benchmark-model-routing.ts",
     "lint": "eslint 'src/**/*.ts'",
     "format": "prettier --write 'src/**/*.ts'",
     "prepublishOnly": "npm run build",
@@ -33,7 +32,7 @@
     "test:scripts": "node --test app/scripts/release-artifact.test.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.1",
+    "@modelcontextprotocol/client": "2.5.0",
     "@octokit/rest": "^22.0.1",
     "@types/pg": "^8.23.1",
     "async-mutex": "^0.5.0",
@@ -52,6 +51,7 @@
     "pdfkit": "^0.20.2",
     "pg": "^8.23.0",
     "pptxgenjs": "^4.0.1",
+    "tar-v8": "npm:tar@8.1.7",
     "tree-sitter-wasms": "^0.1.13",
     "vscode-jsonrpc": "^9.0.0",
     "web-tree-sitter": "^0.20.8",
@@ -59,6 +59,8 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@modelcontextprotocol/sdk": "1.32.1",
+    "@modelcontextprotocol/server": "2.5.0",
     "@types/diff": "^4.0.2",
     "@types/express": "^4.17.25",
     "@types/jest": "^30.0.0",

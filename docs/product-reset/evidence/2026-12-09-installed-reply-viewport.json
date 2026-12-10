@@ -1,0 +1,119 @@
+{
+  "installedBundle": "/Applications/Bimax.app",
+  "bundle": "/Applications/Bimax.app",
+  "asarSha256": "091a3a7ecadae048a176fd1f9e8cca5f2afdc499718fcc711db06152767fc66d",
+  "provider": "deterministic loopback HTTP through the real Bimax engine",
+  "requests": [
+    {
+      "kind": "reply",
+      "model": "z-ai/glm-4.7",
+      "sawPrompt": true,
+      "chunks": 60,
+      "done": true
+    },
+    {
+      "kind": "title",
+      "model": "z-ai/glm-4.7",
+      "sawPrompt": true,
+      "chunks": 0,
+      "done": true
+    }
+  ],
+  "reply": {
+    "id": "msg-1796820395618-4dbh3",
+    "bytes": 5243,
+    "sha256": "321bd67243559022aa02a453f121642cdb0a3bcb65ff15533e5313cb2c339997"
+  },
+  "switchedBeforeCompletion": true,
+  "artifactsOpenBeforeAndAfterSwitch": true,
+  "previousArtifactPreviewCleared": true,
+  "savedArtifactMatchedAfterRelaunch": true,
+  "panelLayout": {
+    "narrow": {
+      "leftMinimum": 180,
+      "rightMinimum": 180,
+      "chatWidth": 312,
+      "leftClosingFrames": 16,
+      "rightClosingFrames": 16
+    },
+    "normal": {
+      "leftMinimum": 218,
+      "rightMinimum": 218,
+      "chatWidth": 696,
+      "leftClosingFrames": 16,
+      "rightClosingFrames": 16
+    }
+  },
+  "newChatKeptFilesOpen": true,
+  "continueProjectOpenedFreshChat": true,
+  "bothDraftsReopenedExactly": true,
+  "noCrossChatMessages": true,
+  "noOverflow": true,
+  "appRelaunched": true,
+  "staticProjectCaption": true,
+  "recentsAndWorkspaceInSidebar": true,
+  "savedChatTitlesAndExactNavigation": true,
+  "olderSessionTitleVisible": true,
+  "blankWelcomeAndNewChat": true,
+  "repeatedNewReusedBlank": true,
+  "unusedChatHiddenFromGallery": true,
+  "codeToolbarAndScrollVerified": true,
+  "exactCodeArtifactReopened": true,
+  "replyEndVisibleAfterJumpAtBothSizes": true,
+  "minorScrollKeptFollowing": true,
+  "readingColumn": {
+    "leftGutter": 92.5,
+    "rightGutter": 102.5,
+    "replyWidth": 720,
+    "composerWidth": 720,
+    "leftAlignment": 5
+  },
+  "baseline": {
+    "measuredColumns": {
+      "leftGutter": 62.5,
+      "rightGutter": 393.5,
+      "replyWidth": 459,
+      "composerWidth": 780,
+      "leftAlignment": 5
+    },
+    "signedAsarSha256": "c91fbb60a64313168d50ac8d0d58f3748d6a7c60b4b28b2ffb778c44fcf27f6e"
+  },
+  "profile": {
+    "exactEntriesAcrossSwap": 1071,
+    "savedChats": 200,
+    "savedChatsMatchedAfterLaunch": 199,
+    "settingsMatchedAfterLaunch": true,
+    "keyStoreMatchedAfterLaunch": true,
+    "normalWindowOpened": true,
+    "archivedAfterLaunch": [
+      {
+        "exactBytesPreserved": false,
+        "validSnapshot": true
+      }
+    ],
+    "newChatSnapshotsAfterLaunch": 1
+  },
+  "checks": {
+    "typecheck": "passed",
+    "productionBuild": "passed",
+    "signature": "passed",
+    "desktopPackage": "passed",
+    "appActions": "passed",
+    "jest": {
+      "suites": 3,
+      "passed": 23
+    },
+    "rendererViewports": [
+      720,
+      1180,
+      1680
+    ],
+    "controlOverlapMutationRejected": true
+  },
+  "centeredScreenshot": {
+    "path": "/private/tmp/bimax-reply-viewport.4thB3r/installed-regression/reply-centered.png",
+    "sha256": "5afb29f91a196a7c3b095829c1bd83119f06f5ba4c26519517618576bb95c28d"
+  },
+  "scope": "The baseline reproduced the asymmetric prose width. The signed fixture separately exercised Jump to latest and the final line.",
+  "localKeychainPromptObserved": true
+}

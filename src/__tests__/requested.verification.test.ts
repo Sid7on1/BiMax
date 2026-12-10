@@ -6,6 +6,7 @@ import { AgentLoop, type AgentLoopOptions } from '../core/agent.loop';
 import type { ChatEvent, LLMProvider } from '../core/llm.provider';
 import { readRunCheckpoint } from '../core/run.checkpoint';
 import { engineEvents } from '../engine/events';
+import { GlobalPrompter } from '../engine/prompter';
 import * as selfModel from '../mind/self.model';
 import { CompletionChecks, __setCompletionChecks } from '../outcome/completion.check';
 import { OutcomeManager, __setOutcomeManager } from '../outcome/outcome.manager';
@@ -54,11 +55,102 @@ test('a check before the edit and a denied attempt cannot complete the run or tr
   } finally { evidence.dispose(); }
 });
 
+test.each(['plain folder', 'empty Git index'])('a project with %s can edit an existing file with ordinary approval and answer the follow-up without tools', async disposition => {
+  const previousCwd = process.cwd();
+  const scratch = realpathSync(mkdtempSync(path.join(tmpdir(), 'bimax-folder-edit-')));
+  const root = path.join(scratch, 'project');
+  mkdirSync(root);
+  const file = path.join(root, 'hello.py');
+  const other = path.join(root, 'notes.txt');
+  const checkpoint = path.join(scratch, 'run.json');
+  const env = jest.replaceProperty(process, 'env', { ...process.env, BIMAX_DESKTOP_RUN_CHECKPOINT: checkpoint, BIMAX_THREAD_ROOT: root });
+  const getMindRoot = jest.spyOn(selfModel, 'mindSingletonRoot').mockReturnValue(root);
+  const reviewPlan = jest.spyOn(GlobalPrompter, 'ask');
+  const seen: string[] = [];
+  const errors: string[] = [];
+  const effects: { status: string; output: string }[] = [];
+  const onResult = (effect: { status: string; output: string }) => effects.push(effect);
+  const onMessage = ({ role, content }: { role: string; content: string }) => {
+    if (role === 'assistant') seen.push(content);
+    if (role === 'system' && content.includes('Turn failed:')) errors.push(content);
+  };
+  engineEvents.on('message', onMessage);
+  engineEvents.on('tool_call_result', onResult);
+  try {
+    process.chdir(root);
+    __setCompletionChecks(new CompletionChecks({ sessionId: () => 'folder-edit', directory: () => scratch }));
+    __setOutcomeManager(new OutcomeManager());
+    if (disposition === 'empty Git index') execFileSync('git', ['init', '-q']);
+    writeFileSync(file, 'print("Hello, World!")\n');
+    writeFileSync(other, 'Keep this note.\n');
+    const allow = jest.fn(async () => expect(readFileSync(file, 'utf8')).toBe('print("Hello, World!")\n'));
+    const tools = new ToolRegistry();
+    tools.register(createReadFileTool({ approveTaskExecution: async () => {} }));
+    tools.register(createEditFileTool({ approveTaskExecution: allow }));
+    let round = 0;
+    const llm = {
+      userModel: 'selected-model', liteModel: 'selected-model',
+      async *chat(_messages, options) {
+        expect(options.tools?.map(tool => tool.name)).toContain('EditFileTool');
+        expect(options.tools?.map(tool => tool.name)).not.toContain('PlanProjectRepair');
+        if (round === 0) {
+          yield { type: 'tool_call', id: 'read-greeting', name: 'ReadFileTool', args: '{"path":"hello.py"}' };
+        } else if (round === 1) {
+          yield { type: 'tool_call', id: 'edit-greeting', name: 'EditFileTool',
+            args: JSON.stringify({ path: 'hello.py', oldString: 'Hello, World!', newString: 'Hello Sid!' }) };
+        } else yield { type: 'token', text: 'Updated the greeting.' };
+        round++;
+        yield { type: 'done' };
+      },
+    } satisfies LLMProvider & { userModel: string; liteModel: string };
+    const loop = new AgentLoop(llm, tools, null as any);
+    const converse = jest.fn(async (_query: string, onToken: (token: string) => void) => { onToken('Yes, I updated the greeting.'); });
+    const persona = {
+      messages: [],
+      converse,
+      async execute(query: string, onToken: (token: string) => void, options: AgentLoopOptions) {
+        for await (const token of loop.execute([{ role: 'user', content: query }], 'Coding assistant.', options, { cwd: root })) onToken(token);
+      },
+    };
+    const session = new HeadlessSession({
+      personas: { bimax: persona as any }, graphStore: {} as any,
+      options: { llmAdapter: llm, maxToolIterations: 6 },
+    });
+    await session.dispatch('make it hello sid', undefined, undefined, 'edit');
+    expect(errors).toEqual([]);
+    expect(effects).toEqual([
+      expect.objectContaining({ toolName: 'ReadFileTool', status: 'success' }),
+      expect.objectContaining({ toolName: 'EditFileTool', status: 'success' }),
+    ]);
+    expect(readFileSync(file, 'utf8')).toBe('print("Hello Sid!")\n');
+    expect(allow).toHaveBeenCalledTimes(1);
+    expect(reviewPlan).not.toHaveBeenCalled();
+    expect(readRunCheckpoint(checkpoint, root)).toBeNull();
+    await session.dispatch('did you change it ?', undefined, undefined, 'status');
+    expect(converse).toHaveBeenCalledWith('did you change it ?', expect.any(Function),
+      expect.objectContaining({ actionStatus: true, useLite: false }));
+    expect(seen).toEqual(['Updated the greeting.', 'Yes, I updated the greeting.']);
+    expect(allow).toHaveBeenCalledTimes(1);
+    expect(readFileSync(other, 'utf8')).toBe('Keep this note.\n');
+  } finally {
+    engineEvents.off('message', onMessage);
+    engineEvents.off('tool_call_result', onResult);
+    reviewPlan.mockRestore();
+    getMindRoot.mockRestore();
+    __setCompletionChecks(null);
+    __setOutcomeManager(null);
+    env.restore();
+    process.chdir(previousCwd);
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 test.each(['native', 'text', 'ignored', 'first pass', 'omitted check', 'receipt', 'no coverage'])(
   'verification is grounded on a dirty repository with a %s provider script',
   async profile => {
     const previousCwd = process.cwd();
     const previousCheckpoint = process.env.BIMAX_DESKTOP_RUN_CHECKPOINT;
+    const previousRoot = process.env.BIMAX_THREAD_ROOT;
     const scratch = realpathSync(mkdtempSync(path.join(tmpdir(), 'bimax-required-check-')));
     const root = path.join(scratch, 'repo');
     mkdirSync(root);
@@ -69,6 +161,7 @@ test.each(['native', 'text', 'ignored', 'first pass', 'omitted check', 'receipt'
     const firstPass = profile === 'first pass' || receiptRequest;
     const fixture = (name: string) => path.join(root, name);
     const getMindRoot = jest.spyOn(selfModel, 'mindSingletonRoot').mockReturnValue(root);
+    const reviewPlan = jest.spyOn(GlobalPrompter, 'ask').mockResolvedValue('Approve plan');
     const messages: string[] = [];
     const capture = ({ role, content }: { role: string; content: string }) => {
       if (role === 'assistant') messages.push(content);
@@ -77,6 +170,7 @@ test.each(['native', 'text', 'ignored', 'first pass', 'omitted check', 'receipt'
     try {
       process.chdir(root);
       process.env.BIMAX_DESKTOP_RUN_CHECKPOINT = checkpointFile;
+      process.env.BIMAX_THREAD_ROOT = root;
       __setCompletionChecks(new CompletionChecks({ sessionId: () => 'repair', directory: () => scratch }));
       __setOutcomeManager(new OutcomeManager());
       execFileSync('git', ['init', '-q']);
@@ -118,13 +212,23 @@ test.each(['native', 'text', 'ignored', 'first pass', 'omitted check', 'receipt'
       let round = 0;
       const llm = {
         userModel: 'selected-model', liteModel: 'selected-model',
-        async *chat() { yield rounds[round++] ?? reply; yield { type: 'done' }; },
-      } as unknown as LLMProvider;
+        async *chat(messages, options) {
+          const names = options.tools?.map(tool => tool.name);
+          const evidenceFile = receiptRequest ? 'verify.cjs' : 'verification.cjs';
+          if (names?.includes('PlanProjectRepair')) yield call('PlanProjectRepair', { files: ['calc.cjs'] });
+          else if (names?.includes('ReadProjectFiles')) {
+            if (!messages.some(message => message.role === 'tool')) yield call('ReadProjectFiles', { files: ['calc.cjs', evidenceFile] });
+            else yield { type: 'token', text: JSON.stringify([{ files: ['calc.cjs'], goal: 'Correct the total',
+              check: { cwd: '.', argv: command.split(' '), evidenceFile } }]) };
+          } else yield rounds[round++] ?? reply;
+          yield { type: 'done' };
+        },
+      } satisfies LLMProvider & { userModel: string; liteModel: string };
       const loop = new AgentLoop(llm, tools, null as any);
       const persona = {
         messages: [],
         async execute(query: string, onToken: (token: string) => void, options: AgentLoopOptions) {
-          const repairOptions = receiptRequest ? { ...options, initialRepairFiles: ['calc.cjs'] } : options;
+          const repairOptions = receiptRequest && !options.requestProjectRepair ? { ...options, initialRepairFiles: ['calc.cjs'] } : options;
           for await (const token of loop.execute([{ role: 'user', content: query }], 'Coding assistant.', repairOptions, { cwd: root })) onToken(token);
         },
       };
@@ -140,26 +244,28 @@ test.each(['native', 'text', 'ignored', 'first pass', 'omitted check', 'receipt'
       expect(readFileSync(fixture('calc.cjs'), 'utf8')).toBe('module.exports = 1 + 1;\n');
       expect(readFileSync(fixture('user.txt'), 'utf8')).toBe('uncommitted user work\n');
       expect(readFileSync(fixture('scratch.txt'), 'utf8')).toBe('an untracked user file\n');
-      expect(commands.map(step => step.label)).toEqual(firstPass || profile === 'omitted check' ? [command]
-        : profile === 'ignored' ? [smoke] : [smoke, requested]);
+      expect(reviewPlan).toHaveBeenCalledTimes(1);
+      expect(commands.map(step => step.label)).toEqual(profile === 'ignored' ? [] : [command]);
       expect(commands.every(step => step.exitCode === 0)).toBe(true);
       if (profile === 'receipt') expect(checkpoint.verification?.files).toContain('calc.cjs');
-      const expectedRounds = profile === 'receipt' ? 3 : firstPass ? 4 : profile === 'ignored' || profile === 'omitted check' ? 5 : 6;
+      const expectedRounds = firstPass ? 3 : profile === 'omitted check' ? 4 : 5;
       expect(round).toBe(expectedRounds);
       expect(messages.at(-1)).toContain(profile === 'ignored'
-        ? `The requested check \`${requested}\` has no result`
-        : receiptRequest ? '`node verify.cjs` reported 1 passing test.' : `\`${requested}\` finished with exit code 0.`);
+        ? `Stage 1 is pending.` : `${command} finished with exit code 0`);
       if (profile === 'receipt') expect(loop.messages.at(-1)?.content).toBe(messages.at(-1));
       expect(checkpoint.status).toBe(profile === 'ignored' ? 'failed' : 'completed');
-      expect(checkpoint.pendingCheck).toBe(profile === 'ignored' ? requested : undefined);
+      expect(checkpoint.pendingCheck).toBeUndefined();
     } finally {
       engineEvents.off('message', capture);
+      reviewPlan.mockRestore();
       __setCompletionChecks(null);
       __setOutcomeManager(null);
       getMindRoot.mockRestore();
       process.chdir(previousCwd);
       if (previousCheckpoint === undefined) delete process.env.BIMAX_DESKTOP_RUN_CHECKPOINT;
       else process.env.BIMAX_DESKTOP_RUN_CHECKPOINT = previousCheckpoint;
+      if (previousRoot === undefined) delete process.env.BIMAX_THREAD_ROOT;
+      else process.env.BIMAX_THREAD_ROOT = previousRoot;
       rmSync(scratch, { recursive: true, force: true });
     }
   },

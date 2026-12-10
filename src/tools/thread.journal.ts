@@ -48,7 +48,9 @@ export async function recordBeforeChange(plan: ChangePlan, tool: string): Promis
       const stat = await fs.stat(target);
       if (!stat.isFile()) throw new Error('the pre-change path is not a regular file');
       if (stat.size > MAX_BACKUP_BYTES) throw new Error(`file exceeds the ${MAX_BACKUP_BYTES} byte backup limit`);
-      const backup = path.join(journalDir(), 'backups', id, `${n++}-${path.basename(target)}`);
+      // The journal already retains the target name. An opaque suffix keeps workspace tools
+      // from treating a saved copy as another source file.
+      const backup = path.join(journalDir(), 'backups', id, `${n++}.bimax-backup`);
       await fs.mkdir(path.dirname(backup), { recursive: true });
       await fs.copyFile(target, backup);
       ops.push({ op: 'restore', path: target, backup });

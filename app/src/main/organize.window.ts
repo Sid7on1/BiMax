@@ -36,6 +36,10 @@ export function organizeWebContentsId(): number | null {
 
 let organizeWindow: BrowserWindow | null = null;
 let organizing: OrganizePlan | null = null;
+
+export function hideOrganizePreview(): void {
+  if (organizeWindow && !organizeWindow.isDestroyed()) organizeWindow.hide();
+}
 /** What the preview window shows: the tree, what blocks applying, and how many moves the person changed. */
 export function organizeView(): unknown {
   if (!organizing) return null;

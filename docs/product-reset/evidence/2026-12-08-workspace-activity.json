@@ -1,0 +1,31 @@
+{
+  "date": "2026-12-08",
+  "renderer": {
+    "testSurface": "Production renderer in Electron with a fixture preload",
+    "viewport": {
+      "width": 720,
+      "height": 480
+    },
+    "horizontalOverflow": 0,
+    "keyboardFocusedWorkspace": true,
+    "approvalDispatchedForOwnedThread": true,
+    "lateDiffDidNotReplaceSelectedFile": true,
+    "staleResumeRefused": true
+  },
+  "signedApp": {
+    "asarSHA256": "9a3cf6d3d115bb0df41457029119f5bb41e9695a42d80c469994ae7cf8e46ba5",
+    "engineSHA256": "ef3b4f24e194b4f24cd388ea0dcd6698b23dd8dcfb389ec18951bcd68c7b0325",
+    "testSurface": "Locally signed arm64 app with an isolated profile, disposable repository and scripted provider",
+    "originalRunResumedFromWorkspace": true,
+    "checksInOrder": [
+      "invoice",
+      "transit"
+    ],
+    "executedAfterResume": [
+      "EditFileTool",
+      "BashTool"
+    ],
+    "completedEditsUnchanged": true,
+    "unrelatedEditsAndGitStateUnchanged": true
+  }
+}

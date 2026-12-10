@@ -1,0 +1,94 @@
+{
+  "fixture": {
+    "profile": "disposable",
+    "provider": "scripted loopback",
+    "window": [
+      720,
+      480
+    ]
+  },
+  "package": {
+    "signedLocal": true,
+    "installedInRegularProfile": false,
+    "appAsarSha256": "b1cf23ae93a6f869c9c5271194e3ba04a34cf553eed7267f079e03c961ed3de3",
+    "engineSha256": "90af0e33c190f1ebedf4405a20d91154ab5a0db9c5d7ec35a96fe3727744b67d"
+  },
+  "snippet": {
+    "prompt": "give me the code for hello world in python here",
+    "responseRequests": [
+      {
+        "model": "z-ai/glm-4.7",
+        "toolCount": 0
+      }
+    ],
+    "reply": "```python\nprint(\"Hello, World!\")\n```",
+    "recordedToolCalls": 0,
+    "createdHelloFile": false,
+    "dirtyReadmePreserved": true,
+    "rendererShowedFencedCode": true
+  },
+  "projectRepair": {
+    "outcome": "completed",
+    "protectedReadmePreserved": true,
+    "approvalActions": [
+      {
+        "action": "Approve plan",
+        "afterDispatch": "EditFileTool"
+      },
+      {
+        "action": "Allow",
+        "afterDispatch": "EditFileTool"
+      },
+      {
+        "action": "Allow",
+        "afterDispatch": "BashTool"
+      }
+    ],
+    "independentPassingTests": 1,
+    "successfulTools": [
+      "BashTool",
+      "EditFileTool",
+      "GitTool",
+      "GlobTool",
+      "GrepTool",
+      "ReadFileTool"
+    ]
+  },
+  "negativeControl": {
+    "olderSignedEngineOfferedProjectTools": 30,
+    "rejectedBeforeExecutingAnyTools": true
+  },
+  "focusedJest": {
+    "suitesPassed": 7,
+    "testsPassed": 106
+  },
+  "installedRun": {
+    "verifiedInstalledSignature": true,
+    "regularWindowReopened": true,
+    "matchingProfileEntriesAcrossSwap": 1078,
+    "matchingChatsAcrossSwapAndLaunch": 200,
+    "settingsMatchAfterLaunch": true,
+    "livePrompt": {
+      "provider": "NVIDIA NIM",
+      "model": "nvidia/nemotron-3-ultra-550b-a55b",
+      "prompt": "give me the code for hello world in python here",
+      "profile": "disposable",
+      "outcome": "completed",
+      "elapsedMs": 2333,
+      "chatToolCalls": 0,
+      "liveToolEvents": 0,
+      "workspaceClean": true,
+      "createdHelloFile": false,
+      "userMessageCount": 1,
+      "replyCount": 1,
+      "engineSha256": "90af0e33c190f1ebedf4405a20d91154ab5a0db9c5d7ec35a96fe3727744b67d",
+      "renderedCode": "print(\"Hello, World!\")",
+      "timing": {
+        "overheadMs": 6,
+        "providerWaitMs": 1396,
+        "totalMs": 2289
+      },
+      "passed": true
+    }
+  }
+}

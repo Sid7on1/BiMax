@@ -1,4 +1,5 @@
 import type { CatalogModelEntry, CatalogResultMsg, ProviderEntry } from './protocol';
+import { PROVIDER_LABEL } from './protocol';
 
 /**
  * The provider + model catalogue behind protocol `catalogGet` / `providerSet`.
@@ -38,15 +39,6 @@ export interface CatalogDeps {
   /** Raw value of an environment variable — read only, never reported. */
   readEnv: (name: string) => string | undefined;
 }
-
-const PROVIDER_LABEL: Record<string, string> = {
-  nvidia: 'NVIDIA NIM',
-  openai: 'OpenAI',
-  anthropic: 'Anthropic',
-  openrouter: 'OpenRouter',
-  deepseek: 'DeepSeek',
-  google: 'Google AI',
-};
 
 /**
  * Describe one provider's credential state WITHOUT disclosing it.

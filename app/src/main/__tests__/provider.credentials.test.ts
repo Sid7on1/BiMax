@@ -46,6 +46,8 @@ describe('provider credential startup', () => {
     const statuses = isolated.providerCredentialStatuses();
     expect(statuses).toContainEqual({
       name: 'nvidia',
+      label: 'NVIDIA NIM',
+      apiKeyEnv: 'NVIDIA_API_KEY',
       hasKey: false,
       keyCount: 0,
       keyHints: [],

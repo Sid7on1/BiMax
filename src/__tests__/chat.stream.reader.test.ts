@@ -38,6 +38,29 @@ test('a reasoning channel is never the reply, and it teaches the shared reasoner
   expect(reasoners.has('meta/llama-3.3-70b-instruct')).toBe(true);
 });
 
+test('a later response still streams visible deltas after the model learned separate reasoning', () => {
+  const model = 'nvidia/nemotron-3-ultra-550b-a55b';
+  const caps = capabilitiesFor('nvidia', model);
+  const reasoners = new Set<string>();
+  for (const reasoning of [{ reasoning_content: 'First plan' }, { reasoning: 'Another plan' }]) {
+    const r = reader({ model, caps, reasoners, implicitThink: true });
+    expect([...r.read(chunk(reasoning))]).toEqual([{ type: 'thinking', text: Object.values(reasoning)[0] }]);
+    expect([...r.read(chunk({ content: 'The first ' }))]).toEqual([{ type: 'token', text: 'The first ' }]);
+    expect([...r.read(chunk({ content: 'visible sentence.' }))]).toEqual([{ type: 'token', text: 'visible sentence.' }]);
+    expect([...r.finish()]).toEqual([]);
+  }
+});
+
+test('an opener-less route keeps inline reasoning hidden if it also sends a separate reasoning field', () => {
+  const model = 'stepfun/step-3.5';
+  const r = reader({ model, caps: capabilitiesFor('nvidia', model), implicitThink: true });
+  expect([...r.read(chunk({ reasoning_content: 'Separate plan.' }))]).toEqual([{ type: 'thinking', text: 'Separate plan.' }]);
+  expect([...r.read(chunk({ content: 'Private inline plan.' }))]).toEqual([]);
+  expect([...r.read(chunk({ content: '</think>Visible.' }))]).toEqual([
+    { type: 'thinking', text: 'Private inline plan.' }, { type: 'token', text: 'Visible.' },
+  ]);
+});
+
 test('tool-call fragments become one call per index, under the model-facing name, only when the stream ends', () => {
   const wire = buildWireTools([{ name: 'mcp:files/read', description: '', parameters: {} }], schemaFlavorFor('nvidia', 'meta/llama-3.3-70b-instruct'));
   const wireName = wire.defs[0].function.name;

@@ -1,0 +1,207 @@
+{
+  "started": "2026-12-10T11:04:44.651Z",
+  "ended": "2026-12-10T11:06:56.195Z",
+  "bundle": "/Applications/Bimax.app",
+  "signedAsarSha256": "b381edd7fd6557076af4362f3884e6b0dfd2429412ac60fa54651848da705334",
+  "model": "nvidia/nemotron-3-ultra-550b-a55b",
+  "route": "saved provider configuration",
+  "picker": "Choose model, nemotron-3-ultra\u2026",
+  "ui": {
+    "width": 983,
+    "height": 666,
+    "systemReduceMotion": false,
+    "bimaxReduceMotion": false,
+    "visibility": "visible"
+  },
+  "promptHash": "49c47cb708aa4309a7aad4a19ef65a39294dd54c9083c392ff91a28834e02a26",
+  "rawObservationSha256": "edd0851081aa165415f96896b4a2f7c09f549dacd5418397a48395a47635e121",
+  "basis": "One installed-app reply, normal composer and saved provider credentials. IPC batch and presentation times share the renderer clock. The probe starts immediately before submission.",
+  "result": {
+    "visibleLength": 8360,
+    "rawLength": 8800,
+    "wordCount": 1154,
+    "endMarker": false,
+    "finalMarkerRendered": false,
+    "streamEqualsFinal": true,
+    "streamHash": "f87dbdb5e9c0f52e5b4b26a304993dae44829a197d85422da13e71b0905879d4",
+    "finalHash": "f87dbdb5e9c0f52e5b4b26a304993dae44829a197d85422da13e71b0905879d4",
+    "finishAt": 130073.7
+  },
+  "toolsObserved": 0,
+  "modelTiers": [
+    {
+      "tier": "heavy",
+      "pinned": null
+    }
+  ],
+  "cadence": {
+    "firstIncomingMs": 27049.4,
+    "firstPaintMs": 27096.3,
+    "firstIncomingToPaintMs": 46.9,
+    "timedVisibleIntervalMs": 101977.9,
+    "incomingBatches": 588,
+    "visibleUpdates": 785,
+    "batchGaps": {
+      "n": 587,
+      "medianMs": 49.5,
+      "p95Ms": 652.5,
+      "maxMs": 2301.4,
+      "over200Ms": 133,
+      "over500Ms": 53
+    },
+    "paintGaps": {
+      "n": 784,
+      "medianMs": 33.4,
+      "p95Ms": 550,
+      "maxMs": 2284.1,
+      "over200Ms": 135,
+      "over500Ms": 48
+    },
+    "quartiles": [
+      {
+        "quarter": 1,
+        "updates": 269,
+        "gaps": {
+          "n": 268,
+          "medianMs": 17.7,
+          "p95Ms": 450,
+          "maxMs": 1649.8,
+          "over200Ms": 43,
+          "over500Ms": 7
+        }
+      },
+      {
+        "quarter": 2,
+        "updates": 43,
+        "gaps": {
+          "n": 42,
+          "medianMs": 125.2,
+          "p95Ms": 2033.6,
+          "maxMs": 2284.1,
+          "over200Ms": 21,
+          "over500Ms": 18
+        }
+      },
+      {
+        "quarter": 3,
+        "updates": 245,
+        "gaps": {
+          "n": 244,
+          "medianMs": 34.0,
+          "p95Ms": 501.2,
+          "maxMs": 1433.4,
+          "over200Ms": 28,
+          "over500Ms": 13
+        }
+      },
+      {
+        "quarter": 4,
+        "updates": 228,
+        "gaps": {
+          "n": 227,
+          "medianMs": 33.3,
+          "p95Ms": 467.0,
+          "maxMs": 1316.4,
+          "over200Ms": 43,
+          "over500Ms": 10
+        }
+      }
+    ],
+    "longestPauses": [
+      {
+        "startMsSinceFirstPaint": 40626.9,
+        "visibleGapMs": 2284.1,
+        "newBatchesDuringPause": 1,
+        "firstArrivalAfterPauseStartMs": 2238.0,
+        "lastArrivalBeforePaintMs": 46.1,
+        "displayedCharsAdded": 16
+      },
+      {
+        "startMsSinceFirstPaint": 38444.0,
+        "visibleGapMs": 2167.6,
+        "newBatchesDuringPause": 1,
+        "firstArrivalAfterPauseStartMs": 2119.5,
+        "lastArrivalBeforePaintMs": 48.1,
+        "displayedCharsAdded": 9
+      },
+      {
+        "startMsSinceFirstPaint": 36394.1,
+        "visibleGapMs": 2033.6,
+        "newBatchesDuringPause": 1,
+        "firstArrivalAfterPauseStartMs": 1995.2,
+        "lastArrivalBeforePaintMs": 38.4,
+        "displayedCharsAdded": 16
+      },
+      {
+        "startMsSinceFirstPaint": 34476.7,
+        "visibleGapMs": 1917.4,
+        "newBatchesDuringPause": 1,
+        "firstArrivalAfterPauseStartMs": 1872.3,
+        "lastArrivalBeforePaintMs": 45.1,
+        "displayedCharsAdded": 13
+      },
+      {
+        "startMsSinceFirstPaint": 42911.0,
+        "visibleGapMs": 1915.7,
+        "newBatchesDuringPause": 1,
+        "firstArrivalAfterPauseStartMs": 1875.1,
+        "lastArrivalBeforePaintMs": 40.6,
+        "displayedCharsAdded": 8
+      },
+      {
+        "startMsSinceFirstPaint": 32660.8,
+        "visibleGapMs": 1799.4,
+        "newBatchesDuringPause": 1,
+        "firstArrivalAfterPauseStartMs": 1750.9,
+        "lastArrivalBeforePaintMs": 48.5,
+        "displayedCharsAdded": 14
+      },
+      {
+        "startMsSinceFirstPaint": 30994.2,
+        "visibleGapMs": 1666.6,
+        "newBatchesDuringPause": 1,
+        "firstArrivalAfterPauseStartMs": 1622.1,
+        "lastArrivalBeforePaintMs": 44.5,
+        "displayedCharsAdded": 10
+      },
+      {
+        "startMsSinceFirstPaint": 5994.1,
+        "visibleGapMs": 1649.8,
+        "newBatchesDuringPause": 1,
+        "firstArrivalAfterPauseStartMs": 1600.9,
+        "lastArrivalBeforePaintMs": 48.9,
+        "displayedCharsAdded": 16
+      }
+    ],
+    "framesOver34Ms": 2,
+    "maxLateFrameMs": 217,
+    "mainThreadTasksOver50Ms": [],
+    "scrollGapAtObservedPaints": {
+      "n": 785,
+      "maxPixels": 112,
+      "p95Pixels": 34
+    }
+  },
+  "fixture": "app/benchmarks/mini-projects/streaming/prompt.txt",
+  "provider": "NVIDIA NIM",
+  "outcome": "completed; request length target missed",
+  "exactSavedReply": true,
+  "standaloneClosingWordsObserved": true,
+  "initialCheckerExpectedTrailingPeriod": true,
+  "longCadenceReached": true,
+  "requestedMinimumWords": 1800,
+  "extensionsUpdate": {
+    "installedAsarSha256": "47177f660555c586750486a8e155f0ee68d68b59b68c9735d6d7c76fc8761d4e",
+    "signedPackageVerified": true,
+    "chatStorageFilesMatchedBeforeRelaunch": 207,
+    "readablePrimarySnapshotsAfterRelaunch": 202,
+    "readableHistoryDeltasAfterRelaunch": 5,
+    "chatStorageFilesRewrittenByNormalQuit": 200,
+    "nativeSettingsVerification": "waiting for macOS Keychain approval"
+  },
+  "limitations": [
+    "The live run used the installed streaming build immediately before the Extensions update.",
+    "Timing before the first renderer IPC batch is not split by provider, network or engine.",
+    "The saved closing words were verified independently after a strict punctuation check failed."
+  ]
+}

@@ -18,7 +18,7 @@ test('file commands and Stop stay discoverable but do not execute when there is 
 });
 test('a search finds an outcome or its group, without a hidden fallback when empty', () => {
   expect(paletteEntries('  REPLACE ', active).map(entry => entry.id)).toEqual(['find-file']);
-  expect(paletteEntries('appearance', active).map(entry => entry.id)).toEqual(['moonlight', 'starlight', 'appearance-auto']);
+  expect(paletteEntries('appearance', active)).toEqual([]);
   expect(paletteEntries('no such command', active)).toEqual([]);
   expect(firstPaletteSelection([])).toBe(0);
   expect(movePaletteSelection([], 0, 1)).toBe(0);

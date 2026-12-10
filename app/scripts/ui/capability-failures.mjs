@@ -22,8 +22,9 @@ try {
       await settle(page);
       assert.equal(await page.$('[aria-label="Capability problems"]'), null, 'capability warning is pinned to chat');
       await page.evaluate(() => window.__bimaxHarness.callbacks.menu.forEach(open => open('settings')));
-      await page.waitForSelector('.settings-shell .settings-support', { visible: true });
-      await page.click('.settings-shell .settings-support');
+      const support = await page.waitForFunction(() => [...document.querySelectorAll('.settings-nav button')]
+        .find(button => button.textContent.trim() === 'Support'));
+      await support.asElement().click();
       await page.waitForSelector('[aria-label="Capability problems"]', { visible: true });
       const observed = await page.$eval('[aria-label="Capability problems"]', el => {
         const r = el.getBoundingClientRect();

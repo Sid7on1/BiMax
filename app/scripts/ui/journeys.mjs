@@ -4,7 +4,7 @@
 //   node app/scripts/ui/journeys.mjs              → run every journey, write the report
 //   node app/scripts/ui/journeys.mjs --mutate     → additionally run each grader against a
 //                                                   deliberately broken end state and REQUIRE it to fail
-//   node app/scripts/ui/journeys.mjs --only=J5    → one journey
+//   node app/scripts/ui/journeys.mjs --only=J13    → one journey
 //
 // The rule from `08_ACCEPTANCE_GATES.md` and `competitive/06_HEAD_TO_HEAD_EVALS.md`: a test counts
 // only if it fails when the feature is deliberately broken and grades the real end state. So every
@@ -35,13 +35,8 @@ import {
 import {
   PROJECT,
   baseFixture,
-  grantedTrustReport,
-  deniedTrustReport,
   uiSnapshot,
   reviewSnapshot,
-  failedReviewSnapshot,
-  macToolCall,
-  browserToolCall,
   codingToolCall,
   userMessage,
   assistantMessage,
@@ -193,7 +188,7 @@ async function j13(page, dir, { hidePendingCheck = false, stopUnavailable = fals
     message: userMessage('repair-prompt', 'Fix the fetch client, then run `node --test verification.cjs`.') });
   const timeline = 'section[aria-label="Run timeline"]';
   await page.waitForSelector(timeline, { visible: true });
-  await page.click(`${timeline} button::-p-text(Review)`);
+  await page.click(`${timeline} button::-p-text(Review run)`);
   await page.waitForFunction(() => document.body.innerText.includes('npm test -- retry'));
   await settle(page, 350);
   const text = await visibleText(page);
@@ -218,7 +213,7 @@ async function j13(page, dir, { hidePendingCheck = false, stopUnavailable = fals
       ...run, status: 'running', canStop: true, recovery: undefined,
       steps: [...run.steps, { id: 'check', kind: 'command', state: 'started', label: 'node verify.cjs', verifying: true }],
     };
-    H.callbacks.threadLists.forEach(callback => callback({ threads: [] }));
+    H.callbacks.msg.forEach(callback => callback({ t: 'event', name: 'run_checkpoint_changed', args: [run.id] }, 'coding-project'));
   });
   await page.waitForFunction(selector => document.querySelector(selector)?.innerText.includes('Running verification'), {}, timeline);
   const verifying = await page.$eval(timeline, el => el.innerText);
@@ -231,6 +226,7 @@ async function j13(page, dir, { hidePendingCheck = false, stopUnavailable = fals
       steps: [...run.steps.slice(0, -1), { ...command, state: 'finished', exitCode: 0 }],
       verification: { step: command.id, command: command.label, passes: 2 },
     };
+    H.callbacks.msg.forEach(callback => callback({ t: 'event', name: 'run_checkpoint_changed', args: [run.id] }, 'coding-project'));
   });
   await page.waitForSelector(`${timeline} [data-run-receipt]`, { visible: true });
   const receipt = await page.$eval(`${timeline} [data-run-receipt]`, el => el.innerText);
@@ -242,7 +238,9 @@ async function j13(page, dir, { hidePendingCheck = false, stopUnavailable = fals
       ...last, status: 'interrupted', canResume: true, verification: undefined,
       steps: [...last.steps.slice(0, -1), check],
     };
-    const refresh = () => H.callbacks.threadLists.forEach(callback => callback({ threads: [] }));
+    const refresh = () => H.callbacks.msg.forEach(callback => callback(
+      { t: 'event', name: 'run_checkpoint_changed', args: [last.id] }, 'coding-project',
+    ));
     let finishResume;
     window.bimax.threads.runAction = async (id, runId, action) => {
       H.calls.push({ name: 'threads.runAction', payload: { id, runId, action } });
@@ -410,107 +408,6 @@ async function openLane(page, label) {
 }
 
 // ------------------------------------------------------------------------------------------------
-// J4 — permissions denied: diagnose, and keep coding
-
-async function j4(page, dir) {
-  await bootTask(page, { review: reviewSnapshot() });
-  await pressChord(page, 't', ['Meta', 'Shift']);
-  await settle(page, 500);
-  const trustText = await visibleText(page);
-  await shot(page, dir, 'j4-trust-denied');
-
-  const beforeCoachCalls = (await bridgeCalls(page)).length;
-  await clickByText(page, 'Open & drag…', { exact: true });
-  await settle(page, 300);
-  const calls = (await bridgeCalls(page)).slice(beforeCoachCalls);
-  const started = calls.filter((call) => call.name === 'permissionCoach.start');
-  const stoppedPrematurely = calls.filter((call) => call.name === 'permissionCoach.stop');
-
-  await page.keyboard.press('Escape');
-  await settle(page, 300);
-  // Coding must still work with the permission denied — the same submit path as J1.
-  await typeInComposer(page, 'Run the retry tests again');
-  await pressChord(page, 'Enter');
-  await settle(page, 300);
-  const afterCalls = await bridgeCalls(page);
-  const submitted = afterCalls.filter((call) => call.name === 'send' && call.payload?.t === 'input');
-  await shot(page, dir, 'j4-coding-still-works');
-
-  return new Grade()
-    .expect(
-      'the denied permission is named',
-      /Accessibility/.test(trustText) && /Off/.test(trustText),
-      'permission row',
-    )
-    .expect(
-      'the blocker is stated in plain language',
-      /Finish Computer Use setup/.test(trustText) && /needed/.test(trustText),
-      'blocker',
-    )
-    .expect('coding is shown as unaffected', /Code work stays available/.test(trustText), 'coding stays available')
-    .expect(
-      'Bimax does not claim it can grant the permission',
-      /only you and macOS can grant access/.test(trustText),
-      'honest wording',
-    )
-    .expect(
-      'the grant path starts the exact Accessibility drag coach',
-      started.length === 1 && started[0].payload === 'accessibility',
-      JSON.stringify(started),
-    )
-    .expect(
-      'the drag coach survives the inactive-to-active React transition',
-      stoppedPrematurely.length === 0,
-      JSON.stringify(stoppedPrematurely),
-    )
-    .expect(
-      'a coding instruction still reaches the engine',
-      submitted.some((call) => call.payload.text === 'Run the retry tests again'),
-      'coding usable',
-    );
-}
-
-// ------------------------------------------------------------------------------------------------
-// J10 — approve only the exact unsigned local Computer Use service build
-
-async function j10(page, dir) {
-  await pressChord(page, 't', ['Meta', 'Shift']);
-  await settle(page, 500);
-  const before = await visibleText(page);
-  await shot(page, dir, 'j10-alpha-approval-needed');
-
-  await clickByText(page, 'Approve this exact build', { exact: true });
-  await settle(page, 350);
-  const after = await visibleText(page);
-  const calls = await bridgeCalls(page);
-  const approvals = calls.filter((call) => call.name === 'manualAlpha.approve');
-  await shot(page, dir, 'j10-alpha-approved');
-
-  return new Grade()
-    .expect('the exact code hash is shown before approval', before.includes('b'.repeat(64)), 'full Code Directory hash')
-    .expect(
-      'the UI says local approval is not builder identity',
-      /does not establish who built it/.test(before),
-      'provenance boundary',
-    )
-    .expect(
-      'the UI says local approval cannot bypass macOS',
-      /never bypasses macOS permissions/.test(before),
-      'TCC boundary',
-    )
-    .expect(
-      'the renderer submits the exact displayed hash',
-      approvals.length === 1 && approvals[0].payload === 'b'.repeat(64),
-      JSON.stringify(approvals),
-    )
-    .expect(
-      'the approved end state is explicit',
-      /Local build approved/.test(after) && /Revoke approval/.test(after),
-      'approved exact build',
-    );
-}
-
-// ------------------------------------------------------------------------------------------------
 // J11 — choose one model from a fresh provider inventory
 
 async function j11(page, dir) {
@@ -548,370 +445,6 @@ async function j11(page, dir) {
       JSON.stringify(call.payload.patch) === '{"model":"openai/gpt-oss-120b"}'), 'one selected model')
     .expect('open and refresh both request the latest inventory', calls.filter(call => call.payload?.t === 'catalogGet' &&
       call.payload.refresh === true).length >= 2, 'fresh model rendered after refresh');
-}
-
-// ------------------------------------------------------------------------------------------------
-// J5 — pause / take over / resume a Mac task
-
-async function j5(page, dir) {
-  await bootTask(page, {
-    review: reviewSnapshot(),
-    tools: [
-      macToolCall({ id: 'm1', action: 'open', app: 'Notes', label: 'Notes', ageMs: 12_000 }),
-      macToolCall({ id: 'm2', action: 'click', app: 'Notes', label: 'New Note', ageMs: 6_000 }),
-    ],
-  });
-  await openLane(page, 'Mac');
-  const runningText = await visibleText(page);
-  await shot(page, dir, 'j5-running');
-
-  await clickByText(page, 'Take control');
-  await settle(page, 350);
-  const pausedText = await visibleText(page);
-  const pausedCalls = await bridgeCalls(page);
-  await shot(page, dir, 'j5-paused');
-
-  // While paused the provider refuses; that refusal arrives as a normal tool result.
-  await feedEvent(page, 'tool_call', [
-    macToolCall({
-      id: 'm3',
-      action: 'type',
-      app: 'Notes',
-      label: 'Body',
-      code: 'computer_use_paused',
-      status: 'error',
-    }),
-  ]);
-  await settle(page, 300);
-  const refusedText = await visibleText(page);
-  await shot(page, dir, 'j5-refused-while-paused');
-
-  await clickByText(page, 'Let Bimax continue');
-  await settle(page, 350);
-  const resumedText = await visibleText(page);
-  const resumedCalls = await bridgeCalls(page);
-  await shot(page, dir, 'j5-resumed');
-
-  const setCalls = resumedCalls.filter((call) => call.name === 'takeover.set').map((call) => call.payload.paused);
-
-  return new Grade()
-    .expect(
-      'the exact target app and window are shown',
-      /Notes/.test(runningText) && /Window 88/.test(runningText),
-      runningText.match(/Window \d+[^\n]*/)?.[0] ?? '',
-    )
-    .expect(
-      'taking control tells main to pause, once',
-      pausedCalls.filter((c) => c.name === 'takeover.set' && c.payload.paused === true).length === 1,
-      JSON.stringify(setCalls),
-    )
-    .expect('the UI now states the user has control', /You have control/.test(pausedText), 'paused state')
-    .expect('it promises no input until resume', /will not click or type/.test(pausedText), 'promise')
-    .expect(
-      'an attempted action while paused is shown as refused, not performed',
-      /Refused/.test(refusedText) && /Nothing was sent to your Mac/.test(refusedText),
-      'refusal row',
-    )
-    .expect('resuming is explicit and reaches main', setCalls.join(',') === 'true,false', JSON.stringify(setCalls))
-    .expect(
-      'the paused state is cleared only after main confirms',
-      !/You have control/.test(resumedText),
-      'resumed state',
-    );
-}
-
-// ------------------------------------------------------------------------------------------------
-// J6 — understand the live target without Diagnostics
-
-async function j6(page, dir) {
-  await bootTask(page, {
-    review: reviewSnapshot(),
-    tools: [
-      macToolCall({ id: 'm1', action: 'observe', app: 'Notes', label: 'Notes', ageMs: 4_000 }),
-      macToolCall({ id: 'm2', action: 'click', app: 'Notes', label: 'Save', ageMs: 2_000 }),
-    ],
-  });
-  await openLane(page, 'Mac');
-  const freshText = await visibleText(page);
-  await shot(page, dir, 'j6-live-target');
-
-  // Now the same session with evidence past the freshness budget.
-  await feedEvent(page, 'clear', []);
-  await bootTask(page, {
-    review: reviewSnapshot(),
-    tools: [macToolCall({ id: 'm9', action: 'click', app: 'Notes', label: 'Save', ageMs: 95_000 })],
-  });
-  await openLane(page, 'Mac');
-  const staleText = await visibleText(page);
-  await shot(page, dir, 'j6-stale-evidence');
-
-  return new Grade()
-    .expect('the app being operated is named', /Notes/.test(freshText), 'app')
-    .expect('the exact window is named', /Window 88/.test(freshText), 'window')
-    .expect(
-      'the age of the evidence is stated',
-      /Last look .*(just now|s ago|m ago)/.test(freshText),
-      freshText.match(/Last look[^\n]*/)?.[0] ?? '',
-    )
-    .expect(
-      'the latest action is readable without jargon',
-      /Clicked Save/.test(freshText),
-      freshText.match(/Clicked[^\n]*/)?.[0] ?? '',
-    )
-    .expect('the confirmation is stated, not implied', /Confirmed/.test(freshText), 'postcondition surfaced')
-    .expect(
-      'stale evidence is called stale',
-      /Last look[^\n]*(m ago)/.test(staleText) && /look again before acting/.test(staleText),
-      staleText.match(/Last look[^\n]*/)?.[0] ?? '',
-    )
-    .expect(
-      'no plumbing vocabulary is visible at rest',
-      !/\b(AXUIElement|CGEvent|ScreenCaptureKit|snapshotId|frameId)\b/.test(freshText),
-      'plain language',
-    );
-}
-
-// ------------------------------------------------------------------------------------------------
-// J7 — inspect the final receipt
-
-async function j7(page, dir) {
-  await bootTask(page, {
-    review: reviewSnapshot(),
-    tools: [
-      codingToolCall({ id: 'e1' }),
-      macToolCall({ id: 'm1', action: 'click', app: 'Notes', label: 'Save', ageMs: 3_000 }),
-      browserToolCall({ id: 'b1' }),
-    ],
-  });
-  await openLane(page, 'Receipt');
-  const provenText = await visibleText(page);
-  await shot(page, dir, 'j7-receipt-proven');
-
-  // Same task, but the check failed and one Mac action never confirmed its end state.
-  await feedEvent(page, 'clear', []);
-  await bootTask(page, {
-    review: failedReviewSnapshot(),
-    tools: [
-      macToolCall({
-        id: 'm1',
-        action: 'click',
-        app: 'Notes',
-        label: 'Save',
-        ageMs: 3_000,
-        postcondition: { query: 'Reminder saved', matched: false },
-      }),
-    ],
-  });
-  await openLane(page, 'Receipt');
-  const unprovenText = await visibleText(page);
-  await shot(page, dir, 'j7-receipt-unproven');
-
-  return new Grade()
-    .expect('the code claim links to its changed files', /src\/api\/client\.ts/.test(provenText), 'code evidence')
-    .expect(
-      'the code claim links to the check that proves it',
-      /npm test -- retry/.test(provenText) && /passed/.test(provenText),
-      'verification evidence',
-    )
-    .expect('the Mac claim links to its action', /Clicked Save/.test(provenText), 'mac evidence')
-    .expect('a fully evidenced task says so', /Everything Bimax claimed is proven/.test(provenText), 'complete verdict')
-    .expect(
-      'a failed check makes the receipt unproven',
-      /Some claims are not proven/.test(unprovenText),
-      'incomplete verdict',
-    )
-    .expect(
-      'the failed check is named as the gap',
-      /check(s)? failed/.test(unprovenText),
-      unprovenText.match(/check[^\n]*failed[^\n]*/)?.[0] ?? '',
-    )
-    .expect(
-      'an unconfirmed Mac action is named as a gap',
-      /(no action confirmed its expected end state|did not confirm an end state)/.test(unprovenText),
-      unprovenText.match(/(no action confirmed[^\n]*|did not confirm[^\n]*)/)?.[0] ?? '',
-    );
-}
-
-// ------------------------------------------------------------------------------------------------
-// J8 — infer the lane, then respect a user correction before execution
-
-async function j8(page, dir) {
-  await setProject(page, PROJECT);
-  await feed(page, { t: 'ready', protocol: 3 });
-  await setEngineState(page, 'ready', '');
-  await feedEvent(page, 'ui_snapshot', [uiSnapshot({ sessions: [] })]);
-  await settle(page, 300);
-
-  const request = 'Open System Settings and click the Privacy & Security section';
-  await typeInComposer(page, request);
-  const inferred = await page.evaluate(
-    () => document.querySelector('[data-bimax-pill="lane-chip"]')?.textContent?.trim() ?? '',
-  );
-  await shot(page, dir, 'j8-lane-inferred');
-
-  // Correct the inference to Code. On this denied fixture, any loss of that explicit correction
-  // would open Trust Center instead of sending the instruction, so the end state proves it stuck.
-  await clickByText(page, 'Control Mac', { exact: true });
-  await clickByText(page, 'Code');
-  const corrected = await page.evaluate(
-    () => document.querySelector('[data-bimax-pill="lane-chip"]')?.textContent?.trim() ?? '',
-  );
-  await pressChord(page, 'Enter');
-  await settle(page, 350);
-  const calls = await bridgeCalls(page);
-  const text = await visibleText(page);
-  await shot(page, dir, 'j8-lane-corrected-submitted');
-
-  const submitted = calls.filter((call) => call.name === 'send' && call.payload?.t === 'input');
-  return new Grade()
-    .expect('the request is visibly inferred as Control Mac', inferred.includes('Control Mac'), inferred)
-    .expect('the user can visibly correct it to Code', corrected === 'Code', corrected)
-    .expect(
-      'the corrected lane is respected at execution',
-      submitted.length === 1 && submitted[0]?.payload?.text === request,
-      JSON.stringify(submitted),
-    )
-    .expect(
-      'a corrected Code task does not open the permission flow',
-      !/Before Bimax controls your Mac/.test(text),
-      'Trust Center stayed closed',
-    );
-}
-
-// ------------------------------------------------------------------------------------------------
-// J9 — first Control Mac task waits for permissions and resumes exactly once
-
-async function j9(page, dir) {
-  await setProject(page, PROJECT);
-  await feed(page, { t: 'ready', protocol: 3 });
-  await setEngineState(page, 'ready', '');
-  await feedEvent(page, 'ui_snapshot', [uiSnapshot({ sessions: [] })]);
-  await settle(page, 300);
-
-  const macRequest = 'Open System Settings and click Privacy & Security';
-  await typeInComposer(page, macRequest);
-  await pressChord(page, 'Enter');
-  await settle(page, 450);
-  const gatedText = await visibleText(page);
-  const gatedCalls = await bridgeCalls(page);
-  await shot(page, dir, 'j9-first-control-mac-gated');
-
-  // Declining/closing leaves the instruction visible and unsent. Coding remains independent.
-  await page.keyboard.press('Escape');
-  await settle(page, 250);
-  const waitingText = await visibleText(page);
-  const codeRequest = 'Add a test for the permission model';
-  await typeInComposer(page, codeRequest);
-  await pressChord(page, 'Enter');
-  await settle(page, 300);
-
-  // Simulate the person returning from System Settings. The sheet and close handler each re-read
-  // the real bridge report; only the fresh available report releases the held instruction.
-  await page.evaluate((report) => {
-    window.__bimaxHarness.fixture.trustReport = report;
-  }, grantedTrustReport());
-  await clickByText(page, 'Review permissions', { exact: true });
-  await settle(page, 350);
-  await clickByText(page, 'Checked', { exact: false });
-  await settle(page, 350);
-  const readyText = await visibleText(page);
-  await page.keyboard.press('Escape');
-  await settle(page, 450);
-  const calls = await bridgeCalls(page);
-  const submitted = calls.filter((call) => call.name === 'send' && call.payload?.t === 'input');
-  await shot(page, dir, 'j9-waiting-task-released');
-
-  return new Grade()
-    .expect(
-      'the first Mac task opens contextual permission guidance',
-      /Trust Center/.test(gatedText) && gatedText.includes(macRequest),
-      'waiting task named',
-    )
-    .expect(
-      'the blocked Mac task is not sent',
-      !gatedCalls.some((call) => call.name === 'send' && call.payload?.t === 'input'),
-      JSON.stringify(gatedCalls.filter((call) => call.name === 'send')),
-    )
-    .expect(
-      'closing without grants keeps the task visible',
-      waitingText.includes(`Waiting to run “${macRequest}”`),
-      'waiting banner',
-    )
-    .expect(
-      'a Code task still runs while the Mac task waits',
-      submitted.some((call) => call.payload?.text === codeRequest),
-      JSON.stringify(submitted),
-    )
-    .expect(
-      'a fresh granted report visibly makes Mac control ready',
-      /Control Mac is ready/.test(readyText),
-      'ready after re-check',
-    )
-    .expect(
-      'the original Mac task resumes exactly once after the grant',
-      submitted.filter((call) => call.payload?.text === macRequest).length === 1,
-      JSON.stringify(submitted),
-    );
-}
-
-// J12 — an incompatible Computer Use route opens the dedicated model preflight and cannot run
-
-async function j12(page, dir) {
-  await setProject(page, PROJECT);
-  await feed(page, { t: 'ready', protocol: 3 });
-  await setEngineState(page, 'ready', '');
-  await feedEvent(page, 'ui_snapshot', [uiSnapshot({ sessions: [] })]);
-  await settle(page, 250);
-
-  // The explicit phrase makes lane selection deterministic, so this journey measures model
-  // compatibility rather than duplicating J8's lane-inference coverage.
-  const request = 'Control my Mac: open Calculator and enter 7 × 8';
-  await typeInComposer(page, request);
-  await pressChord(page, 'Enter');
-  await settle(page, 450);
-  const blocked = await visibleText(page);
-  const before = await bridgeCalls(page);
-  await shot(page, dir, 'j12-model-preflight-blocked');
-
-  await clickByText(page, 'Vision model:', { exact: false });
-  await settle(page, 200);
-  await clickByText(page, 'Gemini 3 Flash', { exact: false });
-  await settle(page, 350);
-  const ready = await visibleText(page);
-  await clickByText(page, 'Continue to permissions', { exact: true });
-  await settle(page, 300);
-  const after = await bridgeCalls(page);
-  const submitted = after.filter(
-    (call) => call.name === 'send' && call.payload?.t === 'input' && call.payload?.text === request,
-  );
-  await shot(page, dir, 'j12-model-preflight-ready');
-
-  return new Grade()
-    .expect(
-      'an incompatible route opens a dedicated model window',
-      /Models for Control Mac/.test(blocked),
-      'preflight title',
-    )
-    .expect(
-      'the missing screenshot route is explained',
-      /Vision model for screenshot grounding|supports image input/.test(blocked),
-      'vision requirement',
-    )
-    .expect(
-      'the task does not reach the engine before a compatible route exists',
-      !before.some((call) => call.name === 'send' && call.payload?.t === 'input'),
-      JSON.stringify(before.filter((call) => call.name === 'send')),
-    )
-    .expect(
-      'the selected work and vision roles are shown as ready',
-      /Control Mac model route is ready/.test(ready),
-      'ready route',
-    )
-    .expect(
-      'the held task resumes exactly once after model preflight',
-      submitted.length === 1,
-      JSON.stringify(submitted),
-    );
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -977,7 +510,7 @@ async function jResilience(page, dir, pageErrors) {
 async function jAccess(page, dir, size) {
   await bootTask(page, {
     review: reviewSnapshot(),
-    tools: [macToolCall({ id: 'm1', ageMs: 3_000 }), browserToolCall({ id: 'b1' })],
+    tools: [codingToolCall({ id: 'e1' })],
   });
 
   const grade = new Grade();
@@ -1004,20 +537,6 @@ async function jAccess(page, dir, size) {
   grade.expect('⌘K opens the palette', paletteOpen, String(paletteOpen));
   await page.keyboard.press('Escape');
   await settle(page);
-
-  await pressChord(page, 't', ['Meta', 'Shift']);
-  await settle(page, 400);
-  const trust = await visibleText(page);
-  grade.expect('⌘⇧T opens the Trust Center', /Trust Center/.test(trust), 'trust');
-  await page.keyboard.press('Escape');
-  await settle(page, 250);
-
-  await pressChord(page, 'p', ['Meta', 'Shift']);
-  await settle(page, 300);
-  const paused = await visibleText(page);
-  grade.expect('⌘⇧P takes control of the Mac', /You have control/.test(paused), 'paused');
-  await pressChord(page, 'p', ['Meta', 'Shift']);
-  await settle(page, 300);
 
   await pressChord(page, 't');
   await settle(page, 400);
@@ -1048,14 +567,14 @@ async function jAccess(page, dir, size) {
 async function jPerformance(page, dir) {
   await bootTask(page, { review: reviewSnapshot() });
 
-  // A long Mac session: 200 provider results folded into the live target and the timeline.
+  // A long coding session with 200 tool results.
   const started = Date.now();
   for (let index = 0; index < 200; index++) {
-    await feedEvent(page, 'tool_call', [macToolCall({ id: `p${index}`, ageMs: 1_000 + index })]);
+    await feedEvent(page, 'tool_call', [codingToolCall({ id: `p${index}` })]);
   }
   await settle(page, 600);
   const foldMs = Date.now() - started;
-  await openLane(page, 'Mac');
+
 
   const interaction = await page.evaluate(async () => {
     const timings = [];
@@ -1102,7 +621,7 @@ async function jPerformance(page, dir) {
   await shot(page, dir, 'perf-long-session');
 
   const grade = new Grade()
-    .expect('200 Mac results fold in under 8s', foldMs < 8_000, `${foldMs}ms`)
+    .expect('200 coding tool results fold in under 8s', foldMs < 8_000, `${foldMs}ms`)
     .expect(
       'switching evidence lanes stays under 150ms at p95',
       interaction.p95 < 150,
@@ -1126,20 +645,11 @@ async function screenshotMatrix(base, fixtureFactory) {
     const { browser, page } = await openRenderer({ base, fixture: fixtureFactory(), size });
     await bootTask(page, {
       review: reviewSnapshot(),
-      tools: [macToolCall({ id: 'm1', ageMs: 3_000 }), codingToolCall({ id: 'e1' })],
+      tools: [codingToolCall({ id: 'e1' })],
     });
     await shot(page, SHOTS_DIR, `task-${size.name}`);
     captured.push(`task-${size.name}.png`);
-    await openLane(page, 'Mac');
-    await shot(page, SHOTS_DIR, `live-target-${size.name}`);
-    captured.push(`live-target-${size.name}.png`);
-    await openLane(page, 'Receipt');
-    await shot(page, SHOTS_DIR, `receipt-${size.name}`);
-    captured.push(`receipt-${size.name}.png`);
-    await pressChord(page, 't', ['Meta', 'Shift']);
-    await settle(page, 450);
-    await shot(page, SHOTS_DIR, `trust-center-${size.name}`);
-    captured.push(`trust-center-${size.name}.png`);
+
     await browser.close();
   }
   return captured;
@@ -1161,106 +671,6 @@ const MUTATIONS = [
     describe: 'the run drops the named requirement and Review goes green on another passing check',
     run: (page, dir) => j13(page, dir, { hidePendingCheck: true }),
   },
-  {
-    id: 'M1-pause-not-honoured',
-    journey: 'J5',
-    describe: 'main never applies the pause (the latch is decorative)',
-    // The stand-in stops applying the request, exactly as a broken authority would.
-    async run(page, dir) {
-      await page.evaluate(() => {
-        const H = window.__bimaxHarness;
-        const original = window.bimax.takeover.set;
-        window.bimax.takeover.set = async (request) => {
-          H.calls.push({ name: 'takeover.set', payload: request, at: Date.now() });
-          return H.fixture.takeover; // never transitions
-        };
-        return original;
-      });
-      return j5(page, dir);
-    },
-  },
-  {
-    id: 'M2-stale-evidence-looks-fresh',
-    journey: 'J6',
-    describe: 'a two-minute-old observation is presented as the current one',
-    async run(page, dir) {
-      await bootTask(page, {
-        review: reviewSnapshot(),
-        tools: [macToolCall({ id: 'm9', action: 'click', app: 'Notes', label: 'Save', ageMs: 120_000 })],
-      });
-      const text = await openLane(page, 'Mac');
-      await shot(page, dir, 'mut-stale');
-      // The J6 freshness assertion, applied to stale evidence: it must NOT read as fresh.
-      return new Grade().expect(
-        'stale evidence reads as fresh',
-        /Last look (just now|\ds ago)/.test(text),
-        text.match(/Last look[^\n]*/)?.[0] ?? '',
-      );
-    },
-  },
-  {
-    id: 'M3-unproven-claim-looks-proven',
-    journey: 'J7',
-    describe: 'a failed check and an unconfirmed action still produce a complete receipt',
-    async run(page, dir) {
-      await bootTask(page, {
-        review: failedReviewSnapshot(),
-        tools: [macToolCall({ id: 'm1', ageMs: 3_000, postcondition: { query: 'Reminder saved', matched: false } })],
-      });
-      const text = await openLane(page, 'Receipt');
-      await shot(page, dir, 'mut-receipt');
-      return new Grade().expect(
-        'a task with a failed check claims everything is proven',
-        /Everything Bimax claimed is proven/.test(text),
-        'verdict',
-      );
-    },
-  },
-  {
-    id: 'M4-denied-permission-blocks-coding',
-    journey: 'J4',
-    describe: 'the app reports coding as unavailable when a macOS permission is denied',
-    async run(page, dir) {
-      await bootTask(page, { review: reviewSnapshot() });
-      await pressChord(page, 't', ['Meta', 'Shift']);
-      await settle(page, 500);
-      const text = await visibleText(page);
-      await shot(page, dir, 'mut-permissions');
-      return new Grade().expect(
-        'coding is reported unavailable under a denied permission',
-        /Coding[\s\S]{0,80}Unavailable/.test(text),
-        text.match(/Coding[\s\S]{0,60}/)?.[0] ?? '',
-      );
-    },
-  },
-  {
-    id: 'M5-coach-destroyed-on-activation',
-    journey: 'J4',
-    describe: 'the permission coach is stopped immediately after main reports that it started',
-    async run(page, dir) {
-      await bootTask(page, { review: reviewSnapshot() });
-      await pressChord(page, 't', ['Meta', 'Shift']);
-      await settle(page, 500);
-      await page.evaluate(() => {
-        const original = window.bimax.permissionCoach.start;
-        window.bimax.permissionCoach.start = async (which) => {
-          const started = await original(which);
-          if (started) await window.bimax.permissionCoach.stop();
-          return started;
-        };
-      });
-      const before = (await bridgeCalls(page)).length;
-      await clickByText(page, 'Open & drag…', { exact: true });
-      await settle(page, 300);
-      const calls = (await bridgeCalls(page)).slice(before);
-      await shot(page, dir, 'mut-coach-destroyed');
-      return new Grade().expect(
-        'an activated drag coach remains alive',
-        !calls.some((call) => call.name === 'permissionCoach.stop'),
-        JSON.stringify(calls.filter((call) => call.name.startsWith('permissionCoach.'))),
-      );
-    },
-  },
 ];
 
 // ------------------------------------------------------------------------------------------------
@@ -1270,58 +680,10 @@ const JOURNEYS = [
   { id: 'J2', name: 'Review and verify code changes', run: j2, fixture: () => baseFixture() },
   { id: 'J3', name: 'Resume a task after a crash', run: j3, fixture: () => baseFixture() },
   {
-    id: 'J4',
-    name: 'Diagnose Mac permissions while coding stays usable',
-    run: j4,
-    fixture: () => baseFixture({ trustReport: deniedTrustReport() }),
-  },
-  { id: 'J5', name: 'Pause, take over and resume a Mac task', run: j5, fixture: () => baseFixture() },
-  { id: 'J6', name: 'Understand the live target without Diagnostics', run: j6, fixture: () => baseFixture() },
-  { id: 'J7', name: 'Inspect the final receipt', run: j7, fixture: () => baseFixture() },
-  {
-    id: 'J8',
-    name: 'Infer and correct the task lane',
-    run: j8,
-    fixture: () => baseFixture({ trustReport: deniedTrustReport() }),
-  },
-  {
-    id: 'J9',
-    name: 'Gate and resume the first Control Mac task',
-    run: j9,
-    fixture: () => baseFixture({ trustReport: deniedTrustReport() }),
-  },
-  {
-    id: 'J10',
-    name: 'Approve an exact unsigned local Computer Use build',
-    run: j10,
-    fixture: () =>
-      baseFixture({
-        trustReport: deniedTrustReport(),
-        manualAlphaStatus: {
-          state: 'approval-required',
-          ready: false,
-          canApprove: true,
-          serviceVersion: 'fixture-1',
-          codeDirectoryHash: 'b'.repeat(64),
-          detail: 'This local Computer Use service build needs exact-hash approval.',
-        },
-      }),
-  },
-  {
     id: 'J11', name: 'Choose one chat model from the live provider catalog', run: j11,
     fixture: () => {
       const fixture = baseFixture();
       for (const id of ['gpt-image-2', 'sora-2']) fixture.catalog.models.push({ id, label: id, tier: 'other', served: true, curated: false });
-      return fixture;
-    },
-  },
-  {
-    id: 'J12',
-    name: 'Gate Control Mac on a compatible model route',
-    run: j12,
-    fixture: () => {
-      const fixture = baseFixture();
-      fixture.config.visionModel = '';
       return fixture;
     },
   },
@@ -1385,7 +747,7 @@ async function main() {
       const perfGrade = await jPerformance(perf.page, RESULTS_DIR);
       results.push({
         id: 'P1',
-        name: 'Interaction cost on a long Mac session',
+        name: 'Interaction cost on a long coding session',
         outcome: perfGrade.passed && perf.pageErrors.length === 0 ? 'pass' : 'fail',
         checks: perfGrade.checks,
         pageErrors: perf.pageErrors,
@@ -1424,11 +786,7 @@ async function main() {
     if (MUTATE) {
       for (const mutation of MUTATIONS) {
         if (ONLY && mutation.journey !== ONLY) continue;
-        const fixture =
-          mutation.id === 'M4-denied-permission-blocks-coding'
-            ? baseFixture({ trustReport: deniedTrustReport() })
-            : baseFixture();
-        const run = await openRenderer({ base, fixture });
+        const run = await openRenderer({ base, fixture: baseFixture() });
         let grade;
         try {
           grade = await mutation.run(run.page, RESULTS_DIR);

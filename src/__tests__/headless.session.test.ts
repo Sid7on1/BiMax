@@ -2,6 +2,24 @@ import { engineEvents } from '../engine/events';
 import { HeadlessSession } from '../protocol/headless.session';
 import '../engine/commands/meta';
 import { globalCommandRegistry } from '../engine/commands/registry';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { AgentLoop } from '../core/agent.loop';
+import { currentRun, readRunCheckpoint } from '../core/run.checkpoint';
+import { GlobalPrompter } from '../engine/prompter';
+import { ToolRegistry } from '../tools/tool.registry';
+import type { LLMProvider } from '../core/llm.provider';
+import { Governor } from '../governor/governor';
+import { EventBus } from '../core/event.bus';
+import { createWriteFileTool } from '../tools/implementations/file.tool';
+import { createEditFileTool } from '../tools/implementations/edit.tool';
+import { isDiffApprovalEnabled, registerDiffApprover, setDiffApprovalEnabled } from '../engine/diffApproval';
+import { getAgentMode } from '../engine/agentMode';
+import { applyAgentMode } from '../engine/applyMode';
+import { ProtocolHost } from '../protocol/host';
+import type { Outbound } from '../protocol/protocol';
 
 // The headless session must honor /tier identically to Ink's FullScreen: a set_tier event pins the
 // model tier and reflects it in the footer via a model_tier emit. (Routing itself is exercised at
@@ -84,6 +102,166 @@ describe('HeadlessSession — set_tier routing parity', () => {
     await turn;
     expect(execute).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps a Desktop project greeting out of the repair harness and does not repeat it after a stall', async () => {
+    const env = jest.replaceProperty(process, 'env', { ...process.env, BIMAX_DESKTOP_ONE_MODEL: '1',
+      BIMAX_DESKTOP_RUN_CHECKPOINT: path.join(tmpdir(), 'bimax-unused-greeting-checkpoint.json') });
+    const execute = jest.fn();
+    const converse = jest.fn().mockRejectedValue(new Error('LLM stream timeout: test stall'));
+    const session = new HeadlessSession({
+      personas: { bimax: { messages: [], execute, converse } as any }, options: {}, graphStore: {} as any,
+    });
+    const onMessage = jest.fn();
+    engineEvents.on('message', onMessage);
+    try {
+      await session.dispatch('hi', undefined, undefined, 'greeting');
+      expect(converse).toHaveBeenCalledTimes(1);
+      expect(execute).not.toHaveBeenCalled();
+      expect(onMessage).toHaveBeenCalledWith(expect.objectContaining({ role: 'system', level: 'error',
+        content: expect.stringContaining('LLM stream timeout') }));
+    } finally {
+      engineEvents.off('message', onMessage);
+      env.restore();
+    }
+  });
+
+  it('streams chat code once and leaves project actions on the regular route', async () => {
+    const env = jest.replaceProperty(process, 'env', { ...process.env, BIMAX_DESKTOP_ONE_MODEL: '1',
+      BIMAX_DESKTOP_RUN_CHECKPOINT: path.join(tmpdir(), 'bimax-unused-inline-code-checkpoint.json') });
+    const snippet = '```python\nprint("Hello, World!")\n```';
+    const converse = jest.fn(async (_prompt: string, onToken: (token: string) => void) => { onToken(snippet); });
+    const execute = jest.fn(async (_prompt: string, onToken: (token: string) => void) => { onToken('Project answer'); });
+    const llmAdapter = { userModel: 'selected-model', liteModel: 'quick-model' };
+    const session = new HeadlessSession({
+      personas: { bimax: { messages: [], execute, converse } as any }, options: { llmAdapter },
+      graphStore: {} as any,
+    });
+    const message = jest.fn();
+    engineEvents.on('message', message);
+    try {
+      const prompt = 'give me the code for hello world in python here';
+      await session.dispatch(prompt, undefined, undefined, 'snippet');
+      expect(converse).toHaveBeenCalledTimes(1);
+      expect(converse).toHaveBeenCalledWith(prompt, expect.any(Function), expect.objectContaining({ inlineCode: true, useLite: false }));
+      expect(execute).not.toHaveBeenCalled();
+      expect(message.mock.calls.filter(([item]) => item.role === 'assistant'))
+        .toEqual([[expect.objectContaining({ content: snippet })]]);
+      await session.dispatch('Create hello.py with a greeting.', undefined, undefined, 'project');
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(converse).toHaveBeenCalledTimes(1);
+    } finally {
+      engineEvents.off('message', message);
+      env.restore();
+    }
+  });
+
+  it('does not give a failed snippet request access to tools on retry', async () => {
+    const execute = jest.fn();
+    const converse = jest.fn().mockRejectedValue(new Error('Fixture provider stopped responding'));
+    const session = new HeadlessSession({
+      personas: { bimax: { messages: [], execute, converse } as any },
+      options: {}, graphStore: {} as any,
+    });
+    await session.dispatch('Show me a Go code snippet.');
+    expect(converse).toHaveBeenCalledTimes(1);
+    expect(execute).not.toHaveBeenCalled();
+  });
+});
+
+test('streams commentary and a final answer around two tool rounds within one user turn', async () => {
+  const registry = new ToolRegistry();
+  let releaseSlow!: () => void;
+  const slow = new Promise<void>(resolve => { releaseSlow = resolve; });
+  registry.register({ name: 'InspectTool', description: 'Inspect a fixture', isDestructive: false,
+    isConcurrencySafe: true, schema: { type: 'object', properties: { target: { type: 'string' } } },
+    execute: async ({ target }) => {
+      if (target === 'slow') { await slow; return 'slow result'; }
+      return 'fast result';
+    },
+  });
+  registry.register({ name: 'CheckTool', description: 'Check a fixture', isDestructive: false, isConcurrencySafe: false,
+    schema: { type: 'object', properties: {} }, execute: async () => { throw new Error('fixture mismatch'); },
+  });
+  let round = 0;
+  const provider: LLMProvider = { chat: async function* (messages, options) {
+    round++;
+    if (round === 1) {
+      yield { type: 'thinking', text: 'private provider reasoning' };
+      yield { type: 'token', text: 'I’ll inspect ' };
+      yield { type: 'token', text: 'both inputs.' };
+      yield { type: 'tool_call', id: 'slow', name: 'InspectTool', args: '{"target":"slow"}' };
+      yield { type: 'tool_call', id: 'fast', name: 'InspectTool', args: '{"target":"fast"}' };
+    } else if (round === 2) {
+      expect(messages.filter(m => m.role === 'tool').map(m => m.tool_call_id)).toEqual(['slow', 'fast']);
+      yield { type: 'token', text: 'Superseded partial draft. ' };
+      yield { type: 'error', message: 'fixture connection reset', kind: 'transient', recoverable: true, retryAfterSecs: 0 };
+      return;
+    } else if (round === 3) {
+      expect(options.tools?.map(tool => tool.name)).toContain('ReportProgress');
+      yield { type: 'tool_call', id: 'progress', name: 'ReportProgress', args: JSON.stringify({ message: 'Both inputs loaded. I’ll check their agreement.' }) };
+      yield { type: 'tool_call', id: 'check', name: 'CheckTool', args: '{}' };
+    } else {
+      expect(messages.at(-1)?.content).toContain('fixture mismatch');
+      expect(messages.find(message => message.tool_call_id === 'progress')?.content).toContain('Progress message acknowledged');
+      yield { type: 'token', text: 'Both inputs loaded. ' };
+      yield { type: 'token', text: 'The comparison failed.' };
+    }
+    yield { type: 'done' };
+  } };
+  const loop = new AgentLoop(provider, registry);
+  const persona = { messages: [], execute: async (query: string, onToken: (text: string) => void, options: any) => {
+    for await (const token of loop.execute([{ role: 'user', content: query }], '', { ...options, askForCompletionCheck: false })) onToken(token);
+  } };
+  const session = new HeadlessSession({ personas: { bimax: persona as any },
+    options: { llmAdapter: provider, maxToolIterations: 5 }, graphStore: {} as any });
+  const sent: Outbound[] = [];
+  const host = new ProtocolHost(msg => {
+    sent.push(msg);
+    if (msg.t === 'event' && msg.name === 'tool_call_result' && (msg.args[0] as any)?.id === 'fast') releaseSlow();
+  });
+  host.attach(engineEvents);
+  try {
+    await session.dispatch('Inspect both inputs and check their agreement.', { names: ['InspectTool', 'CheckTool'] }, undefined, 'timeline-fixture');
+  } finally { host.detach(); }
+  const events = sent.flatMap(msg => msg.t === 'event' ? [msg] : []);
+  expect(events.filter(e => e.name === 'message').map(e => e.args[0] as any).filter(m => m.level === 'error')).toEqual([]);
+  const relevant = events.flatMap(({ name, args }) => {
+    const value = args[0] as any;
+    if (name === 'message' && value.role !== 'system') return [value.segment ?? value.role];
+    if (name === 'tool_call' || name === 'tool_call_result') return [`${value.id}:${value.status}`];
+    return [];
+  });
+  expect(relevant).toEqual(['user', 'commentary', 'slow:running', 'fast:running', 'fast:success', 'slow:success',
+    'commentary', 'check:running', 'check:error', 'response']);
+  const prose = events.filter(e => e.name === 'message').map(e => e.args[0] as any).filter(m => m.role === 'assistant');
+  expect(prose.map(m => [m.turnId, m.sequence, m.content])).toEqual([
+    ['timeline-fixture', 0, 'I’ll inspect both inputs.'],
+    ['timeline-fixture', 2, 'Both inputs loaded. I’ll check their agreement.'],
+    ['timeline-fixture', 3, 'Both inputs loaded. The comparison failed.'],
+  ]);
+  expect(events.some(e => e.name === 'stream_discard')).toBe(true);
+  expect(events.findIndex(e => e.name === 'stream_token')).toBeLessThan(events.findIndex(e => e.name === 'tool_call'));
+  expect(JSON.stringify(events)).not.toContain('private provider reasoning');
+  expect(round).toBe(4);
+  expect(session.isBusy).toBe(false);
+});
+
+test('Stop preserves already delivered commentary and marks the unfinished response as interrupted', async () => {
+  const persona = { messages: [], execute: async (_: string, onToken: (text: string) => void, options: any) => {
+    onToken('I’ll inspect the input.');
+    options.onTextBoundary('commentary', 'I’ll inspect the input.');
+    onToken('The relevant line is');
+    session.interrupt();
+  } };
+  const session = new HeadlessSession({ personas: { bimax: persona as any }, options: { llmAdapter: {} }, graphStore: {} as any });
+  const seen: any[] = [];
+  const onMessage = (m: any) => seen.push(m);
+  engineEvents.on('message', onMessage);
+  try { await expect(session.dispatchAutonomous('Inspect the fixture now.')).resolves.toBe('interrupted'); }
+  finally { engineEvents.off('message', onMessage); }
+  expect(seen.filter(m => m.role === 'assistant').map(m => [m.segment, m.content])).toEqual([
+    ['commentary', 'I’ll inspect the input.'], ['interrupted', 'The relevant line is'],
+  ]);
 });
 
 // A menu crosses the wire as a MessageEntry whose payload carries the id the engine keyed its
@@ -250,4 +428,155 @@ test('repository turns use this turn’s tool evidence while normal chat can fin
     'A bookshelf holds books.',
   ]);
   expect(failures).toEqual([{ kind: 'incomplete' }]);
+});
+
+test.each(['PlanProjectRepair', 'EditFileTool', 'WriteFileTool'])('Desktop opens plan review from %s for an unlabelled symptom', async (selectedTool) => {
+  const cwd = process.cwd();
+  const existing = process.env.BIMAX_DESKTOP_RUN_CHECKPOINT;
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'bimax-project-dispatch-')));
+  const file = path.join(root, 'run.json');
+  process.chdir(root);
+  process.env.BIMAX_DESKTOP_RUN_CHECKPOINT = file;
+  const prompt = 'Invoices lose the last cent.';
+  const edit = jest.fn();
+  const registry = new ToolRegistry();
+  for (const name of ['EditFileTool', 'WriteFileTool']) {
+    registry.register({ name, description: 'Edit a file', isDestructive: true, isConcurrencySafe: false,
+      schema: { type: 'object', properties: { path: { type: 'string' } } }, execute: edit });
+  }
+  const chat: LLMProvider['chat'] = async function* (messages, options) {
+    const names = options.tools?.map(tool => tool.name);
+    if (names?.includes('PlanProjectRepair')) {
+      if (messages.some(message => message.content === prompt)) {
+        yield { type: 'tool_call', id: 'choose-repair', name: selectedTool,
+          args: selectedTool === 'PlanProjectRepair' ? '{"files":["money.src"]}' : '{"path":"money.src"}' };
+      } else yield { type: 'token', text: 'Invoices can be printed.' };
+    } else if (!messages.some(message => message.role === 'tool')) {
+      expect(names).toEqual(['FindProjectFiles', 'ReadProjectFiles']);
+      yield { type: 'tool_call', id: 'inspect', name: 'ReadProjectFiles', args: '{"files":["money.src","quality.md"]}' };
+    } else {
+      yield { type: 'token', text: JSON.stringify([{ files: ['money.src'], goal: 'Keep the final cent',
+        check: { cwd: '.', argv: ['node', 'audit.cjs'], evidenceFile: 'quality.md', successLine: 'Invoice checked' } }]) };
+    }
+    yield { type: 'done' };
+  };
+  const provider = { chat: jest.fn(chat), userModel: 'test-model', liteModel: 'test-model' };
+  const execute = jest.fn(async (query: string, onToken: (text: string) => void, options: any) => {
+    const run = currentRun();
+    if (run) {
+      expect(readRunCheckpoint(file, root)?.planApproval).toBe('approved');
+      const step = run.begin('EditFileTool', { path: 'money.src' });
+      writeFileSync('money.src', 'rounded arithmetic');
+      run.finish(step, true);
+      run.finish(run.begin('BashTool', { command: 'node audit.cjs' }), true, 0, '{"stdout":"Invoice checked"}');
+      return;
+    }
+    const loop = new AgentLoop(provider, registry);
+    for await (const chunk of loop.execute([{ role: 'user', content: query }], '', options)) onToken(chunk);
+  });
+  const ask = jest.spyOn(GlobalPrompter, 'ask').mockImplementation(async (_question, _options, details) => {
+    expect(details?.body).toContain('node audit.cjs');
+    expect(readRunCheckpoint(file, root)).toMatchObject({ planApproval: 'pending', steps: [] });
+    expect(edit).not.toHaveBeenCalled();
+    return 'Approve plan';
+  });
+  try {
+    writeFileSync('money.src', 'loses a cent');
+    writeFileSync('quality.md', 'Run node audit.cjs and require Invoice checked');
+    execFileSync('git', ['init', '-q']);
+    execFileSync('git', ['add', 'money.src', 'quality.md']);
+    const session = new HeadlessSession({ personas: { bimax: { messages: [], execute } as any },
+      options: { llmAdapter: provider, maxToolIterations: 4 }, graphStore: {} as any });
+    await session.dispatch('How are invoices printed?', undefined, undefined, 'chat-1');
+    expect(provider.chat).toHaveBeenCalledTimes(1);
+    expect(existsSync(file)).toBe(false);
+    expect(ask).not.toHaveBeenCalled();
+    await session.dispatch(prompt, undefined, undefined, 'repair-1');
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(edit).not.toHaveBeenCalled();
+    expect(provider.chat).toHaveBeenCalledTimes(4);
+    expect(readRunCheckpoint(file, root)).toMatchObject({ id: 'repair-1', status: 'completed' });
+  } finally {
+    ask.mockRestore();
+    process.chdir(cwd);
+    if (existing === undefined) delete process.env.BIMAX_DESKTOP_RUN_CHECKPOINT;
+    else process.env.BIMAX_DESKTOP_RUN_CHECKPOINT = existing;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('composer rules change real project approvals, including after leaving a read-only work style', async () => {
+  const previousCwd = process.cwd();
+  const root = realpathSync(mkdtempSync(path.join(previousCwd, '.approval-test-')));
+  const oldRoot = process.env.BIMAX_THREAD_ROOT;
+  const oldWorkspace = process.env.WORKSPACE_ROOT;
+  const oldDiffApproval = isDiffApprovalEnabled();
+  const oldMode = getAgentMode();
+  process.env.BIMAX_THREAD_ROOT = process.env.WORKSPACE_ROOT = root;
+  const governor = new Governor(new EventBus());
+  const session = new HeadlessSession({ personas: {}, options: { governor }, graphStore: {} as any });
+  const prompts = jest.spyOn(GlobalPrompter, 'ask').mockResolvedValue('Deny');
+  const diff = jest.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const tool = createWriteFileTool(governor);
+  const file = path.join(root, 'note.txt');
+  registerDiffApprover(diff);
+  try {
+    process.chdir(root);
+    session.applyControls({ mode: 'explore', autonomy: 'plan' });
+    await expect(governor.approveTaskExecution('FILE_WRITE', { targetPath: file, context: { cwd: root } })).rejects.toThrow('Plan mode');
+
+    session.applyControls({ autonomy: 'ask' });
+    expect(getAgentMode()).toBe('general');
+    expect(governor.mode).toBe('interactive');
+    await tool.execute({ path: file, content: 'ask\n' }, { cwd: root });
+    expect(existsSync(file)).toBe(false);
+    await tool.execute({ path: file, content: 'ask\n' }, { cwd: root });
+    expect(readFileSync(file, 'utf8')).toBe('ask\n');
+    expect(diff).toHaveBeenCalledTimes(2);
+
+    session.applyControls({ mode: 'code', autonomy: 'auto' });
+    const routine = path.join(root, 'routine.txt');
+    await governor.approveTaskExecution('FILE_WRITE', { targetPath: routine, context: { cwd: root } });
+    await tool.execute({ path: routine, content: 'auto\n' }, { cwd: root });
+    expect(readFileSync(routine, 'utf8')).toBe('auto\n');
+    expect(diff).toHaveBeenCalledTimes(2);
+    await expect(governor.approveTaskExecution('FILE_WRITE', { targetPath: file, context: { cwd: root } })).rejects.toThrow('Action declined');
+    expect(readFileSync(file, 'utf8')).toBe('ask\n');
+    expect(prompts).toHaveBeenCalledTimes(1);
+
+    const edit = createEditFileTool(governor);
+    writeFileSync(file, 'ask\nkeep\n');
+    await edit.execute({ path: file, oldString: 'ask', newString: 'automatic' }, { cwd: root });
+    expect(readFileSync(file, 'utf8')).toBe('automatic\nkeep\n');
+    expect(prompts).toHaveBeenCalledTimes(1);
+    expect(diff).toHaveBeenCalledTimes(2);
+    for (const args of [
+      { oldString: 'automatic\nkeep', newString: 'two\nlines' },
+      { oldString: 'automatic', newString: 'all', replaceAll: true },
+    ]) {
+      await expect(edit.execute({ path: file, ...args }, { cwd: root })).rejects.toThrow('Action declined');
+      expect(readFileSync(file, 'utf8')).toBe('automatic\nkeep\n');
+    }
+    session.applyControls({ autonomy: 'ask' });
+    prompts.mockResolvedValueOnce('Allow');
+    diff.mockResolvedValueOnce(false);
+    await edit.execute({ path: file, oldString: 'automatic', newString: 'confirmed' }, { cwd: root });
+    expect(readFileSync(file, 'utf8')).toBe('automatic\nkeep\n');
+    expect(diff).toHaveBeenCalledTimes(3);
+
+    session.applyControls({ autonomy: 'full' });
+    expect(governor.budget.enabled).toBe(false);
+    await expect(governor.approveTaskExecution('FILE_WRITE', { targetPath: file, context: { cwd: root } })).rejects.toThrow('Action declined');
+    session.applyControls({ autonomy: 'ask' });
+    expect(governor.budget.enabled).toBe(true);
+  } finally {
+    process.chdir(previousCwd);
+    if (oldRoot === undefined) delete process.env.BIMAX_THREAD_ROOT; else process.env.BIMAX_THREAD_ROOT = oldRoot;
+    if (oldWorkspace === undefined) delete process.env.WORKSPACE_ROOT; else process.env.WORKSPACE_ROOT = oldWorkspace;
+    registerDiffApprover(null);
+    setDiffApprovalEnabled(oldDiffApproval);
+    applyAgentMode(oldMode, governor);
+    prompts.mockRestore();
+    rmSync(root, { recursive: true, force: true });
+  }
 });

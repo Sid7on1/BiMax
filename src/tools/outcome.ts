@@ -43,6 +43,8 @@ export interface TypedOutcome {
    */
   exitCode?: number;
   moduleExports?: ModuleExportChange[];
+  /** The edit proposal was rejected by validation before any write or transaction rollback. */
+  editValidationRejected?: true;
 }
 
 export function isTypedOutcome(v: any): v is TypedOutcome {
@@ -53,8 +55,8 @@ export function outcomeOk(text: string, opts?: Pick<TypedOutcome, 'exitCode' | '
   return { __typedOutcome: true, status: 'ok', text, confidence: 'high', ...opts };
 }
 
-export function outcomeError(errorClass: ErrorClass, text: string): TypedOutcome {
-  return { __typedOutcome: true, status: 'error', errorClass, text, confidence: 'high' };
+export function outcomeError(errorClass: ErrorClass, text: string, details?: Pick<TypedOutcome, 'editValidationRejected'>): TypedOutcome {
+  return { __typedOutcome: true, status: 'error', errorClass, text, confidence: 'high', ...details };
 }
 
 /** User said no (diff approval, blast-radius gate) — preference data, not incompetence. */

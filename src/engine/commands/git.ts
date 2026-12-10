@@ -48,7 +48,7 @@ globalCommandRegistry.register({
     return {
       type: 'message',
       level: 'info',
-      content: ` ${status.branch} · +${status.added.length} ~${status.modified.length} -${status.deleted.length} ?${status.unstaged.length} ${status.ahead > 0 ? `↑${status.ahead}` : ''}${status.behind > 0 ? `↓${status.behind}` : ''}`
+      content: ` ${status.branch} · +${status.added.length} ~${status.modified.length} -${status.deleted.length} ?${status.untracked.length} ${status.ahead > 0 ? `↑${status.ahead}` : ''}${status.behind > 0 ? `↓${status.behind}` : ''}`
     };
   }
 });

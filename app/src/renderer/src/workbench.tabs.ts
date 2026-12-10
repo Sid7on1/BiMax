@@ -1,11 +1,7 @@
 /**
  * The workbench's file tabs (UI fix list item 8).
  *
- * The owner asked for Chrome/Cursor tabs — "tabs, but they are files". The lanes (Files, Review,
- * Terminal, GitHub) stay in the one picker: a strip that mixed four lane chips with file chips was
- * built on 2026-09-19 and rejected as cluttered (`front inspo/13-right-panel-applied.md`). What is
- * here is the logic of a strip that holds files only, kept out of the component so it can be tested
- * without a DOM.
+ * The pane dots switch views. These helpers only govern open editor tabs.
  */
 
 function nameOf(path: string): string {

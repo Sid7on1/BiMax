@@ -1,7 +1,7 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { resolvePath, countOccurrences, workspaceWriteBlock } from '../path.util';
-import { IGovernor } from '../../core/interfaces';
+import { EXACT_SINGLE_LINE_EDIT, IGovernor } from '../../core/interfaces';
 import { buildTool } from '../tool.factory';
 import { backupFile, unifiedDiff, compactDiff, capDiff } from '../../engine/fileEditor';
 import { checkEditSyntax, shieldEdit } from '../syntax.check';
@@ -12,6 +12,7 @@ import { detectCorruptWrite } from '../write-guard';
 import { fileStateCache } from '../../memory/file-state-cache';
 import { globalTransactionManager } from '../../core/transaction.manager';
 import { outcomeOk, outcomeError, outcomeRejected } from '../outcome';
+import { recordGuard } from '../guard.timing';
 
 interface FallbackMatch {
   resolvedOld: string; // the actual text in the file that will be replaced
@@ -218,6 +219,13 @@ interface EditArgs {
   replaceAll?: boolean;
 }
 
+function oneLineReplacement(oldText: string, newText: string): boolean {
+  const ending = (text: string): string => text.endsWith('\r\n') ? '\r\n' : text.endsWith('\n') ? '\n' : '';
+  const isLine = (text: string): boolean => text.length <= 1024 && text.trim().length > 0
+    && !/[\r\n\0\u2028\u2029]/u.test(text.replace(/\r?\n$/, ''));
+  return isLine(oldText) && isLine(newText) && ending(oldText) === ending(newText);
+}
+
 export const createEditFileTool = (governor: IGovernor) => buildTool({
   name: 'EditFileTool',
   description: `Performs an exact string replacement inside an existing file. This is the correct tool for modifying code: it is surgical, reviewable, and never rewrites the rest of the file. Prefer it over WriteFileTool (full overwrite) and over \`sed\` via BashTool.
@@ -229,6 +237,7 @@ export const createEditFileTool = (governor: IGovernor) => buildTool({
 - **newString** must differ from oldString.
 - The file must already exist; use WriteFileTool to create new files.`,
   isDestructive: true,
+  approvalHandledInternally: true,
   schema: {
     type: 'object',
     properties: {
@@ -281,6 +290,10 @@ export const createEditFileTool = (governor: IGovernor) => buildTool({
       }
       return msg;
     };
+    const rejectProposal = async (errorClass: 'not_found' | 'ambiguous_match' | 'syntax', text: string, reason: string) => {
+      if (globalTransactionManager.isOpen()) return outcomeError(errorClass, await fail(text, reason));
+      return outcomeError(errorClass, text, { editValidationRejected: true });
+    };
 
     const occurrences = countOccurrences(content, args.oldString);
 
@@ -292,7 +305,7 @@ export const createEditFileTool = (governor: IGovernor) => buildTool({
       const fuzzy = findFuzzyMatch(content, args.oldString);
       if (!fuzzy) {
         const hint = closestRegion(content, args.oldString);
-        return outcomeError('not_found', await fail(
+        return rejectProposal('not_found',
           `Error: oldString not found in ${args.path}. The 9-step fuzzy fallback also failed ` +
           `(TrimmedBoundary → LineTrimmed → WhitespaceNormalized → IndentationFlexible → ` +
           `EscapeNormalized → BlockAnchor → ContextAware → MultiOccurrence).` +
@@ -302,7 +315,7 @@ export const createEditFileTool = (governor: IGovernor) => buildTool({
               `smaller edit anchored on a single unique line. Do NOT re-send the same oldString.`
             : ` Re-read the file and copy oldString exactly, including whitespace and indentation.`),
           'oldString not found',
-        ));
+        );
       }
       resolvedOld = fuzzy.resolvedOld;
       matchMethod = fuzzy.method;
@@ -310,10 +323,10 @@ export const createEditFileTool = (governor: IGovernor) => buildTool({
 
     const resolvedCount = countOccurrences(content, resolvedOld);
     if (resolvedCount > 1 && !args.replaceAll) {
-      return outcomeError('ambiguous_match', await fail(
+      return rejectProposal('ambiguous_match',
         `Error: oldString appears ${resolvedCount} times in ${args.path}${matchMethod ? ` (matched via ${matchMethod})` : ''}. Add more surrounding context to make it unique, or pass replaceAll: true.`,
         'ambiguous oldString',
-      ));
+      );
     }
 
     // Use a replacer FUNCTION, not a string: String.replace interprets `$$`, `$&`, `` $` ``, `$'`
@@ -328,11 +341,11 @@ export const createEditFileTool = (governor: IGovernor) => buildTool({
     // newline-stripped newString). Refuse before touching disk.
     const flat = detectCorruptWrite(content, updated, fullPath);
     if (flat) {
-      return outcomeError('syntax', await fail(
+      return rejectProposal('syntax',
         `Edit to ${args.path} refused: ${flat}. No changes were made. ` +
         `Make a smaller, surgical edit and keep newline characters intact in newString.`,
         'corrupt-write refused',
-      ));
+      );
     }
 
     // Edit Shield: refuse an edit that would introduce NEW syntax errors — the broken file never
@@ -346,11 +359,21 @@ export const createEditFileTool = (governor: IGovernor) => buildTool({
           `newString itself. Retry EditFileTool with a smaller oldString copied verbatim from the ` +
           `region above; do not switch write mechanisms.`
         : '';
-      return outcomeError('syntax', await fail(
+      return rejectProposal('syntax',
         `Edit to ${args.path} refused by Edit Shield: ${shield}${approximateMatchDiagnostic}`,
         'edit-shield refused',
-      ));
+      );
     }
+
+    const exportsChanged = compareModuleExports(fullPath, content, updated);
+    const tApprove = Date.now();
+    await governor.approveTaskExecution('FILE_WRITE', {
+      tool: 'EditFileTool', ...args, targetPath: fullPath, context, isDestructive: true,
+      [EXACT_SINGLE_LINE_EDIT]: !matchMethod && resolvedCount === 1 && !args.replaceAll && !exportsChanged
+        && oneLineReplacement(resolvedOld, args.newString),
+    });
+    recordGuard('governor:approve', Date.now() - tApprove);
+    context?.signal?.throwIfAborted();
 
     // Blast-radius gate (no-op unless enabled + interactive + the file owns a HIGH/CRITICAL symbol).
     if (!(await checkBlastRadius(fullPath))) {
@@ -362,7 +385,6 @@ export const createEditFileTool = (governor: IGovernor) => buildTool({
     const approvalSummary = matchMethod
       ? `Edit ${args.path} [APPROXIMATE MATCH via ${matchMethod}]`
       : `Edit ${args.path}`;
-    const exportsChanged = compareModuleExports(fullPath, content, updated);
     const moduleExports = exportsChanged ? [exportsChanged] : [];
     const approved = await requestDiffApproval(withExportSummary(approvalSummary, moduleExports), unifiedDiff(content, updated, args.path));
     if (!approved) return outcomeRejected(await fail(`Edit to ${args.path} rejected by user. No changes were made.`, 'rejected by user'));
@@ -374,6 +396,10 @@ export const createEditFileTool = (governor: IGovernor) => buildTool({
     // Snapshot first so /undo and /diff-file work on every agent edit.
     await backupFile(fullPath);
     try {
+      if (await fs.readFile(fullPath, 'utf8') !== content) {
+        return outcomeError('io', await fail(`Edit to ${args.path} stopped because the file changed. Read it again before retrying.`, 'file changed'));
+      }
+      context?.signal?.throwIfAborted();
       await fs.writeFile(fullPath, updated, 'utf8');
     } catch (e: any) {
       return outcomeError('io', await fail(`Edit to ${args.path} failed while writing: ${e.message}. No changes were applied.`, `write failed: ${e.message}`));

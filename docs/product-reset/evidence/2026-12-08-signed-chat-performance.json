@@ -1,0 +1,613 @@
+{
+  "schemaVersion": 1,
+  "scope": "Desktop performance comparison on one Mac. Local deterministic provider with three running project engines.",
+  "host": {
+    "model": "MacBook Air",
+    "chip": "Apple M3",
+    "ramGiB": 8,
+    "macOS": "27.2.1",
+    "onBattery": true
+  },
+  "fixture": {
+    "projects": 3,
+    "visiblePrefixCharacters": 34280,
+    "streamCadenceMs": 25,
+    "keystrokesPerSample": 85,
+    "activeSamplesPerBuild": 3,
+    "draftExact": true,
+    "automatedInput": "Chromium keyboard events into the production Electron textarea",
+    "timing": "Input event to second requestAnimationFrame. A frame proxy rather than hardware timing.",
+    "ram": "Sampled summed process RSS in MiB. Shared pages can be counted more than once. Includes child processes.",
+    "indexingDisabled": true,
+    "toolCommands": 0,
+    "projectFilesChanged": 0
+  },
+  "baseline": {
+    "rendererEntryBytes": 1476563,
+    "appAsarSha256": "9a3cf6d3d115bb0df41457029119f5bb41e9695a42d80c469994ae7cf8e46ba5",
+    "launchSamplesMs": [
+      448.11,
+      488.05,
+      483.79
+    ],
+    "homeIdleRss": [
+      {
+        "mainMiB": 191.52,
+        "treeMiB": 459.69,
+        "processes": 4
+      },
+      {
+        "mainMiB": 194.45,
+        "treeMiB": 462.5,
+        "processes": 4
+      },
+      {
+        "mainMiB": 194.05,
+        "treeMiB": 462.06,
+        "processes": 4
+      }
+    ],
+    "projectsOpened": [
+      {
+        "mainMiB": 770.02,
+        "treeMiB": 1059.59,
+        "processes": 6
+      }
+    ],
+    "typingIdle": {
+      "eventToSecondFrameMs": {
+        "count": 85,
+        "p50": 26.4,
+        "p95": 32.5,
+        "max": 32.8
+      },
+      "frameGapMs": {
+        "count": 160,
+        "p50": 16.7,
+        "p95": 17.2,
+        "max": 21.1
+      },
+      "longTaskMs": [],
+      "typingAndSettleMs": 2687.01,
+      "draftExact": true
+    },
+    "active": [
+      {
+        "enginesWorking": 3,
+        "resident": {
+          "mainMiB": 661.33,
+          "treeMiB": 1719.97,
+          "processes": 17
+        },
+        "typing": {
+          "eventToSecondFrameMs": {
+            "count": 85,
+            "p50": 23.5,
+            "p95": 29.5,
+            "max": 33.7
+          },
+          "frameGapMs": {
+            "count": 158,
+            "p50": 16.7,
+            "p95": 17.5,
+            "max": 17.7
+          },
+          "longTaskMs": [],
+          "typingAndSettleMs": 2632.05,
+          "draftExact": true
+        },
+        "visibleTables": 115
+      },
+      {
+        "enginesWorking": 3,
+        "resident": {
+          "mainMiB": 665.81,
+          "treeMiB": 1053.94,
+          "processes": 7
+        },
+        "typing": {
+          "eventToSecondFrameMs": {
+            "count": 85,
+            "p50": 24.9,
+            "p95": 30.3,
+            "max": 33.5
+          },
+          "frameGapMs": {
+            "count": 157,
+            "p50": 16.7,
+            "p95": 17.4,
+            "max": 17.7
+          },
+          "longTaskMs": [],
+          "typingAndSettleMs": 2610.33,
+          "draftExact": true
+        },
+        "visibleTables": 115
+      },
+      {
+        "enginesWorking": 3,
+        "resident": {
+          "mainMiB": 670.28,
+          "treeMiB": 1102.2,
+          "processes": 7
+        },
+        "typing": {
+          "eventToSecondFrameMs": {
+            "count": 85,
+            "p50": 23.6,
+            "p95": 30.4,
+            "max": 32.3
+          },
+          "frameGapMs": {
+            "count": 157,
+            "p50": 16.7,
+            "p95": 17.4,
+            "max": 17.6
+          },
+          "longTaskMs": [],
+          "typingAndSettleMs": 2612.35,
+          "draftExact": true
+        },
+        "visibleTables": 115
+      }
+    ],
+    "rendererCpuSamples": [
+      {
+        "sampleWindowMs": 2746,
+        "sampledMarkedLexerMs": 183
+      },
+      {
+        "sampleWindowMs": 2708,
+        "sampledMarkedLexerMs": 180
+      },
+      {
+        "sampleWindowMs": 2705,
+        "sampledMarkedLexerMs": 169
+      }
+    ],
+    "turnSettledRss": {
+      "mainMiB": 680.48,
+      "treeMiB": 1130.59,
+      "processes": 7
+    },
+    "backgroundIdle": {
+      "resident": {
+        "mainMiB": 517.5,
+        "treeMiB": 864.08,
+        "processes": 11
+      },
+      "elapsedMs": 51048.28,
+      "budget": {
+        "resident": 3,
+        "starting": 0,
+        "draining": 0,
+        "queued": 0,
+        "availableBytes": 1814085632,
+        "reservationBytes": 402653184,
+        "reserveBytes": 536870912,
+        "limit": 4
+      },
+      "status": [
+        {
+          "name": "atlas",
+          "status": "idle"
+        },
+        {
+          "name": "beacon",
+          "status": "idle"
+        },
+        {
+          "name": "cedar",
+          "status": "idle"
+        }
+      ]
+    },
+    "followUpRequestsWithPreviousReplyInContext": 1,
+    "auxiliaryTitleCalls": 0,
+    "reopened": {
+      "lists": 115,
+      "fences": 115,
+      "finalMarkers": 1,
+      "tables": 115
+    },
+    "numericReplyReopened": true,
+    "saved": [
+      {
+        "name": "atlas",
+        "inputPresent": true,
+        "savedKeys": [
+          "summary",
+          "state",
+          "inputs"
+        ],
+        "sourceDigest": "fcb7335ea69d4c3d472963b676f1538dea12d2f1496dd8b76816c3d6853f7b71"
+      },
+      {
+        "name": "beacon",
+        "inputPresent": true,
+        "savedKeys": [
+          "summary",
+          "state",
+          "inputs"
+        ],
+        "sourceDigest": "d73e4e9c27e19894744497f275468a4d5570c3687c351aba60faabe05af6f9b5"
+      },
+      {
+        "name": "cedar",
+        "inputPresent": true,
+        "savedKeys": [
+          "summary",
+          "state",
+          "inputs"
+        ],
+        "sourceDigest": "6fbb2db6fe21cdf834439490c200acad686d5ead721c92ab6fb54a2164a37761"
+      }
+    ]
+  },
+  "updated": {
+    "rendererEntryBytes": 1373740,
+    "reopenToHomeMs": 574.52,
+    "appAsarSha256": "32fdde02e8525db5fba9e3ea29ad8ddd92ef2df79cae401c1de858cf52d3d3a2",
+    "launchSamplesMs": [
+      679.46,
+      481.32,
+      484.1
+    ],
+    "homeIdleRss": [
+      {
+        "mainMiB": 156.61,
+        "treeMiB": 389.91,
+        "processes": 4
+      },
+      {
+        "mainMiB": 194.53,
+        "treeMiB": 462.58,
+        "processes": 4
+      },
+      {
+        "mainMiB": 194.23,
+        "treeMiB": 461.95,
+        "processes": 4
+      }
+    ],
+    "projectsOpened": [
+      {
+        "mainMiB": 835.95,
+        "treeMiB": 1095.84,
+        "processes": 4
+      }
+    ],
+    "typingIdle": {
+      "eventToSecondFrameMs": {
+        "count": 85,
+        "p50": 24.1,
+        "p95": 33.5,
+        "max": 36.4
+      },
+      "frameGapMs": {
+        "count": 158,
+        "p50": 16.7,
+        "p95": 17.4,
+        "max": 20.13
+      },
+      "longTaskMs": [],
+      "typingAndSettleMs": 2653.09,
+      "draftExact": true
+    },
+    "active": [
+      {
+        "enginesWorking": 3,
+        "resident": {
+          "mainMiB": 651.33,
+          "treeMiB": 1765.14,
+          "processes": 25
+        },
+        "typing": {
+          "eventToSecondFrameMs": {
+            "count": 85,
+            "p50": 25.7,
+            "p95": 32.4,
+            "max": 33
+          },
+          "frameGapMs": {
+            "count": 158,
+            "p50": 16.7,
+            "p95": 17.6,
+            "max": 17.6
+          },
+          "longTaskMs": [],
+          "typingAndSettleMs": 2640.11,
+          "draftExact": true
+        },
+        "visibleTables": 115
+      },
+      {
+        "enginesWorking": 3,
+        "resident": {
+          "mainMiB": 628.86,
+          "treeMiB": 978.13,
+          "processes": 7
+        },
+        "typing": {
+          "eventToSecondFrameMs": {
+            "count": 85,
+            "p50": 25.1,
+            "p95": 32.4,
+            "max": 33.3
+          },
+          "frameGapMs": {
+            "count": 157,
+            "p50": 16.7,
+            "p95": 17.4,
+            "max": 17.6
+          },
+          "longTaskMs": [],
+          "typingAndSettleMs": 2626.73,
+          "draftExact": true
+        },
+        "visibleTables": 115
+      },
+      {
+        "enginesWorking": 3,
+        "resident": {
+          "mainMiB": 633.88,
+          "treeMiB": 1005.27,
+          "processes": 7
+        },
+        "typing": {
+          "eventToSecondFrameMs": {
+            "count": 85,
+            "p50": 25.5,
+            "p95": 32.1,
+            "max": 33.2
+          },
+          "frameGapMs": {
+            "count": 156,
+            "p50": 16.7,
+            "p95": 17.5,
+            "max": 17.8
+          },
+          "longTaskMs": [],
+          "typingAndSettleMs": 2605.04,
+          "draftExact": true
+        },
+        "visibleTables": 115
+      }
+    ],
+    "rendererCpuSamples": [
+      {
+        "sampleWindowMs": 2753,
+        "sampledMarkedLexerMs": 62
+      },
+      {
+        "sampleWindowMs": 2716,
+        "sampledMarkedLexerMs": 72
+      },
+      {
+        "sampleWindowMs": 2719,
+        "sampledMarkedLexerMs": 78
+      }
+    ],
+    "turnSettledRss": {
+      "mainMiB": 645.55,
+      "treeMiB": 1032.3,
+      "processes": 7
+    },
+    "backgroundIdle": {
+      "resident": {
+        "mainMiB": 378.52,
+        "treeMiB": 732.52,
+        "processes": 11
+      },
+      "elapsedMs": 51051.07,
+      "budget": {
+        "resident": 1,
+        "starting": 0,
+        "draining": 0,
+        "queued": 0,
+        "availableBytes": 2028847104,
+        "reservationBytes": 402653184,
+        "reserveBytes": 536870912,
+        "limit": 4
+      },
+      "status": [
+        {
+          "name": "atlas",
+          "status": "idle"
+        },
+        {
+          "name": "beacon",
+          "status": "stopped"
+        },
+        {
+          "name": "cedar",
+          "status": "stopped"
+        }
+      ]
+    },
+    "followUpRequestsWithPreviousReplyInContext": 1,
+    "auxiliaryTitleCalls": 1,
+    "reopened": {
+      "lists": 115,
+      "fences": 115,
+      "finalMarkers": 1,
+      "tables": 115
+    },
+    "numericReplyReopened": true,
+    "saved": [
+      {
+        "name": "atlas",
+        "inputs": 1,
+        "replies": 1,
+        "replyDigest": "a0e48e4415947ce7f78cf3f63a7cf433c8463abb5955897a3537ad26d00c210a",
+        "sourceDigest": "fcb7335ea69d4c3d472963b676f1538dea12d2f1496dd8b76816c3d6853f7b71"
+      },
+      {
+        "name": "beacon",
+        "inputs": 1,
+        "replies": 1,
+        "replyDigest": "222da1be41efbfe37727370b7a76162b0042da92c152fc00a11c8c2b0ea12acc",
+        "sourceDigest": "d73e4e9c27e19894744497f275468a4d5570c3687c351aba60faabe05af6f9b5"
+      },
+      {
+        "name": "cedar",
+        "inputs": 1,
+        "replies": 1,
+        "replyDigest": "4a4ea9e5de6d03a23ba5b669113a45ccacc952843139069891f8d6d5949f08a9",
+        "sourceDigest": "6fbb2db6fe21cdf834439490c200acad686d5ead721c92ab6fb54a2164a37761"
+      }
+    ]
+  },
+  "afterSigningSeparateObservation": {
+    "spawnToHomeMs": 1281.16,
+    "comparableColdBaseline": false
+  },
+  "layout": {
+    "results": [
+      {
+        "closed": {
+          "innerWidth": 1040,
+          "innerHeight": 620,
+          "windowOverflow": 0,
+          "chatOverflow": 0,
+          "chat": {
+            "left": 247.0390625,
+            "right": 1040
+          },
+          "composer": {
+            "left": 280.0390625,
+            "right": 919
+          },
+          "markdown": {
+            "left": 263.0390625,
+            "right": 1014
+          },
+          "code": {
+            "left": 263.0390625,
+            "right": 1014
+          },
+          "codeOverflow": 0,
+          "task": {
+            "left": 247.0390625,
+            "right": 1040
+          },
+          "outputs": null,
+          "tables": 115
+        },
+        "opened": {
+          "innerWidth": 1040,
+          "innerHeight": 620,
+          "windowOverflow": 0,
+          "chatOverflow": 0,
+          "chat": {
+            "left": 190.9921875,
+            "right": 686.1796875
+          },
+          "composer": {
+            "left": 223.9921875,
+            "right": 565.1796875
+          },
+          "markdown": {
+            "left": 206.9921875,
+            "right": 660.1796875
+          },
+          "code": {
+            "left": 206.9921875,
+            "right": 660.1796875
+          },
+          "codeOverflow": 0,
+          "task": {
+            "left": 190.9921875,
+            "right": 686.1796875
+          },
+          "outputs": {
+            "left": 687.1796875,
+            "right": 1040
+          },
+          "tables": 115
+        }
+      },
+      {
+        "closed": {
+          "innerWidth": 720,
+          "innerHeight": 620,
+          "windowOverflow": 0,
+          "chatOverflow": 0,
+          "chat": {
+            "left": 191,
+            "right": 720
+          },
+          "composer": {
+            "left": 224,
+            "right": 599
+          },
+          "markdown": {
+            "left": 207,
+            "right": 694
+          },
+          "code": {
+            "left": 207,
+            "right": 694
+          },
+          "codeOverflow": 0,
+          "task": {
+            "left": 191,
+            "right": 720
+          },
+          "outputs": null,
+          "tables": 115
+        },
+        "opened": {
+          "innerWidth": 720,
+          "innerHeight": 620,
+          "windowOverflow": 0,
+          "chatOverflow": 0,
+          "chat": {
+            "left": 191,
+            "right": 446
+          },
+          "composer": {
+            "left": 224,
+            "right": 325
+          },
+          "markdown": {
+            "left": 207,
+            "right": 420
+          },
+          "code": {
+            "left": 207,
+            "right": 420
+          },
+          "codeOverflow": 236,
+          "task": {
+            "left": 191,
+            "right": 446
+          },
+          "outputs": {
+            "left": 447,
+            "right": 720
+          },
+          "tables": 115
+        }
+      }
+    ],
+    "settingsLoadedOnClick": true
+  },
+  "verification": {
+    "locallySignedArm64": true,
+    "deepStrictSignature": true,
+    "desktopPackageGate": true,
+    "appActionsGate": true,
+    "typecheck": true,
+    "desktopTestsPassed": 1231,
+    "desktopSuitesPassed": 138,
+    "motionTokens": true,
+    "rejectedAlteredObservations": 10
+  },
+  "limits": [
+    "Provider responses were scripted.",
+    "One hardware and macOS combination.",
+    "CPU profile values are samples, not wall-time reductions.",
+    "Cold launch after a clean installation, mixed build and inference workloads, and a public release remain unmeasured."
+  ]
+}

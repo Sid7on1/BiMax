@@ -2,7 +2,7 @@ import { BudgetVeto } from './budget.veto';
 import { FileSystemVeto } from './fs.veto';
 import { Logger } from '../utils';
 import { GovernorVetoError } from '../core/errors';
-import { IGovernor, IEventBus } from '../core/interfaces';
+import { EXACT_SINGLE_LINE_EDIT, IGovernor, IEventBus } from '../core/interfaces';
 import { GlobalPrompter } from '../engine/prompter';
 import { YoloClassifier } from '../security/yolo.classifier';
 import { engineEvents } from '../engine/events';
@@ -103,8 +103,8 @@ export class Governor implements IGovernor {
     }
 
     // Folder-bound Bimax threads (BIMAX_THREAD_ROOT) cannot inherit bypass or persistent blanket grants.
-    // Creating a new file inside the thread's folder and proven read-only commands are routine; a
-    // replacement, a delete, a shell mutation or any other destructive action needs one fresh answer for
+    // Creating a new file, proven read-only commands, and exact one-line edits in auto mode are routine.
+    // Larger replacements, deletes, shell mutations and other destructive actions need one fresh answer for
     // that exact action, which the app shows in the thread's approval popup.
     if (process.env.BIMAX_THREAD_ROOT && taskType !== 'API_CALL') {
       await enforceThreadScope(payload, payload.context?.cwd || process.cwd());
@@ -123,7 +123,11 @@ export class Governor implements IGovernor {
       let routine = payload.isDestructive === false;
       if (taskType === 'OS_COMMAND') routine = isApprovalReadOnlyShellCommand(payload.command) && !taintCut;
       if (taskType === 'FILE_WRITE' && typeof payload.targetPath === 'string') {
-        try { await fsp.lstat(payload.targetPath); routine = false; }
+        try {
+          const target = await fsp.lstat(payload.targetPath);
+          routine = this.mode === 'auto' && payload.tool === 'EditFileTool'
+            && payload[EXACT_SINGLE_LINE_EDIT] === true && target.isFile() && target.nlink === 1;
+        }
         catch (error: any) { if (error.code === 'ENOENT') routine = true; else throw error; }
       }
       // Say what will happen in words, list every affected item, and say whether it can be undone. The raw
@@ -166,7 +170,7 @@ export class Governor implements IGovernor {
       await this.fs.checkVeto(payload.targetPath);
     }
 
-    if (this.mode === 'bypass' && !taintCut) {
+    if (this.mode === 'bypass' && !taintCut && payload.requireExplicitApproval !== true) {
       Logger.info(`[Governor] ⚠️ Bypassed completely for task: ${taskType}`);
       engineEvents.emit('status', `Approved (Bypassed): ${taskType}`);
       return;
@@ -199,6 +203,7 @@ export class Governor implements IGovernor {
     // Unattended (a night shift): a tainted network command was already refused above — taintRestriction blocks
     // rather than asks when nobody is watching — so what reaches here is decided without a prompt.
     if (this.mode === 'unattended') {
+      if (payload.requireExplicitApproval === true) throw new GovernorVetoError('This extension action requires interactive approval.');
       engineEvents.emit('status', `Approved (unattended): ${taskType}`);
       return;
     }
@@ -214,10 +219,20 @@ export class Governor implements IGovernor {
       if (matchingRule.effect === 'deny') {
         throw new GovernorVetoError(`Rule explicitly denied task: ${taskType}`);
       }
-      if (matchingRule.effect === 'allow' && !taintCut) {
+      if (matchingRule.effect === 'allow' && !taintCut && payload.requireExplicitApproval !== true) {
         engineEvents.emit('status', `Approved (Rule): ${taskType}`);
         return;
       }
+    }
+
+    if (payload.requireExplicitApproval === true) {
+      const label = String(payload.tool || 'extension tool').slice(0, 140);
+      const detail = typeof payload.script === 'string' ? ` (${payload.script.slice(0, 120)})` : '';
+      const reason = taintCut ? `${taintCut.reason}\n` : '';
+      if (await GlobalPrompter.ask(`${reason}Allow ${label}${detail}?`, ['Yes', 'No']) !== 'Yes') {
+        throw new GovernorVetoError('User declined the extension action.');
+      }
+      return;
     }
 
     try {

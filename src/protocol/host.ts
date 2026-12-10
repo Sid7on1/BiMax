@@ -1,7 +1,9 @@
 import { capabilitySnapshot, capabilityMessage } from '../core/capability.status';
 import { EventEmitter } from 'events';
+import { randomUUID } from 'node:crypto';
+import { redactLedgerText } from '../core/execution.ledger';
 import {
-  Outbound, Inbound, ReplyMsg, MenuSelectMsg, CompletionItem, CatalogResultMsg, HostCapability, JsonValue, TurnToolScope,
+  Outbound, Inbound, ReplyMsg, MenuSelectMsg, CompletionItem, CatalogResultMsg, HostCapability, JsonValue, TurnToolScope, ControlsMsg,
   FORWARDED_EVENTS, PROMPT_EVENT, DIFF_PROMPT_EVENT, INPUT_PROMPT_EVENT, HOST_CALL_EVENT,
   PROTOCOL_FEATURES, PROTOCOL_MAX_COMPATIBLE_MAJOR, PROTOCOL_MIN_COMPATIBLE_MAJOR,
   PROTOCOL_SEMVER, PROTOCOL_VERSION, sanitizeArgs,
@@ -32,8 +34,8 @@ export interface HostHandlers {
   onProviderSet?: (input: { name: string; baseURL?: string; apiKey?: string }) => Promise<Omit<CatalogResultMsg, 't' | 'id'>>;
   /** Typed session resume (recovery flows) — restore the saved thread with this id. */
   onResume?: (id: string) => void;
-  /** Atomically apply mode/tier/autonomy controls; the session serializes the underlying actions. */
-  onControls?: (controls: { mode?: string; tier?: string; autonomy?: string }) => void | Promise<void>;
+  /** Atomically apply mode, tier and autonomy controls before a subsequent input. */
+  onControls?: (controls: Omit<ControlsMsg, 't'>) => void | Promise<void>;
 }
 
 /**
@@ -58,6 +60,7 @@ export class ProtocolHost {
   private pending = new Map<number, (answer: string) => void>();
   // Request kind per pending id — resolution announcements skip kind 'input' (may carry secrets).
   private pendingKind = new Map<number, string>();
+  private approvalActivity = new Map<number, { id: string; question: string; timestamp: Date }>();
   private nextRequestId = 1;
 
   /** Announce a request's resolution to in-process observers (ReviewManager). Never for inputs. */
@@ -65,9 +68,24 @@ export class ProtocolHost {
     const kind = this.pendingKind.get(id);
     this.pendingKind.delete(id);
     if (!kind || kind === 'input' || !this.emitter) return;
+    const activity = this.approvalActivity.get(id);
+    this.approvalActivity.delete(id);
+    if (activity) this.publishApproval(activity, interrupted ? 'interrupted'
+      : /^(allow|approve|yes)(\b|$)/i.test(value) ? 'approved'
+        : /^(deny|reject|no|cancel|skip)(\b|$)/i.test(value) ? 'declined' : 'answered');
     try {
       this.emitter.emit('request_resolved', { id, value, ...(interrupted ? { interrupted: true } : {}) });
     } catch { /* observers must never break the wire */ }
+  }
+
+  private publishApproval(activity: { id: string; question: string; timestamp: Date },
+    state: 'waiting' | 'approved' | 'declined' | 'answered' | 'interrupted'): void {
+    try {
+      this.emitter?.emit('message', {
+        id: activity.id, role: 'system', uiComponent: 'approval-activity', content: activity.question,
+        timestamp: activity.timestamp, payload: { state },
+      });
+    } catch { /* Activity display cannot interfere with an approval. */ }
   }
 
   constructor(
@@ -92,6 +110,11 @@ export class ProtocolHost {
     // (ReviewManager). These are internal — deliberately NOT in FORWARDED_EVENTS.
     const announcePending = (id: number, kind: string, question: string, isAsk?: boolean) => {
       this.pendingKind.set(id, kind);
+      if (kind !== 'input' && !isAsk) {
+        const activity = { id: `approval-${randomUUID()}`, question: redactLedgerText(question).slice(0, 300), timestamp: new Date() };
+        this.approvalActivity.set(id, activity);
+        this.publishApproval(activity, 'waiting');
+      }
       try { emitter.emit('request_pending', { id, kind, question, isAsk: !!isAsk }); } catch { /* observers must never break the wire */ }
     };
 
@@ -306,5 +329,6 @@ export class ProtocolHost {
     }
     this.pending.clear();
     this.pendingKind.clear();
+    this.approvalActivity.clear();
   }
 }

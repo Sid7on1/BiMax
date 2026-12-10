@@ -152,3 +152,27 @@ export function isConversational(prompt: string): boolean {
   if (CONVO_META.test(p)) return true;
   return false;
 }
+
+const INLINE_CODE_OPENING = /^(?:please +)?(?:(?:can|could|would) you +)?(?:just +)?(?:(?:give|show|send) me|provide|share|paste|return|reply with|output)\b/i;
+const CODE_DELIVERABLE = /^(?:(?!(?:how|what|where|which|why|if|whether|of|to|for|this|that)\b)[\w+#-]+ +){0,5}(?:code|snippet|example|sample|script|function|program|query|command)\b(?! +(?:review|diff|analysis|explanation|audit|walkthrough|summary|report)\b)/i;
+const CHAT_DESTINATION = /\b(?:inline|in (?:this |the |your )?(?:chat|reply|response)|(?:as|in) a (?:fenced )?code block)\b/i;
+const CODE_WRITING_OPENING = /^(?:please +)?(?:(?:can|could|would) you +)?(?:just +)?(?:write|generate|draft|create)\b/i;
+const PROJECT_DESTINATION = /\b(?:(?:this|that|my|our|the|current|existing) +(repo(?:sitory)?|codebase|project|workspace|branch|folder|directory|file|script|implementation|diff)|working directory)\b/i;
+const ADDITIONAL_ACTION = /(?:\b(?:and(?: then)?|then|also)\s+|[\n;.!?]\s*)(?:please\s+)?(?:save|edit|change|add|update|apply|write|create|run|execute|test|verify|install|commit|publish|open|read|inspect|check|search)\b/i;
+
+/** Requests for source as reply content can use the selected model without granting project tools. */
+export function isInlineCodeRequest(prompt: string): boolean {
+  const text = prompt.trim();
+  if (/^(?:just|only) (?:show me )?(?:the )?(?:code|snippet)[.!\s]*$/i.test(text)) return true;
+  if (/[@`]|https?:\/\/|[/\\][\w.-]|\.[a-z0-9]{1,5}\b/i.test(text)
+    || PROJECT_DESTINATION.test(text) || ADDITIONAL_ACTION.test(text)
+    || DOCUMENT_DELIVERABLE.test(text) || /\b(?:save as|as an artifact|on disk|into a file)\b/i.test(text)) return false;
+  const opening = text.match(INLINE_CODE_OPENING)
+    ?? (CHAT_DESTINATION.test(text) ? text.match(CODE_WRITING_OPENING) : null);
+  return !!opening && CODE_DELIVERABLE.test(text.slice(opening[0].length).trimStart());
+}
+
+/** A question about a past action has no authority to perform that action again. */
+export function isActionStatusQuestion(prompt: string): boolean {
+  return /^(?:did you (?:actually |already )?(?:change|edit|update|modify|fix|add|create|write|save|run|test|check) (?:it|that|anything|(?:the |this )?(?:file|code|tests?)|[\w.-]+\.[a-z0-9]{1,8})|what did you (?:change|edit|update|write|run|test))\s*\?*$/i.test(prompt.trim());
+}

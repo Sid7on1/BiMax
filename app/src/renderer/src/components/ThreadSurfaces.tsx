@@ -17,9 +17,6 @@ import { PathLinkContext } from '../path.links';
 import { loadHistory, remember, stepHistory } from '../quick.history';
 import { shouldSubmitQuickPrompt } from '../quick.submit';
 import { subscribeQuickBootstrap } from '../quick.bootstrap';
-import { ComputerRunControls } from './ComputerRunControls';
-import { ComputerUseOptions } from './ComputerUseOptions';
-import { computerRequest, computerCompletion, type ComputerMode } from '../../../shared/computer';
 import { toolDisplayName, computerUseActivity } from '../tool.display';
 
 /**
@@ -64,14 +61,10 @@ export function ThreadQuickBar(): React.ReactElement {
   const [prompt, setPrompt] = useState('');
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
-  const [cuMode, setCuMode] = useState<ComputerMode>('do');
-  const cuRequest = computerRequest(prompt.trimStart());
   const submitPending = useRef(false);
   const quickOwner = useRef<string | null>(null);
   const promptRef = useRef(prompt); promptRef.current = prompt;
   quickOwner.current = thread?.id ?? null;
-  useEffect(() => { setCuMode('do'); }, [thread?.id, context.root]);
-  useEffect(() => { if (cuRequest === null) setCuMode('do'); }, [cuRequest === null]);
   // N10: a correction's offer to become one of the folder's rules, until saved or dismissed.
   const [teach, setTeach] = useState<{ root: string; rule: string; samples: string[] } | null>(null);
   // What the task gets as context: what was open when ⌘2 was pressed, plus anything dropped on the bar.
@@ -264,18 +257,16 @@ export function ThreadQuickBar(): React.ReactElement {
     const submittedDraft = prompt;
     const text = prompt.trim(), owner = thread?.id ?? null;
     if (!text || submitPending.current) return;
-    if (cuRequest !== null && !cuRequest) { setError('Describe the task after @CU.'); return; }
     if (!thread && !context.root) { setError(context.error || 'Choose a folder for this task first.'); return; }
     submitPending.current = true; setSending(true); setError('');
-    const route = cuRequest !== null ? { kind: 'computer-use' as const, mode: cuMode } : undefined;
     try {
-      const result = await window.bimax.threads.quickSubmit(text, { attachments, root: thread ? undefined : context.root ?? undefined, threadId: thread?.id, route });
+      const result = await window.bimax.threads.quickSubmit(text, { attachments, root: thread ? undefined : context.root ?? undefined, threadId: thread?.id });
       // A late send acknowledgement cannot erase a different conversation's draft.
       if (quickOwner.current !== owner && quickOwner.current !== result?.id) return;
       if (!result?.ok) { setError(result?.error || 'Could not start the task.'); return; }
       if (promptRef.current !== submittedDraft) return;
       history.current = remember(history.current, text); historyCursor.current = null; draft.current = '';
-      setPrompt(''); setAttachments([]); setCuMode('do');
+      setPrompt(''); setAttachments([]);
     } catch (e) { if (quickOwner.current === owner) setError((e as Error).message); }
     finally { submitPending.current = false; setSending(false); }
   }
@@ -399,9 +390,6 @@ export function ThreadQuickBar(): React.ReactElement {
       }}
     >
       <div ref={header}>
-      {computerCompletion(prompt, input.current?.selectionStart ?? prompt.length) && cuRequest === null && <button type="button" className="computer-completion" onClick={() => { setPrompt('@CU '); input.current?.focus(); }}>@CU · Let Bimax use your computer</button>}
-      <ComputerRunControls threadId={thread?.id} onReuse={setPrompt} />
-      {cuRequest !== null && <ComputerUseOptions mode={cuMode} onMode={setCuMode} onRecipe={setPrompt} key={thread?.id ?? context.root ?? 'draft'} threadId={thread?.id} disabled={sending} onRemove={() => setPrompt(cuRequest)} />}
       <div className="quick-header quick-drag">
         {talking ? (
           <span className="talk-orb quick-talk-orb" data-state={talk.view.state} style={{ '--talk-level': talk.view.level.toFixed(2) } as React.CSSProperties} aria-hidden />
@@ -428,7 +416,6 @@ export function ThreadQuickBar(): React.ReactElement {
           }}
           onKeyDown={(e) => {
             // Enter while dictating stops listening (the last words settle); Enter again sends.
-            if ((e.key === 'Tab' || e.key === 'Enter') && computerCompletion(prompt, e.currentTarget.selectionStart) && cuRequest === null) { e.preventDefault(); setPrompt('@CU ' + prompt.slice(e.currentTarget.selectionStart)); return; }
             if (shouldSubmitQuickPrompt(e.nativeEvent)) { e.preventDefault(); if (dictation.state !== 'idle') dictation.stop(); else void submit(); }
             // ↑ at the start (or in an empty field) recalls earlier prompts; ↓ walks back to what was being typed.
             const field = e.currentTarget;

@@ -1,0 +1,37 @@
+{
+  "appAsarSha256": "42b6daa8e46481a02d812f84e5d3ba463826d1f9127ee9f8ebd3c76ec59e3352",
+  "viewport": {
+    "width": 720,
+    "height": 480
+  },
+  "checks": {
+    "projectlessWelcomeHasNoRailAndSettingsReachable": true,
+    "pinClickClosedAndReopenedSidebar": 3,
+    "providerManagerReachableAndReturnsToSettings": true,
+    "singleModelSelectedFromLiveLoopbackCatalog": true,
+    "catalogRequests": 2,
+    "tokenLimitsPersistedAfterClosingSettings": {
+      "daily": 123456,
+      "perRun": 9001
+    },
+    "settingsHorizontalOverflowPx": 0,
+    "tokenLimitsSearchFindsUsage": true
+  },
+  "scope": "Locally signed arm64 app with a disposable profile, local repository and loopback provider catalog",
+  "installedAppReplaced": false,
+  "verification": {
+    "desktopTypecheck": true,
+    "productionBuild": true,
+    "jest": {
+      "suites": 6,
+      "passed": 154
+    },
+    "signature": true,
+    "desktopPackage": true,
+    "appActions": true
+  },
+  "screenshot": {
+    "path": "/private/tmp/bimax-settings-cleanup-signed.PkJnXy/qa.png",
+    "sha256": "dc91f33b9dc8e957797561b4378a87b8bc229b8efb0c4d4c8efcaeacf31e83cd"
+  }
+}

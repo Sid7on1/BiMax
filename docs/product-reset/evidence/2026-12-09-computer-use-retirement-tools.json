@@ -1,0 +1,241 @@
+{
+  "registeredBuiltIns": [
+    "AskUserTool",
+    "BashTool",
+    "ChangeDirectoryTool",
+    "CodeSearchTool",
+    "CompletionCheckTool",
+    "ComposerIngestTool",
+    "ComposerSearchTool",
+    "ContextArchiveTool",
+    "CreateDirectoryTool",
+    "DeleteTool",
+    "DocumentTool",
+    "EditFileTool",
+    "FactQueryTool",
+    "FreeContextTool",
+    "GitTool",
+    "GlobTool",
+    "GoalsTool",
+    "GraphContextTool",
+    "GraphQueryTool",
+    "GrepTool",
+    "LspQueryTool",
+    "McpManageTool",
+    "MemoryQueryTool",
+    "ModeTool",
+    "ModelManageTool",
+    "MultiEditTool",
+    "NotebookEditTool",
+    "OrganizePlanTool",
+    "OutcomeTool",
+    "OutputTool",
+    "PlanTool",
+    "ReadDocumentTool",
+    "ReadFileTool",
+    "RegisterAgentTool",
+    "RelatedTestsTool",
+    "RememberTool",
+    "ScoutTool",
+    "SkillAuthorTool",
+    "SkillInstallTool",
+    "SkillTool",
+    "SocketQueryTool",
+    "SpawnSubagentTool",
+    "SymbolEditTool",
+    "TaskViewTool",
+    "TasksTool",
+    "ThreadMessageTool",
+    "TodoWriteTool",
+    "ToolSearchTool",
+    "ToolWorkflowTool",
+    "WakeTool",
+    "WebFetchTool",
+    "WebSearchTool",
+    "WorkspaceTool",
+    "WriteFileTool"
+  ],
+  "registeredCount": 54,
+  "artifactPublishedAndRead": true,
+  "artifactSha256": "eadcca7a0ab5050e0fd1aaaf47cbbe5f6723a9d103f4195623deff63476e7c11",
+  "deferredMemoryToolDiscovered": true,
+  "legacyPromptRejectedBeforeProvider": true,
+  "legacyFlagsEnabled": true,
+  "computerBridgeAbsent": true,
+  "asarSha256": "b1cf23ae93a6f869c9c5271194e3ba04a34cf553eed7267f079e03c961ed3de3",
+  "exposedTools": [
+    "AskUserTool",
+    "BashTool",
+    "ChangeDirectoryTool",
+    "CompletionCheckTool",
+    "CreateDirectoryTool",
+    "DeleteTool",
+    "DocumentTool",
+    "EditFileTool",
+    "FindProjectFiles",
+    "GitTool",
+    "GlobTool",
+    "GrepTool",
+    "MemoryQueryTool",
+    "MultiEditTool",
+    "OrganizePlanTool",
+    "OutcomeTool",
+    "OutputTool",
+    "PlanProjectRepair",
+    "ReadDocumentTool",
+    "ReadFileTool",
+    "ReadProjectFiles",
+    "RelatedTestsTool",
+    "SkillTool",
+    "SymbolEditTool",
+    "TaskViewTool",
+    "TasksTool",
+    "ThreadMessageTool",
+    "TodoWriteTool",
+    "ToolSearchTool",
+    "WakeTool",
+    "WebFetchTool",
+    "WebSearchTool",
+    "WriteFileTool"
+  ],
+  "results": [
+    {
+      "name": "GlobTool",
+      "returnedResult": true
+    },
+    {
+      "name": "GrepTool",
+      "returnedResult": true
+    },
+    {
+      "name": "ReadFileTool",
+      "returnedResult": true
+    },
+    {
+      "name": "GitTool",
+      "returnedResult": true
+    },
+    {
+      "name": "EditFileTool",
+      "returnedResult": true
+    }
+  ],
+  "approvals": [
+    {
+      "action": "Approve plan",
+      "afterDispatch": "EditFileTool"
+    },
+    {
+      "action": "Allow",
+      "afterDispatch": "EditFileTool"
+    },
+    {
+      "action": "Allow",
+      "afterDispatch": "BashTool"
+    }
+  ],
+  "planningRounds": 2,
+  "appliedCalls": [
+    {
+      "name": "GlobTool",
+      "inApprovedPlan": false
+    },
+    {
+      "name": "GrepTool",
+      "inApprovedPlan": false
+    },
+    {
+      "name": "ReadFileTool",
+      "inApprovedPlan": false
+    },
+    {
+      "name": "GitTool",
+      "inApprovedPlan": false
+    },
+    {
+      "name": "EditFileTool",
+      "inApprovedPlan": false
+    },
+    {
+      "name": "EditFileTool",
+      "inApprovedPlan": true
+    },
+    {
+      "name": "BashTool",
+      "inApprovedPlan": true
+    }
+  ],
+  "outcome": "completed",
+  "savedCalls": [
+    {
+      "name": "GlobTool",
+      "status": "success"
+    },
+    {
+      "name": "GrepTool",
+      "status": "success"
+    },
+    {
+      "name": "ReadFileTool",
+      "status": "success"
+    },
+    {
+      "name": "GitTool",
+      "status": "success"
+    },
+    {
+      "name": "ReadFileTool",
+      "status": "success"
+    },
+    {
+      "name": "EditFileTool",
+      "status": "success"
+    },
+    {
+      "name": "BashTool",
+      "status": "success"
+    }
+  ],
+  "failedBaseline": true,
+  "independentlyPassedTestCount": 1,
+  "protectedReadmeExact": true,
+  "actualChangedPaths": [
+    "README.md",
+    "label.cjs"
+  ],
+  "reviewShowsChangedFile": true,
+  "reviewShowsRunnerResult": true,
+  "terminalRanAndRetainedOutput": true,
+  "filesPanelShowsSourceAndReadBack": true,
+  "liveSuccessfulTools": [
+    "BashTool",
+    "EditFileTool",
+    "GitTool",
+    "GlobTool",
+    "GrepTool",
+    "OutputTool",
+    "ReadFileTool",
+    "ToolSearchTool"
+  ],
+  "verificationScope": {
+    "profile": "disposable",
+    "provider": "scripted loopback",
+    "window": [
+      720,
+      480
+    ],
+    "updatedInstalledApp": false,
+    "builtInSchemaAndCancellationChecked": 54,
+    "targetedJest": {
+      "suitesPassed": 11,
+      "testsPassed": 103
+    },
+    "bun": {
+      "testsPassed": 131,
+      "testsFailed": 1,
+      "failure": "Scanned PDF Vision OCR returned empty text."
+    },
+    "packageGateRejectsPreviousBundle": true,
+    "localSignatureVerified": true
+  }
+}

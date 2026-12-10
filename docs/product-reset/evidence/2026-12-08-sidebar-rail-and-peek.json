@@ -1,0 +1,44 @@
+{
+  "appAsarSha256": "d93709cff665811a0fd579b2ad16487e11b07c7b5770631e7913d7e07efa2640",
+  "viewport": {
+    "width": 720,
+    "height": 480
+  },
+  "checks": {
+    "pinHoverDoesNotRevealSidebar": true,
+    "edgeOpensAndClosesFromLeft": {
+      "opening": "0.36s",
+      "closing": "0.32s",
+      "chatWidthKept": 674
+    },
+    "rapidReentryReversesTheExit": true,
+    "permanentRailRoutesAndCornerLayout": {
+      "leftRadius": "7px",
+      "rightRadius": "7px",
+      "railWidth": 46,
+      "chatWidth": 231,
+      "rightEdge": 720,
+      "viewport": 720,
+      "horizontalOverflow": 0
+    },
+    "reducedMotionAndClickOnlyPin": true
+  },
+  "scope": "Separate locally signed arm64 build with a disposable Bimax profile and project",
+  "liveInstalledApplicationLeftRunning": true,
+  "verification": {
+    "desktopTypecheck": true,
+    "productionBuild": true,
+    "jest": {
+      "suites": 4,
+      "passed": 102
+    },
+    "strictBundleSignature": true,
+    "sameLocalSigningRequirement": true,
+    "desktopPackageGate": true,
+    "appActionsGate": true
+  },
+  "screenshot": {
+    "path": "/private/tmp/bimax-sidebar-rail-signed.Fz16TT/qa.png",
+    "sha256": "c815369748d8f0ace3f440fc56052315c129986914a63f2b320be9e4460cf79a"
+  }
+}

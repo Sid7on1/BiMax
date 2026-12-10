@@ -340,7 +340,7 @@ export function buildUiSnapshot(graphStore?: IGraphStore, toolRegistry?: ToolReg
     if (s) {
       git = {
         branch: s.branch,
-        dirty: s.added.length + s.modified.length + s.deleted.length + s.unstaged.length,
+        dirty: s.added.length + s.modified.length + s.deleted.length + s.untracked.length,
         ahead: s.ahead,
         behind: s.behind,
       };

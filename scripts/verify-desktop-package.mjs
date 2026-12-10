@@ -14,7 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { verifyArcSource } from '../app/scripts/computer-source.mjs';
+import { runInNewContext } from 'node:vm';
 
 const require = createRequire(import.meta.url);
 const asar = require('../app/node_modules/@electron/asar');
@@ -66,10 +66,11 @@ const engineDir = path.dirname(files.engine);
 const wasm = readdirSync(engineDir).filter((f) => f.endsWith('.wasm'));
 if (!wasm.length) fail(`engine bundle ships no .wasm assets; tree-sitter will not load: ${engineDir}`);
 
-// Legacy CU remains retired; the explicitly selected arc driver ships separately. A packaged bundle that has grown a Computer Use sidecar back is a
-// regression, so assert their ABSENCE rather than their presence.
+// The complete Computer Use runtime is retired, including every formerly optional driver.
 for (const forbidden of [
   path.join(contents, 'XPCServices'),
+  path.join(contents, 'Resources', 'cu-runtime'),
+  path.join(contents, 'Resources', 'arc-runtime'),
   path.join(contents, 'MacOS', 'bimax-cu-bridge'),
   path.join(contents, 'MacOS', 'bimax-cu-service'),
   path.join(contents, 'MacOS', 'bimax-desktop-helper'),
@@ -90,6 +91,7 @@ for (const name of ['@trycua', '@ubjs']) {
 }
 
 const packagedMain = asar.extractFile(files.asar, 'out/main/index.js').toString('utf8');
+const packagedPreload = asar.extractFile(files.asar, 'out/preload/index.js').toString('utf8');
 
 if (existsSync(path.join(contents, 'Resources', 'notch')) ||
     packagedMain.includes('Show Bimax in the Notch')) {
@@ -97,43 +99,33 @@ if (existsSync(path.join(contents, 'Resources', 'notch')) ||
 }
 
 for (const marker of ['Let Tasks Look at Other Apps', 'Let Tasks Use Other Apps',
-  'createLookService', 'createLookDriver']) {
-  if (packagedMain.includes(marker)) fail(`retired Computer Use integration is packaged: ${marker}`);
+  'createLookService', 'createLookDriver', 'BimaxCuTool', 'computer:control', 'computer:targets',
+  'computer:state', 'Computer Use…']) {
+  if (packagedMain.includes(marker) || packagedPreload.includes(marker)) {
+    fail(`retired Computer Use integration is packaged: ${marker}`);
+  }
 }
-const arcRuntime = path.join(contents, 'Resources', 'cu-runtime');
-const arcExecutable = path.join(arcRuntime, 'bimax-cu', 'bimax-cu');
-if (!existsSync(arcExecutable)) fail('missing internal Bimax CU runtime');
-const arcIdentity = JSON.parse(execFileSync(arcExecutable, ['--identity'], { encoding: 'utf8', timeout: 30000 }));
-const nativeOperations = JSON.parse(execFileSync(arcExecutable, ['--operations'], { encoding: 'utf8', timeout: 30000 }));
-const fixtureOperations = JSON.parse(readFileSync(new URL('../app/src/__tests__/fixtures/computer-operations.json', import.meta.url), 'utf8'));
-if (JSON.stringify(nativeOperations) !== JSON.stringify(fixtureOperations)) {
-  fail('Computer Use routing test fixture differs from the packaged native operation schema');
-}
-const arcProvenance = JSON.parse(readFileSync(path.join(arcRuntime, 'provenance.json'), 'utf8'));
-const arcSource = verifyArcSource(path.join(arcRuntime, 'upstream-source'), arcProvenance);
-const arcComponents = JSON.parse(execFileSync(arcExecutable, ['--components'], { encoding: 'utf8', timeout: 30000 }));
-if (arcComponents.name !== 'Bimax CU' || arcComponents.transport !== 'private-child' ||
-    JSON.stringify(arcComponents.modules) !== JSON.stringify(arcSource.modules)) fail('not all Arc package modules are frozen into Bimax CU');
-for (const command of ['mcp', 'run']) {
-  let refused = false;
-  try { execFileSync(arcExecutable, [command], { encoding: 'utf8', input: '', timeout: 30000, stdio: 'pipe' }); }
-  catch (error) { refused = error.status === 2 && String(error.stderr).includes('app-owned feature'); }
-  if (!refused) fail(`Bimax CU exposes the upstream ${command} command instead of the private app feature`);
-}
-if (arcIdentity.name !== 'Bimax CU' || arcIdentity.driver !== 'arc_cua.driver.Driver' || !arcIdentity.frozen ||
-    arcIdentity.backend_version !== '0.1.1' || arcIdentity.transport !== 'private-child' || arcIdentity.commit !== '74ffae1108b1cb4b1f6b161084af12646f544ba5' ||
-    arcProvenance.commit !== arcIdentity.commit) fail('arc helper identity/provenance mismatch');
-const nativeStatusReply = execFileSync(arcExecutable, [], { encoding: 'utf8', timeout: 30000,
-  input: JSON.stringify({ id: 1, operation: 'status', arguments: {} }) + '\n' });
-const nativeStatus = JSON.parse(nativeStatusReply.trim()).result;
-if (nativeStatus?.isError || !nativeStatus?.data?.permissions) fail('arc status fails from the shipped standalone executable');
-const mcpHandshake = JSON.parse(execFileSync(arcExecutable, [], { encoding: 'utf8', timeout: 30000,
-  input: JSON.stringify({ id: 2, jsonrpc: '2.0', method: 'initialize', params: {} }) + '\n' }).trim());
-if (!mcpHandshake.error?.message?.includes('private operation contract') || mcpHandshake.result) fail('Bimax CU accepts an MCP initialize handshake');
-const actualArcTools = JSON.parse(execFileSync(arcExecutable, ['--operations'], { encoding: 'utf8', timeout: 30000 }));
-if (JSON.stringify(actualArcTools) !== JSON.stringify(JSON.parse(readFileSync(path.join(arcRuntime, 'operations.json'), 'utf8')))) fail('arc tools do not match the executed runtime');
-if (!packagedMain.includes('bimax-cu') || !packagedMain.includes('BimaxCuTool') || packagedMain.includes('proxy.cjs')) fail('main app does not connect arc');
 const packagedEngine = readFileSync(files.engine, 'utf8');
+// Review and the worker independently open the same saved repair plan. Verify both compiled
+// readers can accept real route filenames before shipping a mixed-generation local update.
+for (const [label, source] of [['main', packagedMain], ['engine', packagedEngine]]) {
+  const predicate = /^function validRepairFile\(\w+\) \{\n[^\n]+\n\}/m.exec(source)?.[0];
+  if (!predicate) fail(`packaged ${label} is missing the repair path validator`);
+  const passed = runInNewContext(`${predicate}\nvalidRepairFile('apps/mobile/app/(tabs)/[id].tsx') && !validRepairFile('../[id].tsx')`,
+    {}, { timeout: 100 });
+  if (passed !== true) fail(`packaged ${label} rejects Expo routes or accepts traversal in a saved plan`);
+  const progress = /^function stageProgress\([^\n]+\{\n[\s\S]*?^\}/m.exec(source)?.[0];
+  if (!progress) fail(`packaged ${label} is missing staged repair progress`);
+  const retry = runInNewContext(`${progress}
+    const stages = [{file: 'app/chat/[id].tsx'}];
+    const failed = {state:'failed', kind:'edit', tool:'EditFileTool', path:stages[0].file};
+    const checkpoint = {planApproval:'approved', steps:[failed]};
+    const rejectsUnknownEffect = stageProgress(checkpoint, stages) === undefined;
+    failed.rejectedEditFingerprint = 'a'.repeat(64);
+    rejectsUnknownEffect && stageProgress(checkpoint, stages)?.pending.has(stages[0].file)
+  `, { stageFiles: stage => [stage.file] }, { timeout: 100 });
+  if (retry !== true) fail(`packaged ${label} cannot distinguish a rejected edit from an unknown effect`);
+}
 for (const name of ['LookAtAppTool', 'PressInAppTool', 'TypeInAppTool', 'ScrollInAppTool']) {
   if (packagedEngine.includes(name)) fail(`retired Computer Use engine tool is packaged: ${name}`);
 }
@@ -161,6 +153,5 @@ if (!/new\s+(?:[\w$]+\.)*Worker\s*\(/.test(packagedMain)) {
 
 console.log(`desktop package gate: PASS ${bundle}`);
 console.log(`desktop package gate: PASS ${expectedArchitecture} app executable and bundled engine`);
-console.log('desktop package gate: PASS internal Bimax CU with pinned Arc backend; no MCP proxy or legacy driver');
-console.log(`desktop package gate: PASS all ${arcSource.files} Arc source files and ${arcSource.modules.length} frozen modules; upstream MCP entry refused`);
+console.log('desktop package gate: PASS retired Computer Use payload and IPC are absent');
 console.log('desktop package gate: PASS packaged run resolves the engine from the bundle, as a worker thread, with no override');

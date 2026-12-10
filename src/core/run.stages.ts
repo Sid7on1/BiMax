@@ -11,20 +11,25 @@ export interface RepairStage {
   goal?: string;
 }
 
+export const MAX_RUN_STEPS = 128;
+
 export function stageFiles(stage: RepairStage): string[] {
   return [stage.file, ...(stage.additionalFiles ?? [])];
 }
 
-function validFile(file: unknown): file is string {
-  return typeof file === 'string' && file.length <= 240 && /^[\w-][\w.-]*(?:\/[\w-][\w.-]*)*$/.test(file);
+// Edit paths are literal filesystem paths, including Expo/Next route segments. They never
+// become command arguments. Check argv and evidence paths keep their separate validation.
+export function validRepairFile(file: unknown): file is string {
+  return typeof file === 'string' && file.length <= 240 && file.split('/').every(segment =>
+    /^(?:[\w-][\w.-]*|(?:\[(?:\.\.\.)?[\w-]+\]|\[\[\.\.\.[\w-]+\]\])(?:\.[\w.-]+)?|\([\w-]+\))$/.test(segment));
 }
 
 export function validRepairStages(value: unknown): value is RepairStage[] {
-  if (!Array.isArray(value) || value.length < 1 || value.length > 8 || (value.length === 1 && !value[0]?.generalCheck)) return false;
+  if (!Array.isArray(value) || !value.length || value.length >= MAX_RUN_STEPS) return false;
   if (!value.every(stage =>
-    stage && validFile(stage.file)
+    stage && validRepairFile(stage.file)
     && (stage.additionalFiles === undefined || (Array.isArray(stage.additionalFiles)
-      && stage.additionalFiles.length <= 3 && stage.additionalFiles.every(validFile)))
+      && stage.additionalFiles.length < MAX_RUN_STEPS && stage.additionalFiles.every(validRepairFile)))
     && typeof stage.command === 'string' && stage.command.length <= 400
     && stage.command === normalizeVerificationCommand(stage.command)
     && (stage.generalCheck === undefined ? checkpointVerificationCommand(stage.command)
@@ -40,8 +45,11 @@ export function validRepairStages(value: unknown): value is RepairStage[] {
   })) return false;
   const files = value.flatMap(stageFiles);
   const protectedFiles = new Set(value.flatMap(stage => stage.generalCheck ? [stage.generalCheck.evidenceFile] : []));
-  return new Set(files).size === files.length && !files.some(file => protectedFiles.has(file))
-    && new Set(value.map(stage => stage.command)).size === value.length;
+  return files.length + value.length <= MAX_RUN_STEPS && !files.some(file => protectedFiles.has(file))
+    && value.every(stage => {
+      const edits = stageFiles(stage);
+      return new Set(edits).size === edits.length;
+    });
 }
 
 export function repairStageLines(stages: readonly RepairStage[]): string {
@@ -51,19 +59,4 @@ export function repairStageLines(stages: readonly RepairStage[]): string {
     if (!check) return info;
     return `${info}\n   Check source: ${check.evidenceFile}\n   Require exit code 0${check.successLine ? ` and the output line ${JSON.stringify(check.successLine)}` : ''}`;
   }).join('\n\n');
-}
-
-/** Bind only explicit, sequential file/check pairs in the person's instruction. */
-export function repairStages(prompt: string): RepairStage[] | undefined {
-  const entries = prompt.split(/\r?\n/).map(line => line.trim()).filter(line => /^\d+\.\s/.test(line));
-  const stages: RepairStage[] = [];
-  for (const [index, entry] of entries.entries()) {
-    const match = /^(\d+)\. Edit `([^`]+)`[^;`]*; verify with `([^`]+)`\.?$/i.exec(entry);
-    if (!match || Number(match[1]) !== index + 1) return undefined;
-    const command = normalizeVerificationCommand(match[3]);
-    const packageDir = javascriptRepairCheck(command)?.packageDir;
-    stages.push({ file: match[2], ...(packageDir ? { packageDir } : {}), command });
-  }
-  if (validRepairStages(stages)) return stages;
-  return undefined;
 }

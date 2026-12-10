@@ -1,0 +1,148 @@
+{
+  "appAsarSha256": "a5e02368578c628cd70da7d2aa67fd161d9f96690d1a9576ba9ed8006056e6ef",
+  "viewport": {
+    "width": 720,
+    "height": 480
+  },
+  "checks": {
+    "darkDocked": {
+      "opacity": "1",
+      "width": "1px",
+      "color": "rgb(36, 36, 36)",
+      "content": "\"\""
+    },
+    "darkClosed": {
+      "opacity": "1",
+      "width": "1px",
+      "color": "rgb(36, 36, 36)",
+      "content": "\"\""
+    },
+    "darkPeek": {
+      "opacity": "1",
+      "width": "1px",
+      "color": "rgb(36, 36, 36)",
+      "content": "\"\""
+    },
+    "animationMs": {
+      "dockOpen": {
+        "elapsed": 200,
+        "frames": 13,
+        "first": 0,
+        "last": 190
+      },
+      "peekOpen": {
+        "elapsed": 200,
+        "frames": 13,
+        "first": -255,
+        "last": 0
+      },
+      "dockClose": {
+        "elapsed": 183,
+        "frames": 12,
+        "first": 190,
+        "last": 0
+      },
+      "peekClose": {
+        "elapsed": 183,
+        "frames": 12,
+        "first": 0,
+        "last": -255,
+        "leaveDelayMs": 132
+      }
+    },
+    "reentryAndRailCrossing": true,
+    "dividerCheckRejectsHiddenLine": true,
+    "lightClosed": {
+      "opacity": "1",
+      "width": "1px",
+      "color": "rgb(222, 222, 217)",
+      "content": "\"\""
+    },
+    "reducedMotion": true
+  },
+  "installedPath": "/Applications/Bimax.app",
+  "signature": {
+    "deepStrictPassed": true,
+    "sameDesignatedRequirement": true
+  },
+  "rollbackBundleRetained": true,
+  "verified": {
+    "typecheck": true,
+    "productionBuild": true,
+    "package": true,
+    "appActions": true,
+    "jest": {
+      "suites": 5,
+      "passed": 127
+    }
+  },
+  "liveProfile": {
+    "identicalProfileEntriesOnSwap": 1015,
+    "savedChats": 179,
+    "savedChatsMatchedAfterLaunch": 179,
+    "settingsMatchedAfterLaunch": true,
+    "artifactsMatchedAfterLaunch": true,
+    "tokenLedgerFilesMatchedAfterLaunch": true,
+    "normalWindowOpenedConfirmedByUser": true,
+    "macOSKeychainPromptObserved": true
+  },
+  "scope": "Locally signed app at the installed path. UI tests used a disposable profile and project. The normal user profile was verified separately after launch.",
+  "dividerPixels": {
+    "dark": {
+      "rail": [
+        13,
+        13,
+        15
+      ],
+      "divider": [
+        36,
+        36,
+        36
+      ],
+      "chat": [
+        13,
+        13,
+        15
+      ],
+      "rowsChecked": [
+        85,
+        180,
+        260,
+        410
+      ]
+    },
+    "light": {
+      "rail": [
+        252,
+        252,
+        251
+      ],
+      "divider": [
+        222,
+        222,
+        217
+      ],
+      "chat": [
+        252,
+        252,
+        251
+      ],
+      "rowsChecked": [
+        85,
+        180,
+        260,
+        410
+      ]
+    }
+  },
+  "screenshots": {
+    "dark": {
+      "path": "/private/tmp/bimax-fast-sidebar.LkFrrW/ui-check-closed-dark.png",
+      "sha256": "6db3b0949ce7b6809840ccedeaa7c671c725df27708f080f072a0baecb80b028"
+    },
+    "light": {
+      "path": "/private/tmp/bimax-fast-sidebar.LkFrrW/ui-check-closed-light.png",
+      "sha256": "ec257f883a4da6abe2a548b44a15bb95056ef91fe0c5d9d6bb48445d74bf3d3b"
+    }
+  }
+}

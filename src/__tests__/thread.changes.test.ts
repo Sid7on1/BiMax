@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { approvalCard, deletesOutsideBin, planFileChange, planShellChange } from '../tools/thread.changes';
+import { isApprovalReadOnlyShellCommand } from '../tools/shell.readonly';
 
 /**
  * Approval cards in plain language. Measured 2026-09-13: `cd …/Desktop && mv "DEV" "2026-09-13_DEV"` was shown as
@@ -50,6 +51,25 @@ test('read-only commands need no card; anything unparsed is described honestly a
   expect(plan.kind).toBe('command');
   expect(plan.undoable).toBe(false);
   expect(approvalCard(plan, 'OS_COMMAND', { command: "sed -i '' 's/a/b/' notes.txt" }).body).toContain('can’t be undone');
+});
+
+test('compound file inspection requires no change card', () => {
+  const command = 'ls -la apps/mobile && echo "---APP---" && cat apps/mobile/package.json; ls apps/mobile/components 2>/dev/null | head -50';
+  expect(isApprovalReadOnlyShellCommand(command)).toBe(true);
+  expect(planShellChange(command, root, root)).toBeNull();
+});
+
+test.each([
+  'ls -la && touch new.txt',
+  'ls -la; cat notes.txt > copy.txt',
+  'ls -la && cat notes.txt 2> errors.log',
+  'ls -la && node -e "console.log(1)"',
+  'ls -la && /tmp/cat notes.txt',
+  'ls -la || cat notes.txt',
+  'ls -la && cat "$UNKNOWN"',
+  'ls -la && printf -v NAME value',
+])('compound inspection preserves approval for %s', command => {
+  expect(isApprovalReadOnlyShellCommand(command)).toBe(false);
 });
 
 test('file tools: a new file is a creation, an existing one a replacement, a delete a Bin move', () => {

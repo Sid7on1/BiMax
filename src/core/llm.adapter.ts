@@ -884,7 +884,8 @@ export class LlmAdapter implements LLMProvider {
       // status and would otherwise count as a timeout — a user interrupting three long streams
       // must never open the breaker. Record nothing for aborts.
       if (!isUserAbort(e, options.signal)) this.providerBreaker.record(isProviderFault(status) ? Outcome.Failure : Outcome.Success);
-      yield { type: 'error', message: e.message, recoverable, kind, retryAfterSecs };
+      yield { type: 'error', message: e.message, status, recoverable, kind, retryAfterSecs,
+        ...(e instanceof ProviderStallError ? { stallPhase: e.phase } : {}) };
     } finally {
       // Consumers may return from this generator while it is paused at a yielded
       // event. That bypasses both the loop and catch; release the HTTP stream here.

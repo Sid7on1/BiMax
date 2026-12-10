@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Repository artifact cleanliness.
 //
-// Generated runtime state (computer-use session files, recordings, caches) belongs in a user or
+// Generated runtime state (sessions, recordings, caches) belongs in a user or
 // temporary directory, never in the checkout. A test or a dev run that writes one into the tree
 // leaves a file that looks like source in `git status` — `app/.bimax/computer/session.json` was
 // exactly that. This check fails the gate rather than leaving it to be noticed by hand.
@@ -15,8 +15,9 @@ const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '
 
 /** Paths that are runtime state wherever they appear inside the checkout. */
 const FORBIDDEN = [
-  { pattern: /(^|\/)\.bimax\//, why: 'computer-use runtime state belongs in the project the user opened, not in this repository' },
+  { pattern: /(^|\/)\.bimax\//, why: 'runtime state belongs in the project the user opened, not in this repository' },
   { pattern: /(^|\/)out\/renderer\//, why: 'build output' },
+  { pattern: /^(?:app\/(?:arc-runtime|cu-runtime|native\/computer)|archive\/computer-use)\//, why: 'retired Computer Use material belongs in the external archive' },
 ];
 
 const status = execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], {
@@ -26,6 +27,7 @@ const status = execFileSync('git', ['status', '--porcelain', '--untracked-files=
 const offenders = [];
 for (const line of status.split('\n')) {
   if (!line.trim()) continue;
+  if (line.slice(0, 2).trim() === 'D') continue;
   const file = line.slice(3).trim();
   for (const rule of FORBIDDEN) {
     if (rule.pattern.test(file)) offenders.push({ file, why: rule.why });

@@ -1,5 +1,24 @@
 # Non-CU round three: provider request lifetime — 2026-10-12
 
+## Desktop single-model timeout follow-up — 2026-12-09
+
+When the selected model's response stalls, Desktop reports that attempt
+without reissuing the same stalled request. The 60-second inter-chunk
+watchdog stays in effect. Other classified transient failures retain their
+existing recovery path. A terminal stall closes the model's prior exchange
+with a failure marker. Idle clears the visible in-flight buffers, and simple
+greetings in project chats use the existing tool-free path on the selected
+model.
+[Installed provider-stall evidence](evidence/2026-12-09-installed-provider-stall.json).
+
+A later Nemotron Ultra turn produced a mid-stream timeout after 63.7 seconds.
+Reopening the signed app in an isolated profile and sending the same HTML
+prompt completed and rendered HTML after 70.2 seconds. The first meaningful
+provider data arrived after 1.7 seconds. This single retest did not reproduce
+the stall. It leaves intermittent hosted reliability unmeasured and does not
+change the model selection or watchdog. The same model also completed a fresh
+read-only file tool check. [Signed retest](evidence/2026-12-09-signed-coding-tools.json).
+
 **Status: Implemented and locally verified.** This continues records 85–86 and the owner's
 engineering request. This slice changes only the coding engine's provider request lifecycle.
 Computer Use implementation and UI design remain excluded. No app installation, hosted-provider

@@ -1,9 +1,11 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { ThreadHistoryPage, ThreadSelection } from '../shared/threads';
 import type { WindowChromeState } from '../shared/window.chrome';
-import type { ComputerRoute, ComputerTargets, ComputerRunState, ComputerControl } from '../shared/computer';
 import type { TokenUsageView } from '../shared/token.usage';
 import type { RunTimeline, TokenLimits } from '../../../src/engine/api';
+import type { ExtensionResult, SkillCatalogView, SkillDetails, SkillImportView, SkillScope } from '../shared/extensions';
+import type { McpSettingsRequest, McpSettingsResponse } from '../../../src/mcp/settings.contract';
+import type { MarketAction } from '../shared/extension.market';
 
 /**
  * The renderer's only door to the engine. Mirrors the NDJSON protocol 1:1 — `send` takes a
@@ -34,6 +36,33 @@ export interface OrganizeView {
   tree: Array<{ folder: string; files: Array<{ name: string; from: string; group: string; byYou: boolean }> }>;
 }
 const api = {
+  extensionsMarket: {
+    request: <T>(project: string, request: MarketAction): Promise<ExtensionResult<T>> => ipcRenderer.invoke('extensions:market', project, request),
+  },
+  mcpServers: {
+    request: (project: string, request: McpSettingsRequest): Promise<McpSettingsResponse> => ipcRenderer.invoke('mcp:settings', project, request),
+  },
+  skills: {
+    list: (): Promise<ExtensionResult<SkillCatalogView>> => ipcRenderer.invoke('skills:list'),
+    details: (project: string, scope: SkillScope, folder: string): Promise<ExtensionResult<SkillDetails>> =>
+      ipcRenderer.invoke('skills:details', project, scope, folder),
+    pick: (): Promise<ExtensionResult<SkillImportView>> => ipcRenderer.invoke('skills:pick'),
+    import: (project: string, scope: 'project' | 'home', token: string): Promise<ExtensionResult<SkillCatalogView>> =>
+      ipcRenderer.invoke('skills:import', project, scope, token),
+    setEnabled: (project: string, scope: 'project' | 'home', folder: string, enabled: boolean): Promise<ExtensionResult<SkillCatalogView>> =>
+      ipcRenderer.invoke('skills:enable', project, scope, folder, enabled),
+  },
+  account: {
+    state: () => ipcRenderer.invoke('account:state'),
+    onState: (callback: (state: import('../shared/account').AccountState) => void) => subscribe('account:changed', callback),
+    providers: () => ipcRenderer.invoke('account:providers'),
+    sendCode: (email: string) => ipcRenderer.invoke('account:send-code', email),
+    verifyCode: (email: string, code: string) => ipcRenderer.invoke('account:verify-code', email, code),
+    signIn: (provider: import('../shared/account').AccountProvider) => ipcRenderer.invoke('account:sign-in', provider),
+    cancelSignIn: () => ipcRenderer.invoke('account:cancel'),
+    signOut: () => ipcRenderer.invoke('account:sign-out'),
+    usage: () => ipcRenderer.invoke('account:usage'),
+  } satisfies import('../shared/account').AccountApi,
   mobile: {
     status: () => ipcRenderer.invoke('mobile:status'),
     enable: (address:string) => ipcRenderer.invoke('mobile:enable',address),
@@ -55,15 +84,6 @@ const api = {
     resize: (owner: string, token: string, bounds: import('../shared/outputs').PreviewBounds): Promise<boolean> => ipcRenderer.invoke('outputs:preview-resize', owner, token, bounds),
     stop: (owner: string, token: string): Promise<boolean> => ipcRenderer.invoke('outputs:preview-stop', owner, token),
     onPreview: (cb: (event: import('../shared/outputs').PreviewEvent) => void) => subscribe('outputs:preview-event', cb),
-  },
-  computer: {
-    state: (threadId: string): Promise<ComputerRunState | null> => ipcRenderer.invoke('computer:state', threadId),
-    onState: (cb: (event: { id: string; state: ComputerRunState }) => void): (() => void) => subscribe('computer:state', cb),
-    control: (threadId: string, revision: string, action: ComputerControl, candidate?: number): Promise<boolean> => ipcRenderer.invoke('computer:control', threadId, revision, action, candidate),
-    save: (threadId: string, revision: string, name: string): Promise<boolean> => ipcRenderer.invoke('computer:save', threadId, revision, name),
-    recipes: (threadId?: string): Promise<Array<{ name: string; text: string }>> => ipcRenderer.invoke('computer:recipes', threadId),
-    targets: (threadId?: string, pid?: number): Promise<ComputerTargets> => ipcRenderer.invoke('computer:targets', threadId, pid),
-    cancelTargets: (threadId?: string): Promise<boolean> => ipcRenderer.invoke('computer:cancel-targets', threadId),
   },
   // Dictation (main/voice.ts): events arrive only in the window that started it.
   voice: {
@@ -107,7 +127,7 @@ const api = {
     olderMessages: (id: string, revision: number, before: number): Promise<ThreadHistoryPage | null> =>
       ipcRenderer.invoke('threads:older-messages', id, revision, before),
     onSelected: (cb: (value: ThreadSelection) => void) => subscribe('threads:selected', cb),
-    create: () => ipcRenderer.invoke('threads:new'),
+    create: (reserved?: string[]): Promise<string | null> => ipcRenderer.invoke('threads:new', reserved),
     select: (id: string) => ipcRenderer.invoke('threads:select', id),
     start: (id: string) => ipcRenderer.invoke('threads:start', id),
     stop: (id: string) => ipcRenderer.invoke('threads:stop', id),
@@ -120,7 +140,7 @@ const api = {
     pickFolder: () => ipcRenderer.invoke('threads:pick-folder'),
     // The welcome screen: choose a folder and open the ⌘2 bar on it (backlog N14).
     startInFolder: () => ipcRenderer.invoke('threads:start-in-folder'),
-    quickSubmit: (prompt: string, options?: { attachments?: unknown[]; root?: string; route?: ComputerRoute; threadId?: string }) => ipcRenderer.invoke('threads:quick-submit', prompt, options),
+    quickSubmit: (prompt: string, options?: { attachments?: unknown[]; root?: string; threadId?: string }) => ipcRenderer.invoke('threads:quick-submit', prompt, options),
     hide: () => ipcRenderer.send('threads:hide'),
     approvals: () => ipcRenderer.invoke('threads:approvals'),
     onApprovals: (cb: (value: any) => void) => subscribe('threads:approvals', cb),
@@ -133,6 +153,8 @@ const api = {
     archive: (id: string) => ipcRenderer.invoke('threads:archive', id),
     unarchive: (id: string) => ipcRenderer.invoke('threads:unarchive', id),
     moveToBin: (id: string, archived: boolean) => ipcRenderer.invoke('threads:bin', id, archived),
+    binProjectChat: (root: string, id: string, legacy: boolean): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke('threads:bin-project-chat', root, id, legacy),
     undoBin: (id: string) => ipcRenderer.invoke('threads:undo-bin', id),
     // The ⌘2 bar: its own thread, its own message stream, and its size.
     quickCurrent: () => ipcRenderer.invoke('threads:quick-current'),
@@ -188,8 +210,8 @@ const api = {
     rulesPick: () => ipcRenderer.invoke('threads:rules-pick'),
   },
   send: (msg: unknown): void => ipcRenderer.send('engine:send', msg, activeThreadId),
-  submit: (threadId: string, inputId: string, display: string, text: string, route?: ComputerRoute): Promise<{ ok: boolean; error?: string }> =>
-    ipcRenderer.invoke('engine:submit', threadId, inputId, display, text, route),
+  submit: (threadId: string, inputId: string, display: string, text: string): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('engine:submit', threadId, inputId, display, text),
   onMessage: (cb: (msg: unknown, threadId?: string) => void): (() => void) => {
     const h = (_e: unknown, msg: unknown, threadId?: string): void => cb(msg, threadId);
     ipcRenderer.on('engine:msg', h);
@@ -229,7 +251,7 @@ const api = {
   },
   /** A menu-bar command for the page (main/app.menu.ts): the same actions the keyboard map runs. */
   onMenuCommand: (cb: (command: string) => void): (() => void) => subscribe('menu:command', cb),
-  /** A system sound: "Sound when a task finishes" (quick settings), played by main with shell.beep(). */
+  /** A system sound: "Sound when a task finishes" (Settings), played by main with shell.beep(). */
   beep: (): void => ipcRenderer.send('app:beep'),
   /** Tells main which appearance is showing, so the native vibrancy material matches it. */
   setAppearance: (appearance: 'auto' | 'moonlight' | 'starlight'): void =>
@@ -288,6 +310,12 @@ const api = {
   },
   getProject: (): Promise<string> => ipcRenderer.invoke('app:get-project'),
   recentProjects: (): Promise<string[]> => ipcRenderer.invoke('app:recent-projects'),
+  welcome: {
+    pickProject: (): Promise<import('../shared/welcome').WelcomeProject | null> => ipcRenderer.invoke('welcome:pick-project'),
+    evidence: (): Promise<import('../shared/welcome').WelcomeEvidence | null> => ipcRenderer.invoke('welcome:evidence'),
+    sample: (): Promise<import('../shared/welcome').WelcomeSample | null> => ipcRenderer.invoke('welcome:sample'),
+    finishAlert: (id: string): Promise<boolean> => ipcRenderer.invoke('welcome:finish-alert', id),
+  },
   openProject: (dir: string): Promise<string | null> => ipcRenderer.invoke('app:open-project', dir),
   rendererReady: (): void => ipcRenderer.send('app:renderer-ready'),
   // Phase 9 contextual runtime surface. Both reads are bounded snapshots; the single write can
@@ -353,7 +381,7 @@ const api = {
   exportDiagnostics: (): Promise<'saved' | 'cancelled' | 'failed'> =>
     ipcRenderer.invoke('trust:export-diagnostics'),
   pty: {
-    create: (cols: number, rows: number): Promise<number> => ipcRenderer.invoke('pty:create', cols, rows),
+    create: (cols: number, rows: number, project: string): Promise<number> => ipcRenderer.invoke('pty:create', cols, rows, project),
     input: (id: number, data: string): void => ipcRenderer.send('pty:input', id, data),
     resize: (id: number, cols: number, rows: number): void => ipcRenderer.send('pty:resize', id, cols, rows),
     kill: (id: number): void => ipcRenderer.send('pty:kill', id),

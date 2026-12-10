@@ -18,7 +18,7 @@ export interface GitStatus {
   modified: string[];
   added: string[];
   deleted: string[];
-  unstaged: string[];
+  untracked: string[];
   ahead: number;
   behind: number;
 }
@@ -32,18 +32,24 @@ export function getGitStatus(cwd: string): GitStatus | null {
     // stderr is silenced ('ignore') so a transient git error (detached HEAD mid-rebase, unborn HEAD)
     // never leaks a `fatal:` line to the terminal — we handle failure via the null return instead.
     const branch = execSync('git rev-parse --abbrev-ref HEAD', { cwd, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'ignore'] }).trim();
-    const statusOut = execSync('git status --porcelain', { cwd, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'ignore'] });
+    const statusOut = execFileSync('git', ['status', '--porcelain=v1', '-z'], {
+      cwd, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'ignore'],
+    });
     const modified: string[] = [];
     const added: string[] = [];
     const deleted: string[] = [];
-    const unstaged: string[] = [];
-    for (const line of statusOut.split('\n').filter(Boolean)) {
-      const staged = line[0];
-      const file = line.slice(3);
-      if (staged === 'M') modified.push(file);
-      else if (staged === 'A') added.push(file);
-      else if (staged === 'D') deleted.push(file);
-      else if (line[1] !== ' ') unstaged.push(file);
+    const untracked: string[] = [];
+    const entries = statusOut.split('\0');
+    for (let index = 0; index < entries.length - 1; index++) {
+      const entry = entries[index];
+      const status = entry.slice(0, 2);
+      const file = entry.slice(3);
+      // The two columns describe the index and working tree. A rename or copy has a second path.
+      if (/[RC]/.test(status)) index++;
+      if (status === '??') untracked.push(file);
+      else if (status.includes('D')) deleted.push(file);
+      else if (status.includes('A')) added.push(file);
+      else modified.push(file);
     }
     // Ahead/behind only exist when the branch has an upstream; a local-only repo has none,
     // so isolate this lookup — its failure must not void the whole status.
@@ -52,7 +58,7 @@ export function getGitStatus(cwd: string): GitStatus | null {
       const branchOut = execSync('git rev-list --left-right --count HEAD...@{upstream}', { cwd, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'ignore'] }).trim();
       if (branchOut.includes('\t')) [ahead, behind] = branchOut.split('\t').map(Number);
     } catch { /* no upstream — leave ahead/behind at 0 */ }
-    return { branch, modified, added, deleted, unstaged, ahead, behind };
+    return { branch, modified, added, deleted, untracked, ahead, behind };
   } catch { return null; }
 }
 

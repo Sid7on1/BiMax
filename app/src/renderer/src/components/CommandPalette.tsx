@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Search, FolderOpen, GitCompareArrows, SquareTerminal, Settings, SquarePen, PanelsTopLeft, Sun, Moon, Files,
+  Search, FolderOpen, GitCompareArrows, SquareTerminal, Settings, SquarePen, PanelsTopLeft, Files,
   Map as MapIcon, BrainCircuit, Activity, Square, RefreshCw, type LucideIcon,
 } from 'lucide-react';
 import { Dialog, DialogContent, DialogTitle } from './ui/dialog';
@@ -8,11 +8,11 @@ import { paletteEntries, movePaletteSelection, firstPaletteSelection, type Palet
 import { cn } from '../lib/cn';
 
 const GROUP_ICONS = { Task: SquarePen, Project: FolderOpen, Evidence: GitCompareArrows, Workspace: SquareTerminal,
-  App: Settings, Layout: PanelsTopLeft, Appearance: Sun, Editor: Files };
+  App: Settings, Layout: PanelsTopLeft, Editor: Files };
 /** A command whose own picture says more than its group's — the palette had one icon per command before item 35. */
 const COMMAND_ICONS: Partial<Record<PaletteCommand, LucideIcon>> = {
   files: Files, map: MapIcon, memory: BrainCircuit, chats: Files, 'app-health': Activity,
-  'stop-task': Square, moonlight: Moon, 'refresh-git': RefreshCw,
+  'stop-task': Square, 'refresh-git': RefreshCw,
 };
 
 export function CommandPalette({ open, onClose, onCommand, available }: {

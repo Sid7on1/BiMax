@@ -259,7 +259,7 @@ export class RealEngineAdapter implements EnginePort {
           if (msg.role === 'system' && msg.level !== 'warn' && msg.level !== 'error') continue;
           messages.push({ id: msg.id, role: msg.role, content: reserve(msg.content), reasoning: item.thought ? reserve(item.thought) : undefined,
             at: new Date(msg.timestamp).getTime(), status: msg.level });
-        } else messages.push({ id: `tool-${item.call.id}`, role: 'tool', content: reserve(item.call.toolName), status: item.call.status });
+        } else messages.push({ id: `tool-${item.call.activityId ?? item.call.id}`, role: 'tool', content: reserve(item.call.toolName), status: item.call.status });
         if (messages.length > 4000) throw new Error('Conversation exceeds the phone history limit');
       }
       messages.forEach(Object.freeze); Object.freeze(messages);

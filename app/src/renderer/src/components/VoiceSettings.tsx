@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Play } from 'lucide-react';
+import { AudioLines, Play } from 'lucide-react';
+import { Button } from './ui/button';
 import type { VoiceSettingsView } from '../../../preload/index';
 
 /**
@@ -16,6 +17,9 @@ export function VoiceSettings(): React.ReactElement {
   const [rate, setRate] = useState(1);
   const [updates, setUpdates] = useState(false);
   const [barge, setBarge] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+  const [error, setError] = useState('');
 
   useEffect(() => {
     void window.bimax.voice.voices().then((value) => {
@@ -24,61 +28,104 @@ export function VoiceSettings(): React.ReactElement {
     }).catch(() => setView(null));
   }, []);
 
-  const choose = (nextVoice: string, nextRate: number): void => {
-    setVoice(nextVoice); setRate(nextRate);
-    void window.bimax.voice.choose(nextVoice, nextRate);
-  };
-
-  if (view === undefined) return <div className="mt-6 h-16 animate-pulse rounded-xl bg-raise" />;
-  if (!view || !view.voices.length) {
-    return <p className="mt-6 text-xs text-faint">Bimax could not list this Mac’s voices. Talk mode uses the Mac’s own voice.</p>;
+  async function choose(nextVoice: string, nextRate: number): Promise<void> {
+    setSaving(true);
+    setError('');
+    try {
+      if (!await window.bimax.voice.choose(nextVoice, nextRate)) throw new Error('Voice selection could not be saved.');
+      setVoice(nextVoice);
+      setRate(nextRate);
+    } catch {
+      setError('Voice selection could not be saved. Try again.');
+    } finally {
+      setSaving(false);
+    }
   }
-  const automatic = view.voices.find((v) => v.id === view.automatic);
-  return (
-    <div className="mt-2 space-y-5">
-      <label className="block">
-        <span className="text-[13px] font-medium text-ink">Voice</span>
-        <span className="mt-0.5 block text-[11.5px] text-dim">The voice Bimax speaks with in talk mode.</span>
-        <select value={voice} onChange={(e) => choose(e.target.value, rate)} className="mt-2 w-full max-w-[420px] rounded-lg border border-line bg-raise px-2.5 py-1.5 text-[13px] text-ink">
-          <option value="">Automatic{automatic ? ` · ${automatic.name} (${QUALITY[automatic.quality]})` : ''}</option>
-          {view.voices.map((v) => <option key={v.id} value={v.id}>{v.name} · {v.language} · {QUALITY[v.quality]}</option>)}
-        </select>
-      </label>
-      <div>
-        <span className="text-[13px] font-medium text-ink">Speaking speed</span>
-        <div className="mt-2 flex flex-wrap gap-1.5" role="radiogroup" aria-label="Speaking speed">
-          {view.rates.map((r) => (
-            <button key={r} role="radio" aria-checked={rate === r} onClick={() => choose(voice, r)}
-              className={`rounded-lg border px-2.5 py-1 text-[12px] ${rate === r ? 'border-ember/60 bg-ember/10 text-ink' : 'border-line text-dim hover:text-ink'}`}>
-              {speed(r)}
-            </button>
-          ))}
+
+  async function preview(): Promise<void> {
+    setPreviewing(true);
+    setError('');
+    try {
+      if (!await window.bimax.voice.preview(voice, rate)) throw new Error('Preview was unavailable.');
+    } catch {
+      setError('Voice preview is unavailable. Try again.');
+    } finally {
+      setPreviewing(false);
+    }
+  }
+
+  if (view === undefined) return <p role="status" className="settings-message">Reading the voices installed on this Mac…</p>;
+  if (!view || !view.voices.length) return <p role="status" className="settings-message">
+    Installed voices could not be listed. Talk mode uses the Mac’s default voice.
+  </p>;
+
+  const automatic = view.voices.find(candidate => candidate.id === view.automatic);
+  const selected = view.voices.find(candidate => candidate.id === voice) ?? automatic;
+  return <>
+    <section className="settings-capability-hero" aria-label="Voice preview">
+      <span className="settings-capability-icon" aria-hidden><AudioLines size={18} /></span>
+      <div className="min-w-0 flex-1">
+        <h3>{selected?.name ?? 'Automatic voice'}</h3>
+        <p>{selected ? `${selected.language} · ${QUALITY[selected.quality]}` : 'Uses your Mac’s voice'} · {speed(rate)} speed</p>
+      </div>
+      <Button size="sm" variant="outline" disabled={saving || previewing} onClick={() => void preview()}>
+        <Play size={13} aria-hidden />{previewing ? 'Starting…' : 'Preview'}
+      </Button>
+    </section>
+    {error && <p className="settings-message" role="alert">{error}</p>}
+    <section className="settings-section" aria-label="Speech">
+      <h3>Speech</h3>
+      <div className="settings-panel">
+        <label className="settings-row">
+          <span className="settings-row-copy"><strong>Voice</strong><span className="settings-row-description">Choose from voices installed on this Mac.</span></span>
+          <select aria-label="Voice" value={voice} disabled={saving} onChange={event => void choose(event.target.value, rate)}
+            className="settings-select settings-select--native">
+            <option value="">Automatic</option>
+            {view.voices.map(candidate => <option key={candidate.id} value={candidate.id}>
+              {candidate.name} · {candidate.language} · {QUALITY[candidate.quality]}
+            </option>)}
+          </select>
+        </label>
+        <div className="settings-row flex-wrap">
+          <div className="settings-row-copy"><strong id="voice-speed-label">Speaking speed</strong></div>
+          <div className="settings-voice-speeds" role="radiogroup" aria-labelledby="voice-speed-label">
+            {view.rates.map(value => <label key={value}>
+              <input className="sr-only" type="radio" name="settings-voice-speed" disabled={saving}
+                value={value} checked={rate === value} onChange={() => void choose(voice, value)} />
+              <span>{speed(value)}</span>
+            </label>)}
+          </div>
         </div>
       </div>
-      <label className="flex max-w-[520px] items-start gap-2.5">
-        <input type="checkbox" className="mt-0.5" checked={updates} onChange={(e) => { setUpdates(e.target.checked); void window.bimax.voice.speakUpdates(e.target.checked); }} />
-        <span>
-          <span className="block text-[13px] font-medium text-ink">Speak when a task finishes</span>
-          <span className="mt-0.5 block text-[11.5px] text-dim">When a task you are not looking at finishes, Bimax says so out loud — its name, how it ended, and the first sentence of its answer.</span>
-        </span>
-      </label>
-      <label className="flex max-w-[520px] items-start gap-2.5">
-        <input type="checkbox" className="mt-0.5" checked={barge} onChange={(e) => { setBarge(e.target.checked); void window.bimax.voice.bargeIn(e.target.checked); }} />
-        <span>
-          <span className="block text-[13px] font-medium text-ink">Interrupt by speaking (experimental)</span>
-          <span className="mt-0.5 block text-[11.5px] text-dim">Talk mode keeps listening while Bimax speaks, so you can just start talking. It uses the Mac’s echo cancellation; with headphones it works best. Takes effect the next time talk mode starts.</span>
-        </span>
-      </label>
-      <button onClick={() => void window.bimax.voice.preview(voice, rate)} className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-1.5 text-[12.5px] text-ink hover:bg-hover">
-        <Play size={12} aria-hidden /> Preview
-      </button>
-      {view.onlyBasic ? (
-        <p className="max-w-[520px] rounded-xl border border-amber/30 bg-amber/8 px-3 py-2 text-[12px] text-amber">
-          Only basic voices are installed. For a natural voice, download a Premium or Enhanced one in System Settings → Accessibility → Spoken Content → System voice → Manage Voices, then choose it here.
-        </p>
-      ) : (
-        <p className="text-[11.5px] text-dim">Premium and Enhanced voices sound the most natural.</p>
-      )}
-    </div>
-  );
+    </section>
+    <section className="settings-section" aria-label="Spoken behavior">
+      <h3>Spoken behavior</h3>
+      <div className="settings-panel">
+        <label className="settings-row">
+          <span className="settings-row-copy">
+            <strong>Speak when a task finishes</strong><span className="settings-row-description">Announce the result of tasks you’re not currently viewing.</span>
+          </span>
+          <input type="checkbox" aria-label="Speak when a task finishes" checked={updates}
+            onChange={event => {
+              const checked = event.target.checked;
+              setUpdates(checked);
+              void window.bimax.voice.speakUpdates(checked).catch(() => setError('Could not save spoken updates.'));
+            }} />
+        </label>
+        <label className="settings-row">
+          <span className="settings-row-copy">
+            <strong>Interrupt by speaking</strong><span className="settings-row-description">Experimental. Takes effect the next time you start talk mode.</span>
+          </span>
+          <input type="checkbox" aria-label="Interrupt by speaking" checked={barge} onChange={event => {
+            const checked = event.target.checked;
+            setBarge(checked);
+            void window.bimax.voice.bargeIn(checked).catch(() => setError('Could not save voice interruptions.'));
+          }} />
+        </label>
+      </div>
+    </section>
+    {view.onlyBasic && <p className="settings-message">
+      Only basic voices are installed. Add Premium or Enhanced voices in System Settings → Accessibility → Spoken Content.
+    </p>}
+  </>;
 }

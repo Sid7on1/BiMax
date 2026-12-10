@@ -13,8 +13,8 @@ import {
  * live transcript to `<project>/.breakglass/sessions/<id>.jsonl`, one JSON line per entry:
  *
  *   - chat messages as their MessageEntry shape (the format SessionStore has always read), and
- *   - finished tool calls as `{ role: 'tool', toolName, input, output, … }` lines, which
- *     messageEntriesToLLM folds into context on resume and front-ends replay as tool cards.
+ *   - tool activity as `{ role: 'tool', toolName, input, output, … }` lines. The reader merges a
+ *     tracked start and result by activity ID before restoring tool cards or model context.
  *
  * The session (file + meta record) is created LAZILY on the first user/assistant message, so boot
  * chatter and onboarding menus never litter the list with empty "Untitled" threads. `/clear`
@@ -60,6 +60,7 @@ export class SessionRecorder {
     this.append({
       role: 'tool',
       id: call.id,
+      activityId: call.activityId,
       toolName: call.toolName,
       input: call.input,
       output: String(call.output ?? '').slice(0, TOOL_OUTPUT_CAP),
@@ -126,6 +127,7 @@ export function startSessionRecorder(): SessionRecorder {
   if (recorder) return recorder;
   recorder = new SessionRecorder();
   engineEvents.on('message', (m: MessageEntry) => recorder?.onMessage(m));
+  engineEvents.on('tool_call', (c: ToolCallEntry) => { if (c.activityId) recorder?.onToolResult(c); });
   engineEvents.on('tool_call_result', (c: ToolCallEntry) => recorder?.onToolResult(c));
   engineEvents.on('clear', () => recorder?.rotate());
   engineEvents.on('shutdown', () => recorder?.shutdown());

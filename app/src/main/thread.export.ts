@@ -3,6 +3,7 @@ import { Marked } from 'marked';
 import type { TranscriptItem } from '../renderer/src/engine.state';
 import type { MessageEntry, ToolCallEntry } from '../renderer/src/protocol';
 import type { ThreadSummary } from '../shared/threads';
+import { recoverTimelineEntries } from '../../../src/protocol/presentation';
 
 /**
  * Export a conversation (backlog N4): Markdown to keep or send, and a PDF drawn from the same Markdown.
@@ -78,13 +79,15 @@ export function sessionItems(jsonl: string): TranscriptItem[] {
   const items: TranscriptItem[] = [];
   const toolItem = (call: Record<string, unknown>): TranscriptItem => ({ kind: 'tool', call: {
     id: String(call.id ?? ''), toolName: String(call.toolName ?? 'tool'), input: String(call.input ?? ''),
+    activityId: typeof call.activityId === 'string' ? call.activityId : undefined,
     output: String(call.output ?? ''), status: call.status === 'error' ? 'error' : 'success', startTime: String(call.startTime ?? ''),
   } satisfies ToolCallEntry });
+  const entries: Record<string, unknown>[] = [];
   for (const line of jsonl.split('\n')) {
     if (!line.trim()) continue;
-    let entry: Record<string, unknown>;
-    try { entry = JSON.parse(line); } catch { continue; }
-    if (!entry || typeof entry !== 'object') continue;
+    try { entries.push(JSON.parse(line)); } catch { /* Skip a partial or unreadable line. */ }
+  }
+  for (const entry of recoverTimelineEntries(entries)) {
     if (entry.role === 'tool') { items.push(toolItem(entry)); continue; }
     if (entry.role === 'assistant' && Array.isArray(entry.toolCalls)) for (const call of entry.toolCalls) items.push(toolItem(call));
     if (entry.role === 'user' || entry.role === 'assistant' || entry.role === 'system') items.push({ kind: 'msg', msg: entry as unknown as MessageEntry });

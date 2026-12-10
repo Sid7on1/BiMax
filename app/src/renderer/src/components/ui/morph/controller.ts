@@ -3,10 +3,8 @@
  *
  * This is the piece that makes a Seed Morph a *physical* object rather than a scheduled animation.
  * It holds `(value, velocity)` for x, y, width, height and radius, and every frame it steps them
- * toward whatever the current target is. Nothing here has a timeline, an elapsed time or a
- * duration — which is precisely why every interruption in the brief (close mid-open, reopen
- * mid-close, resize mid-flight, switch to another seed) is handled by *changing a target*, with no
- * cancel, no restart and no special case.
+ * toward whatever the current target is. A region can opt into fixed timing when it must match
+ * a CSS transition, as the pinned sidebar does with the edge preview.
  *
  * ## One clock for everything
  *
@@ -50,6 +48,16 @@ import {
 } from './tokens';
 
 export type MorphState = 'closed' | 'opening' | 'open' | 'closing';
+
+interface TimedTransition {
+  durationMs: number;
+  ease: (progress: number) => number;
+}
+
+export interface MorphTiming {
+  open: TimedTransition;
+  close: TimedTransition;
+}
 
 /** What the driver publishes each frame. Read-only; the driver owns the storage. */
 export interface MorphFrame {
@@ -106,6 +114,7 @@ export interface MorphOptions {
   onSettled?: () => void;
   /** Honour `prefers-reduced-motion`. Injected so the tests can exercise both paths. */
   reducedMotion?: () => boolean;
+  timing?: () => MorphTiming | undefined;
 }
 
 /* ------------------------------------------------------------ shared clock */
@@ -194,6 +203,7 @@ export class MorphController {
   /** Whether the current flight has an honest origin. Published on every frame — see `MorphFrame`. */
   private seeded = false;
   private target: MorphGeometry | null = null;
+  private timedFlight: { from: MorphGeometry; elapsedMs: number; transition: TimedTransition } | null = null;
   /** The whole flight's length, seed ↔ destination: the span of a menu's speed limit (`limitSpeed`). */
   private flightSpan = 0;
   private token: MotionToken = MOTION.seedPanel;
@@ -251,6 +261,7 @@ export class MorphController {
     this.target = destination;
     this.flightSpan = largestTravel(this.launchGeometry(seed, destination), destination);
     this.state = 'opening';
+    this.beginTimedFlight('open');
     this.start();
   }
 
@@ -270,6 +281,7 @@ export class MorphController {
     this.flightSpan = largestTravel(this.target, destination);
     this.token = this.reduced() ? MOTION.reducedMotion : dismissForKind(this.options.kind());
     this.state = 'closing';
+    this.beginTimedFlight('close');
     this.start();
   }
 
@@ -287,12 +299,16 @@ export class MorphController {
       ? this.launchGeometry(seed, destination)
       : destination;
     this.flightSpan = largestTravel(this.launchGeometry(seed, destination), destination);
-    this.start();
+    // A closing pane changes its own measured width. Keep its original deadline
+    // while those resize callbacks follow the animation.
+    if (live.has(this)) this.publish();
+    else this.start();
   }
 
   /** Drop to the target immediately, no motion. Used by the watchdog and on dispose. */
   finish(): void {
     if (!this.target) return;
+    this.timedFlight = null;
     this.x = settle(this.target.x);
     this.y = settle(this.target.y);
     this.w = settle(this.target.width);
@@ -323,6 +339,10 @@ export class MorphController {
   advance(dt: number): void {
     const target = this.target;
     if (!target) return;
+    if (this.timedFlight) {
+      this.advanceTimedFlight(target, dt);
+      return;
+    }
 
     const spring = this.gradedSpring(target);
     this.x = step(this.x, target.x, spring, dt);
@@ -356,6 +376,37 @@ export class MorphController {
   }
 
   /* -------------------------------------------------------------- private */
+
+  private beginTimedFlight(direction: keyof MorphTiming): void {
+    const timing = this.options.timing?.();
+    this.timedFlight = timing && !this.reduced()
+      ? { from: this.currentGeometry(), elapsedMs: 0, transition: timing[direction] }
+      : null;
+  }
+
+  private advanceTimedFlight(target: MorphGeometry, dt: number): void {
+    const flight = this.timedFlight;
+    if (!flight) return;
+    // Mounting can publish a frame before the panel group supplies a real destination.
+    if (this.state === 'opening' && target.width < 1) {
+      this.publish();
+      return;
+    }
+    flight.elapsedMs += dt * 1000;
+    if (flight.elapsedMs >= flight.transition.durationMs || this.reduced()) {
+      this.finish();
+      return;
+    }
+    const progress = flight.transition.ease(flight.elapsedMs / flight.transition.durationMs);
+    const interpolate = (from: number, to: number): SpringState => settle(from + (to - from) * progress);
+    this.x = interpolate(flight.from.x, target.x);
+    this.y = interpolate(flight.from.y, target.y);
+    this.w = interpolate(flight.from.width, target.width);
+    this.h = interpolate(flight.from.height, target.height);
+    this.r = interpolate(flight.from.radius, target.radius);
+    this.pinBar(target);
+    this.publish();
+  }
 
   private start(): void {
     live.add(this);

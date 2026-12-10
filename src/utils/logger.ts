@@ -4,15 +4,8 @@ import * as path from 'path';
 import { getCorrelationId } from '../core/correlation';
 import { redactSecrets } from '../security/secret.scan';
 
-const LOG_DIR = path.join(stateDir('.breakglass'), 'logs');
-const LOG_FILE = path.join(LOG_DIR, 'agent.log');
-
-// Ensure log directory exists synchronously to prevent early crash
-if (!fs.existsSync(LOG_DIR)) {
-  fs.mkdirSync(LOG_DIR, { recursive: true });
-}
-
 let telemetryBus: any = null;
+let preparedDirectory: string | undefined;
 
 function writeToFile(level: string, raw: string) {
   const message = redactSecrets(raw); // a logged command or error can carry a key
@@ -20,8 +13,14 @@ function writeToFile(level: string, raw: string) {
   const logEntry = JSON.stringify({ timestamp: ts, level, message }) + '\n';
   
   try {
-    fs.appendFileSync(LOG_FILE, logEntry, 'utf-8');
+    const logDirectory = path.join(stateDir('.breakglass'), 'logs');
+    if (preparedDirectory !== logDirectory) {
+      fs.mkdirSync(logDirectory, { recursive: true });
+      preparedDirectory = logDirectory;
+    }
+    fs.appendFileSync(path.join(logDirectory, 'agent.log'), logEntry, 'utf-8');
   } catch (err: any) {
+    preparedDirectory = undefined;
     // Fallback to stdout if disk write fails — never swallow silently
     try {
       process.stderr.write(`[LOGGER_DISK_FAILURE] ${err.message} | Original: ${logEntry}`);

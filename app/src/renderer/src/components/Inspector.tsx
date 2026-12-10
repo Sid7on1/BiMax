@@ -2,13 +2,12 @@ import React from 'react';
 const McpToolWorkspace = React.lazy(() => import('./McpToolWorkspace'));
 const OutputWorkspace = React.lazy(() => import('./OutputWorkspace'));
 import {
-  AtSign, ChevronDown, Circle, Code2, Compass, Eye, FolderTree,
-  GitBranch, Maximize2, Minimize2, MoreHorizontal, PanelRightClose, Search, TerminalSquare, X,
+  AtSign, Circle, Code2, Compass, Eye, FolderTree, List,
+  GitBranch, Maximize2, Minimize2, MoreHorizontal, Search, TerminalSquare, X,
 } from 'lucide-react';
 import { cn } from '../lib/cn';
 import type { InspectorTab, InspectorTabId, WorkbenchTab } from '../inspector.model';
-import { sameTab } from '../inspector.model';
-import { filesToClose, tabLabel } from '../workbench.tabs';
+import { cycleTab, filesToClose, tabLabel } from '../workbench.tabs';
 import { FileIcon } from './FileIcon';
 import type { ReviewSnapshot, UiSnapshotCheckpoint } from '../protocol';
 import type { GitStatusResult } from '../global';
@@ -17,48 +16,18 @@ import { FilesPanel, insertIntoComposer } from './FilesPanel';
 import { TerminalPanel } from './TerminalPanel';
 import { GitHubPanel } from './GitHubPanel';
 import { EditorPane } from './EditorPane';
+import { PaneDots } from './PaneDots';
+import { ArtifactsShortcut } from './TitleBar';
 import { openEditorSearch } from '../editor.buffers';
 import { SeedMenu, SeedMenuItem, SeedMenuLabel, SeedMenuSeparator } from './ui/morph/SeedMenu';
 
-/**
- * The right panel: one workbench with one way in.
- *
- * It was two chromes in one slot — this component with an icon, a title, a subtitle and a `<select>`,
- * and `EditorPane` with a tab strip of its own — swapped by a mode flag. The merge into one tabbed
- * strip fixed the state and made the chrome worse: four lane chips plus a chip per open file is
- * eight controls fighting over 430pt, and the owner's verdict was the right one — the panel read as
- * cluttered, and the `<select>` it replaced had at least been calm.
- *
- * So: ONE picker, and everything is in it, grouped.
- *
- *   1. the picker — what the panel is showing, and the menu that changes it: the four lanes under
- *      Evidence, every open file under Open files. Plus the two panel controls, enlarge (fill the window) and hide.
- *   2. the file tabs (UI fix list item 8, 2026-09-30), in the Files lane only: a tree button, then one
- *      tab per open file. Files only — the owner's words were "tabs, but they are files"; the lanes stay
- *      in the picker, because mixing the two is what was rejected. See `FileTabs`.
- *   3. a contextual toolbar, for a file tab only: the folder (one click back to the tree), save state,
- *      Source|Preview for markdown, find, and the secondary verbs behind one overflow.
- *   4. the content, flush to the panel's edges.
- *
- * The picker states the current view, so it is the panel's title as well as its control — which is
- * why there is no title block above it. See `front inspo/13-right-panel-applied.md`.
- */
-
+/** The workbench titles the current view, with its page controls below the content. */
 const LANE_ICON: Record<InspectorTabId, React.ReactNode> = {
   files: <FolderTree size={13} />,
   review: <Code2 size={13} />,
   terminal: <TerminalSquare size={13} />,
   github: <GitBranch size={13} />,
   outputs: <Code2 size={13} />,
-};
-
-/** What each lane is for, one line, shown under its name in the picker. */
-const LANE_DESC: Record<InspectorTabId, string> = {
-  files: 'Browse and open project files',
-  review: 'Every uncommitted change, yours and Bimax’s',
-  terminal: 'A shell in this project folder',
-  github: 'Branch position, fetch, pull and push',
-  outputs: 'Saved documents, charts, diagrams and app previews',
 };
 
 function isMarkdown(path: string): boolean {
@@ -72,40 +41,6 @@ function fileName(path: string): string {
 
 function fileDir(path: string): string {
   return path.split('/').slice(0, -1).join(' › ');
-}
-
-/**
- * The picker's face: what the panel is showing right now.
- *
- * Same grammar as the composer's pills — rounded, quiet at rest, ember while its menu is open —
- * one size up, because here it is also the panel's title.
- */
-function PickerTrigger({
-  open, icon, label, count, attention, dirty, mono,
-}: {
-  open: boolean;
-  icon: React.ReactNode;
-  label: string;
-  count?: number | null;
-  attention?: boolean;
-  dirty?: boolean;
-  mono?: boolean;
-}): React.ReactElement {
-  return (
-    <span
-      className={cn(
-        'flex min-w-0 max-w-[260px] items-center gap-2 overflow-hidden rounded-xl px-2.5 py-1.5 transition-colors',
-        open ? 'bg-ember/12 text-ember' : 'text-ink hover:bg-hover',
-      )}
-    >
-      <span className={cn('shrink-0', open ? 'text-ember' : 'text-faint')}>{icon}</span>
-      <span className={cn('truncate text-[12.5px] font-medium', mono && 'font-mono text-[11.5px]')}>{label}</span>
-      {count !== null && count !== undefined ? <span className="evidence-count shrink-0">{count}</span> : null}
-      {attention ? <span className="size-1.5 shrink-0 rounded-full bg-amber" role="img" aria-label="Needs attention" title="Needs attention" /> : null}
-      {dirty ? <Circle size={7} fill="currentColor" className="shrink-0 text-ember" aria-label="Unsaved changes" /> : null}
-      <ChevronDown size={11} className={cn('shrink-0 transition-transform', open ? 'rotate-180 text-ember' : 'text-faint')} />
-    </span>
-  );
 }
 
 /**
@@ -156,9 +91,7 @@ function FileTabs({
       ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }, [activeFile, openFiles.length]);
 
-  const move = (from: string, delta: 1 | -1): void => {
-    const next = openFiles[openFiles.indexOf(from) + delta];
-    if (next === undefined) return;
+  const move = (next: string): void => {
     onSelect(next);
     // Arrow keys move the selection AND the focus, as a tablist should (WAI-ARIA tabs pattern).
     requestAnimationFrame(() => listRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus());
@@ -189,7 +122,7 @@ function FileTabs({
           if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) event.currentTarget.scrollLeft += event.deltaY;
         }}
       >
-        {openFiles.map((path) => {
+        {openFiles.map((path, index) => {
           const { name, hint } = tabLabel(openFiles, path);
           const selected = path === activeFile;
           const dirty = dirtyFiles.has(path);
@@ -198,7 +131,7 @@ function FileTabs({
               key={path}
               role="tab"
               aria-selected={selected}
-              tabIndex={selected ? 0 : -1}
+              tabIndex={selected || (treeActive && index === 0) ? 0 : -1}
               title={path}
               data-active={selected || undefined}
               data-dirty={dirty || undefined}
@@ -209,8 +142,13 @@ function FileTabs({
               onAuxClick={(event) => { if (event.button === 1) { event.preventDefault(); onClose(path); } }}
               onContextMenu={(event) => { event.preventDefault(); onMenu(path); }}
               onKeyDown={(event) => {
-                if (event.key === 'ArrowRight') { event.preventDefault(); move(path, 1); }
-                else if (event.key === 'ArrowLeft') { event.preventDefault(); move(path, -1); }
+                if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+                  event.preventDefault();
+                  const next = cycleTab(openFiles, path, event.key === 'ArrowRight' ? 1 : -1);
+                  if (next) move(next);
+                }
+                else if (event.key === 'Home') { event.preventDefault(); move(openFiles[0]); }
+                else if (event.key === 'End') { event.preventDefault(); move(openFiles[openFiles.length - 1]); }
                 else if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelect(path); }
               }}
             >
@@ -232,13 +170,34 @@ function FileTabs({
           );
         })}
       </div>
+      {openFiles.length > 1 && (
+        <SeedMenu label="Choose an open file" width={280} motion="standard" triggerClassName="shrink-0"
+          trigger={open => (
+            <span title="Choose an open file" className={cn('workbench-open-files', open && 'bg-hover text-ink')}>
+              <List size={14} aria-hidden /> {openFiles.length}
+            </span>
+          )}
+        >
+          {close => (
+            <>
+              <SeedMenuLabel>Open files</SeedMenuLabel>
+              {openFiles.map(path => (
+                <SeedMenuItem key={path} icon={<FileIcon name={fileName(path)} size={13} />}
+                  label={fileName(path)} desc={fileDir(path) || 'Project root'} selected={path === activeFile}
+                  trailing={dirtyFiles.has(path) ? <span className="text-[10px] text-ember">Unsaved</span> : null}
+                  onClick={() => { onSelect(path); close(); }} />
+              ))}
+            </>
+          )}
+        </SeedMenu>
+      )}
     </div>
   );
 }
 
 export function Inspector({
-  tabs, active, onTab, onClose,
-  review, pendingCheck, gitStatus, checkpoints, onRefreshGit, onCommand,
+  tabs, active, onTab, onArtifacts,
+  review, pendingCheck, recordedCheck, reviewActivity, gitStatus, checkpoints, onRefreshGit, onCommand,
   project, onOpenFile, lastFile,
   openFiles, dirtyFiles, onCloseFile, onCloseFiles, onDirty,
   wide, onToggleWide, threadId, outputSelection,
@@ -248,9 +207,11 @@ export function Inspector({
   tabs: InspectorTab[];
   active: WorkbenchTab | null;
   onTab: (tab: WorkbenchTab) => void;
-  onClose: () => void;
+  onArtifacts?: React.MouseEventHandler<HTMLButtonElement>;
   review: ReviewSnapshot | null;
   pendingCheck?: string;
+  recordedCheck?: boolean;
+  reviewActivity?: React.ReactNode;
   gitStatus: GitStatusResult | null;
   checkpoints: UiSnapshotCheckpoint[] | undefined;
   onRefreshGit: () => void;
@@ -260,7 +221,7 @@ export function Inspector({
   /** The last file this panel showed. The Files tree marks it, so switching to that lane still
       says where you are — which an open-order guess gets wrong as soon as you change files. */
   lastFile: string | null;
-  /** Open files, in the order they were opened — the picker's second group. */
+  /** Open files, in the order they were opened. */
   openFiles: string[];
   /** Which of them have unsaved edits. Drawn on the picker and in the menu. */
   dirtyFiles: ReadonlySet<string>;
@@ -273,6 +234,8 @@ export function Inspector({
   onToggleWide: () => void;
 }): React.ReactElement {
   const [closedApp,setClosedApp] = React.useState<number|null>(null);
+  const [dragging, setDragging] = React.useState(false);
+  const pageContent = React.useRef<HTMLDivElement>(null);
   const activeLane = active?.kind === 'lane' ? tabs.find((tab) => tab.id === active.id) ?? null : null;
   const activeFile = active?.kind === 'file' ? active.path : null;
 
@@ -289,7 +252,7 @@ export function Inspector({
   const inFiles = activeFile !== null || (active?.kind === 'lane' && active.id === 'files');
 
   /**
-   * A lane from the picker. Files is where the tabs live, so coming back to it from another lane
+   * A lane from the page controls. Files is where the tabs live, so coming back to it from another lane
    * returns to the file you were in rather than to the tree — "opening the tree never costs you your
    * place" (item 8) works in both directions. Chosen while already in Files, it is the tree.
    */
@@ -310,85 +273,31 @@ export function Inspector({
     });
   };
 
-  // No entrance animation of its own: App.tsx wraps this in a SeedRegion, which owns the transform.
-  // A second animation on the same property is a race decided by declaration order.
+  // The pane shell and its page content animate on separate elements.
   return (
     <aside /* Neither the lens ring nor the left border: both drew a line down the join with the
         canvas. See TaskSidebar for the ring, and styles.css for why value alone separates panes now. */
     className="evidence-studio flex h-full min-w-0 flex-col" aria-label="Workbench">
-      {/* --- Row 1: the picker, and the two controls that belong to the panel itself ---------- */}
       <div className="workbench-strip">
-        <SeedMenu
-          label="Choose what this panel shows"
-          width={300}
-          triggerClassName="min-w-0"
-          trigger={(open) => (
-            // A file belongs to Files, and its tab below already names it — so the picker states the
-            // lane, as it does everywhere else, instead of repeating the file's name a row above it.
-            activeFile !== null ? (
-              <PickerTrigger
-                open={open}
-                icon={LANE_ICON.files}
-                label="Files"
-                dirty={dirtyFiles.size > 0}
-              />
-            ) : (
-              <PickerTrigger
-                open={open}
-                icon={activeLane ? LANE_ICON[activeLane.id] : <Search size={13} />}
-                label={activeLane?.label ?? 'Nothing to show'}
-                count={activeLane?.count ?? null}
-                attention={activeLane?.attention}
-              />
-            )
+        <div className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-ink">
+          <span aria-hidden className="shrink-0 text-faint">
+            {inFiles ? LANE_ICON.files : activeLane ? LANE_ICON[activeLane.id] : <Search size={13} />}
+          </span>
+          <h2 className="truncate text-[12.5px] font-medium" data-artifact-title={activeLane?.id === 'outputs' ? '' : undefined}>
+            {inFiles ? 'Files' : activeLane?.label ?? 'Workbench'}
+          </h2>
+          {activeLane?.count != null && <span className="evidence-count shrink-0">{activeLane.count}</span>}
+          {activeLane?.attention && (
+            <span className="size-1.5 shrink-0 rounded-full bg-amber" role="img" aria-label="Needs attention" title="Needs attention" />
           )}
-        >
-          {(close) => (
-            <>
-              <SeedMenuLabel>Evidence</SeedMenuLabel>
-              {tabs.map((tab) => (
-                <SeedMenuItem
-                  key={tab.id}
-                  icon={LANE_ICON[tab.id]}
-                  selected={tab.id === 'files' ? inFiles : active?.kind === 'lane' && active.id === tab.id}
-                  disabled={!tab.available}
-                  label={tab.label}
-                  /* An unavailable lane stays on the list and says WHY it is empty, rather than
-                     disappearing — a lane that vanishes when it has nothing to say reads as a bug.
-                     See inspector.model.ts. */
-                  desc={tab.available ? LANE_DESC[tab.id] : tab.emptyReason}
-                  trailing={
-                    tab.count !== null ? <span className="evidence-count">{tab.count}</span>
-                      : tab.attention ? <span className="block size-1.5 rounded-full bg-amber" role="img" aria-label="Needs attention" title="Needs attention" /> : null
-                  }
-                  onClick={() => { chooseLane(tab.id); close(); }}
-                />
-              ))}
-
-              {openFiles.length > 0 && (
-                <>
-                  <SeedMenuSeparator />
-                  <SeedMenuLabel>Open files</SeedMenuLabel>
-                  {openFiles.map((path) => (
-                    <SeedMenuItem
-                      key={path}
-                      icon={<FileIcon name={fileName(path)} />}
-                      selected={sameTab(active, { kind: 'file', path })}
-                      label={fileName(path)}
-                      desc={fileDir(path) || 'project root'}
-                      trailing={dirtyFiles.has(path)
-                        ? <Circle size={7} fill="currentColor" className="text-ember" /> : null}
-                      onClick={() => { onTab({ kind: 'file', path }); close(); }}
-                    />
-                  ))}
-                </>
-              )}
-            </>
+          {activeFile !== null && dirtyFiles.size > 0 && (
+            <span role="img" aria-label="Unsaved changes" title="Unsaved changes" className="flex shrink-0 text-ember">
+              <Circle size={7} fill="currentColor" aria-hidden />
+            </span>
           )}
-        </SeedMenu>
+        </div>
 
-        <span className="min-w-0 flex-1" />
-
+        {onArtifacts && <ArtifactsShortcut onOpen={onArtifacts} />}
         <button
           type="button"
           onClick={onToggleWide}
@@ -399,157 +308,157 @@ export function Inspector({
         >
           {wide ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
         </button>
-        <button
-          onClick={onClose}
-          title="Hide the panel (⌘J)"
-          aria-label="Hide the panel"
-          className="evidence-close pressable"
-        >
-          <PanelRightClose size={15} />
-        </button>
       </div>
 
-      {/* --- Row 2: the file tabs, in Files only ---------------------------------------------
-          Terminal, Review and GitHub keep their full height: from there the picker's Open files
-          group is the way to a file, and choosing Files returns to the one you were in. */}
-      {inFiles && openFiles.length > 0 && (
-        <FileTabs
-          openFiles={openFiles}
-          activeFile={activeFile}
-          treeActive={activeFile === null}
-          dirtyFiles={dirtyFiles}
-          onTree={() => onTab({ kind: 'lane', id: 'files' })}
-          onSelect={(path) => onTab({ kind: 'file', path })}
-          onClose={(path) => onCloseFiles([path])}
-          onMenu={tabMenu}
-        />
-      )}
-
-      {/* --- Row 3: the selected file's own controls ------------------------------------------
-          A file tab only. The four lanes already carry their controls inside their panels —
-          Files its filter, Review its refresh and branch row, Terminal its restart, GitHub its
-          fetch/pull/push — and lifting them into a second bar would DUPLICATE them, which is the
-          opposite of what deleting the title block was for. See `13-right-panel-applied.md`.
-          No previous/next arrows any more: the tabs are that, and ⌃Tab steps through them. */}
-      {activeFile !== null && (
-        <div className="workbench-toolbar">
-          {/* Where the file lives, NOT what it is called: the tab above already states the name. A
-              click shows it in the tree — the second one-click way back to the project's files. */}
-          <button
-            type="button"
-            onClick={() => onTab({ kind: 'lane', id: 'files' })}
-            className="workbench-crumb min-h-6 min-w-0 flex-1 cursor-pointer truncate rounded-md px-1.5 py-0.5 text-left text-[11px] text-faint hover:bg-hover hover:text-ink"
-            title={`${activeFile} — show in the file tree`}
-          >
-            {fileDir(activeFile) || 'project root'}
-          </button>
-
-          {/* Only while it is true. A permanent "saved" is a label that never means anything. */}
-          {dirtyFiles.has(activeFile) && (
-            <span className="shrink-0 text-[10px] text-ember">modified — ⌘S</span>
+      <div className="pane-page-viewport">
+        <div ref={pageContent} className="pane-page-content">
+          {/* The Files dot returns to the last open file, with all file tabs still available. */}
+          {inFiles && openFiles.length > 0 && (
+            <FileTabs
+              openFiles={openFiles}
+              activeFile={activeFile}
+              treeActive={activeFile === null}
+              dirtyFiles={dirtyFiles}
+              onTree={() => onTab({ kind: 'lane', id: 'files' })}
+              onSelect={(path) => onTab({ kind: 'file', path })}
+              onClose={(path) => onCloseFiles([path])}
+              onMenu={tabMenu}
+            />
           )}
 
-          {isMarkdown(activeFile) && (
-            <span className="workbench-segment">
+          {/* --- Row 3: the selected file's own controls ------------------------------------------
+              A file tab only. The four lanes already carry their controls inside their panels —
+              Files its filter, Review its refresh and branch row, Terminal its restart, GitHub its
+              fetch/pull/push — and lifting them into a second bar would DUPLICATE them, which is the
+              opposite of what deleting the title block was for. See `13-right-panel-applied.md`.
+              No previous/next arrows any more: the tabs are that, and ⌃Tab steps through them. */}
+          {activeFile !== null && (
+            <div className="workbench-toolbar">
+              {/* Where the file lives, NOT what it is called: the tab above already states the name. A
+                  click shows it in the tree — the second one-click way back to the project's files. */}
               <button
-                type="button" onClick={() => { if (preview) togglePreview(activeFile); }}
-                data-active={preview ? undefined : ''} title="Show the source"
+                type="button"
+                onClick={() => onTab({ kind: 'lane', id: 'files' })}
+                className="workbench-crumb min-h-6 min-w-0 flex-1 cursor-pointer truncate rounded-md px-1.5 py-0.5 text-left text-[11px] text-faint hover:bg-hover hover:text-ink"
+                title={`${activeFile} — show in the file tree`}
               >
-                Source
+                {fileDir(activeFile) || 'project root'}
               </button>
+
+              {/* Only while it is true. A permanent "saved" is a label that never means anything. */}
+              {dirtyFiles.has(activeFile) && (
+                <span className="shrink-0 text-[10px] text-ember">modified — ⌘S</span>
+              )}
+
+              {isMarkdown(activeFile) && (
+                <span className="workbench-segment">
+                  <button
+                    type="button" onClick={() => { if (preview) togglePreview(activeFile); }}
+                    data-active={preview ? undefined : ''} title="Show the source"
+                  >
+                    Source
+                  </button>
+                  <button
+                    type="button" onClick={() => { if (!preview) togglePreview(activeFile); }}
+                    data-active={preview ? '' : undefined} title="Render the markdown"
+                  >
+                    <Eye size={11} /> Preview
+                  </button>
+                </span>
+              )}
+
               <button
-                type="button" onClick={() => { if (!preview) togglePreview(activeFile); }}
-                data-active={preview ? '' : undefined} title="Render the markdown"
+                type="button" onClick={() => openEditorSearch()} disabled={preview}
+                title="Find in this file (⌘F)" aria-label="Find in this file" className="workbench-tool"
               >
-                <Eye size={11} /> Preview
+                <Search size={13} />
               </button>
-            </span>
+
+              {/* The secondary verbs, behind one control. They are real actions, not settings, so this
+                  menu declines the seed flight — see `SeedMenu`'s `motion` note. */}
+              <SeedMenu
+                label="More actions for this file"
+                width={232}
+                motion="standard"
+                triggerClassName="shrink-0"
+                trigger={(open) => (
+                  <span className={cn('workbench-tool', open && 'bg-hover text-ink')} title="More actions">
+                    <MoreHorizontal size={14} />
+                  </span>
+                )}
+              >
+                {(close) => (
+                  <>
+                    <SeedMenuItem
+                      icon={<AtSign size={13} />}
+                      label="Insert @path"
+                      desc="Reference this file in the composer"
+                      onClick={() => { insertIntoComposer(`@${activeFile} `); close(); }}
+                    />
+                    <SeedMenuItem
+                      icon={<Compass size={13} />}
+                      label="Reveal in Finder"
+                      onClick={() => { void window.bimax.files.reveal(activeFile); close(); }}
+                    />
+                    <SeedMenuSeparator />
+                    <SeedMenuItem
+                      icon={<X size={13} />}
+                      label="Close this file"
+                      desc={dirtyFiles.has(activeFile) ? 'You will be asked about the unsaved changes' : undefined}
+                      onClick={() => { onCloseFiles([activeFile]); close(); }}
+                    />
+                  </>
+                )}
+              </SeedMenu>
+            </div>
           )}
 
-          <button
-            type="button" onClick={() => openEditorSearch()} disabled={preview}
-            title="Find in this file (⌘F)" aria-label="Find in this file" className="workbench-tool"
-          >
-            <Search size={13} />
-          </button>
-
-          {/* The secondary verbs, behind one control. They are real actions, not settings, so this
-              menu declines the seed flight — see `SeedMenu`'s `motion` note. */}
-          <SeedMenu
-            label="More actions for this file"
-            width={232}
-            motion="standard"
-            triggerClassName="shrink-0"
-            trigger={(open) => (
-              <span className={cn('workbench-tool', open && 'bg-hover text-ink')} title="More actions">
-                <MoreHorizontal size={14} />
-              </span>
+          {/* --- Row 4: the content, flush ------------------------------------------------------- */}
+          <div
+            role="tabpanel"
+            aria-label={activeFile ?? activeLane?.label ?? 'Workbench'}
+            className={cn(
+              'min-h-0 flex-1 text-[12.5px]',
+              // Files, Review, Terminal and the editor manage their own scrolling and must fill the
+              // pane; padding one of them would put a gutter inside a diff and shrink the shell.
+              activeFile !== null || active?.kind === 'lane' && ['terminal','outputs'].includes(active.id) ? 'overflow-hidden p-0' : 'p-3',
+              active?.kind === 'lane' && (active.id === 'review' || active.id === 'files') ? 'overflow-hidden' : '',
+              activeLane && !['review', 'files', 'terminal', 'outputs'].includes(activeLane.id) ? 'overflow-y-auto' : '',
             )}
           >
-            {(close) => (
-              <>
-                <SeedMenuItem
-                  icon={<AtSign size={13} />}
-                  label="Insert @path"
-                  desc="Reference this file in the composer"
-                  onClick={() => { insertIntoComposer(`@${activeFile} `); close(); }}
-                />
-                <SeedMenuItem
-                  icon={<Compass size={13} />}
-                  label="Reveal in Finder"
-                  onClick={() => { void window.bimax.files.reveal(activeFile); close(); }}
-                />
-                <SeedMenuSeparator />
-                <SeedMenuItem
-                  icon={<X size={13} />}
-                  label="Close this file"
-                  desc={dirtyFiles.has(activeFile) ? 'You will be asked about the unsaved changes' : undefined}
-                  onClick={() => { onCloseFiles([activeFile]); close(); }}
-                />
-              </>
+            {activeFile !== null ? (
+              <EditorPane
+                active={activeFile}
+                project={project}
+                onClose={onCloseFile}
+                onDirty={onDirty}
+                preview={preview}
+              />
+            ) : !activeLane || !activeLane.available ? (
+              <div className="inspector-empty">
+                <Search size={17} />
+                <div>{activeLane?.emptyReason ?? 'Evidence appears here as the task produces it.'}</div>
+              </div>
+            ) : activeLane.id === 'outputs' ? (
+              <React.Suspense fallback={<p>Opening artifacts…</p>}><>{outputSelection?.grant && closedApp!==outputSelection.nonce ? <McpToolWorkspace key={`${threadId}:${outputSelection.nonce}`} threadId={threadId} grant={outputSelection.grant} onClose={()=>setClosedApp(outputSelection.nonce)} /> : <OutputWorkspace key={threadId} threadId={threadId} requested={outputSelection?.grant ? null : outputSelection} />}</></React.Suspense>
+            ) : activeLane.id === 'review' ? (
+              <ReviewPanel key={`${project}:${threadId ?? ''}`} status={gitStatus} review={review} pendingCheck={pendingCheck}
+                recordedCheck={recordedCheck} activity={reviewActivity}
+                refresh={onRefreshGit} onCommand={onCommand} checkpoints={checkpoints} />
+            ) : activeLane.id === 'files' ? (
+              <FilesPanel project={project} onOpenFile={onOpenFile} activeFile={lastFile} />
+            ) : activeLane.id === 'terminal' ? (
+              <TerminalPanel project={project} interactive={!dragging} />
+            ) : (
+              <GitHubPanel />
             )}
-          </SeedMenu>
-        </div>
-      )}
-
-      {/* --- Row 4: the content, flush ------------------------------------------------------- */}
-      <div
-        role="tabpanel"
-        aria-label={activeFile ?? activeLane?.label ?? 'Workbench'}
-        className={cn(
-          'min-h-0 flex-1 text-[12.5px]',
-          // Files, Review, Terminal and the editor manage their own scrolling and must fill the
-          // pane; padding one of them would put a gutter inside a diff and shrink the shell.
-          activeFile !== null || active?.kind === 'lane' && ['terminal','outputs'].includes(active.id) ? 'overflow-hidden p-0' : 'p-3',
-          active?.kind === 'lane' && (active.id === 'review' || active.id === 'files') ? 'overflow-hidden' : '',
-          activeLane && !['review', 'files', 'terminal', 'outputs'].includes(activeLane.id) ? 'overflow-y-auto' : '',
-        )}
-      >
-        {activeFile !== null ? (
-          <EditorPane
-            active={activeFile}
-            project={project}
-            onClose={onCloseFile}
-            onDirty={onDirty}
-            preview={preview}
-          />
-        ) : !activeLane || !activeLane.available ? (
-          <div className="inspector-empty">
-            <Search size={17} />
-            <div>{activeLane?.emptyReason ?? 'Evidence appears here as the task produces it.'}</div>
           </div>
-        ) : activeLane.id === 'outputs' ? (
-          <React.Suspense fallback={<p>Opening outputs…</p>}><>{outputSelection?.grant && closedApp!==outputSelection.nonce ? <McpToolWorkspace key={`${threadId}:${outputSelection.nonce}`} threadId={threadId} grant={outputSelection.grant} onClose={()=>setClosedApp(outputSelection.nonce)} /> : <OutputWorkspace key={threadId} threadId={threadId} requested={outputSelection?.grant ? null : outputSelection} />}</></React.Suspense>
-        ) : activeLane.id === 'review' ? (
-          <ReviewPanel status={gitStatus} review={review} pendingCheck={pendingCheck} refresh={onRefreshGit} onCommand={onCommand} checkpoints={checkpoints} />
-        ) : activeLane.id === 'files' ? (
-          <FilesPanel project={project} onOpenFile={onOpenFile} activeFile={lastFile} />
-        ) : activeLane.id === 'terminal' ? (
-          <TerminalPanel project={project} visible />
-        ) : (
-          <GitHubPanel />
-        )}
+        </div>
       </div>
+      <PaneDots label="Right panel pages" pages={tabs.filter(tab => tab.available)}
+        current={inFiles ? 'files' : activeLane?.id}
+        contentRef={pageContent} onDragChange={setDragging}
+        onSelect={id => { if (id !== (inFiles ? 'files' : activeLane?.id)) chooseLane(id); }} />
     </aside>
   );
 }

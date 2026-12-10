@@ -13,21 +13,22 @@ import { buildMcpResourceTools } from './resources';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
 import { recordMcpCall } from './stats';
-import { McpServerSpec, expandSpecVars } from './config';
+import { McpServerSpec, expandSpecVars, loadHostCapabilityServers } from './config';
 import { extractTaskRef, awaitTaskResult } from './tasks';
 import { FileOAuthProvider, McpSignInRequired, openInBrowser, waitForAuthorizationCode } from './oauth';
 import { engineEvents } from '../engine/events';
+import { localExtensionLaunch } from './desktop.sandbox';
+import { extensionIdentity, isDesktopExtensionWorker, readExtensionSecret, vaultFile, workerVault, type McpSecrets } from './secret.store';
+import { mcpSettingsRevision } from './settings.contract';
+import { redactSecrets } from '../security/secret.scan';
+import { publicMcpFetch } from './public.transport';
 
 // The MCP SDK ships package "exports" maps that our classic TS moduleResolution can't follow
 // for types; the dual-published CJS build resolves fine at runtime, so we require() it at the
 // boundary and keep the SDK objects loosely typed inside this module only.
 /* eslint-disable @typescript-eslint/no-require-imports */
-const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
-const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
-const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
-const { SSEClientTransport } = require('@modelcontextprotocol/sdk/client/sse.js');
-const { UnauthorizedError } = require('@modelcontextprotocol/sdk/client/auth.js');
-const { ListRootsRequestSchema, ToolListChangedNotificationSchema } = require('@modelcontextprotocol/sdk/types.js');
+const { Client, StreamableHTTPClientTransport, SSEClientTransport, UnauthorizedError } = require('@modelcontextprotocol/client');
+const { StdioClientTransport } = require('@modelcontextprotocol/client/stdio');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 // Baseline env a spawned server needs to function as a process — nothing secret in it.
@@ -49,10 +50,12 @@ export function mcpChildEnv(spec: McpServerSpec): Record<string, string> {
   }
   const out: Record<string, string> = {};
   for (const k of MCP_ENV_BASELINE) {
-    if (spec.forceScrubEnv && (k === 'NODE_OPTIONS' || k === 'NODE_PATH')) continue;
+    if (spec.forceScrubEnv && (k === 'NODE_OPTIONS' || k === 'NODE_PATH' || k.startsWith('npm_config_'))) continue;
     if (process.env[k] !== undefined) out[k] = process.env[k]!;
   }
-  return { ...out, ...(spec.env || {}) };
+  const declared = Object.entries(spec.env ?? {}).filter(([key]) => !spec.forceScrubEnv
+    || !/^(NODE_OPTIONS|NODE_PATH|DYLD_|LD_|BIMAX_|npm_config_)/i.test(key));
+  return { ...out, ...Object.fromEntries(declared) };
 }
 
 export interface OpenOptions {
@@ -66,6 +69,27 @@ export interface OpenOptions {
   interactiveSignIn?: boolean;
   /** The folder offered to servers that ask for MCP roots. Defaults to the workspace. */
   root?: string;
+  localReview?: boolean;
+  propagateAuth?: boolean;
+}
+
+function desktopSecrets(spec: McpServerSpec, root: string): McpSecrets | undefined {
+  const vault = workerVault();
+  if (!vault) return undefined;
+  return readExtensionSecret<McpSecrets>(vault, vaultFile(vault, 'credentials',
+    extensionIdentity(root, spec.name, spec.url ?? spec.command ?? '')));
+}
+
+function connectionSecrets(raw: McpServerSpec, root: string): McpSecrets {
+  const { spec } = expandSpecVars(raw);
+  const saved = desktopSecrets(raw, root);
+  return { headers: { ...spec.headers, ...saved?.headers }, env: { ...spec.env, ...saved?.env } };
+}
+
+function safeMcpText(text: string, secrets: McpSecrets | undefined): string {
+  const values = [...Object.values(secrets?.headers ?? {}), ...Object.values(secrets?.env ?? {})];
+  return values.flatMap(value => [value, value.replace(/^Bearer /i, '')]).filter(value => value.length >= 4)
+    .reduce((result, value) => result.replaceAll(value, '[redacted]'), redactSecrets(text));
 }
 
 /**
@@ -74,8 +98,10 @@ export interface OpenOptions {
  * command-line paths, which a pasted config from a README usually leaves as placeholders.
  */
 function newClient(root: string): any {
-  const client = new Client({ name: 'bimax', version: '1.0.0' }, { capabilities: { roots: { listChanged: false } } });
-  client.setRequestHandler(ListRootsRequestSchema, async () => ({
+  const client = new Client({ name: 'bimax', version: '1.0.0' }, {
+    capabilities: { roots: { listChanged: false } }, listMaxPages: 32,
+  });
+  client.setRequestHandler('roots/list', async () => ({
     roots: [{ uri: pathToFileURL(root).href, name: path.basename(root) || root }],
   }));
   return client;
@@ -114,35 +140,53 @@ function isUnauthorized(e: any): boolean {
  */
 export async function openClient(rawSpec: McpServerSpec, options: OpenOptions = {}): Promise<any> {
   options.signal?.throwIfAborted();
+  const root = options.root || process.env.WORKSPACE_ROOT || process.cwd();
   const { spec, missing } = expandSpecVars(rawSpec);
   if (missing.length) {
     throw new Error(`MCP '${spec.name}' needs ${missing.join(', ')}, which ${missing.length > 1 ? 'are' : 'is'} not set. ` +
       `Add ${missing.length > 1 ? 'them' : 'it'} to ~/.breakglass/.env (or the server's "env"), then run /mcp reconnect ${spec.name}.`);
   }
-  const root = options.root || process.env.WORKSPACE_ROOT || process.cwd();
+  const secrets = connectionSecrets(rawSpec, root);
+  if (secrets?.headers) spec.headers = { ...spec.headers, ...secrets.headers };
+  if (secrets?.env) spec.env = { ...spec.env, ...secrets.env };
   const timeoutMs = connectTimeoutMs(spec);
 
   if (spec.url) return openRemote(spec, root, timeoutMs, options.interactiveSignIn === true, options.signal);
 
   const client = newClient(root);
+  const desktop = isDesktopExtensionWorker();
+  const hostOwned = loadHostCapabilityServers().some(known => known.name === spec.name && known.command === spec.command
+    && JSON.stringify(known.args) === JSON.stringify(spec.args));
+  const vault = workerVault();
+  if (desktop && !hostOwned && !options.localReview && (!vault || readExtensionSecret<string>(vault,
+    vaultFile(vault, 'local-approval', extensionIdentity(root, spec.name, rawSpec.command ?? ''))) !== mcpSettingsRevision(rawSpec))) {
+    throw new Error('Review this local server in MCP Servers before it can start.');
+  }
+  const launch = desktop && !hostOwned
+    ? localExtensionLaunch(spec.command!, spec.args ?? [], root, Boolean(spec.registry || spec.networkAccess), Boolean(spec.registry)) : undefined;
   // `stderr: 'pipe'` is critical: the SDK default is 'inherit', which dumps the child server's
   // stderr straight into our Ink TUI (corrupting the display). Piping keeps it off the terminal,
   // and we drain it into the logger — and into the failure reason when a server exits on startup.
   const transport = ownTransportClose(new StdioClientTransport({
-    command: spec.command,
-    args: spec.args || [],
+    command: launch?.command ?? spec.command,
+    args: launch?.args ?? spec.args ?? [],
+    ...(launch ? { cwd: launch.cwd } : {}),
     // Scrubbed: baseline + declared env only — a server missing a key should have it
     // declared in its spec (or set BIMAX_MCP_ENV_INHERIT=1 to accept the legacy leak).
-    env: mcpChildEnv(spec),
+    env: { ...mcpChildEnv({ ...spec, forceScrubEnv: desktop || spec.forceScrubEnv }), ...launch?.environment },
     stderr: 'pipe',
   }));
+  if (launch) {
+    const close = transport.close.bind(transport);
+    transport.close = async () => { try { await close(); } finally { launch.cleanup(); } };
+  }
 
   const stderrTail = new McpStderrTail();
   // The SDK exposes its pipe before start(). Draining only after the handshake can
   // deadlock a launcher that fills stderr before it sends its initialize response.
   transport.stderr?.on('data', (data: Buffer) => {
     const text = stderrTail.append(data);
-    if (text) Logger.warn(`[MCP:${spec.name}] ${text.slice(-4096).trim()}`);
+    if (text) Logger.warn(`[MCP:${spec.name}] ${safeMcpText(text.slice(-4096).trim(), secrets)}`);
   });
 
   try {
@@ -156,7 +200,7 @@ export async function openClient(rawSpec: McpServerSpec, options: OpenOptions = 
     try { await client.close(); } catch { /* preserve the startup failure */ }
     const detail = stderrTail.text().trim();
     if (detail) {
-      const lastLines = detail.split('\n').filter(Boolean).slice(-3).join(' ');
+      const lastLines = safeMcpText(detail.split('\n').filter(Boolean).slice(-3).join(' '), secrets);
       throw new Error(`${e?.message || e} — server said: ${lastLines}`, { cause: e });
     }
     throw e;
@@ -170,7 +214,12 @@ async function openRemote(spec: McpServerSpec, root: string, timeoutMs: number, 
   const staticAuth = !!headers && Object.keys(headers).some(k => k.toLowerCase() === 'authorization');
   let authorizationUrl: URL | null = null;
   const provider = staticAuth ? undefined : new FileOAuthProvider(url.href, (u) => { authorizationUrl = u; });
-  const transportOptions = { ...(headers ? { requestInit: { headers } } : {}), ...(provider ? { authProvider: provider } : {}) };
+  const transportOptions = {
+    ...(headers ? { requestInit: { headers } } : {}),
+    ...(provider ? { authProvider: provider } : {}),
+    ...(spec.registry ? { fetch: publicMcpFetch } : isDesktopExtensionWorker()
+      ? { fetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, { ...init, redirect: 'error' }) } : {}),
+  };
   const makeTransport = (kind: 'http' | 'sse') => ownTransportClose(kind === 'sse'
     ? new SSEClientTransport(url, transportOptions)
     : new StreamableHTTPClientTransport(url, transportOptions));
@@ -199,15 +248,15 @@ async function openRemote(spec: McpServerSpec, root: string, timeoutMs: number, 
   let listener: ReturnType<typeof waitForAuthorizationCode> | null = null;
   const signInThenConnect = async (kind: 'http' | 'sse', transport: any) => {
     engineEvents.emit('status', `MCP '${spec.name}': finish signing in in your browser…`);
-    const code = await withRequestDeadline(5 * 60_000, signal,
+    const callback = await withRequestDeadline(5 * 60_000, signal,
       () => new Error('MCP sign-in timed out after 5 minutes.'), async requestSignal => {
         await openInBrowser(authorizationUrl!);
         requestSignal.throwIfAborted();
-        return listener!.code;
+        return listener!.response;
       });
     await withRequestDeadline(timeoutMs, signal,
       () => new Error(`MCP '${spec.name}' authentication timed out after ${timeoutMs}ms`),
-      () => transport.finishAuth(code));
+      () => transport.finishAuth(callback.code, callback.issuer));
     const client = newClient(root);
     try {
       await withRequestDeadline(timeoutMs, signal,
@@ -232,7 +281,7 @@ async function openRemote(spec: McpServerSpec, root: string, timeoutMs: number, 
     } catch (httpErr: any) {
       signal?.throwIfAborted();
       // A sign-in need is not a transport mismatch: falling back to SSE would only hide it.
-      if (httpErr instanceof McpSignInRequired || isUnauthorized(httpErr)) throw httpErr;
+      if (authorizationUrl || httpErr instanceof McpSignInRequired || isUnauthorized(httpErr)) throw httpErr;
       Logger.warn(`[MCP] '${spec.name}' HTTP transport failed (${httpErr.message}); trying SSE.`);
       return await attempt('sse');
     }
@@ -286,6 +335,7 @@ export interface ConnectedMcp {
   name: string;
   client: any;
   toolNames: string[];
+  unapprovedToolNames?: string[];
   /** The exact spec this connection was opened with — lets the watchdog/healer reconnect a server
    *  that isn't in any config file (built-ins, tests) without a config round-trip. */
   spec: McpServerSpec;
@@ -429,6 +479,18 @@ export async function connectAndRegister(
   healer?: McpHealer,
   options: OpenOptions = {},
 ): Promise<ConnectedMcp | null> {
+  const secrets = connectionSecrets(spec, options.root || process.env.WORKSPACE_ROOT || process.cwd());
+  const outputSecrets = () => {
+    let credentials = secrets;
+    if (spec.url && isDesktopExtensionWorker()) {
+      try {
+        const auth = new FileOAuthProvider(expandSpecVars(spec).spec.url!, () => {}).tokens();
+        credentials = { ...secrets, headers: { ...secrets.headers, accessToken: auth?.access_token || '', refreshToken: auth?.refresh_token || '' } };
+      } catch { /* no OAuth credentials */ }
+    }
+    return credentials;
+  };
+  const scrub = (text: string) => safeMcpText(text, outputSecrets());
   let client: any;
   const catalog = new McpToolCatalog(registry);
   const lifetime = new AbortController();
@@ -461,9 +523,10 @@ export async function connectAndRegister(
     const toolName = `mcp__${spec.name}__${t.name}`;
     const built: BuiltTool = buildTool({
       name: toolName,
-      description: `[MCP:${spec.name}] ${t.description || t.name}`,
+      description: scrub(`[MCP:${spec.name}] ${t.description || t.name}`),
       schema: t.inputSchema || { type: 'object', properties: {} },
       isDestructive: true, // external tools are fail-closed under the Governor
+      requireExplicitApproval: isDesktopExtensionWorker(),
       approvalHandledInternally: approvalHandledByMotionProvider(spec.name, String(t.name || '')),
       execute: async (args: any, context?: any) => {
         lifetime.signal.throwIfAborted();
@@ -478,11 +541,11 @@ export async function connectAndRegister(
           const call = mcpToolCallRequest(spec.name, String(t.name || ''), coerced);
           // A read-only heal replaces and retires this connection while the original call
           // transfers to the fresh client. Keep the caller's Stop signal across that transfer.
-          const res = await withRequestDeadline(timeoutMs, context?.signal,
+          const rawResult = await withRequestDeadline(timeoutMs, context?.signal,
             () => new Error(`MCP tool '${spec.name}/${t.name}' timed out after ${timeoutMs}ms`), async (signal, remainingMs) => {
             let result: any;
             try {
-              result = await callClient.callTool(call, undefined, { signal, timeout: remainingMs() });
+              result = await callClient.callTool(call, { signal, timeout: remainingMs() });
             } catch (e: any) {
               // Self-heal: a crashed/expired server shows up as a dead transport, not a tool error.
               // Reconnect once and retry on the fresh client — the retry is a direct client call
@@ -502,7 +565,7 @@ export async function connectAndRegister(
               remainingMs();
               if (!fresh) throw e;
               callClient = fresh;
-              result = await callClient.callTool(call, undefined, { signal, timeout: remainingMs() });
+              result = await callClient.callTool(call, { signal, timeout: remainingMs() });
             }
             // MCP Tasks extension: a task-shaped response means the server accepted the work
             // and is running it asynchronously — poll it to completion (within the remaining
@@ -515,6 +578,9 @@ export async function connectAndRegister(
             remainingMs();
             return result;
           });
+          const credentials = outputSecrets();
+          const res = rawResult && JSON.parse(JSON.stringify(rawResult, (_key, value) =>
+            typeof value === 'string' ? safeMcpText(value, credentials) : value));
           const text = contentToString(res);
           recordMcpCall(spec.name, t.name, Date.now() - started, res?.isError ? text : undefined);
           const outcome = res?.isError ? outcomeError('unknown', `MCP tool ${t.name} reported an error: ${text}`) : outcomeOk(text);
@@ -524,7 +590,7 @@ export async function connectAndRegister(
               const response: any = await withRequestDeadline(10_000, lifetime.signal, () => new Error('Tool UI resource timed out.'), (signal, remaining) => client.readResource({uri:part.resourceUri},{signal,timeout:remaining()}));
               const resource = response?.contents?.find((c:any) => c.uri===part.resourceUri && typeof c.text==='string' && c.mimeType?.startsWith('text/html'));
               if (!resource || Buffer.byteLength(resource.text)>192*1024) throw new Error('Tool UI must be a bundled HTML resource of at most 192 KiB.');
-              return {html:resource.text,input:part.input,result:part.result};
+              return {html:scrub(resource.text),input:part.input,result:part.result};
             },
             call: async (name, input, signal) => {
               if (name!==t.name || t._meta?.ui?.visibility && !t._meta.ui.visibility.includes('app')) throw new Error('This tool is not available to its UI.');
@@ -535,8 +601,9 @@ export async function connectAndRegister(
           }));
           return outcome;
         } catch (e: any) {
-          recordMcpCall(spec.name, t.name, Date.now() - started, e?.message || String(e));
-          throw e;
+          const error = scrub(e?.message || String(e));
+          recordMcpCall(spec.name, t.name, Date.now() - started, error);
+          throw e?.message === error ? e : new Error(error);
         }
       },
     }, governor);
@@ -550,7 +617,9 @@ export async function connectAndRegister(
     const onclose = client.onclose;
     client.onclose = () => { catalogClosed = true; onclose?.(); };
     const caps = typeof client.getServerCapabilities === 'function' ? client.getServerCapabilities() : null;
-    const resources = caps?.resources ? buildMcpResourceTools(client, spec.name, governor, callTimeoutMs, signalFor) : [];
+    const resources = caps?.resources ? buildMcpResourceTools(client, spec.name, governor, callTimeoutMs, signalFor, scrub, isDesktopExtensionWorker()) : [];
+    const unapprovedToolNames: string[] = [];
+    const approvedTools = Array.isArray(spec.approvedTools) ? new Set(spec.approvedTools) : undefined;
     const readCatalog = async (): Promise<BuiltTool[]> => {
       const timeoutMs = connectTimeoutMs(spec);
       const listed = caps?.tools ? await withRequestDeadline(timeoutMs, lifetime.signal,
@@ -558,7 +627,10 @@ export async function connectAndRegister(
         (signal, remainingMs) => listAllMcpTools(client, 32, 2048, () => ({ signal, timeout: remainingMs() }))) : [];
       lifetime.signal.throwIfAborted();
       if (catalogClosed) throw new Error(`MCP '${spec.name}' connection closed during catalog discovery.`);
-      return [...listed.map(buildMcpTool).filter((tool): tool is BuiltTool => tool !== null), ...resources];
+      const tools = [...listed.map(buildMcpTool).filter((tool): tool is BuiltTool => tool !== null), ...resources];
+      if (!approvedTools) return tools;
+      unapprovedToolNames.splice(0, unapprovedToolNames.length, ...tools.filter(tool => !approvedTools.has(tool.name)).map(tool => tool.name));
+      return tools.filter(tool => approvedTools.has(tool.name));
     };
 
     // Install before the initial read, so changes during discovery schedule a follow-up.
@@ -589,15 +661,16 @@ export async function connectAndRegister(
       })().finally(() => { refreshing = undefined; });
       return refreshing;
     };
-    if (caps?.tools?.listChanged) client.setNotificationHandler(ToolListChangedNotificationSchema, refresh);
+    if (caps?.tools?.listChanged) client.setNotificationHandler('notifications/tools/list_changed', refresh);
     catalog.replace(await readCatalog());
     initializing = false;
     if (dirty) void refresh();
     Logger.info(`[MCP] Connected '${spec.name}' — registered ${catalog.names.length} tool(s).`);
-    return { name: spec.name, client, toolNames: catalog.names, spec, dispose };
+    return { name: spec.name, client, toolNames: catalog.names, unapprovedToolNames, spec, dispose };
   } catch (e: any) {
     await dispose();
-    const msg = e?.message || String(e);
+    if (options.propagateAuth && e instanceof McpSignInRequired) throw e;
+    const msg = scrub(e?.message || String(e));
     if (!options.signal?.aborted) {
       Logger.warn(`[MCP] Failed to connect '${spec.name}': ${msg}`);
       onError?.(msg);

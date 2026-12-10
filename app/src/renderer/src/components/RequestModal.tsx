@@ -11,10 +11,11 @@ import { Button } from './ui/button';
  * reply, so the modal must be answered, not dismissed.
  */
 export function RequestModal({
-  req, onReply,
+  req, onReply, inline = false,
 }: {
   req: RequestMsg;
   onReply: (id: number, value: string) => void;
+  inline?: boolean;
 }): React.ReactElement {
   const [text, setText] = useState('');
   const [checked, setChecked] = useState<Set<string>>(new Set());
@@ -28,25 +29,22 @@ export function RequestModal({
 
   // ⌘↩ takes the highlighted first choice and Esc the deny choice — only on prompts that have one.
   useEffect(() => {
+    if (inline) return;
     const onKey = (e: KeyboardEvent): void => {
       const pick = approvalShortcut(e, req);
       if (pick) { e.preventDefault(); e.stopPropagation(); onReply(req.id, pick); }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [req, onReply]);
+  }, [inline, req, onReply]);
 
   const freeForm = req.kind === 'input' || (req.isAsk && req.options.length === 0);
 
-  return (
-    <Dialog open>
-      <DialogContent locked aria-describedby={undefined}>
-        <DialogTitle className="mb-3.5 leading-normal font-semibold whitespace-pre-wrap">
-          {req.question}
-        </DialogTitle>
+  const choices = (
+    <>
         {req.kind === 'diff' && req.body ? <DiffView diff={req.body} /> : null}
         {req.kind !== 'diff' && req.body ? (
-          <pre className="mb-3.5 max-h-[40vh] overflow-auto rounded-lg border border-line bg-well px-3 py-2.5 font-mono text-xs leading-normal whitespace-pre-wrap">{req.body}</pre>
+          <pre className="mb-3.5 max-h-[40vh] overflow-auto rounded-lg border border-line bg-well px-3 py-2.5 font-mono text-xs leading-normal whitespace-pre-wrap [overflow-wrap:anywhere]">{req.body}</pre>
         ) : null}
 
         {freeForm ? (
@@ -92,7 +90,7 @@ export function RequestModal({
               <Button
                 key={o + i}
                 variant="outline"
-                className={i === 0 ? 'justify-start border-ember/60' : 'justify-start'}
+                className={`h-auto justify-start whitespace-normal text-left ${i === 0 ? 'border-ember/60' : ''}`}
                 onClick={() => onReply(req.id, o)}
               >
                 {o}
@@ -100,7 +98,18 @@ export function RequestModal({
             ))}
           </div>
         )}
-      </DialogContent>
-    </Dialog>
+    </>
   );
+  const heading = 'mb-3 leading-normal font-semibold whitespace-pre-wrap [overflow-wrap:anywhere]';
+  return inline
+    ? <section aria-label="Approval required" className="mb-3 min-w-0 rounded-xl border border-amber/35 bg-raise p-3">
+      <h2 className={heading}>{req.question}</h2>
+      {choices}
+    </section>
+    : <Dialog open>
+      <DialogContent locked aria-describedby={undefined}>
+        <DialogTitle className={heading}>{req.question}</DialogTitle>
+        {choices}
+      </DialogContent>
+    </Dialog>;
 }

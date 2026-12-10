@@ -1,5 +1,49 @@
 # Model-independent coding and workspace plan
 
+## Welcome screen — 2026-12-08
+
+Open Project and quick tasks share the welcome screen's primary action area.
+The header opens Workspace and saved Outputs. The existing project activity
+projection and the recent project list provide the paths back into work.
+The layout uses the shared Desktop appearance and readable folder rows.
+
+The locally signed arm64 app showed both main actions at 720 × 480 without
+horizontal overflow. The first-launch profile used Starlight and the returning
+profile used Moonlight at 720 × 480 and 1,100 × 760. Tab reached the folder
+picker action. Workspace and Outputs opened and returned to the welcome screen.
+The signed-package fixture showed an error when a recent folder disappeared,
+then opened the requested available folder exactly once. A separate renderer
+fixture verified that cancelling the picker restored focus and that a quick-task
+failure was visible. Package, signature, TypeScript, motion, and Desktop tests
+passed. The end-state grader rejected eight altered observations.
+[Welcome screen evidence](evidence/2026-12-08-welcome-screen.json).
+
+The [frontend plan](04_FRONTEND_PLAN.md#welcome-screen), [Mac product vision](vision/BIMAX_MAC_BUDDY_PRODUCT_VISION.md),
+[acceptance gates](08_ACCEPTANCE_GATES.md#welcome-screen), and [X01](competitive/examples/X01_BUILD_RUN_PROVE.md)
+guide this local Desktop change. Physical VoiceOver and public distribution
+qualification remain Target.
+
+## Workspace activity and Review
+
+The Mac app has a Workspace destination for project activity. It shows what
+needs an answer, which work is active, and recent conversations. Approval and
+Review open the named conversation. Resume rechecks the persisted run before
+sending the recovery request. No background checkpoint reads are needed for
+the overview.
+
+The built Electron renderer passed a 720 × 480 fixture for keyboard entry,
+approval on one project, Review with reported test coverage on another,
+and Resume on a third. A delayed earlier diff could not replace the selected
+file. A stale Resume identity issued no action. In the signed Mac trial, the
+Workspace Resume button recovered a dirty repository after a forced quit and
+ran exactly one pending edit and check. The finished stage and unrelated dirty
+files were preserved. The provider was scripted for repeatability.
+[Workspace validation record](evidence/2026-12-08-workspace-activity.json).
+
+These results grade the scoped C01 and R01 outcomes in the [acceptance gates](08_ACCEPTANCE_GATES.md#cross-project-workspace-and-review).
+Physical VoiceOver, appearance breadth and broad release qualification remain
+Target.
+
 The person chooses one coding model. Bimax supplies the repository context, tool contract,
 approval policy, checkpoints and verification. Every supported model goes through the same
 completion rules. Model capability still affects which repairs it can solve and what they cost.
@@ -39,6 +83,46 @@ Keep the selected model visible and require an explicit choice before changing i
   budgets. Complete clean-Mac distribution checks before the public beta.
 
 ## Implemented and locally measured
+
+### Inline code replies inside a project — 2026-12-09
+
+A clear request to give or show a code example in chat uses the selected
+model's direct reply path. The engine sends no tool schemas, skips project
+verification, and keeps a failed request on the same no-tool path. Requests
+for project files, a saved artifact, or an additional action still reach
+the regular tool and approval path. The decision adds no model classifier
+request and uses no fixed example answers.
+
+**Implemented and Measured** in a locally signed Mac app with a disposable
+project and a scripted provider. The reported Python prompt returned one
+fenced code block on one response request. The project had zero tool calls,
+no new file, and no change to the dirty README. The same chat then completed
+the approved [C01 repair fixture](competitive/examples/C01_DIRTY_REPO_REPAIR.md)
+and passed an independent test run. The previous engine was rejected
+when it advertised project tools on the same snippet request.
+
+The same signed build was then installed locally. All 200 saved chats and
+the settings matched across the swap and after the regular window reopened.
+On the installed bundle, live NVIDIA NIM Nemotron Ultra returned the Python
+snippet in one rendered reply with zero observed or saved tool calls and a
+clean disposable project. This is one live run on one Mac.
+[Signed tool and reply evidence](evidence/2026-12-09-inline-code-reply.json).
+
+### Tool status on a dirty Desktop project — 2026-12-09
+
+Git status counted a tracked working-tree edit as untracked. The engine now
+reads both Git status columns and counts each changed path once. Renames keep
+their destination, and NUL-delimited records preserve filenames with whitespace.
+The CLI summary and Desktop workspace snapshot share the corrected counts.
+
+In a signed Desktop fixture, ordinary chat listed and searched files, read the
+source and reported the dirty repository accurately. The repair plan awaited
+approval, then one approved edit and one passing test completed. Review named
+the exact command and changed file. The unrelated modified README was preserved.
+A separate hosted Nemotron Ultra run used ReadFileTool and returned an unseen
+marker from a disposable project. Full live qualification of connectors and
+native capabilities remains Target.
+[Signed tool evidence](evidence/2026-12-09-signed-coding-tools.json).
 
 For a repair with a recognized named check, the engine compares verification receipts against that
 command after the last recorded edit. It can give the model one additional opportunity to call

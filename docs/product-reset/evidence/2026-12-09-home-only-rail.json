@@ -1,0 +1,67 @@
+{
+  "appAsarSha256": "8e436b919b8b9cc4f2d259fcce98c7cfe3caa1248d7af1399c918dd894465a59",
+  "viewport": {
+    "width": 720,
+    "height": 480
+  },
+  "checks": {
+    "homeOnlyRailReturnsFromWorkspace": true,
+    "settingsReachableInSidebar": true,
+    "pinHoverDoesNotRevealSidebar": true,
+    "moonlightRailSidebarAndPeekColors": [
+      "rgb(24, 24, 24)",
+      "rgb(24, 24, 24)",
+      "rgb(42, 42, 42)"
+    ],
+    "edgeOpensAndClosesFromLeft": {
+      "opening": "0.36s",
+      "closing": "0.32s",
+      "chatWidthKept": 674
+    },
+    "rapidReentryReversesTheExit": true,
+    "permanentRailRoutesAndCornerLayout": {
+      "leftRadius": "7px",
+      "rightRadius": "7px",
+      "railWidth": 46,
+      "chatWidth": 231,
+      "rightEdge": 720,
+      "viewport": 720,
+      "horizontalOverflow": 0
+    },
+    "bothDotStripsTrackDragBeforeReleaseAndClampBeyondEnds": true,
+    "dotSlideDirections": {
+      "left": [
+        "translateX(-22px)",
+        "translateX(22px)"
+      ],
+      "right": [
+        "translateX(-22px)",
+        "translateX(22px)"
+      ]
+    },
+    "crossingTerminalDidNotLaunchAShell": true,
+    "normalCursorOnDot": true,
+    "reducedMotionAndClickOnlyPin": true
+  },
+  "scope": "Locally signed arm64 build with a disposable profile and project",
+  "installedAppReplaced": false,
+  "colorsFromReference": {
+    "sidebar": "#181818",
+    "activeHome": "#2a2a2a"
+  },
+  "screenshot": {
+    "path": "/private/tmp/bimax-home-only-signed.lmcbTc/qa.png",
+    "sha256": "0b2f37ffe7ef737208db9e66e295178f23ba4d3d38a4b55d049bcb14b77349d1"
+  },
+  "verification": {
+    "typecheck": true,
+    "productionBuild": true,
+    "jest": {
+      "passed": 102,
+      "suites": 4
+    },
+    "signature": true,
+    "desktopPackage": true,
+    "appActions": true
+  }
+}

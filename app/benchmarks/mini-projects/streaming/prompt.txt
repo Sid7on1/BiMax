@@ -1,0 +1,2 @@
+Show me a JavaScript code example in this chat for a library lending system, followed by a complete handbook of at least 1800 words in 16 distinct numbered sections. Each section needs at least 110 words of substantive explanation and a practical example. Include two Markdown tables and three fenced JavaScript examples distributed throughout the handbook. Use the full response budget and end with a standalone line containing only the following words
+B I M A X STREAM COMPLETE

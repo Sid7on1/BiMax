@@ -22,8 +22,10 @@ jest.mock('react', () => ({
   ...jest.requireActual('react'),
   useState: jest.fn((init: unknown) => [typeof init === 'function' ? init() : init, jest.fn()]),
   useRef: (value: unknown) => ({ current: value }),
+  useId: () => 'fixture-composer',
   useCallback: (fn: unknown) => fn,
   useEffect: jest.fn(),
+  useLayoutEffect: jest.fn(),
   useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) => snapshot(),
 }));
 jest.mock('../renderer/src/useDictation', () => ({ useDictation: () => ({ state: 'idle', available: false }) }));
@@ -108,7 +110,7 @@ test('a pending or refused send produces no user bubble, and retry only renders 
   let respond!: (result: { ok: boolean; error?: string }) => void;
   invoke.mockImplementationOnce(() => new Promise(resolve => { respond = resolve; }));
   const rejected = owner.submit('A', inputId, words, words);
-  expect(invoke).toHaveBeenLastCalledWith('engine:submit', 'A', inputId, words, words, undefined);
+  expect(invoke).toHaveBeenLastCalledWith('engine:submit', 'A', inputId, words, words);
   expect(owner.store.getState().items).toEqual([]);
   respond({ ok: false, error: 'The message queue is full.' });
   await expect(rejected).rejects.toThrow('The message queue is full.');

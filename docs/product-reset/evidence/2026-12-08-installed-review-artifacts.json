@@ -1,0 +1,57 @@
+{
+  "installedPath": "/Applications/Bimax.app",
+  "appAsarSha256": "c90f984b668eeebbc8139c77bfa361d3dc524a7be4b240eaa47674d07d91a158",
+  "profile": "disposable synthetic chat and repository",
+  "defaultSidebarHome": true,
+  "threadsAndHomeDots": true,
+  "reviewFilesTerminalAndArtifactsDots": true,
+  "pointerActivatedSave": true,
+  "dotLabelsVisibleOnKeyboardFocus": true,
+  "chatSelection": {
+    "exact": true,
+    "owner": true,
+    "format": true,
+    "oneVersion": true
+  },
+  "fileSelection": {
+    "exact": true,
+    "owner": true,
+    "format": true,
+    "oneVersion": true
+  },
+  "sourceAndGitStatusUnchanged": true,
+  "viewport": {
+    "width": 720,
+    "height": 480,
+    "overflow": [
+      0,
+      0
+    ]
+  },
+  "signature": {
+    "deepStrictVerificationPassed": true,
+    "sameDesignatedRequirementAsPreviousBundle": true
+  },
+  "rollbackBundleRetained": true,
+  "liveWindow": {
+    "openedAfterKeychainApproval": true,
+    "switchedSidebar": [
+      "Threads",
+      "Home"
+    ],
+    "switchedRightPane": [
+      "Review",
+      "Artifacts",
+      "Files"
+    ]
+  },
+  "existingProfile": {
+    "identicalFilesAndLinksAtSwap": 999,
+    "savedChatSnapshots": 170,
+    "savedChatSnapshotsChangedAtFirstLaunchAudit": 0,
+    "existingChatSnapshotsMissingAfterUiCheck": 0,
+    "existingChatSnapshotsRewrittenAfterUiCheck": 1,
+    "savedArtifactFilesChangedAfterUiCheck": 0,
+    "desktopSettingsEngineConfigChromiumPreferencesAndProviderCredentialStoreMatchedAfterUiCheck": true
+  }
+}

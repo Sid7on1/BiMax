@@ -81,6 +81,12 @@ describe('ProtocolHost', () => {
     host.ingest({ t: 'reply', id: req.id, value: 'Reject' } as Inbound);
     host.ingest({ t: 'reply', id: req.id, value: 'Approve' } as Inbound); // stale duplicate
     expect(resolved).toEqual([{ id: req.id, value: 'Reject' }]);
+    const activity = sent.flatMap(msg => msg.t === 'event' && msg.name === 'message'
+      && (msg.args[0] as any)?.uiComponent === 'approval-activity' ? [msg.args[0] as any] : []);
+    expect(activity).toHaveLength(2);
+    expect(activity[1]).toMatchObject({ id: activity[0].id, content: 'Edit foo.ts', payload: { state: 'declined' } });
+    expect(activity[0].payload.state).toBe('waiting');
+    expect(JSON.stringify(activity)).not.toContain('diff body');
   });
 
   it('never re-announces free-form input values that may contain secrets', () => {

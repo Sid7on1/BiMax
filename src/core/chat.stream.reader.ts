@@ -82,13 +82,12 @@ export class ChatStreamReader {
       }
     }
 
-    // Reasoning channel (DeepSeek-R1 / o-series style): never surface as the reply. Its mere presence PROVES this model
-    // reasons out-of-band, so the content channel is the answer — learn it (future turns skip buffering) and release
-    // anything the filter held tentatively.
+    // The model cache guides the request's time budget and tentative buffering. Resolve the content
+    // channel from this response, even when a previous response already taught us that the model reasons.
     const reasoning = chunk.choices?.[0]?.delta?.reasoning_content ?? chunk.choices?.[0]?.delta?.reasoning;
     if (reasoning) {
-      if (!reasoners.has(model)) {
-        reasoners.add(model);
+      reasoners.add(model);
+      if (!caps.openerlessReasoning) {
         const released = this.thinkFilter.releaseAsAnswer();
         if (released) yield { type: 'token', text: released };
       }

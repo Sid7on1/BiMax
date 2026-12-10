@@ -1,4 +1,4 @@
-import { presentationParts, type EngineNotice } from '../../../../src/protocol/protocol';
+import { assistantStreamPosition, presentationParts, TOOL_PROGRESS_LIMIT, type AssistantStreamPosition, type EngineNotice, type ToolProgress } from '../../../../src/protocol/protocol';
 import {
   Outbound, RequestMsg, CompletionItem, MessageEntry, ToolCallEntry, UiSnapshot, SubAgentClaim,
   ReviewSnapshot,
@@ -28,6 +28,67 @@ export type TranscriptItem =
   | { kind: 'msg'; msg: MessageEntry; menuChosen?: string; thought?: string; deferredThought?: boolean }
   | { kind: 'tool'; call: ToolCallEntry };
 
+export const transcriptItemKey = (item: TranscriptItem): string => item.kind === 'tool'
+  ? `tool:${item.call.activityId ?? item.call.id}` : `message:${item.msg.id}`;
+
+/** Reconcile a bounded engine replay with a saved Desktop transcript from the same session. */
+function mergeResumedItems(saved: TranscriptItem[], replay: TranscriptItem[], queued: Set<string>): TranscriptItem[] {
+  const positions = new Map(saved.map((item, index) => [transcriptItemKey(item), index]));
+  const merged: TranscriptItem[] = [];
+  const missing: TranscriptItem[] = [];
+  let cursor = 0;
+  for (const item of replay) {
+    const key = transcriptItemKey(item);
+    const position = positions.get(key);
+    if (position === undefined) {
+      missing.push(item);
+      positions.set(key, -1);
+      continue;
+    }
+    if (position < cursor) continue;
+    for (; cursor < position; cursor++) merged.push(saved[cursor]);
+    merged.push(...missing.splice(0));
+    const previous = saved[cursor++];
+    const confirmedTool = previous.kind === 'tool' && item.kind === 'tool' && !!item.call.endTime
+      && (previous.call.status === 'running' || !previous.call.endTime && previous.call.status === 'error');
+    const confirmedText = previous.kind === 'msg' && item.kind === 'msg'
+      && previous.msg.segment === 'interrupted' && item.msg.segment === 'response';
+    const confirmedApproval = previous.kind === 'msg' && item.kind === 'msg' && previous.msg.uiComponent === 'approval-activity'
+      && ['waiting', 'interrupted'].includes(previous.msg.payload?.state)
+      && ['approved', 'declined', 'answered'].includes(item.msg.payload?.state);
+    merged.push(confirmedTool || confirmedText || confirmedApproval ? item : previous);
+  }
+  const pending: TranscriptItem[] = [];
+  for (; cursor < saved.length; cursor++) {
+    const item = saved[cursor];
+    (item.kind === 'msg' && queued.has(item.msg.id) ? pending : merged).push(item);
+  }
+  merged.push(...missing, ...pending);
+  return merged.length === saved.length && merged.every((item, index) => item === saved[index]) ? saved : merged;
+}
+
+/** The engine can no longer settle activity left pending at process exit. */
+export function interruptTranscript({ items, streaming, streamPosition }: Pick<EngineUiState, 'items' | 'streaming' | 'streamPosition'>): TranscriptItem[] {
+  const settled = items.map((item): TranscriptItem => {
+    if (item.kind === 'tool' && item.call.activityId && item.call.status === 'running')
+      return { kind: 'tool', call: { ...item.call, status: 'error', output: 'The run ended before this tool returned a result.' } };
+    if (item.kind === 'msg' && item.msg.uiComponent === 'approval-activity' && item.msg.payload?.state === 'waiting')
+      return { ...item, msg: { ...item.msg, payload: { state: 'interrupted' } } };
+    return item;
+  });
+  if (streamPosition && streaming.trim() && !settled.some(item => item.kind === 'msg' && item.msg.id === streamPosition.itemId)) {
+    const { itemId: id, turnId, sequence, timestamp } = streamPosition;
+    settled.push({ kind: 'msg', msg: { id, turnId, sequence, timestamp, role: 'assistant', segment: 'interrupted', content: streaming } });
+  }
+  return settled;
+}
+
+export function isVisibleTranscriptItem(item: TranscriptItem): boolean {
+  if (item.kind === 'tool' || item.msg.role !== 'system') return true;
+  const { payload, level, uiComponent } = item.msg;
+  return !payload?.capabilityStatus && (level === 'warn' || level === 'error' || Boolean(uiComponent));
+}
+
 export interface DiagnosticEntry {
   id: string;
   level: 'info' | 'warn' | 'error';
@@ -49,9 +110,13 @@ export interface CapabilityNotice {
 export const isTurnScopedCapability = (id: string): boolean => id.startsWith('tool:') || id === 'tool-activation';
 export interface EngineUiState {
   threadId?: string;
+  /** A project notification arrived before the selected conversation snapshot. */
+  selectingThread?: boolean;
   history?: ThreadHistoryView;
   items: TranscriptItem[];
   streaming: string;            // in-flight assistant reply (stream_token accumulation)
+  streamPosition?: AssistantStreamPosition;
+  discardedStream?: Pick<AssistantStreamPosition, 'turnId' | 'sequence'>;
   thinking: string;             // reasoning-channel text for the current turn
   spinner: { state: string; message: string };
   status: string;
@@ -124,8 +189,11 @@ type Action =
   | { type: 'clearCompletions' };
 
 function upsertTool(items: TranscriptItem[], call: ToolCallEntry): TranscriptItem[] {
-  const idx = items.findIndex((it) => it.kind === 'tool' && it.call.id === call.id);
+  const key = call.activityId ?? call.id;
+  const idx = items.findIndex(it => it.kind === 'tool' && (it.call.activityId ?? it.call.id) === key);
   if (idx === -1) return [...items, { kind: 'tool', call: { ...call, parts: presentationParts(call.parts) } }];
+  const previous = items[idx];
+  if (call.activityId && previous.kind === 'tool' && previous.call.status !== 'running') return items;
   const next = items.slice();
   next[idx] = { kind: 'tool', call: { ...call, parts: presentationParts(call.parts) } };
   return next;
@@ -137,14 +205,15 @@ function upsertTool(items: TranscriptItem[], call: ToolCallEntry): TranscriptIte
  * Everything else (`status`, `spinner_state`, `ui_snapshot`, `log`, config/mode changes, and the
  * engine's own system messages) is session-level and keeps flowing.
  */
-const TURN_SCOPED_EVENTS = new Set(['stream_token', 'thinking', 'tool_call', 'tool_call_result']);
+const TURN_SCOPED_EVENTS = new Set(['stream_token', 'stream_discard', 'thinking', 'tool_call', 'tool_call_result', 'tool_progress']);
 
 function onEvent(state: EngineUiState, name: string, args: any[]): EngineUiState {
   if (state.awaitingNewTurn) {
     if (TURN_SCOPED_EVENTS.has(name)) return state;
     // An assistant message is turn-scoped too, but `message` also carries system/user entries that
     // must still render, so it is filtered by role rather than by name.
-    if (name === 'message' && (args[0] as MessageEntry | undefined)?.role === 'assistant') return state;
+    const message = name === 'message' ? args[0] as MessageEntry | undefined : undefined;
+    if (message?.role === 'assistant' || message?.uiComponent === 'approval-activity') return state;
   }
   switch (name) {
     case 'thread_user': return engineReducer(state, { type: 'localUser', text: String(args[0]), inputId: args[1] });
@@ -199,23 +268,60 @@ function onEvent(state: EngineUiState, name: string, args: any[]): EngineUiState
           return { ...state, items };
         }
       }
-      // A final assistant message supersedes the in-flight stream buffer and adopts the turn's
-      // reasoning text so the "Thought for Ns" line can expand to the actual thoughts.
-      const streaming = msg.role === 'assistant' ? '' : state.streaming;
-      const thought = msg.role === 'assistant' && state.thinking ? state.thinking : undefined;
-      return { ...state, items: [...state.items, { kind: 'msg', msg, thought }], streaming, thinking: '' };
+      if (msg.uiComponent === 'approval-activity') {
+        const index = state.items.findIndex(item => item.kind === 'msg' && item.msg.id === msg.id);
+        if (index >= 0) {
+          const old = state.items[index];
+          if (old.kind !== 'msg' || old.msg.payload?.state !== 'waiting') return state;
+          const items = state.items.slice();
+          items[index] = { kind: 'msg', msg };
+          return { ...state, items };
+        }
+      }
+      if (msg.segment && state.items.some(item => item.kind === 'msg' && item.msg.id === msg.id)) return state;
+      const settlesStream = msg.role === 'assistant' && (!state.streamPosition || !msg.segment || state.streamPosition.itemId === msg.id);
+      const thought = settlesStream && msg.segment !== 'commentary' && state.thinking ? state.thinking : undefined;
+      return { ...state, items: [...state.items, { kind: 'msg', msg, thought }],
+        ...(settlesStream ? { streaming: '', streamPosition: undefined, thinking: '' } : {}) };
     }
-    case 'stream_token':
-      return { ...state, streaming: state.streaming + String(args[0] ?? '') };
+    case 'stream_token': {
+      const chunk = String(args[0] ?? '');
+      const at = assistantStreamPosition(args[1]);
+      if (!at) return args[1] === undefined && !state.streamPosition ? { ...state, streaming: state.streaming + chunk } : state;
+      const previous = state.streamPosition;
+      if (previous && previous.itemId !== at.itemId) return state;
+      const discarded = state.discardedStream;
+      if (discarded?.turnId === at.turnId && at.sequence <= discarded.sequence) return state;
+      if (!previous && state.items.some(item => item.kind === 'msg' && item.msg.id === at.itemId)) return state;
+      if (at.offset !== state.streaming.length) return state;
+      return { ...state, streaming: state.streaming + chunk, streamPosition: previous ?? at };
+    }
+    case 'stream_discard': {
+      const at = assistantStreamPosition(args[0]);
+      return at && state.streamPosition?.itemId === at.itemId
+        ? { ...state, streaming: '', streamPosition: undefined, discardedStream: { turnId: at.turnId, sequence: at.sequence }, thinking: '' } : state;
+    }
     case 'tool_call':
     case 'tool_call_result':
       return args[0] ? { ...state, items: upsertTool(state.items, args[0] as ToolCallEntry) } : state;
+    case 'tool_progress': {
+      const progress = args[0] as ToolProgress | undefined;
+      if (!progress?.activityId || typeof progress.output !== 'string') return state;
+      const index = state.items.findIndex(item => item.kind === 'tool' && item.call.activityId === progress.activityId);
+      const row = state.items[index];
+      if (row?.kind !== 'tool' || row.call.status !== 'running' || row.call.output.length !== progress.offset) return state;
+      const items = state.items.slice();
+      items[index] = { kind: 'tool', call: { ...row.call, output: (row.call.output + progress.output).slice(0, TOOL_PROGRESS_LIMIT) } };
+      return { ...state, items };
+    }
     case 'thinking':
       return { ...state, thinking: state.thinking + String(args[0] ?? '') };
     case 'thinking_clear':
       return { ...state, thinking: '' };
-    case 'spinner_state':
-      return { ...state, spinner: { state: String(args[0] ?? 'idle'), message: String(args[1] ?? '') } };
+    case 'spinner_state': {
+      const spinner = { state: String(args[0] ?? 'idle'), message: String(args[1] ?? '') };
+      return { ...state, spinner, ...(spinner.state === 'idle' ? { streaming: '', streamPosition: undefined, thinking: '' } : {}) };
+    }
     case 'engine_notice': {
       const notice = args[0] as unknown as EngineNotice;
       if (!notice || typeof notice.id !== 'string' || notice.id.length > 200 || typeof notice.text !== 'string' || notice.text.length > 2000 || !['pricing', 'configuration'].includes(notice.category)) return state;
@@ -233,7 +339,7 @@ function onEvent(state: EngineUiState, name: string, args: any[]): EngineUiState
       // deliberately kept: it describes the workspace, not the task.
       return {
         ...state,
-        items: [], history: undefined, streaming: '', thinking: '', streamedChars: 0,
+        items: [], history: undefined, streaming: '', streamPosition: undefined, discardedStream: undefined, thinking: '', streamedChars: 0,
         todos: [], subagents: [], review: null, request: null,
         spinner: { state: 'idle', message: '' }, status: '',
         completions: { id: 0, items: [] },
@@ -242,9 +348,12 @@ function onEvent(state: EngineUiState, name: string, args: any[]): EngineUiState
         awaitingNewTurn: true,
       };
     case 'session_restore': {
+      const payload = args[0] as { id?: string; entries?: any[]; preserveTranscript?: boolean; queuedIds?: string[] } | undefined;
+      if (payload?.preserveTranscript === true && !Array.isArray(payload.entries)) {
+        return { ...state, streaming: '', streamPosition: undefined, discardedStream: undefined, thinking: '', awaitingNewTurn: false };
+      }
       // True resume: rebuild the transcript from the saved thread's entries (messages + tool
       // lines) — the engine restored its context from the same file, so both sides agree.
-      const payload = args[0] as { id?: string; entries?: any[] } | undefined;
       const entries = Array.isArray(payload?.entries) ? payload!.entries! : [];
       const items: TranscriptItem[] = [];
       for (const e of entries) {
@@ -254,6 +363,7 @@ function onEvent(state: EngineUiState, name: string, args: any[]): EngineUiState
             kind: 'tool',
             call: {
               id: String(e.id ?? `replay-${items.length}`),
+              activityId: typeof e.activityId === 'string' ? e.activityId : undefined,
               toolName: String(e.toolName ?? 'tool'),
               input: String(e.input ?? ''),
               output: String(e.output ?? ''),
@@ -273,7 +383,8 @@ function onEvent(state: EngineUiState, name: string, args: any[]): EngineUiState
           items.push({ kind: 'msg', msg: shown, menuChosen: e.uiComponent === 'menu' ? '__replayed__' : undefined });
         }
       }
-      return { ...state, items, streaming: '', thinking: '', awaitingNewTurn: false };
+      return { ...state, items: payload?.preserveTranscript ? mergeResumedItems(state.items, items, new Set(payload.queuedIds)) : items,
+        streaming: '', streamPosition: undefined, discardedStream: undefined, thinking: '', awaitingNewTurn: false };
     }
     // Every structured payload is normalized at the boundary rather than trusted downstream — see
     // protocol.normalize.ts. A `ui_snapshot` missing `models` used to reach the composer as a
@@ -336,17 +447,24 @@ export function engineReducer(state: EngineUiState, action: Action): EngineUiSta
         ...state,
         engine: { state: action.state, detail: action.detail },
         request: action.state === 'exited' ? null : state.request,
+        ...(action.state === 'exited' ? { items: interruptTranscript(state), streaming: '', streamPosition: undefined, discardedStream: undefined, thinking: '' } : {}),
       };
     case 'restoreThread': return action.state;
     case 'project':
       return {
         ...state,
         project: action.dir,
+        threadId: undefined,
+        selectingThread: Boolean(action.dir && (state.threadId || state.selectingThread)),
         status: '',
         items: [],
         history: undefined,
         streaming: '',
+        streamPosition: undefined,
+        discardedStream: undefined,
         thinking: '',
+        spinner: initialEngineState.spinner,
+        completions: initialEngineState.completions,
         todos: [],
         snapshot: null,
         diagnostics: [],

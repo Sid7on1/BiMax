@@ -19,6 +19,34 @@ function clock(start = 1_000_000_000) {
 const keys = (n: number, rpm: number) => Array.from({ length: n }, (_, i) => ({ keyStr: `key-${i + 1}-abcdefghijkl`, provider: 'nvidia', rpm }));
 
 describe('hybrid round robin across keys', () => {
+  test('a worker prefers its assigned key and respects shared provider cooldowns', async () => {
+    const [a, b] = keys(2, 0);
+    const store = new MemoryKeyUsageStore();
+    const now = () => 100_000;
+    const reader = new ApiKeyManager([a, b], { store, now, preferredKeyId: keyId(b.keyStr) });
+    const writer = new ApiKeyManager([a, b], { store, now, preferredKeyId: keyId(a.keyStr) });
+    expect((await reader.getNextKey()).keyStr).toBe(b.keyStr);
+    const choice = await writer.getNextKey();
+    expect(choice.keyStr).toBe(a.keyStr);
+    writer.reportKeyResult(choice.idx!, 429, 20);
+    expect((await writer.getNextKey()).keyStr).toBe(b.keyStr);
+  });
+
+  test('independent worker pools prefer different keys during a burst even without a configured RPM limit', async () => {
+    let now = 100_000;
+    const clock = () => ++now;
+    const ledger = new MemoryKeyUsageStore();
+    const random = jest.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      const workers = Array.from({ length: 3 }, () => new ApiKeyManager(keys(3, 0), { store: ledger, now: clock }));
+      const selected = await Promise.all(workers.map(worker => worker.getNextKey()));
+      expect(new Set(selected.map(key => key.keyStr)).size).toBe(3);
+      const warm = await Promise.all(workers.map(worker => worker.getNextKey()));
+      expect(warm.map(key => key.keyStr)).toEqual(selected.map(key => key.keyStr));
+      expect(selected.map(key => key.waitTimeSecs)).toEqual([0, 0, 0]);
+    } finally { random.mockRestore(); }
+  });
+
   beforeEach(() => jest.spyOn(Math, 'random').mockReturnValue(0));
   afterEach(() => jest.restoreAllMocks());
 

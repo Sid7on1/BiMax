@@ -1,0 +1,115 @@
+{
+  "bundle": "/Applications/Bimax.app",
+  "asarSha256": "c91fbb60a64313168d50ac8d0d58f3748d6a7c60b4b28b2ffb778c44fcf27f6e",
+  "provider": "deterministic loopback HTTP through the real Bimax engine",
+  "requests": [
+    {
+      "kind": "reply",
+      "model": "z-ai/glm-4.7",
+      "sawPrompt": true,
+      "chunks": 60,
+      "done": true
+    },
+    {
+      "kind": "title",
+      "model": "z-ai/glm-4.7",
+      "sawPrompt": true,
+      "chunks": 0,
+      "done": true
+    }
+  ],
+  "reply": {
+    "id": "msg-1796819628800-3qxck",
+    "bytes": 5243,
+    "sha256": "321bd67243559022aa02a453f121642cdb0a3bcb65ff15533e5313cb2c339997"
+  },
+  "switchedBeforeCompletion": true,
+  "artifactsOpenBeforeAndAfterSwitch": true,
+  "previousArtifactPreviewCleared": true,
+  "savedArtifactMatchedAfterRelaunch": true,
+  "panelLayout": {
+    "narrow": {
+      "leftMinimum": 180,
+      "rightMinimum": 180,
+      "chatWidth": 312,
+      "leftClosingFrames": 16,
+      "rightClosingFrames": 16
+    },
+    "normal": {
+      "leftMinimum": 218,
+      "rightMinimum": 218,
+      "chatWidth": 696,
+      "leftClosingFrames": 14,
+      "rightClosingFrames": 16
+    }
+  },
+  "newChatKeptFilesOpen": true,
+  "continueProjectOpenedFreshChat": true,
+  "bothDraftsReopenedExactly": true,
+  "noCrossChatMessages": true,
+  "noOverflow": true,
+  "appRelaunched": true,
+  "staticProjectCaption": true,
+  "recentsAndWorkspaceInSidebar": true,
+  "savedChatTitlesAndExactNavigation": true,
+  "olderSessionTitleVisible": true,
+  "blankWelcomeAndNewChat": true,
+  "repeatedNewReusedBlank": true,
+  "unusedChatHiddenFromGallery": true,
+  "codeToolbarAndScrollVerified": true,
+  "exactCodeArtifactReopened": true,
+  "profile": {
+    "exactEntriesAcrossSwap": 1070,
+    "savedChatsAfterLaunch": 200,
+    "settingsMatchedAfterLaunch": true,
+    "providerCredentialsMatchedAfterLaunch": true,
+    "normalAppWindowOpened": true
+  },
+  "verification": {
+    "desktopTypecheck": "passed",
+    "productionBuild": "passed",
+    "desktopPackage": "passed",
+    "appActions": "passed",
+    "jest": {
+      "suites": 4,
+      "passed": 40
+    },
+    "preservedDesignatedRequirement": true,
+    "deepStrictSignature": true
+  },
+  "nvidiaNim": {
+    "profile": "disposable project using the installed app and its Keychain-protected credential",
+    "chatModelsShown": 22,
+    "replies": [
+      {
+        "model": "nvidia/nemotron-3.5-bolt-e4b",
+        "elapsedMs": 2637,
+        "renderedAndSaved": true
+      },
+      {
+        "model": "minimaxai/minimax-m3.1-flash",
+        "elapsedMs": 3558,
+        "renderedAndSaved": true
+      },
+      {
+        "model": "nvidia/nemotron-3-ultra-550b-a55b",
+        "elapsedMs": 3147,
+        "renderedAndSaved": true,
+        "selectedInRegularApp": true
+      }
+    ],
+    "unavailable": [
+      {
+        "model": "z-ai/glm-5.3-flash",
+        "appOutcome": "no reply within 115 seconds",
+        "control": "no response within 20 seconds"
+      },
+      {
+        "model": "openai/gpt-oss-20b",
+        "appOutcome": "HTTP 410 Gone",
+        "control": "HTTP 410 Gone"
+      }
+    ]
+  },
+  "fixtureSourceSha256": "8b5a506bece59e57ae2d3cfc2f4c09d66986afea62dc36d5dbbe477b881a6953"
+}

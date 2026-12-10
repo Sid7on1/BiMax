@@ -5,11 +5,14 @@ import { inheritTokenRun } from '../core/token.usage';
 import { installEgressPerimeter } from '../security/egress.perimeter';
 installEgressPerimeter();
 import { workerData, parentPort } from 'worker_threads';
+import { createInterface } from 'node:readline';
 import * as path from 'path';
 import * as os from 'os';
 import { EventBus } from '../core/event.bus';
 import { buildKeyPool } from './provider';
-import { SubAgentConfig, SUB_RESULT, SUB_ERROR, SUB_EVENT, SUB_READY, MAX_SUBAGENT_DEPTH } from '../core/subagent.manager';
+import { SubAgentConfig, SUB_RESULT, SUB_ERROR, SUB_EVENT, SUB_READY, SUB_MEMORY, MAX_SUBAGENT_DEPTH, globalSubAgentManager } from '../core/subagent.manager';
+import { teamText } from '../core/subagent.context';
+import { stateDir } from '../utils/state.dir';
 import { loadConfig } from './config';
 import { PersonaConfigLoader } from './persona.config.loader';
 import { DynamicPersona } from './personas/dynamic.persona';
@@ -64,8 +67,9 @@ import {
 // failure so each caller reports it its own way.
 async function runSubAgentCore(
   config: SubAgentConfig,
-  emitEvent: (subtype: 'tool_call' | 'tool_call_result', call: any) => void,
+  emitEvent: (subtype: 'tool_call' | 'tool_call_result' | 'tool_progress', call: any) => void,
   signalReady?: () => void,
+  coordination?: { read: () => string; publish: (note: string) => void },
 ): Promise<string> {
   // Sandbox floor (BiMax v2): this worker is an isolated autonomous episode. Bash enforcement
   // lives in bash.tool.ts (kernel sandbox via the thread-local FLOOR_ENV), but the Node-side
@@ -102,7 +106,7 @@ async function runSubAgentCore(
 
   try {
     const pool = buildKeyPool();
-    const apiKeyManager = new ApiKeyManager(pool);
+    const apiKeyManager = new ApiKeyManager(pool, { preferredKeyId: config.preferredKeyId });
     const llmAdapter = new LlmAdapter(apiKeyManager);
     // Subagents must run on the SAME model/config the user chose — otherwise they silently fall back
     // to the adapter's hardcoded default. Load the persisted config and apply it.
@@ -176,14 +180,15 @@ async function runSubAgentCore(
     toolRegistry.register(createGitTool(governor));
     // Shared project memory is a persistence channel out of the episode — floored workers'
     // lessons re-enter only via the dream grader, never directly.
-    if (!episodeFloor) toolRegistry.register(createRememberTool(governor, globalProjectMemory));
+    if (!episodeFloor) toolRegistry.register(createRememberTool(governor, globalProjectMemory, coordination?.publish));
     // Same retrieval policy as the parent; this isolate owns a distinct instance. Shared-file
     // writes are coordinated by VectorStore's transaction protocol, not a shared JS mutex.
     // Floored episodes cannot read/write shared memory.
     if (!episodeFloor && apiKeyManager) {
       const { createMemoryRetrieval } = await import('../memory/retrieval.factory');
       const retrieval = createMemoryRetrieval({
-        ...(botRun ? { store: { storePath: botPolicy!.botMemoryFile(botRun) } } : {}),
+        ...(botRun ? { store: { storePath: botPolicy!.botMemoryFile(botRun) } }
+          : config.projectMemoryRoot ? { store: { storePath: path.join(stateDir('.breakglass', config.projectMemoryRoot), 'memory', 'vectors.json') } } : {}),
         resolveChat: async () => {
           const key = await apiKeyManager.getNextKey();
           if (!key.keyStr) return null;
@@ -191,7 +196,7 @@ async function runSubAgentCore(
         },
       });
       globalProjectMemory.useStore(retrieval.store);
-      if (botRun) toolRegistry.register(createMemoryQueryTool(governor, retrieval.store));
+      if (botRun || config.team) toolRegistry.register(createMemoryQueryTool(governor, retrieval.store));
     }
     globalSkillService.load(config.cwd || process.cwd());
     toolRegistry.register(createSkillTool(governor, globalSkillService));
@@ -242,8 +247,10 @@ async function runSubAgentCore(
     // subprocess). The parent (SubAgentManager) tags it with parentId/agentLabel.
     const onCall = (call: any) => emitEvent('tool_call', call);
     const onResult = (call: any) => emitEvent('tool_call_result', call);
+    const onProgress = (progress: any) => emitEvent('tool_progress', progress);
     engineEvents.on('tool_call', onCall);
     engineEvents.on('tool_call_result', onResult);
+    engineEvents.on('tool_progress', onProgress);
 
     // Boot done — everything above (key pool, config, graph store, ~18 tools, persona/system-prompt)
     // is the fixable per-spawn overhead WS2 measures. Signal it NOW, before the first llm call, so
@@ -254,10 +261,18 @@ async function runSubAgentCore(
     try {
       // Keep recall anchored to the exact task. Using the entire handoff as its query makes
       // wrapper/instruction words drown the subject and can trigger lexical abstention.
-      return await agent.execute(botRun?.task ?? config.prompt, () => { /* streaming ignored in sub-agents */ });
+      const team = !botRun && !episodeFloor ? config.team : undefined;
+      const sharedRequest = team?.request ? 'Parent user request (scope reference)\n' + JSON.stringify(team.request) : '';
+      return await agent.execute(botRun?.task ?? config.prompt, undefined, { streamToolActivity: true, ...(team && {
+        subAgentTeam: team,
+        projectMemoryRoot: config.projectMemoryRoot,
+        preferredSubAgentKeyId: config.preferredKeyId,
+        peerContext: () => [sharedRequest, coordination?.read()].filter(Boolean).join('\n'),
+      }) });
     } finally {
       engineEvents.off('tool_call', onCall);
       engineEvents.off('tool_call_result', onResult);
+      engineEvents.off('tool_progress', onProgress);
       engineEvents.off('review_change', onReviewChange);
       engineEvents.off('review_evidence', onReviewEvidence);
       workerOutcome.shutdown();
@@ -271,20 +286,43 @@ async function runSubAgentCore(
   }
 }
 
+function subscribeToTeam(config: SubAgentConfig, publish: (note: string) => void) {
+  let latest = '';
+  const accept = (context: unknown) => {
+    if (typeof context !== 'string' || context.length > 3600) return;
+    latest = context;
+    globalSubAgentManager.updateUpstreamContext(context);
+  };
+  const receive = (message: { type: string; context?: unknown }) => {
+    if (message?.type === 'peer_context') accept(message.context);
+  };
+  const terminal = config.team && !parentPort ? createInterface({ input: process.stdin, terminal: false }) : undefined;
+  terminal?.on('line', (line: string) => {
+    try { accept(JSON.parse(line)); } catch { /* Ignore incomplete or foreign messages. */ }
+  });
+  if (config.team) parentPort?.on('message', receive);
+  return {
+    context: config.team ? { read: () => latest, publish: (note: string) => publish(teamText(note, 320)) } : undefined,
+    close: () => { terminal?.close(); parentPort?.off('message', receive); },
+  };
+}
+
 // Worker-thread transport (Node dev/dist): config in workerData, results/events via postMessage.
 async function runWorker(): Promise<void> {
   if (!parentPort) return;
   const config = workerData as SubAgentConfig;
+  const team = subscribeToTeam(config, note => parentPort?.postMessage({ type: 'memory_note', note }));
   try {
     const result = await runSubAgentCore(
       config,
       (subtype, call) => parentPort!.postMessage({ type: 'tool_event', subtype, call }),
       () => parentPort!.postMessage({ type: 'ready' }),
+      team.context,
     );
     parentPort.postMessage({ type: 'success', result });
   } catch (err: any) {
     parentPort.postMessage({ type: 'error', error: err?.message || String(err) });
-  }
+  } finally { team.close(); }
 }
 
 // Subprocess transport (the bun-compiled single binary re-execing itself): config arrives via env,
@@ -295,18 +333,20 @@ export async function runAsSubprocess(): Promise<void> {
   let config: SubAgentConfig;
   try { config = JSON.parse(process.env.BIMAX_SUBAGENT_CONFIG || '{}') as SubAgentConfig; }
   catch { write(SUB_ERROR + JSON.stringify({ error: 'invalid BIMAX_SUBAGENT_CONFIG' })); process.exit(1); return; }
+  const team = subscribeToTeam(config, note => write(SUB_MEMORY + JSON.stringify(note)));
   try {
     const result = await runSubAgentCore(
       config,
       (subtype, call) => write(SUB_EVENT + JSON.stringify({ subtype, call })),
       () => write(SUB_READY),
+      team.context,
     );
     write(SUB_RESULT + JSON.stringify({ result }));
     process.exit(0);
   } catch (err: any) {
     write(SUB_ERROR + JSON.stringify({ error: err?.message || String(err) }));
     process.exit(1);
-  }
+  } finally { team.close(); }
 }
 
-if (parentPort) runWorker();
+if (parentPort && !process.env.BIMAX_SUBAGENT_CONFIG) runWorker();

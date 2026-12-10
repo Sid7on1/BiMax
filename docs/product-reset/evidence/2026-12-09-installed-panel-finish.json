@@ -1,0 +1,110 @@
+{
+  "appAsarSha256": "2ac53820a933ce33e60315e4ece94a2ae4a81910d39b5136c22277e63a477d43",
+  "viewport": {
+    "width": 720,
+    "height": 480
+  },
+  "checks": {
+    "appearanceWorksOnProjectlessWelcome": true,
+    "alignedTogglesAndFooters": {
+      "leftToggle": {
+        "x": 73,
+        "y": 8,
+        "w": 28,
+        "h": 28,
+        "right": 619,
+        "color": "rgb(184, 184, 181)",
+        "icon": 16
+      },
+      "openToggle": {
+        "x": 680,
+        "y": 8,
+        "w": 28,
+        "h": 28,
+        "right": 12,
+        "color": "rgb(184, 184, 181)",
+        "icon": 16
+      },
+      "footerYs": [
+        465,
+        465,
+        465
+      ]
+    },
+    "joinedCornersAndDotDrags": {
+      "corners": {
+        "layers": [
+          {
+            "width": "7px",
+            "background": "radial-gradient(7px at 100% 100%, rgba(0, 0, 0, 0) 6.5px, rgb(24, 24, 24) 7px), radial-gradient(7px at 100% 0%, rgba(0, 0, 0, 0) 6.5px, rgb(24, 24, 24) 7px)",
+            "pointerEvents": "none"
+          },
+          {
+            "width": "7px",
+            "background": "radial-gradient(7px at 0% 100%, rgba(0, 0, 0, 0) 6.5px, rgba(20, 20, 22, 0.68) 7px), radial-gradient(7px at 0% 0%, rgba(0, 0, 0, 0) 6.5px, rgba(20, 20, 22, 0.68) 7px)",
+            "pointerEvents": "none"
+          }
+        ],
+        "left": "0px",
+        "right": "0px"
+      },
+      "narrowWidth": 720
+    },
+    "railAndAnimations": {
+      "dockOpen": {
+        "elapsed": 367,
+        "frames": 23,
+        "first": 0,
+        "last": 190
+      },
+      "peekOpen": {
+        "elapsed": 367,
+        "frames": 23,
+        "first": -255,
+        "last": 0
+      },
+      "dockClose": {
+        "elapsed": 333,
+        "frames": 21,
+        "first": 190,
+        "last": 0
+      },
+      "peekClose": {
+        "elapsed": 333,
+        "frames": 21,
+        "first": 0,
+        "last": -255
+      },
+      "closedColor": "rgba(14, 14, 15, 0.74)"
+    },
+    "alignmentAndColorChecksRejectMutations": true,
+    "edgeReentryReversesAnActiveExit": true,
+    "reducedMotionAndLightRail": true,
+    "appearancePersistsAfterAppRelaunch": true
+  },
+  "installedPath": "/Applications/Bimax.app",
+  "signature": {
+    "deepStrictPassed": true,
+    "sameDesignatedRequirement": true
+  },
+  "rollbackBundleRetained": true,
+  "liveProfile": {
+    "identicalProfileEntriesOnSwap": 1015,
+    "savedChats": 179,
+    "savedChatsMatchedAfterLaunch": 179,
+    "settingsMatchedAfterLaunch": true,
+    "artifactsMatchedAfterLaunch": true,
+    "tokenLedgerFilesMatchedAfterLaunch": true,
+    "normalWindowOpened": true,
+    "macOSKeychainPromptObserved": true
+  },
+  "scope": "Locally signed app at the installed path. UI tests used a disposable profile and project. The normal user profile was verified separately after launch.",
+  "screenshot": {
+    "path": "/private/tmp/bimax-installed-panel-finish.DDO06Y/ui-check.png",
+    "sha256": "86e103572bd52daef958081144a8248ee7285b227ea9d95a1d27ebc5a8993c8e"
+  },
+  "nativeScreenshot": {
+    "path": "/private/tmp/bimax-installed-panel-finish.DDO06Y/ui-check-native.png",
+    "sha256": "59a01774ea534de75808a315797aa43a57f875bcb759e31cd120533c55fa51c0"
+  }
+}

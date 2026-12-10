@@ -1,19 +1,17 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import {
-  ArrowUp, AudioLines, Square, FunctionSquare, FileText, Shield, Cpu,
-  ChevronUp, Sparkles, Pencil, Search, Hammer, Flame, Plus, X, CornerDownRight, Folder, GitBranch, AtSign, SquareSlash as SlashSquare,
+  ArrowUp, AudioLines, Square, FunctionSquare, FileText, Shield, LoaderCircle,
+  ChevronDown, ChevronUp, ChevronRight, Plus, X, CornerDownRight, Folder, GitBranch, AtSign, SquareSlash as SlashSquare,
 } from 'lucide-react';
 import { CompletionItem, ControlsMsg, UiSnapshot } from '../protocol';
 import { cn } from '../lib/cn';
-import { AttachmentWell, FileTile, type Attachment } from './AttachmentWell';
-import { ComputerRunControls } from './ComputerRunControls';
-import { ComputerUseOptions } from './ComputerUseOptions';
-import { computerRequest, computerCompletion, type ComputerRoute, type ComputerMode } from '../../../shared/computer';
+import { FileTile, type Attachment } from './FileTile';
 import { MicButton } from './MicButton';
 import { useDictation } from '../useDictation';
 import { BASIC_VOICE_TIP, talkIsStatus, talkLine, useTalk } from '../useTalk';
 import { Button } from './ui/button';
-import { SeedMenu, SeedMenuItem, SeedMenuLabel, SeedMenuSeparator } from './ui/morph/SeedMenu';
+import { SeedMenu, SeedMenuItem, SeedMenuSeparator } from './ui/morph/SeedMenu';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog';
 import type { SupervisorStatus } from '../global';
 import {
   emptyDraft, readDraft, saveDraft, composeMessage, mentionAt, replaceMention,
@@ -23,41 +21,27 @@ import {
 } from '../composer.model';
 
 /**
- * Shared task composer. Computer Use is an explicit per-message app/window choice.
+ * Shared task composer for the main project chat.
  */
 
-/**
- * The three control levels `04_FRONTEND_PLAN.md` names, and nothing else at this level.
- *
- * "Unrestricted" is deliberately NOT one of them. It used to sit here as an ordinary fourth choice,
- * one click from the default, with the description "Continue without approval gates" — a
- * normal-looking product option that removes every approval from an agent that can edit files and
- * operate the machine. It survives only inside Custom rules, where choosing it is a deliberate act.
- */
-const CONTROL_LEVELS = [
-  { id: 'ask', autonomy: 'ask', short: 'Ask me first', label: 'Ask before changes', desc: 'Every edit shows you a diff first' },
-  { id: 'auto', autonomy: 'auto', short: 'Approve for me', label: 'Work automatically in this project', desc: 'Apply safe edits, ask before risky actions' },
-  { id: 'custom', autonomy: null, short: 'Custom rules', label: 'Custom rules…', desc: 'Choose how Bimax works and what it may do unattended' },
+const APPROVAL_OPTIONS = [
+  { id: 'ask', level: 'ask', short: 'Ask me first', label: 'Ask before changes', desc: 'Review each file edit before it applies.' },
+  { id: 'auto', level: 'auto', short: 'Approve for me', label: 'Work automatically in this project', desc: 'Create files and apply exact one-line edits. Ask before larger changes.' },
+  { id: 'plan', level: 'readOnly', short: 'Read-only', label: 'Read-only', desc: 'Inspect files and propose changes without applying edits.' },
+  { id: 'full', level: 'unattended', short: 'Unattended', label: 'Unattended', desc: 'Skip diff previews and the Governor budget. Project safety checks still apply.' },
 ] as const;
 
-/**
- * Advanced only. `04_FRONTEND_PLAN.md`: "Internal names like general/explore/sketch/code/beast,
- * rollout modes, drivers, and fallback names do not belong in the default UI." These were the
- * primary workflow control; they are now behind Custom rules, where they are described by what they
- * do rather than by the engine's persona names.
- */
-const ADVANCED_MODES = [
-  { id: 'general', label: 'Balanced', icon: <Sparkles size={13} />, desc: 'Understand, decide, and build' },
-  { id: 'explore', label: 'Research only', icon: <Search size={13} />, desc: 'Study the project without changing it' },
-  { id: 'sketch', label: 'Plan first', icon: <Pencil size={13} />, desc: 'Design the approach before editing' },
-  { id: 'code', label: 'Build and verify', icon: <Hammer size={13} />, desc: 'Focus on implementation and its checks' },
-  { id: 'beast', label: 'Parallel team', icon: <Flame size={13} />, desc: 'Coordinate parallel work on a larger goal' },
-];
-
-const ADVANCED_AUTONOMY = [
-  { id: 'plan', level: 'readOnly', label: 'Read-only', desc: 'Research and propose; never write' },
-  { id: 'full', level: 'unattended', label: 'Unattended', desc: 'No approval gates. Only for work you are supervising.' },
+const WORK_STYLES = [
+  { id: 'general', label: 'Balanced' },
+  { id: 'explore', label: 'Research only' },
+  { id: 'sketch', label: 'Plan first' },
+  { id: 'code', label: 'Build and verify' },
+  { id: 'beast', label: 'Parallel team' },
 ] as const;
+
+type WorkStyle = typeof WORK_STYLES[number]['id'];
+type ApprovalChoice = typeof APPROVAL_OPTIONS[number]['id'];
+type RulesDraft = { mode: WorkStyle; autonomy: ApprovalChoice };
 
 export function Composer({
   busy, mode, snapshot, streamedChars, completions, project, draftKey = project, branch, threadId,
@@ -65,7 +49,7 @@ export function Composer({
 }: {
   busy: boolean;
   mode: string;
-  /** Absolute path of the open project — only its last segment is shown. */
+  /** Absolute path used to scope composer context and saved drafts. */
   project: string;
   draftKey?: string;
   threadId?: string;
@@ -73,7 +57,7 @@ export function Composer({
   snapshot: UiSnapshot | null;
   streamedChars: number;
   completions: CompletionItem[];
-  onSubmit: (threadId: string | undefined, inputId: string, text: string, engineText: string, route?: ComputerRoute) => Promise<void>;
+  onSubmit: (threadId: string | undefined, inputId: string, text: string, engineText: string) => Promise<void>;
   onInterrupt: () => void;
   onControls: (controls: Omit<ControlsMsg, 't'>) => void;
   onCommand: (cmd: string) => void;
@@ -86,18 +70,15 @@ export function Composer({
   runtime: SupervisorStatus | null;
 }): React.ReactElement {
   const [draft, setDraft] = useState<ComposerDraft>(() => readDraft(draftKey));
+  const [queued, setQueued] = useState<{ draft: ComposerDraft; attachments: Attachment[] } | null>(null);
   const text = draft.text;
   const setText = (value: string | ((previous: string) => string)): void => {
     if (sendingRef.current) return;
     setSendError('');
     setDraft(current => ({ output: current.output, text: typeof value === 'function' ? value(current.text) : value }));
   };
-  const [queued, setQueued] = useState<{ draft: ComposerDraft; attachments: Attachment[]; mode: ComputerMode } | null>(null);
-  const [cuMode, setCuMode] = useState<ComputerMode>('do');
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
-  const cuRequest = computerRequest(text.trimStart());
-  useEffect(() => { if (cuRequest === null) setCuMode('do'); }, [cuRequest === null]);
   const [saved, setSaved] = useState(true);
   const [error, setError] = useState('');
   const [sendError, setSendError] = useState(draft.inputId ? 'Retry this draft to finish sending.' : '');
@@ -106,12 +87,11 @@ export function Composer({
   // What the pill last sent. Only an engine too old to report its gates is described by this; a current
   // one is read from the snapshot (`approvalLevel`), so a remount can no longer make the pill lie.
   const [permission, setPermission] = useState<'ask' | 'auto'>('auto');
-  // Whether the Custom rules section is unfolded in the menu. Choosing "Custom rules…" used to close the
-  // menu and send nothing, while the pill said "Custom rules" — a control that changed its own label
-  // and not the engine. It now unfolds the choices in place.
-  const [customOpen, setCustomOpen] = useState(false);
+  const [rulesDraft, setRulesDraft] = useState<RulesDraft | null>(null);
+  const permissionTrigger = useId();
   const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const [wellOpen, setWellOpen] = useState(false);
+  const [pickingFiles, setPickingFiles] = useState(false);
+  const pickingFilesRef = useRef(false);
   const [dropDepth, setDropDepth] = useState(0);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout>>();
@@ -127,23 +107,16 @@ export function Composer({
   // command the engine offers was unreachable from the one input the product points people at.
   const activeCommand = commandPrefix(text, caret);
   const visibleCompletions = [
-    ...(computerCompletion(text, caret) ? [{ value: '@CU', label: '@CU · Computer Use', desc: 'Let Bimax use your computer', kind: 'symbol' as const }] : []),
-    ...completions.filter(item => item.value.toLowerCase() !== '@cu'),
+    ...completions,
   ]
     .filter(item => (activeCommand !== null ? item.kind === 'command' : item.kind !== 'command'))
     .slice(0, 8);
   const showDropdown = (!!activeMention || activeCommand !== null) && visibleCompletions.length > 0;
-  const modeId = (mode || '').toLowerCase() === 'plan' ? 'general' : (mode || '').toLowerCase() || 'general';
-  const activeMode = ADVANCED_MODES.find(m => m.id === modeId) ?? ADVANCED_MODES[0];
+  const activeMode = WORK_STYLES.find(style => style.id === mode.toLowerCase()) ?? WORK_STYLES[0];
   const readOnlyMode = ['PLAN', 'EXPLORE', 'SKETCH'].includes((mode || '').toUpperCase());
   const engineLevel = approvalLevel(snapshot?.approvals);
   const level = engineLevel ?? (readOnlyMode ? 'readOnly' : permission);
-  const custom = level === 'readOnly' || level === 'unattended';
-  const activeLevel = CONTROL_LEVELS.find(entry => entry.id === (custom ? 'custom' : level)) ?? CONTROL_LEVELS[1];
-  // A custom level names itself: "Custom rules" says nothing about whether Bimax will write.
-  const levelShort = level === 'readOnly' ? 'Read-only' : level === 'unattended' ? 'Unattended' : activeLevel.short;
-  const levelTitle = level === 'readOnly' ? 'Read-only: research and propose, never write'
-    : level === 'unattended' ? 'Unattended: nothing asks before acting' : activeLevel.label;
+  const activeApproval = APPROVAL_OPTIONS.find(option => option.level === level) ?? APPROVAL_OPTIONS[1];
   const modelLabel = shortModel(snapshot?.models.coding);
   const modelTitle = snapshot?.models.coding ?? 'Choose a model';
   const ctxPct = snapshot && snapshot.contextWindow > 0
@@ -153,9 +126,13 @@ export function Composer({
   const canSendMessage = available || Boolean(threadId);
   const unread = attachments.some(a => a.state !== 'read');
   const pendingCommand = attachments.length ? null : slashCommand(text);
-  const submissionAvailable = pendingCommand || cuRequest !== null ? available : canSendMessage;
-  const queuedAvailable = queued && computerRequest(queued.draft.text.trimStart()) !== null ? available : canSendMessage;
-  const canSubmit = !!text.trim() && submissionAvailable && !unread && !queued && !sending && (cuRequest === null || !!cuRequest);
+  const submissionAvailable = pendingCommand ? available : canSendMessage;
+  const queuedAvailable = canSendMessage;
+  const canSubmit = !!text.trim() && submissionAvailable && !unread && !queued && !sending && !(busy && sendError);
+  const canSendHeld = Boolean(queued && queuedAvailable && !busy && !sending);
+  const holding = busy && !pendingCommand && !queued && !sendError;
+  const action = sending ? 'Sending…' : sendError ? 'Retry send' : queued ? 'Send now'
+    : pendingCommand ? 'Run command' : holding ? 'Hold' : 'Send';
 
   useEffect(() => {
     mounted.current = true;
@@ -172,7 +149,7 @@ export function Composer({
     if (msg.t !== 'event' || msg.name !== 'clear') return;
     draftEpoch.current++;
     ingestJobs.current.clear();
-    setQueued(null); setCuMode('do'); setAttachments([]); setDraft(emptyDraft()); setError(''); setSendError('');
+    setQueued(null); setAttachments([]); setDraft(emptyDraft()); setError(''); setSendError('');
     // History survives a task boundary. Clearing the transcript resets the ENGINE's context; what
     // the person typed is theirs, and ↑ after New Task is how a similar request gets restarted.
     historyRef.current = readHistory(draftKey); histIdxRef.current = -1;
@@ -182,13 +159,14 @@ export function Composer({
   useEffect(() => {
     const insert = (event: Event): void => {
       const value = String((event as CustomEvent).detail ?? '');
-      if (!value) return;
+      if (!value || sendingRef.current || queued) return;
+      setQueued(null);
       setText(current => current ? `${current.trimEnd()} ${value}` : value);
       taRef.current?.focus();
     };
     window.addEventListener('bimax:compose-insert', insert);
     return () => window.removeEventListener('bimax:compose-insert', insert);
-  }, []);
+  }, [queued]);
   // The field is as tall as its text, up to a cap, and scrolls only past the cap — never for the
   // placeholder (composer.model.ts, `composerOverflow`). Refitted when the text changes AND when the
   // column's width does: narrowing the chat panel rewraps the same text onto more lines.
@@ -197,10 +175,11 @@ export function Composer({
     if (!ta) return;
     ta.style.height = 'auto';
     const full = ta.scrollHeight;
-    ta.style.height = Math.min(full, COMPOSER_MAX_HEIGHT) + 'px';
-    ta.style.overflowY = composerOverflow(ta.value, full);
+    const maxHeight = Math.min(COMPOSER_MAX_HEIGHT, Math.floor(window.innerHeight * 0.28));
+    ta.style.height = Math.min(full, maxHeight) + 'px';
+    ta.style.overflowY = composerOverflow(ta.value, full, maxHeight);
   }, []);
-  useEffect(fitField, [text, fitField]);
+  useLayoutEffect(fitField, [text, fitField]);
   useEffect(() => {
     const ta = taRef.current;
     if (!ta || typeof ResizeObserver === 'undefined') return undefined;
@@ -212,7 +191,8 @@ export function Composer({
       fitField();
     });
     observer.observe(ta);
-    return () => observer.disconnect();
+    window.addEventListener('resize', fitField);
+    return () => { observer.disconnect(); window.removeEventListener('resize', fitField); };
   }, [fitField]);
 
   const queryAt = (value: string, position: number): void => {
@@ -229,7 +209,7 @@ export function Composer({
     setText(value); setError(''); histIdxRef.current = -1;
     queryAt(value, position);
   };
-  const send = async (next: ComposerDraft, files: Attachment[], mode: ComputerMode): Promise<boolean> => {
+  const send = async (next: ComposerDraft, files: Attachment[]): Promise<boolean> => {
     if (sendingRef.current) return false;
     const epoch = draftEpoch.current;
     const inputId = draft.inputId ?? crypto.randomUUID();
@@ -241,13 +221,13 @@ export function Composer({
     try {
       const message = composeMessage(next, files.map(file => file.path));
       const display = composeMessage(next) + (files.length ? `\n\nAttached: ${files.map(f => f.name).join(', ')}` : '');
-      const route = computerRequest(next.text.trimStart()) !== null ? { kind: 'computer-use' as const, mode } : undefined;
-      await onSubmit(threadId, inputId, display, message, route);
+      await onSubmit(threadId, inputId, display, message);
       if (readDraft(draftKey).inputId === inputId) saveDraft(draftKey, emptyDraft());
       const history = pushHistory(draftKey, next.text);
       if (!mounted.current || draftEpoch.current !== epoch) return true;
       historyRef.current = history;
       onClearCompletions();
+      window.dispatchEvent(new CustomEvent('bimax:chat-message-accepted', { detail: threadId }));
       return true;
     } catch (error) {
       if (mounted.current && draftEpoch.current === epoch) {
@@ -273,20 +253,20 @@ export function Composer({
     }
     if (busy) {
       // This is a reviewable follow-up, never silently replayed after a crash or a task switch.
-      setQueued({ draft: { ...draft }, attachments: [...attachments], mode: cuMode });
+      setQueued({ draft: { ...draft }, attachments: [...attachments] });
       return;
     }
     const epoch = draftEpoch.current;
-    if (!await send(draft, attachments, cuMode)) { submissionLock.current = false; return; }
+    if (!await send(draft, attachments)) { submissionLock.current = false; return; }
     if (!mounted.current || draftEpoch.current !== epoch) return;
-    setDraft(emptyDraft()); setCuMode('do'); setAttachments([]);
+    setDraft(emptyDraft()); setAttachments([]);
     ingestJobs.current.clear(); histIdxRef.current = -1;
   };
   const sendQueued = async (): Promise<void> => {
     if (!queued || busy || !queuedAvailable || submissionLock.current) return;
     submissionLock.current = true;
     const epoch = draftEpoch.current;
-    if (await send(queued.draft, queued.attachments, queued.mode)) {
+    if (await send(queued.draft, queued.attachments)) {
       if (!mounted.current || draftEpoch.current !== epoch) return;
       setQueued(null); setDraft(emptyDraft()); setAttachments([]);
     } else submissionLock.current = false;
@@ -332,7 +312,6 @@ export function Composer({
     setSendError('');
     setAttachments(current => [...current, ...usable.map(path => ({ path, name: path.split('/').pop() || path, size: 0, state: 'reading' as const }))]);
     usable.forEach(ingest);
-    setWellOpen(false);
   };
   const removeAttachment = (path: string): void => {
     if (queued || sendingRef.current) return;
@@ -341,19 +320,30 @@ export function Composer({
     ingestJobs.current.delete(path);
     setAttachments(current => current.filter(a => a.path !== path));
   };
-  const attach = (): void => {
-    void window.bimax.pickFiles().then(paths => { if (mounted.current) addPaths(paths); })
-      .catch(() => { if (mounted.current) setError('The file picker could not open. Try again.'); });
+  const attach = async (): Promise<void> => {
+    if (pickingFilesRef.current) return;
+    pickingFilesRef.current = true;
+    setPickingFiles(true);
+    try {
+      const paths = await window.bimax.pickFiles();
+      if (mounted.current && paths.length) addPaths(paths);
+    } catch {
+      if (mounted.current) setError('The file picker could not open. Try again.');
+    } finally {
+      pickingFilesRef.current = false;
+      if (mounted.current) {
+        setPickingFiles(false);
+        taRef.current?.focus();
+      }
+    }
   };
-  const openWell = (): void => setWellOpen(true);
-  const closeWell = (): void => { setWellOpen(false); taRef.current?.focus(); };
   const onDragOver = (e: React.DragEvent): void => {
     if (!e.dataTransfer.types.includes('Files')) return;
     e.preventDefault(); e.dataTransfer.dropEffect = available && !queued ? 'copy' : 'none';
   };
   const onDragEnter = (e: React.DragEvent): void => {
     if (!e.dataTransfer.types.includes('Files') || !available || queued) return;
-    e.preventDefault(); setWellOpen(true); setDropDepth(d => d + 1);
+    e.preventDefault(); setDropDepth(d => d + 1);
   };
   const onDragLeave = (): void => setDropDepth(d => Math.max(0, d - 1));
   const onDrop = (e: React.DragEvent): void => {
@@ -438,7 +428,7 @@ export function Composer({
   const talk = useTalk();
 
   const keyDown = (e: React.KeyboardEvent): void => {
-    if (e.nativeEvent.isComposing || e.keyCode === 229 || wellOpen) return;
+    if (e.nativeEvent.isComposing || e.keyCode === 229 || pickingFilesRef.current) return;
     // Talking, Esc ends the conversation, and right ⌥ dictation stays off: the microphone is talk mode's.
     if (talk.active && e.key === 'Escape') { e.preventDefault(); talk.end(); return; }
     if (!talk.active && dictation.onKeyDown(e)) { e.preventDefault(); return; }
@@ -470,7 +460,8 @@ export function Composer({
     }
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || (!e.shiftKey && !showDropdown))) {
       e.preventDefault();
-      submit();
+      if (queued) void sendQueued();
+      else void submit();
       return;
     }
     if (e.key === 'Escape' && busy) {
@@ -480,7 +471,7 @@ export function Composer({
   };
 
   return (
-    <div className="relative shrink-0 px-4 pt-1 pb-4">
+    <div className="composer-dock" data-chat-composer data-composer-busy={busy || undefined}>
       {showDropdown && (
         <div id="composer-suggestions" role="listbox" aria-label="Context suggestions" className="absolute bottom-full left-1/2 z-20 mb-1 w-[min(860px,calc(100%-48px))] -translate-x-1/2 overflow-hidden rounded-[10px] border border-line bg-raise shadow-[0_12px_32px_rgba(0,0,0,0.45)]">
           {visibleCompletions.slice(0, 8).map((c, i) => (
@@ -514,35 +505,27 @@ export function Composer({
       )}
 
       <div className="composer-column mx-auto">
-        {/* The project/branch strip and the keyboard-hint strip that used to bracket the composer
-            are both gone (owner, 2026-09-19). The project and branch are stated in the sidebar, and
-            the shortcuts they listed — Enter, ⇧⏎, @, / — are all discoverable by typing the
-            character. Two rows of permanent grey text around the one control people actually use
-            is the opposite of compact. `aria-describedby` on the textarea goes with them. */}
-        {queued && (
-          <div className="mb-2 flex items-start gap-3 rounded-2xl border border-line bg-raise px-4 py-3" role="status">
-            <CornerDownRight size={15} className="mt-0.5 shrink-0 text-dim" />
-            <div className="min-w-0 flex-1"><p className="text-[11px] font-medium text-dim">Next message · held for your review</p><p className="mt-1 truncate text-[12px] text-ink">{queued.draft.text}</p></div>
-            <button type="button" disabled={sending} onClick={() => { setQueued(null); submissionLock.current = false; taRef.current?.focus(); }} className="text-[11px] text-dim hover:text-ink">Edit</button>
-            {!busy && !sendError && <button type="button" disabled={!queuedAvailable || sending} onClick={sendQueued} className="text-[11px] font-medium text-ink disabled:opacity-40">Send now</button>}
-            <button type="button" disabled={sending} aria-label="Cancel next message" onClick={() => { setQueued(null); submissionLock.current = false; }} className="text-faint hover:text-ink"><X size={13} /></button>
-          </div>
-        )}
       <div
         onDragOver={onDragOver}
         onDragEnter={onDragEnter}
         onDragLeave={onDragLeave}
         onDrop={onDrop}
         className={cn(
-          // `.launch-console` owns radius and shadow in styles.css; a utility here would be dead
-          // weight that only looks like it is in charge.
-          // No resting border. `.launch-console` owns the fill and shadow; a `border-line` rim here
-          // was the white outline around the composer. The border is kept as a transparent 1px so
-          // focus and drop can colour it without the box resizing.
-          'launch-console relative rounded-[18px] border bg-transparent transition-[border-color,box-shadow] focus-within:border-ember/40',
-          dropDepth > 0 ? 'border-ember/70' : 'border-transparent',
+          'launch-console relative min-w-0 border transition-colors',
+          dropDepth > 0 && 'border-ember/70',
         )}
       >
+        {(sending || sendError || queued) && (
+          <div className="composer-delivery">
+            {sending ? <p role="status">Sending to Bimax…</p>
+              : sendError ? <div role="alert"><strong>Draft retained</strong><p>{sendError}</p></div>
+                : <div role="status"><strong>Held for your review</strong>
+                  <p>{busy ? 'Send when the current reply finishes.' : 'Ready to send when you are.'}</p></div>}
+            {queued && !sending && <Button variant="ghost" size="sm" onClick={() => {
+              setQueued(null); submissionLock.current = false; taRef.current?.focus();
+            }}>Edit draft</Button>}
+          </div>
+        )}
         {/*
           * The corpus readout. Two jobs: tell the user what the agent is actually working from, and
           * — the important one — surface what could NOT be read. Silence about a failed attachment
@@ -575,19 +558,9 @@ export function Composer({
           </div>
         )}
 
-        {wellOpen && (
-          <AttachmentWell
-            attachments={attachments}
-            dragging={dropDepth > 0}
-            onPick={attach}
-            onRemove={removeAttachment}
-            onClose={closeWell}
-          />
-        )}
-
-        {/* Once the well is closed the files ride ABOVE the prompt, still removable. */}
-        {!wellOpen && attachments.length > 0 && (
-          <div className="flex flex-wrap gap-2 px-4 pt-3">
+        {dropDepth > 0 && <div className="composer-drop-hint" aria-hidden="true">Drop files to attach</div>}
+        {attachments.length > 0 && (
+          <div className="composer-attachments flex flex-wrap gap-2 px-4 pt-3">
             {attachments.map((file) => (
               <FileTile key={file.path} file={file} compact locked={!!queued} onRemove={() => removeAttachment(file.path)} onRetry={file.state === 'failed' ? () => ingest(file.path) : undefined} />
             ))}
@@ -610,16 +583,14 @@ export function Composer({
           </div>
         )}
 
-        <ComputerRunControls threadId={threadId} onReuse={change} />
-        {cuRequest !== null && <ComputerUseOptions mode={cuMode} onMode={setCuMode} onRecipe={change} threadId={threadId} disabled={!!queued || sending} onRemove={() => change(cuRequest)} />}
-        <div className="flex items-end gap-3 px-4 pt-3.5 pb-1" aria-busy={sending}>
+        <div className="composer-editor" aria-busy={sending}>
           <textarea
             ref={taRef}
             rows={1}
             value={text}
             aria-label="Describe what you want Bimax to do"
             data-bimax-composer=""
-            placeholder={busy ? 'Write the next step. Save it for review…' : 'Ask a question, build something, or bring your work here…'}
+            placeholder={busy ? 'Write a follow-up…' : 'Message Bimax…'}
             readOnly={!!queued || sending}
             aria-describedby="composer-help"
             aria-controls={showDropdown ? 'composer-suggestions' : undefined}
@@ -632,95 +603,48 @@ export function Composer({
             onPaste={onPaste}
             className="composer-input min-w-0 flex-1 resize-none overflow-y-hidden border-none bg-transparent font-display text-[14.5px] leading-relaxed outline-none placeholder:text-faint"
           />
-          <MicButton dictation={dictation} disabled={!!queued || talk.active} className="composer-mic flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-faint transition-colors hover:bg-hover hover:text-ink disabled:opacity-40" />
-          {dictation.available ? (
-            <button
-              type="button"
-              aria-pressed={talk.active}
-              aria-label={talk.active ? 'End talk' : 'Talk'}
-              title={talk.active ? 'End the conversation (Esc)' : 'Talk with Bimax: it answers out loud'}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => (talk.active ? talk.end() : talk.start())}
-              className="composer-talk flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-faint transition-colors hover:bg-hover hover:text-ink"
-            >
-              {talk.active ? <X size={16} aria-hidden /> : <AudioLines size={16} aria-hidden />}
-            </button>
-          ) : null}
         </div>
 
         {dictation.error ? <p role="status" className="px-4 pb-1 text-[11px] text-amber">{dictation.error}</p> : null}
         {talk.error ? <p role="status" className="px-4 pb-1 text-[11px] text-amber">{talk.error}</p> : null}
-        <div className="composer-toolbar flex min-w-0 items-center gap-1 px-3 pb-2.5">
-          {/* The button that opens the attach tray also closes it — same button, same place (fix list
-              item 4). There is no separate Done in the opposite corner any more; Esc closes it too.
-              The + turns into a × while the tray is open, so the button says what it will do. */}
+        <div className="composer-toolbar">
           <button
             type="button"
-            title={wellOpen ? 'Close (Esc)' : 'Attach files'}
-            aria-label={wellOpen ? 'Close the attach tray' : 'Attach files'}
-            aria-expanded={wellOpen}
-            disabled={!wellOpen && (!available || !!queued)}
-            onClick={wellOpen ? closeWell : openWell}
-            className={cn(
-              'flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-faint transition-colors hover:bg-hover hover:text-ink disabled:opacity-40',
-              wellOpen && 'text-ink',
-            )}
+            title="Attach files"
+            aria-label="Attach files"
+            disabled={!available || !!queued || sending || pickingFiles}
+            onClick={() => void attach()}
+            className="composer-attach flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-faint transition-colors hover:bg-hover hover:text-ink disabled:opacity-40"
           >
-            <Plus size={16} className={cn('transition-transform duration-150', wellOpen && 'rotate-45')} />
+            <Plus size={17} aria-hidden />
           </button>
 
-          {/* Widest of the strip's menus: in `custom` it grows three sections deep, and `fitHeight`
-              means the surface is exactly as tall as whichever shape it is in rather than sized for
-              its largest one. */}
           <SeedMenu
             label="Permission level"
-            width={300}
-            trigger={(open) => <ComposerPill open={open} icon={<Shield size={13} />} label={levelShort} title={levelTitle} />}
+            triggerId={permissionTrigger}
+            width={315}
+            trigger={(open) => <ComposerPill open={open} icon={<Shield size={13} />} label={activeApproval.short} title={activeApproval.label} />}
           >
             {(close) => (
               <>
-                {CONTROL_LEVELS.map((entry) => (
+                {[APPROVAL_OPTIONS[0], APPROVAL_OPTIONS[1]].map((option) => (
                   <SeedMenuItem
-                    key={entry.id}
-                    selected={entry.id === activeLevel.id}
-                    label={entry.label}
-                    desc={entry.desc}
+                    key={option.id}
+                    checked={option.id === activeApproval.id}
+                    label={option.label}
                     onClick={() => {
-                      if (!entry.autonomy) { setCustomOpen((value) => !value); return; }
-                      onControls({ autonomy: entry.autonomy as ControlsMsg['autonomy'] });
-                      setPermission(entry.autonomy);
-                      setCustomOpen(false);
+                      onControls({ autonomy: option.id });
+                      setPermission(option.id);
                       close();
                     }}
                   />
                 ))}
-                {(customOpen || custom) && (
-                  <>
-                    <SeedMenuSeparator />
-                    <SeedMenuLabel>How Bimax works</SeedMenuLabel>
-                    {ADVANCED_MODES.map((m) => (
-                      <SeedMenuItem
-                        key={m.id}
-                        icon={m.icon}
-                        selected={m.id === activeMode.id}
-                        label={m.label}
-                        desc={m.desc}
-                        onClick={() => { onControls({ mode: m.id as ControlsMsg['mode'] }); close(); }}
-                      />
-                    ))}
-                    <SeedMenuSeparator />
-                    <SeedMenuLabel>Approvals</SeedMenuLabel>
-                    {ADVANCED_AUTONOMY.map((option) => (
-                      <SeedMenuItem
-                        key={option.id}
-                        selected={level === option.level}
-                        label={option.label}
-                        desc={option.desc}
-                        onClick={() => { onControls({ autonomy: option.id as ControlsMsg['autonomy'] }); close(); }}
-                      />
-                    ))}
-                  </>
-                )}
+                <SeedMenuSeparator />
+                <SeedMenuItem label="Custom rules…" trailing={<ChevronRight size={13} aria-hidden />}
+                  onClick={() => {
+                    close();
+                    setRulesDraft({ mode: activeMode.id, autonomy: activeApproval.id });
+                  }} />
               </>
             )}
           </SeedMenu>
@@ -731,33 +655,44 @@ export function Composer({
               furniture; one that appears at 60% is a warning. */}
           {ctxPct !== null && ctxPct >= 60 && (
             <span
-              className={cn('shrink-0 text-[10px] tabular-nums', ctxPct >= 85 ? 'text-rust' : 'text-amber')}
+              className={cn('composer-context shrink-0 text-[10px] tabular-nums', ctxPct >= 85 ? 'text-rust' : 'text-amber')}
               title={`Context ~${ctxPct}% of ${snapshot!.contextWindow.toLocaleString()} tokens`}
             >
-              {ctxPct}% context
+              {ctxPct}%<span className="composer-pill-label"> context</span>
             </span>
           )}
 
-          <button type="button" aria-label={`Choose model, ${modelLabel}`} aria-haspopup="dialog"
-            className="min-w-0 rounded-xl focus-visible:outline-2 focus-visible:outline-ember" onClick={onOpenModels}>
-            <ComposerPill open={false} icon={<Cpu size={13} />} label={modelLabel} title={modelTitle} />
+          <button type="button" aria-label={`Choose model, ${modelLabel}`} aria-haspopup="dialog" title={modelTitle}
+            className="composer-model focus-visible:outline-2 focus-visible:outline-ember" onClick={onOpenModels}>
+            <span>{modelLabel}</span><ChevronDown size={12} aria-hidden />
           </button>
+          <div className="composer-voice">
+            <MicButton dictation={dictation} disabled={!!queued || sending || talk.active} className="composer-icon" />
+            {dictation.available && <button type="button" className="composer-icon composer-talk" aria-pressed={talk.active}
+              aria-label={talk.active ? 'End talk' : 'Talk'} title={talk.active ? 'End the conversation (Esc)' : 'Talk with Bimax'}
+              disabled={sending || !!queued} onMouseDown={event => event.preventDefault()}
+              onClick={() => talk.active ? talk.end() : talk.start()}>
+              {talk.active ? <X size={16} aria-hidden /> : <AudioLines size={16} aria-hidden />}
+            </button>}
+          </div>
           {busy && (
             <Button variant="ghost" size="icon" className="composer-stop ml-1 size-8 shrink-0 rounded-full" aria-label="Stop current task" title="Stop current task" onClick={onInterrupt}>
               <Square size={11} fill="currentColor" />
             </Button>
           )}
-          <Button variant="accent" size="icon" className="composer-send ml-1 size-8 shrink-0 rounded-full"
-            aria-label={pendingCommand ? `Run ${pendingCommand.split(/\s/)[0]}` : busy ? 'Save next message' : 'Send message'}
+          <Button variant="accent" size="sm" className={cn('composer-send h-8 shrink-0 gap-1.5 px-2.5', action === 'Send' && 'composer-send--standard')}
+            aria-label={action === 'Send' ? 'Send message' : action === 'Hold' ? 'Hold next message for review' : action}
             title={unread ? 'Wait for files to finish reading, or retry/remove failed files'
               : pendingCommand ? `Run ${pendingCommand.split(/\s/)[0]} now`
-                : busy ? 'Save next message for review' : 'Send (Enter)'}
-            disabled={!canSubmit} onClick={submit}>
-            {busy && !pendingCommand ? <CornerDownRight size={15} /> : <ArrowUp size={15} />}
+                : holding ? 'Hold next message for review' : action}
+            disabled={queued ? !canSendHeld : !canSubmit} onClick={queued ? sendQueued : submit}>
+            {sending ? <LoaderCircle className="motion-safe:animate-spin" size={14} aria-hidden />
+              : holding ? <CornerDownRight size={14} aria-hidden /> : <ArrowUp size={16} strokeWidth={2.4} aria-hidden />}
+            {action !== 'Send' && <span aria-hidden="true" className="composer-action-label">{action}</span>}
           </Button>
         </div>
       </div>
-        {/* The permanent "Enter to send · ⇧⏎ new line · @ context · @CU computer use · / commands" line is gone from
+        {/* The permanent "Enter to send · ⇧⏎ new line · @ context · / commands" line is gone from
             the screen, but NOT from the accessibility tree: every one of those four affordances is
             discoverable by typing the character, which is no help at all to someone who cannot see
             the result. It stays as the textarea's description, read on focus and rendered nowhere.
@@ -765,24 +700,65 @@ export function Composer({
             What is still drawn is only the three things that are actual state — a blocked send, a
             slash command about to run instead of a message, and drafts not persisting — and the row
             is absent entirely when none of them is true, rather than sitting there empty. */}
-        <span id="composer-help" className="sr-only">Enter to send · ⇧⏎ new line · @ context · @CU computer use · / commands</span>
+        <span id="composer-help" className="sr-only">Enter to send · ⇧⏎ new line · @ context · / commands</span>
         {(unread || pendingCommand || !saved) && (
-          <div className="mt-2 flex items-center justify-between gap-3 px-3 text-[10px] text-faint">
-            <span className="truncate">{unread ? 'Files must finish reading. Retry or remove any failed files.'
-              : pendingCommand ? `Enter runs ${pendingCommand.split(/\s/)[0]} now — this is a command, not a message`
-                : ''}</span>
-            {!saved && <span className="shrink-0 text-amber">Draft storage unavailable · keep this window open</span>}
+          <div className="mt-2 flex flex-wrap justify-between gap-x-3 gap-y-1 px-2 text-[11px] text-faint [overflow-wrap:anywhere]">
+            {unread ? <span>Files must finish reading. Retry or remove any failed files.</span>
+              : pendingCommand ? <span>Enter runs ${pendingCommand.split(/\s/)[0]}.</span> : null}
+            {!saved && <span className="text-amber">Draft storage unavailable. Keep this window open.</span>}
           </div>
         )}
-        {error && <p role="alert" className="mt-2 px-2 text-[12px] text-rust">{error}</p>}
-        {sendError && (
-          <div className="mt-2 flex items-center gap-3 px-2 text-[12px]">
-            <p role="alert" className="text-rust">{sendError}</p>
-            <button type="button" disabled={sending || busy || (queued ? !queuedAvailable : !canSubmit)}
-              onClick={queued ? sendQueued : submit} className="shrink-0 font-medium text-ink disabled:opacity-40">Retry send</button>
-          </div>
-        )}
+        {error && <p role="alert" className="mt-2 px-2 text-[12px] text-rust [overflow-wrap:anywhere]">{error}</p>}
       </div>
+      <Dialog open={rulesDraft !== null} onOpenChange={open => { if (!open) setRulesDraft(null); }}>
+        <DialogContent className="approval-rules-dialog" onCloseAutoFocus={event => {
+          event.preventDefault();
+          document.getElementById(permissionTrigger)?.focus();
+        }}>
+          <div className="space-y-1.5">
+            <DialogTitle className="text-[17px] font-semibold">Custom rules</DialogTitle>
+            <DialogDescription className="text-[12px] text-dim">Apply to this conversation.</DialogDescription>
+          </div>
+          {rulesDraft && (
+            <form className="grid gap-4" onSubmit={event => {
+              event.preventDefault();
+              if (rulesDraft.mode !== activeMode.id || rulesDraft.autonomy !== activeApproval.id) onControls(rulesDraft);
+              if (rulesDraft.autonomy === 'ask' || rulesDraft.autonomy === 'auto') setPermission(rulesDraft.autonomy);
+              setRulesDraft(null);
+            }}>
+              <label className="approval-rules-style">
+                <span>Work style</span>
+                <select value={rulesDraft.mode} onChange={event => {
+                  const next = event.target.value as WorkStyle;
+                  setRulesDraft({ mode: next, autonomy: next === 'explore' || next === 'sketch' ? 'plan' : rulesDraft.autonomy });
+                }}>
+                  {WORK_STYLES.map(style => <option key={style.id} value={style.id}>{style.label}</option>)}
+                </select>
+              </label>
+              <fieldset className="min-w-0">
+                <legend className="mb-1.5 text-[12px] font-semibold">Approvals</legend>
+                {APPROVAL_OPTIONS.map(option => (
+                  <label key={option.id} className="approval-rules-choice">
+                    <input type="radio" name="approval" value={option.id} checked={rulesDraft.autonomy === option.id}
+                      onChange={() => setRulesDraft({
+                        mode: option.id !== 'plan' && (rulesDraft.mode === 'explore' || rulesDraft.mode === 'sketch') ? 'general' : rulesDraft.mode,
+                        autonomy: option.id,
+                      })} />
+                    <span>
+                      <span className="block font-medium">{option.label}</span>
+                      <span className="block text-[11.5px] leading-snug text-dim">{option.desc}</span>
+                    </span>
+                  </label>
+                ))}
+              </fieldset>
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="ghost" size="sm" onClick={() => setRulesDraft(null)}>Cancel</Button>
+                <Button type="submit" variant="accent" size="sm">Apply rules</Button>
+              </div>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

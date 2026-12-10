@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Smartphone, Wifi } from 'lucide-react';
 import qrcode from 'qrcode-generator';
 import { copyText } from '../copy.text';
 import type { MobileApi, MobileResult, MobileStatus } from '../../../shared/mobile';
@@ -87,16 +88,10 @@ export function MobileSettings({
   const disabled = pending || status?.busy;
   return (
     <div className="mobile-settings">
-      <section className="settings-note">
-        <div>
-          <h3>Connect your phone</h3>
-          <p>
-            Pair once on the same network. Your trusted phone can then read and continue chats while this Mac is awake, including from another network.
-          </p>
-          <p>Pairing authorizes your phone. Ordinary chats need no Mac approval. Tool decisions appear on your phone. Stop access here or from the Phone menu in the menu bar.</p>
-        </div>
-      </section>
-      <p role="status" className="mobile-status">
+      <section className="settings-capability-hero settings-phone-overview" aria-label="Connection status">
+        <span className="settings-capability-icon" aria-hidden><Smartphone size={18} /></span>
+        <div className="min-w-0">
+          <h3 role="status" className="mobile-status">
         {!status
           ? 'Reading connection status…'
           : status.halted
@@ -110,7 +105,10 @@ export function MobileSettings({
                   : status.relayStatus === 'online'
                     ? 'Ready to pair your phone.'
                     : 'Starting the phone connection…'}
-      </p>
+          </h3>
+          <p>Pair on the same network to continue chats from your phone while this Mac is awake.</p>
+        </div>
+      </section>
       {status?.paired && <p className="settings-note">{status.cloudReady ? 'Connect from anywhere is ready.' : status.cloudStatus==='connecting' || status.cloudStatus==='reconnecting' ? 'Connecting to the secure relay…' : 'Open Bimax on your paired phone to finish connecting from anywhere.'}</p>}
       {error || status?.error ? (
         <p role="alert" className="mobile-error">
@@ -118,14 +116,15 @@ export function MobileSettings({
         </p>
       ) : null}
       {status && !status.enabled && !status.halted ? (
-        <section className="mobile-controls">
+        <section className="mobile-controls settings-panel" aria-label="Local pairing">
+          <h3 className="flex items-center gap-2 text-sm font-semibold"><Wifi size={15} aria-hidden /> Local pairing</h3>
           <label htmlFor="mobile-address">Mac network address</label>
           <select
             id="mobile-address"
             value={address}
             disabled={disabled}
             onChange={(event) => setAddress(event.target.value)}
-            className="settings-select"
+            className="settings-select settings-select--native w-auto"
           >
             {!status.addresses.length ? (
               <option value="">No private network available</option>
@@ -187,7 +186,8 @@ export function MobileSettings({
             </section>
           ) : null}
           {!status.paired && advert && !status.candidate ? (
-            <section className="mobile-pairing" aria-label="Pair your phone">
+            <section className="mobile-pairing settings-panel" aria-label="Pair your phone">
+              <h3 className="text-sm font-semibold">Pair your phone</h3>
               <ol>
                 <li>Open the Bimax phone app and choose Pair desktop.</li>
                 <li>Scan this QR code. Keep this page open.</li>
@@ -219,7 +219,7 @@ export function MobileSettings({
             </section>
           ) : null}
           {!status.paired && status.candidate ? (
-            <section className="mobile-verify" aria-label="Verify your phone">
+            <section className="mobile-verify settings-panel" aria-label="Verify your phone">
               <h3>Do these codes match?</h3>
               <p>Check this code against the one shown on your phone. Confirm only if every digit matches.</p>
               <strong className="mobile-code">{status.candidate.code}</strong>
@@ -243,8 +243,8 @@ export function MobileSettings({
         </>
       ) : null}
       <p className="mobile-help">
-        Open Bimax on your paired phone to set up the secure connection from anywhere using your Bimax account.
-        Keep this Mac awake and online. Tool decisions stay on your phone; Expo Go can use your device passcode.
+        Use the Phone menu in the menu bar to stop remote access. Tool decisions appear on your phone.
+        Open Bimax on a paired phone to set up access from another network using your Bimax account.
       </p>
     </div>
   );

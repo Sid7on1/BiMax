@@ -85,12 +85,12 @@ describe('a surface opened from a menu row', () => {
     expect(seed.measure()).toMatchObject({ x: 490, y: 610, width: 91, height: 28 });
   });
 
-  test('from a Settings card, it folds home into the sidebar\'s Settings button', () => {
-    const settings = new FakeElement({ left: 12, top: 760, width: 150, height: 30 });
-    settings.id = 'sidebar-settings';
-    byId[settings.id] = settings;
+  test('from a Settings card, it folds home into the Profile button', () => {
+    const profile = new FakeElement({ left: 9, top: 760, width: 28, height: 28 });
+    profile.id = 'sidebar-profile';
+    byId[profile.id] = profile;
     const dialog = new FakeElement({ left: 80, top: 40, width: 1020, height: 720 }, false);
-    dialog.attrs['data-seed-trigger'] = settings.id;
+    dialog.attrs['data-seed-trigger'] = profile.id;
     const card = new FakeElement({ left: 400, top: 200, width: 560, height: 64 });
     card.parent = dialog;
 
@@ -98,11 +98,11 @@ describe('a surface opened from a menu row', () => {
     const seed = intentSeed();
     expect(seed.measure()).toMatchObject({ x: 400, y: 200, width: 560 });
     card.isConnected = false; // Settings closed
-    expect(seed.measure()).toMatchObject({ x: 12, y: 760, width: 150, height: 30 });
+    expect(seed.measure()).toMatchObject({ x: 9, y: 760, width: 28, height: 28 });
 
     // The sidebar hidden too, and the press long past: nothing to fold into, so no seed — the window shrinks and fades
     // where it is. Never the card's old rect: a glass box in empty space that then vanishes.
-    settings.isConnected = false;
+    profile.isConnected = false;
     later(5000);
     expect(seed.measure()).toBeNull();
   });

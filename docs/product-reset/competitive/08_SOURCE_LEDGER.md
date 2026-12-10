@@ -1,5 +1,106 @@
 # Competitive source ledger
 
+## 2026-12-10 — Desktop release-readiness review
+
+Claude Code documents local coding and verification, checkpoints, permission
+modes, agent teams, hooks, plugins, IDE and cloud sessions, and CI workflows.
+OpenAI documents parallel Codex worktrees, remote hosts, skills, plugins and
+automations. The current Cursor documentation redirects to Grok Build and
+documents editor review, isolated worktrees and managed or self-hosted agents.
+OpenCode remains a provider-choice and developer-workflow comparison. These
+sources establish documented capability breadth. Bimax has no comparative
+result from this review.
+[Claude Code overview](https://code.claude.com/docs/en/overview) ·
+[Claude Code extensions](https://code.claude.com/docs/en/features-overview) ·
+[Codex app](https://openai.com/index/introducing-the-codex-app/) ·
+[Codex remote engineering](https://developers.openai.com/blog/mastering-codex-remote-for-engineering) ·
+[Grok Build Agents Window](https://docs.grok.com/build/agents-window/agent/agents-window) ·
+[OpenCode](https://opencode.ai/docs/).
+
+Apple documents Developer ID and notarization for direct macOS distribution.
+Electron documents the signed update flow and schedules Electron 43 end of
+support for January 5, 2027. The audited local build uses Electron 43.3.0.
+[Apple notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) ·
+[Electron updates](https://www.electronjs.org/docs/latest/tutorial/updates) ·
+[Electron schedule](https://releases.electronjs.org/schedule).
+
+## 2026-12-10 — Skills and MCP settings research
+
+The [Agent Skills specification](https://agentskills.io/specification)
+defines the uppercase `SKILL.md` entry point, with required name and
+description metadata and progressively loaded instructions and resources.
+Its optional `allowed-tools` field is experimental. Bimax's current skill
+catalog treats tool requests as advisory and keeps approvals in the host.
+The [MCP architecture guide](https://modelcontextprotocol.io/docs/2026-07-28/learn/architecture)
+describes host-owned server connections, local stdio and remote Streamable
+HTTP. These guide proposed Settings controls over the existing MCP manager
+and skill catalog. They do not qualify a protocol upgrade or a new integration.
+
+## 2026-12-10 — Live Extensions marketplace sources
+
+The Registry server manifest carries optional icon sources. The Agent Skills
+format allows asset files and leaves an icon convention to the host. Bimax
+uses publisher artwork and pinned skill assets where available, with visual
+fallbacks for entries without compatible images.
+[Registry manifest](https://github.com/modelcontextprotocol/registry/blob/main/docs/reference/server-json/generic-server-json.md) ·
+[Agent Skills specification](https://agentskills.io/specification).
+
+The Arcvane Labs Agent Bridge demo connects over Streamable HTTP and grants
+access to fictional data through a public consent page. Testing the signed
+Bimax bundle against it exercised the OAuth callback issuer field. RFC 9207
+requires comparing the returned issuer with the issuer from authorization
+server metadata before exchanging the code.
+[Hosted MCP demo](https://arcvanelabs.com/demos/agent-bridge) ·
+[RFC 9207 issuer validation](https://www.rfc-editor.org/rfc/rfc9207.html#section-2.4).
+
+The MCP Registry v0.1 contract supports name search, latest-version filtering,
+opaque cursors and version-specific lookup. Bimax verified two live pages and
+one exact version. [Official Registry API](https://github.com/modelcontextprotocol/registry/blob/main/docs/reference/api/official-registry-api.md).
+
+The Vercel Skills repository documents discovery and repository installation
+through its CLI. Bimax uses the public repository index and public GitHub
+transport to avoid a dependency on internal skills.sh endpoints. A rate-limit
+trial switched to a commit-pinned source archive and validated a real Vercel
+skill. The tar reader is the published Blue Oak licensed dependency, with no
+SDK or Vercel code copied into the repository.
+[Vercel Skills](https://github.com/vercel-labs/skills) ·
+[GitHub archives](https://docs.github.com/en/rest/repos/contents#download-a-repository-archive-tar).
+
+## 2026-12-10 — OAuth account photos
+
+Supabase Auth maps the provider's name and photo into user metadata. Older
+Desktop sessions read it from the authenticated user endpoint. The renderer
+allows image loads from the Google profile and GitHub avatar hosts. [Google
+profile claims](https://developers.google.com/identity/gsi/web/reference/js-reference) ·
+[Supabase Google mapping](https://github.com/supabase/auth/blob/master/internal/api/provider/google.go) ·
+[Supabase GitHub mapping](https://github.com/supabase/auth/blob/master/internal/api/provider/github.go) ·
+[GitHub public avatar response](https://api.github.com/users/octocat) ·
+[Supabase authenticated user](https://supabase.com/docs/reference/javascript/auth-getuser).
+
+## 2026-12-09 — Desktop sign-in
+
+- [Supabase Auth PKCE](https://supabase.com/docs/guides/auth/sessions/pkce-flow) and the
+  [Auth REST API definition](https://github.com/supabase/auth/blob/master/openapi.yaml) define the
+  authorization-code, verifier and refresh exchanges.
+- [Supabase email OTP](https://supabase.com/docs/guides/auth/auth-email-passwordless) defines email
+  verification and the server-side template requirement. [Supabase sign-out](https://supabase.com/docs/guides/auth/signout)
+  identifies the local scope that preserves other devices' sessions.
+- [Electron safeStorage](https://www.electronjs.org/docs/latest/api/safe-storage) documents macOS Keychain
+  protection. Desktop uses the synchronous API supported by the pinned Electron 43 runtime.
+- [Supabase Google provider setup](https://supabase.com/docs/guides/auth/social-sign-in/auth-google)
+  places the matching Google web client ID and secret in the project provider configuration.
+  The hosted Auth log independently identified a rejected Google client secret during the external
+  code exchange.
+
+## 2026-12-09 — NVIDIA NIM chat route
+
+NVIDIA documents `z-ai/glm-5.3-flash` on its hosted chat-completions endpoint.
+The documented route determines the model and host for the signed app's
+connection check. Availability for a particular key is established by its
+live request.
+[NVIDIA NIM API reference](https://docs.api.nvidia.com/nim/reference/llm-apis) ·
+[GLM-5.3-Flash hosted example](https://build.nvidia.com/z-ai/glm-5-3-flash/build).
+
 ## 2026-12-07 — Jest and Vitest repair receipts
 
 Jest documents exact file selection and machine-readable JSON output. Vitest
@@ -614,6 +715,14 @@ The retained local contract is
 `app/benchmarks/computer-use/contracts/mac-provider-tools.sample.json`. This supports a bounded
 local provider claim only; it is not evidence of a general extension marketplace or remote MCP
 security model.
+
+Verified 2026-12-10. The [official TypeScript SDK repository](https://github.com/modelcontextprotocol/typescript-sdk)
+identifies v2 as the stable line and publishes its client as `@modelcontextprotocol/client`.
+The [upstream migration guide](https://ts.sdk.modelcontextprotocol.io/v2/migration/upgrade-to-v2)
+documents the package, API and protocol changes. Bimax now pins
+`@modelcontextprotocol/client` 2.5.0 for stdio, Streamable HTTP and legacy SSE.
+[Record 132](../132_EXTENSIONS_MARKETPLACE.md) records the transport, hosted demo
+OAuth and tool approval checks.
 
 ## Complete owner-vision research map
 

@@ -1,0 +1,159 @@
+{
+  "baseline": {
+    "bundle": "/Applications/Bimax.app",
+    "failureTookMs": 7616,
+    "failedRequestCount": 3,
+    "timedOutStreamsClosed": true,
+    "userMessageCount": 2,
+    "greetingVisible": true,
+    "priorReasoningInGreeting": true,
+    "providerCard": "Provider timed out\n\nThe selected model didn’t respond in time.\n\nChoose model\nTechnical details",
+    "followup": {
+      "purpose": "greeting",
+      "model": "z-ai/glm-4.7",
+      "tools": 32,
+      "closed": true,
+      "historyHasFailureBoundary": false,
+      "historyContainsFailedPrompt": true,
+      "priorReasoningInRequest": false
+    },
+    "allRequests": [
+      {
+        "purpose": "stall",
+        "model": "z-ai/glm-4.7",
+        "tools": 30,
+        "closed": true,
+        "historyHasFailureBoundary": false,
+        "historyContainsFailedPrompt": true,
+        "priorReasoningInRequest": false
+      },
+      {
+        "purpose": "stall",
+        "model": "z-ai/glm-4.7",
+        "tools": 32,
+        "closed": true,
+        "historyHasFailureBoundary": false,
+        "historyContainsFailedPrompt": true,
+        "priorReasoningInRequest": false
+      },
+      {
+        "purpose": "stall",
+        "model": "z-ai/glm-4.7",
+        "tools": 32,
+        "closed": true,
+        "historyHasFailureBoundary": false,
+        "historyContainsFailedPrompt": true,
+        "priorReasoningInRequest": false
+      },
+      {
+        "purpose": "greeting",
+        "model": "z-ai/glm-4.7",
+        "tools": 32,
+        "closed": true,
+        "historyHasFailureBoundary": false,
+        "historyContainsFailedPrompt": true,
+        "priorReasoningInRequest": false
+      }
+    ],
+    "binarySha256": "d87ac9ccd27a6b90688d346801d08ddc18053b6f16ad702c06415a7eaa33d667",
+    "asarSha256": "97bd601ac515aec8ff4cf1e07f750bc48402795b98e976a055d22d5dae575c4c"
+  },
+  "installed": {
+    "bundle": "/Applications/Bimax.app",
+    "failureTookMs": 2018,
+    "failedRequestCount": 1,
+    "timedOutStreamsClosed": true,
+    "userMessageCount": 2,
+    "greetingVisible": true,
+    "priorReasoningInGreeting": false,
+    "providerCard": "Provider timed out\n\nThe model began responding, then its stream stalled.\n\nChoose model\nTechnical details",
+    "followup": {
+      "purpose": "greeting",
+      "model": "z-ai/glm-4.7",
+      "tools": 0,
+      "closed": true,
+      "historyHasFailureBoundary": true,
+      "historyContainsFailedPrompt": true,
+      "priorReasoningInRequest": false
+    },
+    "allRequests": [
+      {
+        "purpose": "stall",
+        "model": "z-ai/glm-4.7",
+        "tools": 30,
+        "closed": true,
+        "historyHasFailureBoundary": false,
+        "historyContainsFailedPrompt": true,
+        "priorReasoningInRequest": false
+      },
+      {
+        "purpose": "greeting",
+        "model": "z-ai/glm-4.7",
+        "tools": 0,
+        "closed": true,
+        "historyHasFailureBoundary": true,
+        "historyContainsFailedPrompt": true,
+        "priorReasoningInRequest": false
+      }
+    ],
+    "binarySha256": "9aedbed8693540c4d8e0ad4a1208f2564d16d953f944bcbee45bae0ed85d744a",
+    "asarSha256": "eac467fd1114ff9f0042bb1eb185a8acfddc3f37440efa36965918d4912d8618"
+  },
+  "layout": {
+    "readingColumn": {
+      "leftGutter": 202,
+      "rightGutter": 212,
+      "replyWidth": 720,
+      "composerWidth": 720,
+      "leftAlignment": 5
+    },
+    "verifiedAt": [
+      720,
+      1180
+    ],
+    "existingChatControlsPassed": true
+  },
+  "incidentTimings": {
+    "totalMs": 229973,
+    "preRequestOverheadMs": 26,
+    "firstPayloadWaitMs": 8441,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b"
+  },
+  "profile": {
+    "preservedAcrossSwap": 1073,
+    "savedChats": 200,
+    "exactChatsAfterLaunch": 200,
+    "archivedAfterLaunch": 0,
+    "settingsMatched": true,
+    "credentialsMatched": true,
+    "regularWindowOpened": true
+  },
+  "verification": {
+    "typechecks": [
+      "desktop",
+      "engine"
+    ],
+    "builds": [
+      "desktop",
+      "bundled engine"
+    ],
+    "localMacSignature": true,
+    "jest": {
+      "passed": 48,
+      "suites": 5
+    },
+    "fixture": {
+      "path": "/private/tmp/bimax-turn-isolation.LY5pD4/provider-stall.mjs",
+      "sha256": "c3f9f1ddb789a3897dd898555945c4e7fa1143535c17fecfd048f908fd023448"
+    }
+  },
+  "liveProviderCheck": {
+    "provider": "NVIDIA NIM",
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "completedHtmlReply": false,
+    "elapsedMs": 48052,
+    "probeLimitMs": 48000,
+    "outcome": "no completed reply by the probe cutoff",
+    "submittedTurns": 1
+  }
+}

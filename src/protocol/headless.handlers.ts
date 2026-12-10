@@ -9,14 +9,21 @@ import { MODEL_CATALOG } from '../engine/models';
 import { capabilitiesFor } from '../core/capabilities';
 import { completeInput } from './completions';
 import { getConfig, saveConfig } from '../engine/config';
+import { globalSkillService } from '../skills/skill.service';
+import { DesktopMcpSettings } from '../mcp/desktop.settings';
+import { McpSignInRequired } from '../mcp/oauth';
+import { MCP_SETTINGS_QUERY, type McpSettingsRequest } from '../mcp/settings.contract';
+import type { IGovernor } from '../core/interfaces';
+import type { ToolRegistry } from '../tools/tool.registry';
 
 /**
  * What the engine does with each message the app sends (split out of startHeadless, flaw list C19): input,
  * interrupts, steering, completions (and the Composer's ingest), menus, resume, controls, settings, the model
  * catalogue and the provider switch.
  */
-export function buildHostHandlers(deps: { session: HeadlessSession; graphStore: any; llmAdapter: any }): HostHandlers {
+export function buildHostHandlers(deps: { session: HeadlessSession; graphStore: any; llmAdapter: any; toolRegistry: ToolRegistry; governor: IGovernor }): HostHandlers {
   const { session, graphStore, llmAdapter } = deps;
+  const mcp = new DesktopMcpSettings(process.cwd(), deps.toolRegistry, deps.governor);
   // Settings surface (protocol v3): the allowlisted, JSON-safe subset of EngineConfig a graphical
   // front-end may read and write directly — the silent path behind settings pages, replacing
   // transcript menus. The allowlist, the persistence and the live-adapter application all live in
@@ -60,11 +67,23 @@ export function buildHostHandlers(deps: { session: HeadlessSession; graphStore: 
   // The handlers are the same whatever the transport; only how messages travel differs.
   return {
     onInput: (text, scope, display, inputId) => {
+      globalSkillService.refresh(process.cwd());
       void session.dispatch(text, scope, display, inputId);
     },
     onInterrupt: () => session.interrupt(),
     onSteer: (text, display, inputId) => session.steer(text, display, inputId),
     onQuery: async (text) => {
+      if (text.startsWith(MCP_SETTINGS_QUERY)) {
+        let reply;
+        try {
+          const request = JSON.parse(text.slice(MCP_SETTINGS_QUERY.length)) as McpSettingsRequest;
+          reply = { ok: true, value: await mcp.apply(request) };
+        } catch (error) {
+          reply = error instanceof McpSignInRequired ? { ok: false, error: 'This server requires sign-in.', signIn: error.serverName }
+            : { ok: false, error: error instanceof Error && !('code' in error) ? error.message : 'Could not access the project MCP configuration.' };
+        }
+        return [{ label: 'mcp-settings', kind: 'path', desc: '', value: JSON.stringify({ result: reply }) }];
+      }
       const UI = '\u0000presentation:';
       if(text.startsWith(UI)) {
         try { const result = await require('../mcp/ui.grants').requestMcpUi(JSON.parse(text.slice(UI.length))); return [{label:'presentation',kind:'path' as const,desc:'',value:JSON.stringify({result})}]; }
@@ -115,28 +134,7 @@ export function buildHostHandlers(deps: { session: HeadlessSession; graphStore: 
     onResume: (id) => {
       void session.dispatch(`/resume ${id}`);
     },
-    onControls: async ({ mode, tier, autonomy }) => {
-      // One wire message, one serialized sequence. In particular, every non-plan autonomy preset
-      // exits plan mode first, so the chrome can never claim edits are enabled while PLAN still
-      // blocks them in the governor.
-      const { getAgentMode } = require('../engine/agentMode') as typeof import('../engine/agentMode');
-      const preservedMode = getAgentMode();
-      const commands: Record<string, string[]> = {
-        ask: ['/plan off', '/governor on', '/diff-approval on'],
-        auto: ['/plan off', '/governor on', '/diff-approval off'],
-        plan: ['/plan on'],
-        full: ['/plan off', '/governor off', '/diff-approval off'],
-      };
-      for (const command of autonomy ? (commands[autonomy] ?? []) : []) await session.dispatch(command);
-      // /plan on|off emits the legacy mode_change event for the TUI. Re-apply the behavioral mode
-      // afterwards so Code/Beast/Explore/Sketch never visually collapse to General, and their
-      // governor gate remains the final authority for combinations such as Explore + Full auto.
-      if (mode || autonomy) await session.dispatch(`/mode ${mode ?? preservedMode}`);
-      if (tier) await session.dispatch(`/tier ${tier}`);
-      // The composer's approval pill reads the engine's real gates from the snapshot, so a change here
-      // has to produce one — /governor on|off saves nothing and would otherwise refresh no front-end.
-      if (autonomy) engineEvents.emit('config_changed');
-    },
+    onControls: controls => session.applyControls(controls),
     onConfigGet: configSubset,
     onConfigSet: (patch) => configWire.write(patch),
     onCatalogGet: async (refresh) => {

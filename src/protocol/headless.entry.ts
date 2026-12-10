@@ -150,7 +150,7 @@ export async function startHeadless(container: any, config: any, transport: Head
   });
 
   // What the engine does with each message the app sends (headless.handlers.ts).
-  const handlers = buildHostHandlers({ session, graphStore, llmAdapter });
+  const handlers = buildHostHandlers({ session, graphStore, llmAdapter, toolRegistry, governor });
   const dispose = startPortHost({ emitter: engineEvents, port: transport.port, onClose: () => engineEvents.emit('shutdown'), ...handlers });
 
   // Liveness heartbeat for the supervisor's hang watchdog, on the host's queue (headless.heartbeat.ts).

@@ -85,7 +85,7 @@ export function inspectorTabs(input: InspectorInput): InspectorTab[] {
       attention: (input.behind ?? 0) > 0,
     },
   ];
-  if (input.outputsEnabled) tabs.push({ id: 'outputs', label: 'Outputs', available: true, emptyReason: 'Saved outputs appear here.', count: null, attention: false });
+  if (input.outputsEnabled) tabs.push({ id: 'outputs', label: 'Artifacts', available: true, emptyReason: 'Saved artifacts appear here.', count: null, attention: false });
   return tabs;
 }
 

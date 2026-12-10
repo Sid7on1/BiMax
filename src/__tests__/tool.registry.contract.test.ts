@@ -1,10 +1,18 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MessageChannel } from 'node:worker_threads';
 import { loadConfig } from '../engine/config';
 import { createContainer } from '../core/container';
+import { registerEmbeddedHostTools } from '../tools/embedded.host';
+import type { BuiltTool } from '../tools/tool.factory';
+import { outputBinding } from '../../app/src/main/outputs.service';
+import { OutputsStore } from '../../app/src/main/outputs.store';
 
 /**
  * Every registered tool, checked as the MODEL sees it.
  *
- * 51 tools ship and nothing iterated them: per-tool tests covered a dozen, and the schema each tool
+ * Per-tool tests cover behavior, and the schema each tool
  * hands the model — the only thing a weak model has to go on — was checked nowhere. This repo has
  * already shipped a schema/runtime mismatch (the MCP surface advertised `seconds` while the runtime
  * read `ms`), and weak models are the deliberate strategy here, so a malformed schema is a product
@@ -26,31 +34,54 @@ process.env.BIMAX_DRIVES_BOOT = '0';
 
 interface Finding { tool: string; detail: string }
 
-let tools: Array<{ name: string; schema: any; description?: string }> = [];
+let tools: BuiltTool[] = [];
+const project = mkdtempSync(join(tmpdir(), 'bimax-tool-catalog-'));
+const ports = new MessageChannel();
 
 beforeAll(async () => {
   // Stale launch flags must not register the retired capability in either product surface.
   process.env.BIMAX_COMPUTER_LOOK = '1';
   process.env.BIMAX_COMPUTER_USE = '1';
   process.env.BIMAX_COMPUTER_PRESS = '1';
-  const { toolRegistry } = await createContainer(await loadConfig());
-  const registry = toolRegistry as any;
-  tools = (registry.getToolNames() as string[])
-    .map((name) => registry.getTool(name))
-    .filter(Boolean)
-    .map((t: any) => ({ name: t.name ?? t.definition?.name, schema: t.schema ?? t.definition?.schema ?? t.parameters, description: t.description ?? t.definition?.description }));
+  process.env.BIMAX_THREAD_ID = 'tool-contract';
+  process.env.BIMAX_THREAD_ROOT = project;
+  const { toolRegistry, governor } = await createContainer(await loadConfig());
+  const outputs = outputBinding(new OutputsStore(join(project, 'outputs')), 'tool-contract', () => 'fixture', () => {});
+  registerEmbeddedHostTools(toolRegistry, governor, {
+    bimaxEngineRoot: project, bimaxEnginePort: ports.port1,
+    bimaxEmbeddedTools: outputs.tools, bimaxEmbeddedToolsPort: ports.port2,
+  });
+  tools = toolRegistry.getToolNames().map(name => toolRegistry.getTool(name)!);
+});
+
+afterAll(() => {
+  ports.port1.close();
+  ports.port2.close();
+  rmSync(project, { recursive: true });
+  delete process.env.BIMAX_THREAD_ID;
+  delete process.env.BIMAX_THREAD_ROOT;
+  for (const name of ['BIMAX_COMPUTER_LOOK', 'BIMAX_COMPUTER_USE', 'BIMAX_COMPUTER_PRESS']) delete process.env[name];
+});
+
+test('every built-in tool stops before doing work when its turn is already cancelled', async () => {
+  const cancelled = new Error('Tool turn cancelled');
+  const signal = AbortSignal.abort(cancelled);
+  for (const tool of tools) {
+    await expect(tool.execute({}, { signal })).rejects.toBe(cancelled);
+  }
 });
 
 test('the real model registry has coding tools and no Computer Use, even with old flags enabled', () => {
   const names = tools.map(t => t.name);
   expect(names).toContain('BashTool');
-  for (const name of ['LookAtAppTool', 'PressInAppTool', 'TypeInAppTool', 'ScrollInAppTool']) {
+  for (const name of ['BimaxCuTool', 'LookAtAppTool', 'PressInAppTool', 'TypeInAppTool', 'ScrollInAppTool']) {
     expect(names).not.toContain(name);
   }
 });
 
-test('the registry is not empty — a container that registers nothing would pass every check below', () => {
-  expect(tools.length).toBeGreaterThan(40);
+test('the default Desktop registry has 54 built-in tools including its Artifacts host tool', () => {
+  expect(tools).toHaveLength(54);
+  expect(tools.map(tool => tool.name)).toContain('OutputTool');
 });
 
 test('every tool has a usable name and description', () => {
@@ -97,7 +128,7 @@ test('undescribed parameters may shrink, never grow', () => {
     Object.entries<any>(t.schema?.properties ?? {})
       .filter(([, spec]) => spec && typeof spec === 'object' && !spec.description)
       .map(([key]) => `${t.name}.${key}`));
-  // Measured 2026-09-19: 30, of which 21 are OutcomeTool's. Lower this number when you describe
-  // some; if it rises, a new tool shipped parameters the model has to guess at.
-  expect(missing.length).toBeLessThanOrEqual(30);
+  // The Desktop registry adds one undocumented project parameter and nine OutputTool parameters
+  // to the existing engine budget of 30. Lower the cap as these descriptions are written.
+  expect(missing.length).toBeLessThanOrEqual(40);
 });

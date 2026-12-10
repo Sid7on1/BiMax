@@ -44,6 +44,24 @@ describe('GitTool (B1)', () => {
     expect(res).toMatch(/requires a non-empty/);
   });
 
+  it('reports tracked working-tree changes separately from untracked files', async () => {
+    for (const file of ['draft notes.txt', 'to-delete.txt', 'old-name.txt']) {
+      fs.writeFileSync(path.join(dir, file), 'original\n');
+    }
+    execFileSync('git', ['add', '.'], { cwd: dir });
+    execFileSync('git', ['commit', '-qm', 'tracked files'], { cwd: dir });
+    fs.appendFileSync(path.join(dir, 'draft notes.txt'), 'work in progress\n');
+    fs.unlinkSync(path.join(dir, 'to-delete.txt'));
+    execFileSync('git', ['mv', 'old-name.txt', 'new name.txt'], { cwd: dir });
+    fs.writeFileSync(path.join(dir, 'staged.txt'), 'ready\n');
+    execFileSync('git', ['add', 'staged.txt'], { cwd: dir });
+    fs.writeFileSync(path.join(dir, 'untracked notes.txt'), 'local only\n');
+
+    const tool = createGitTool(governor);
+    const status = await tool.execute({ action: 'status' }, { cwd: dir });
+    expect(status).toMatch(/added \+1 modified ~2 deleted -1 untracked \?1$/);
+  });
+
   it('errors politely outside a git repo', async () => {
     const nonRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'bgw-norepo-'));
     const tool = createGitTool(governor);

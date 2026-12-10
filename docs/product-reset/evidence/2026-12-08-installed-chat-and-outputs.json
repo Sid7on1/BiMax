@@ -1,0 +1,55 @@
+{
+  "appHash": "20c2d29fbb94d8e20dbea5f5f6d3c127a406790ae2fe5e344233f541f3d5d04d",
+  "snapshotBytes": 55099,
+  "savedMessages": 9,
+  "longestReplyCharacters": 9693,
+  "layout": [
+    {
+      "width": 1180,
+      "height": 800,
+      "chatWidth": 580,
+      "outputWidth": 449,
+      "overflowPixels": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "textInsideChat": true,
+      "sendInsideChat": true,
+      "outputPreviewInsidePanel": true,
+      "savedReplyRendered": true,
+      "codeBlocks": 3,
+      "wideCodeScrollsInsideMessage": true
+    },
+    {
+      "width": 720,
+      "height": 480,
+      "chatWidth": 254,
+      "outputWidth": 274,
+      "overflowPixels": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "textInsideChat": true,
+      "sendInsideChat": true,
+      "outputPreviewInsidePanel": true,
+      "savedReplyRendered": true,
+      "codeBlocks": 3,
+      "wideCodeScrollsInsideMessage": true
+    }
+  ],
+  "originalChatUnchanged": true,
+  "verifiedApplication": "/Applications/Bimax.app",
+  "liveWindowOpenedSavedChatAndOutputPreview": true,
+  "layoutProfile": "Private copy of one real saved chat and the saved output files, served by the installed app",
+  "profileEntriesIdenticalAcrossSwap": 995,
+  "savedChatSnapshots": 169,
+  "postCheckProtectedEntries": 203,
+  "postCheckProtectedEntriesChanged": 1,
+  "desktopAndEngineSettingsMatchedOnRelaunch": true,
+  "existingChatsAndOutputsMatchedAfterCheck": true,
+  "postCheckChangedProfileCategory": "Desktop settings file"
+}

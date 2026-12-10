@@ -1,0 +1,41 @@
+{
+  "appAsarSha256": "42b6daa8e46481a02d812f84e5d3ba463826d1f9127ee9f8ebd3c76ec59e3352",
+  "viewport": {
+    "width": 720,
+    "height": 480
+  },
+  "checks": {
+    "projectlessWelcomeHasNoRailAndSettingsReachable": true,
+    "pinClickClosedAndReopenedSidebar": 3,
+    "providerManagerReachableAndReturnsToSettings": true,
+    "singleModelSelectedFromLiveLoopbackCatalog": true,
+    "catalogRequests": 2,
+    "tokenLimitsPersistedAfterClosingSettings": {
+      "daily": 123456,
+      "perRun": 9001
+    },
+    "settingsHorizontalOverflowPx": 0,
+    "tokenLimitsSearchFindsUsage": true
+  },
+  "installedPath": "/Applications/Bimax.app",
+  "signature": {
+    "deepStrictPassed": true,
+    "sameDesignatedRequirement": true
+  },
+  "rollbackBundleRetained": true,
+  "liveProfile": {
+    "identicalProfileEntriesOnSwap": 1000,
+    "savedChats": 171,
+    "savedChatsMatchedAfterLaunch": 171,
+    "settingsMatchedAfterLaunch": true,
+    "artifactsMatchedAfterLaunch": true,
+    "existingTokenLedgerFiles": 1,
+    "tokenLedgerFilesMatchedAfterLaunch": true,
+    "normalWindowOpened": true
+  },
+  "scope": "Locally signed installed app, disposable project and profile for UI tests",
+  "screenshot": {
+    "path": "/private/tmp/bimax-installed-settings.OJeqzG/qa.png",
+    "sha256": "8a7cd02891e6ea628655bba76096eddfe90c087365cd425fe1a68e459c3ea8ed"
+  }
+}

@@ -1,18 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  ChevronRight, PenLine, PanelLeft, Palette, Sun, Moon, Monitor, Search, Settings2,
-} from 'lucide-react';
+import React, { useCallback, useRef, useState } from 'react';
+import { ArrowRight, ChevronRight, PenLine, LayoutGrid, Search } from 'lucide-react';
 import { ThreadsList } from './ThreadsList';
+import { PaneDots } from './PaneDots';
 import { cn } from '../lib/cn';
-import { UiSnapshot } from '../protocol';
-import type { InspectorTabId } from '../inspector.model';
-import { SeedMenu, SeedMenuItem, SeedMenuLabel } from './ui/morph/SeedMenu';
-import { SETTINGS_BUTTON_ID } from './SettingsDialog';
-import { APPEARANCES, Appearance } from '../appearance';
-import { createHoverIntent } from '../hover.intent';
-import { QUICK_TOGGLES, toggleValue, type QuickToggle } from '../quick.settings';
-import { applyMotionPreference } from '../motion.preference';
-import type { EngineConfig } from '../protocol';
+import type { ThreadSummary } from '../../../shared/threads';
+import { hasProjectDraft, projectChatTitle } from '../project.chats';
+
+const SIDEBAR_PAGES = [{ id: 'home', label: 'Home' }, { id: 'threads', label: 'Threads' }] as const;
 
 /**
  * The left panel: navigation, and only navigation.
@@ -49,16 +43,6 @@ interface NavGroup {
   items: NavItem[];
 }
 
-function relTime(iso: string): string {
-  const t = Date.parse(iso);
-  if (!Number.isFinite(t)) return '';
-  const s = Math.round((Date.now() - t) / 1000);
-  if (s < 90) return 'now';
-  if (s < 3600) return `${Math.round(s / 60)}m`;
-  if (s < 86400) return `${Math.round(s / 3600)}h`;
-  return `${Math.round(s / 86400)}d`;
-}
-
 /** Collapse state outlives the session: a group the user closed stays closed on the next launch. */
 function useCollapsed(id: string, initial: boolean): [boolean, () => void] {
   const key = `bimax:sidebar:${id}`;
@@ -77,55 +61,31 @@ function useCollapsed(id: string, initial: boolean): [boolean, () => void] {
 }
 
 export function TaskSidebar({
-  snapshot,
+  chats,
+  activeChatId,
   onNewTask,
-  onOpenPalette,
-  onResume,
-  onOpenInspector,
-  onOpenSettings,
-  quickSettings,
-  sidebarOpen = true,
-  onToggleSidebar,
+  onOpenWorkspace,
+  workspaceOpen,
+  onOpenChat,
+  onBrowseChats,
+  onOpenSearch,
   peek = false,
-  appearance,
-  onAppearance,
 }: {
-  snapshot: UiSnapshot | null;
+  chats: ThreadSummary[];
+  activeChatId?: string;
   onNewTask: () => void;
-  onOpenPalette: () => void;
-  onResume: (id: string) => void;
-  onOpenInspector: (tab: InspectorTabId) => void;
-  onOpenSettings: () => void;
-  /**
-   * Read and write the engine's config for the quick switches behind Settings. Omitted where there is
-   * no engine (the design preview): the switches are then shown, disabled.
-   */
-  quickSettings?: { get: () => Promise<EngineConfig>; set: (patch: EngineConfig) => Promise<EngineConfig> };
-  /** Whether the panel is pinned. Drives only the toggle's own label and pressed state. */
-  sidebarOpen?: boolean;
-  /** Omitted where the panel is not dismissible (the design preview), which hides the toggle. */
-  onToggleSidebar?: () => void;
-  /**
-   * Shown as a peek over the conversation rather than pinned in the layout. The header then stops
-   * being a window drag region: Chromium delivers no pointer events over one, so the pointer crossing
-   * it on the way from the toggle to the rows looked like it had LEFT the panel (fix list item 15).
-   */
+  onOpenWorkspace?: () => void;
+  workspaceOpen?: boolean;
+  onOpenChat: (id: string) => void;
+  onBrowseChats: () => void;
+  onOpenSearch?: () => void;
   peek?: boolean;
-  /* Evidence and appearance live down in the footer now, not in a bar across the top: the top of
-     the window is the one place the shell deliberately keeps empty. See TitleBar.tsx. */
-  appearance?: Appearance;
-  onAppearance?: (appearance: Appearance) => void;
 }): React.ReactElement {
-  const sessions = snapshot?.sessions ?? [];
-  // The running task first, then history — one list, because "which task am I in" is a property of
-  // the row (it is the selected one), not a reason for a second heading.
-  const ordered = [...sessions.filter((s) => s.current), ...sessions.filter((s) => !s.current)];
-  // Recents shows 8 by default. "Show more" reveals the rest rather than growing the panel
-  // unbounded; it collapses back so the list can never become the whole sidebar.
-  const RECENTS_PAGE = 8;
-  const [recentsExpanded, setRecentsExpanded] = useState(false);
-  const visibleRecents = recentsExpanded ? ordered : ordered.slice(0, RECENTS_PAGE);
-  const hiddenRecents = Math.max(0, ordered.length - RECENTS_PAGE);
+  const active = chats.find(chat => chat.id === activeChatId);
+  const saved = chats.filter(chat => chat.id !== activeChatId && (!chat.empty || hasProjectDraft(chat)));
+  const visibleRecents = (active ? [active, ...saved] : saved).slice(0, 8);
+  const [page, setPage] = useState<'home' | 'threads'>('home');
+  const pageContent = useRef<HTMLDivElement>(null);
 
   const groups: NavGroup[] = [
   ];
@@ -141,261 +101,77 @@ export function TaskSidebar({
       className="sidebar-shell flex h-full min-h-0 flex-col select-none text-[13px] text-dim"
       aria-label="Navigation"
     >
-      {/* --- Identity, and the gutter the traffic lights sit in ------------------------------
-          There is no title bar above this any more (see TitleBar.tsx). The glass therefore starts
-          at y=0 and the window's own traffic lights sit ON it, which is where macOS 26/27 put them
-          for an edge-to-edge sidebar. `pl-[76px]` is their room: 12pt lights on a 23pt pitch from
-          x=16 run through x≈62pt. `drag-region` because no bar spans the top to drag by now. */}
-      <div className={cn('sidebar-header flex h-11 shrink-0 items-center gap-1 pr-2 pl-[76px]', !peek && 'drag-region')}>
-        {onToggleSidebar && (
-          <button
-            onClick={onToggleSidebar}
-            title={sidebarOpen ? 'Unpin tasks (⌘B)' : 'Pin tasks open (⌘B)'}
-            aria-label={sidebarOpen ? 'Unpin tasks' : 'Pin tasks open'}
-            aria-pressed={sidebarOpen}
-            className="no-drag flex size-7 cursor-pointer items-center justify-center rounded-md text-faint hover:bg-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-ember"
-          >
-            <PanelLeft size={15} />
+      <div className="sidebar-header flex h-11 shrink-0 items-center gap-2 pr-2">
+        <span className="sidebar-title shrink-0 text-[13.5px] font-semibold tracking-[-0.01em] text-ink">Bimax</span>
+        <span className={cn('h-full flex-1', !peek && 'drag-region')} />
+        {onOpenSearch && (
+          <button type="button" className="no-drag workbench-tool ml-auto shrink-0"
+            aria-label="Search everything" title="Search everything (⌘K)" onClick={onOpenSearch}>
+            <Search size={15} aria-hidden />
           </button>
         )}
-        <span className="sidebar-title shrink-0 px-1 text-[13.5px] font-semibold tracking-[-0.01em] text-ink">Bimax</span>
-        <span className="flex-1" />
-        <button
-          onClick={onOpenPalette}
-          title="Search everything (⌘K)"
-          aria-label="Search everything"
-          className="no-drag glass-row flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-dim hover:text-ink focus-visible:outline-2 focus-visible:outline-ember"
-        >
-          <Search size={15} />
-        </button>
       </div>
+      <div className="pane-page-viewport">
+        <div ref={pageContent} className="pane-page-content">
+          {/* --- The one thing you do most ------------------------------------------------------ */}
+          {page === 'home' && <div className="space-y-1 px-3 pb-2">
+            <button
+              onClick={onNewTask}
+              className="glass-pill flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] font-semibold text-ink focus-visible:outline-2 focus-visible:outline-ember"
+            >
+              <PenLine size={15} />
+              <span className="flex-1 text-left">New</span>
+              <Keycap>⌘N</Keycap>
+            </button>
+            {onOpenWorkspace && <button type="button" onClick={onOpenWorkspace} aria-current={workspaceOpen ? 'page' : undefined}
+              className={cn('glass-row flex min-h-8 w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-1.5 text-left focus-visible:outline-2 focus-visible:outline-ember',
+                workspaceOpen ? 'bg-hover text-ink' : 'text-dim hover:text-ink')}>
+              <LayoutGrid size={14} aria-hidden />
+              <span className="flex-1">Workspace</span>
+              <kbd className="sidebar-shortcut text-[10px] text-faint" aria-hidden>⌘⇧H</kbd>
+            </button>}
+          </div>}
 
-      {/* --- The one thing you do most ------------------------------------------------------ */}
-      <div className="px-3 pb-1">
-        <button
-          onClick={onNewTask}
-          className="glass-pill flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] font-semibold text-ink focus-visible:outline-2 focus-visible:outline-ember"
-        >
-          <PenLine size={15} />
-          <span className="flex-1 text-left">New</span>
-          <Keycap>⌘N</Keycap>
-        </button>
-      </div>
-
-      {/* --- Everything else, grouped ------------------------------------------------------- */}
-      <div className="quiet-scrollbar min-h-0 flex-1 space-y-0.5 overflow-y-auto px-3 py-2">
-        {/* Collapsible like Recents; the open/closed choice is remembered (useCollapsed). */}
-        <Section id="threads" label="Threads" defaultOpen>
-          <ThreadsList />
-        </Section>
-        <Section id="recents" label="Recents" defaultOpen>
-          {ordered.length === 0 ? (
-            <p className="px-2.5 py-1.5 text-[12px] text-faint">Nothing yet</p>
-          ) : (
-            <>
-              {visibleRecents.map((session) => (
+          {/* --- Everything else, grouped ------------------------------------------------------- */}
+          <div className="quiet-scrollbar min-h-0 flex-1 space-y-0.5 overflow-y-auto px-3 py-2">
+            {page === 'threads' ? <section aria-label="Threads">
+              <h2 className="px-2.5 pb-2 font-semibold text-ink">Threads</h2>
+              <ThreadsList />
+            </section> : <Section id="recents" label="Recents" defaultOpen>
+              {visibleRecents.length === 0 && <p className="px-2.5 py-1.5 text-[12px] text-faint">Nothing yet</p>}
+              {visibleRecents.map(chat => (
                 <button
-                  key={session.id}
-                  onClick={() => onResume(session.id)}
-                  data-active={session.current || undefined}
+                  key={chat.id}
+                  onClick={() => onOpenChat(chat.id)}
+                  data-active={chat.id === activeChatId || undefined}
                   className="glass-row group flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-dim hover:text-ink focus-visible:outline-2 focus-visible:outline-ember data-[active]:font-medium data-[active]:text-ink"
                 >
-                  <span className="min-w-0 flex-1 truncate">
-                    {session.title === '(no messages yet)' ? 'Untitled' : session.title}
-                  </span>
-                  <span className="shrink-0 text-[10px] text-faint tabular-nums">
-                    {relTime(session.startedAt)}
-                  </span>
+                  <span className="min-w-0 flex-1 truncate" title={projectChatTitle(chat)}>{projectChatTitle(chat)}</span>
                 </button>
               ))}
-              {hiddenRecents > 0 && (
-                <button
-                  onClick={() => setRecentsExpanded((v) => !v)}
-                  className="w-full cursor-pointer rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-faint hover:bg-hover hover:text-dim focus-visible:outline-2 focus-visible:outline-ember"
-                >
-                  {recentsExpanded ? 'Show less' : `Show more (${hiddenRecents})`}
-                </button>
-              )}
-            </>
-          )}
-        </Section>
-
-        {groups.map((group) => (
-          <section key={group.id} className="pt-1.5">
-            <p className="px-2.5 py-1 text-[10.5px] font-semibold tracking-[0.09em] text-faint uppercase">
-              {group.label}
-            </p>
-            <div className="mt-0.5 space-y-px">
-              {group.items.map((item) => <NavRow key={item.id} item={item} />)}
-            </div>
-          </section>
-        ))}
-      </div>
-
-      {/* --- Settings, and its quick switches behind it ----------------------------------------- */}
-      <SettingsFooter
-        quickSettings={quickSettings}
-        onOpenSettings={onOpenSettings}
-        appearance={appearance}
-        onAppearance={onAppearance}
-      />
-    </nav>
-  );
-}
-
-/**
- * The last row, plus the quick switches it reveals on hover (fix list item 5).
- *
- * It used to reveal a "Machine" flyout whose one row was App health, which the owner asked to be
- * removed — nobody hovers Settings to read diagnostics (App health is still in Settings → Support).
- * What people DO open Settings for is a handful of switches, so those are here, one hover deep, and
- * "All settings" is the row below them.
- *
- * Two things make the hover survivable. The flyout sits flush against the footer and extends its own
- * hit area down across the visual gap (`.glass-flyout::after`), so the pointer never crosses dead
- * space on its way up; and closing is a decision taken a beat later (hover.intent.ts, the same one the
- * sidebar peek uses), so a diagonal path that clips a corner does not dismiss it either.
- *
- * Hover alone would strand keyboard users, so the panel also opens on focus inside the footer and
- * closes on Escape or when focus leaves.
- */
-function SettingsFooter({
-  quickSettings, onOpenSettings, appearance, onAppearance,
-}: {
-  quickSettings?: { get: () => Promise<EngineConfig>; set: (patch: EngineConfig) => Promise<EngineConfig> };
-  onOpenSettings: () => void;
-  appearance?: Appearance;
-  onAppearance?: (appearance: Appearance) => void;
-}): React.ReactElement {
-  const [open, setOpen] = useState(false);
-  const intent = useMemo(() => createHoverIntent(setOpen), []);
-  useEffect(() => () => intent.dispose(), [intent]);
-  // Read fresh on every open: the same switches are in the Settings window, and a stale copy here
-  // would show one state beside a window showing the other.
-  const [config, setConfig] = useState<EngineConfig | null>(null);
-  useEffect(() => {
-    if (!open || !quickSettings) return undefined;
-    let live = true;
-    void quickSettings.get().then((value) => { if (live) setConfig(value); }).catch(() => undefined);
-    return () => { live = false; };
-  }, [open, quickSettings]);
-
-  const flip = (toggle: QuickToggle): void => {
-    if (!quickSettings) return;
-    const next = !toggleValue(config, toggle.key);
-    setConfig((current) => ({ ...(current ?? {}), [toggle.key]: next }));
-    // Reduce motion is the one switch the page itself acts on; it takes effect before the save lands.
-    if (toggle.key === 'reducedMotion') applyMotionPreference(next);
-    void quickSettings.set({ [toggle.key]: next } as EngineConfig)
-      .then((canonical) => { if (Object.keys(canonical).length > 0) setConfig(canonical); })
-      .catch(() => undefined);
-  };
-
-  return (
-    <div
-      className="relative px-3 py-2"
-      onMouseEnter={intent.enter}
-      onMouseLeave={() => intent.leave()}
-      onFocus={intent.enter}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) intent.close();
-      }}
-      onKeyDown={(event) => { if (event.key === 'Escape') intent.close(); }}
-    >
-      {open && (
-        <div
-          className="glass-flyout absolute right-3 bottom-full left-3 space-y-px rounded-xl p-1.5"
-          role="group"
-          aria-label="Quick settings"
-        >
-          <p className="px-2 pt-0.5 pb-1 text-[10px] font-semibold tracking-[0.09em] text-faint uppercase">
-            Quick settings
-          </p>
-          {QUICK_TOGGLES.map((toggle) => {
-            const on = toggleValue(config, toggle.key);
-            return (
-              <button
-                key={toggle.key}
-                type="button"
-                role="switch"
-                aria-checked={on}
-                disabled={!quickSettings || config === null}
-                title={toggle.hint}
-                onClick={() => flip(toggle)}
-                className="glass-row flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-dim hover:text-ink focus-visible:outline-2 focus-visible:outline-ember disabled:cursor-default disabled:opacity-60"
-              >
-                <span className="min-w-0 flex-1 truncate">{toggle.label}</span>
-                <QuickSwitch on={on} />
+              <button type="button" onClick={onBrowseChats}
+                className="glass-row flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-dim hover:text-ink focus-visible:outline-2 focus-visible:outline-ember">
+                Browse chats <ArrowRight size={12} aria-hidden />
               </button>
-            );
-          })}
+            </Section>}
+
+            {groups.map((group) => (
+              <section key={group.id} className="pt-1.5">
+                <p className="px-2.5 py-1 text-[10.5px] font-semibold tracking-[0.09em] text-faint uppercase">
+                  {group.label}
+                </p>
+                <div className="mt-0.5 space-y-px">
+                  {group.items.map((item) => <NavRow key={item.id} item={item} />)}
+                </div>
+              </section>
+            ))}
+          </div>
         </div>
-      )}
-
-      {/* Settings and appearance. The right panel's toggle used to sit here too, which put "show
-          the panel on the RIGHT" in the bottom-LEFT corner — and hid it entirely whenever the
-          sidebar was away. It is at the top right of the canvas now (`CanvasChrome`). */}
-      <div className="flex items-center gap-1">
-        <button
-          id={SETTINGS_BUTTON_ID}
-          onClick={() => { intent.close(); onOpenSettings(); }}
-          aria-expanded={open}
-          className="glass-row flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-dim hover:text-ink focus-visible:outline-2 focus-visible:outline-ember"
-        >
-          <Settings2 size={15} className="shrink-0 text-dim" />
-          {/* No keycap. The row now shares its width with the evidence and appearance controls, and
-              at the sidebar's 190px minimum the keycap was what pushed "Settings" into "Setti…".
-              A truncated label costs more than a shortcut hint that ⌘, already teaches. */}
-          <span className="flex-1 truncate">Settings</span>
-        </button>
-
-        {appearance && onAppearance && (
-          <SeedMenu
-            label="Change appearance"
-            triggerClassName="shrink-0"
-            trigger={(menuOpen) => (
-              <span
-                title="Change appearance"
-                className={cn(
-                  'flex size-7 items-center justify-center rounded-lg transition-colors',
-                  menuOpen ? 'text-ember' : 'text-faint hover:text-ink',
-                )}
-              >
-                <Palette size={15} />
-              </span>
-            )}
-          >
-            {(close) => (
-              <>
-                <SeedMenuLabel>Appearance</SeedMenuLabel>
-                {APPEARANCES.map((item) => (
-                  <SeedMenuItem
-                    key={item.id}
-                    selected={appearance === item.id}
-                    icon={item.id === 'starlight' ? <Sun size={13} /> : item.id === 'moonlight' ? <Moon size={13} /> : <Monitor size={13} />}
-                    label={item.label}
-                    desc={item.description}
-                    onClick={() => { onAppearance(item.id); close(); }}
-                  />
-                ))}
-              </>
-            )}
-          </SeedMenu>
-        )}
       </div>
-    </div>
-  );
-}
+      <PaneDots label="Sidebar pages" pages={SIDEBAR_PAGES} current={page} onSelect={setPage}
+        contentRef={pageContent} />
 
-/** A small on/off pill for a quick-settings row. The row is the control; this only shows its state. */
-function QuickSwitch({ on }: { on: boolean }): React.ReactElement {
-  return (
-    <span
-      aria-hidden
-      className={cn('relative h-4 w-7 shrink-0 rounded-full transition-colors duration-150', on ? 'bg-ember' : 'bg-line')}
-    >
-      <span className={cn('absolute top-0.5 left-0.5 size-3 rounded-full bg-ink shadow-[0_1px_2px_rgba(0,0,0,0.3)] transition-transform duration-150', on && 'translate-x-3 bg-bg')} />
-    </span>
+    </nav>
   );
 }
 
@@ -469,7 +245,7 @@ function Section({
 
 function Keycap({ children }: { children: React.ReactNode }): React.ReactElement {
   return (
-    <span className="glass-key shrink-0 rounded-[5px] px-1.5 py-px text-[9.5px] leading-[15px] tracking-tight">
+    <span className="sidebar-shortcut glass-key shrink-0 rounded-[5px] px-1.5 py-px text-[9.5px] leading-[15px] tracking-tight">
       {children}
     </span>
   );

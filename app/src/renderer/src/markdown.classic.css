@@ -1,3 +1,64 @@
 /* The committed marked/Highlight.js renderer's appearance is owned by styles.css. */
 .classic-math-display,.classic-diagram{max-width:100%;overflow:auto;margin:12px 0}
-@media(hover:none){[data-classic-markdown] .group>div.opacity-0{opacity:1}}
+.md-table-scroll {
+  max-inline-size: 100%;
+}
+.md-table-scroll :is(th, td) {
+  min-inline-size: 5rem;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.chat-code {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  margin-block: 10px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--code-block);
+}
+.chat-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-inline-size: 0;
+  padding: 3px 8px 3px 12px;
+  border-block-end: 1px solid var(--color-line);
+  color: var(--color-dim);
+  font-size: 0.82em;
+}
+.chat-code-language {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-code-actions { display: flex; flex: none; gap: 3px; }
+.chat-code-actions button {
+  display: grid;
+  min-width: 28px;
+  min-height: 28px;
+  place-items: center;
+  padding-inline: 6px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+.chat-code-actions button:not(:disabled) { cursor: pointer; }
+.chat-code-actions button:not(:disabled):hover { background: var(--color-hover); color: var(--color-ink); }
+.chat-code-actions button:focus-visible,
+.chat-code-content:focus-visible { outline: 2px solid var(--color-ember); outline-offset: -2px; }
+.chat-code-content {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  border-radius: 0 0 9px 9px;
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  line-height: 1.6;
+  white-space: pre;
+}
+.chat-code-error {
+  padding: 6px 12px;
+  color: var(--color-rust);
+  font-size: 0.85em;
+}

@@ -1,4 +1,5 @@
 import type { Outbound } from './protocol';
+import { assistantStreamPosition, type AssistantStreamPosition } from '../../../../src/protocol/protocol';
 
 /**
  * Coalesce adjacent streaming deltas into one dispatch per frame.
@@ -91,6 +92,7 @@ function defaultScheduleFrame(cb: () => void): () => void {
 interface Pending {
   name: CoalescableEvent;
   text: string;
+  at?: AssistantStreamPosition;
   /** How many separate deltas are in this batch, for the saved-dispatch count. */
   parts: number;
 }
@@ -134,14 +136,15 @@ export class StreamCoalescer {
       return;
     }
 
-    if (this.pending && this.pending.name !== delta.name) this.flush('kind-change');
+    if (this.pending && (this.pending.name !== delta.name || this.pending.at?.itemId !== delta.at?.itemId
+      || (this.pending.at && this.pending.at.offset + this.pending.text.length !== delta.at?.offset))) this.flush('kind-change');
 
     if (this.pending) {
       this.pending.text += delta.text;
       this.pending.parts++;
       this.stats.coalesced++;
     } else {
-      this.pending = { name: delta.name, text: delta.text, parts: 1 };
+      this.pending = { ...delta, parts: 1 };
     }
     this.stats.pendingChars = this.pending.text.length;
 
@@ -149,11 +152,13 @@ export class StreamCoalescer {
     this.arm();
   }
 
-  private asDelta(msg: Outbound): { name: CoalescableEvent; text: string } | null {
+  private asDelta(msg: Outbound): Omit<Pending, 'parts'> | null {
     if ((msg as { t?: string }).t !== 'event') return null;
     const event = msg as unknown as { name?: string; args?: unknown[] };
     if (!event.name || !COALESCABLE.has(event.name)) return null;
-    return { name: event.name as CoalescableEvent, text: String(event.args?.[0] ?? '') };
+    const at = assistantStreamPosition(event.args?.[1]);
+    if (event.args?.[1] !== undefined && !at) return null;
+    return { name: event.name as CoalescableEvent, text: String(event.args?.[0] ?? ''), at };
   }
 
   private arm(): void {
@@ -183,7 +188,7 @@ export class StreamCoalescer {
     this.stats.flushes[reason]++;
     this.stats.batches++;
     this.stats.dispatchesSaved += pending.parts - 1;
-    this.emit({ t: 'event', name: pending.name, args: [pending.text] } as unknown as Outbound);
+    this.emit({ t: 'event', name: pending.name, args: pending.at ? [pending.text, pending.at] : [pending.text] } as unknown as Outbound);
   }
 
   /**

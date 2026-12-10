@@ -1,5 +1,15 @@
 # Target architecture
 
+## Computer Use ownership — 2026-12-09
+
+[Record 131](131_COMPUTER_USE_RETIREMENT_AND_TOOL_AUDIT.md) supersedes the
+Computer Use return described in records 79–84. The app has no Computer Use
+service, broker, runtime, or renderer entry point. The coding engine retains
+the refusal for old host calls and the app recognizes old queued requests so
+they are not dispatched. Legacy transcript display is read-only. The generic
+host tool channel still carries Artifacts, and Terminal acquires no Mac
+automation ownership.
+
 ## Desktop run-state boundary
 
 Desktop main reads the engine's checkpoint, verification receipts, review facts
@@ -269,6 +279,11 @@ can therefore show exactly what happened while diagnostics retain raw evidence.
   isolated and restartable.
 - Credentials: move provider secrets to macOS Keychain; never put them on the NDJSON stream, in
   renderer storage, diagnostic exports, or repository state.
+- Desktop account sign-in uses the shared Supabase project. Main owns the loopback PKCE callback,
+  encrypted session, refresh rotation and gateway bearer requests. The renderer receives only
+  profile metadata and account usage. Main gates Desktop workspace IPC and
+  native entry points on the session. Signing out clears this device's session
+  and returns to sign-in while preserving local workspace data.
 
 ## Data ownership
 

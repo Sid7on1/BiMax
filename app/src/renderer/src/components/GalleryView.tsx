@@ -1,104 +1,179 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Search, MessageSquare, ArrowLeft, FolderGit2 } from 'lucide-react';
-import { cn } from '../lib/cn';
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, MessageSquare, Search, Trash2 } from 'lucide-react';
+import type { ThreadBinUndo, ThreadSummary } from '../../../shared/threads';
 import type { SessionMetaRecord } from '../global';
+import { hasProjectDraft, projectChatTitle } from '../project.chats';
+import { Button } from './ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog';
 
-/**
- * Sessions gallery — the Artifacts-style grid: every past session as a card with a searchable
- * header. Clicking a card resumes it (/resume <id>) and returns to the chat view. Data comes
- * from the engine's sessions-meta.jsonl, read natively by the main process. Right-clicking a card exports or shares
- * that session (backlog N4).
- */
+const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
-function relTime(iso: string): string {
-  const t = Date.parse(iso);
-  if (!Number.isFinite(t)) return '';
-  const s = Math.round((Date.now() - t) / 1000);
-  if (s < 3600) return `${Math.max(1, Math.round(s / 60))}m ago`;
-  if (s < 86400) return `${Math.round(s / 3600)}h ago`;
-  if (s < 30 * 86400) return `${Math.round(s / 86400)}d ago`;
-  return `${Math.round(s / (30 * 86400))}mo ago`;
+function chatDate(time: number): string {
+  return Number.isFinite(time) ? dateFormat.format(time) : '';
+}
+
+function legacyTitle(session: SessionMetaRecord): string {
+  const title = session.summary?.trim() || session.title.trim();
+  return title && title !== '(no messages yet)' && title.toLowerCase() !== 'untitled' ? title : '';
 }
 
 export function GalleryView({
-  project, onResume, onBack,
+  project, chats, undoBin, onOpenChat, onResume, onBack,
 }: {
   project: string;
+  chats: ThreadSummary[];
+  undoBin?: ThreadBinUndo;
+  onOpenChat: (id: string) => Promise<void>;
   onResume: (id: string) => void;
   onBack: () => void;
 }): React.ReactElement {
-  const [meta, setMeta] = useState<SessionMetaRecord[]>([]);
+  const [legacySessions, setLegacySessions] = useState<SessionMetaRecord[] | null>();
+  const [artifactOwners, setArtifactOwners] = useState<ReadonlySet<string> | null>();
   const [search, setSearch] = useState('');
+  const searchRef = useRef<HTMLInputElement>(null);
+  const [removal, setRemoval] = useState<{ id: string; title: string; legacy: boolean; sessionId?: string } | null>(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  const [removed, setRemoved] = useState<typeof removal>(null);
+
+  const deleteChat = async (): Promise<void> => {
+    if (!removal || pending) return;
+    setPending(true);
+    setError('');
+    try {
+      const result = await window.bimax.threads.binProjectChat(project, removal.id, removal.legacy);
+      if (!result.ok) throw new Error(result.error || 'Could not move the chat to the Bin.');
+      const session = removal.legacy ? removal.id : removal.sessionId;
+      if (session) setLegacySessions(rows => rows?.filter(row => row.id !== session) ?? rows);
+      setRemoved(removal);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Could not move the chat to the Bin.');
+    } finally {
+      setRemoval(null);
+      setPending(false);
+    }
+  };
+
+  const undoRemoval = async (): Promise<void> => {
+    if (!undoBin || pending) return;
+    setPending(true);
+    setError('');
+    try {
+      const result = await window.bimax.threads.undoBin(undoBin.id);
+      if (!result.ok) throw new Error(result.error || 'Could not restore the chat.');
+      setRemoved(null);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Could not restore the chat.');
+    } finally { setPending(false); }
+  };
 
   useEffect(() => {
-    void window.bimax.sessionsMeta().then(setMeta).catch(() => setMeta([]));
+    let cancelled = false;
+    void window.bimax.sessionsMeta().then(rows => {
+      if (!cancelled) setLegacySessions(rows);
+    }, () => { if (!cancelled) setLegacySessions(null); });
+    void window.bimax.outputs?.list().then(outputs => {
+      if (!cancelled) setArtifactOwners(new Set(outputs.map(output => output.ownerThreadId)));
+    }, () => { if (!cancelled) setArtifactOwners(null); });
+    return () => { cancelled = true; };
   }, [project]);
 
-  const q = search.trim().toLowerCase();
-  const visible = useMemo(
-    () => meta.filter((m) => !q || m.title.toLowerCase().includes(q) || m.id.includes(q)),
-    [meta, q],
-  );
+  const q = search.trim().toLocaleLowerCase();
+  const matches = (text: string): boolean => text.toLocaleLowerCase().includes(q);
+  const projectName = project.split('/').filter(Boolean).at(-1);
+  const visibleChats = chats.filter(chat => matches(projectChatTitle(chat))
+    && (!chat.empty || hasProjectDraft(chat) || artifactOwners === null || artifactOwners?.has(chat.id)));
+  const linked = new Set(chats.map(chat => chat.sessionId));
+  const olderChats = (legacySessions ?? []).filter(session => session.id && !linked.has(session.id) && (legacyTitle(session) || session.messageCount > 0));
+  const visibleOlder = olderChats.filter(session => matches(legacyTitle(session) || 'Chat without a title') || matches(chatDate(Date.parse(session.startedAt))));
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-[980px] px-6 pt-8 pb-10">
-        <div className="anim-fade-up flex items-center gap-3">
-          <button
-            onClick={onBack}
-            title="Back to chat"
-            className="flex size-8 cursor-pointer items-center justify-center rounded-lg border border-line text-dim transition-colors hover:bg-hover hover:text-ink"
-          >
-            <ArrowLeft size={15} />
-          </button>
-          <h1 className="text-[24px] font-semibold tracking-tight text-ink">Sessions</h1>
-          <span className="mt-1 text-xs text-faint tabular-nums">{meta.length}</span>
-        </div>
+    <main className="quiet-scrollbar min-h-0 flex-1 overflow-y-auto" aria-labelledby="chat-library-heading">
+      <div className="mx-auto max-w-3xl px-4 pb-8 pt-4 sm:px-7">
+        <button type="button" onClick={onBack}
+          className="inline-flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-xs text-dim hover:bg-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-ember">
+          <ArrowLeft size={14} aria-hidden /> Back to chat
+        </button>
+        <h1 id="chat-library-heading" className="mt-3 text-2xl font-semibold tracking-tight text-ink">Browse chats</h1>
+        <p className="mt-1 truncate text-sm text-dim" title={project}>{projectName}</p>
 
-        <div className="anim-fade-up mt-5 flex items-center gap-2.5 rounded-xl border border-line bg-raise px-3.5 py-2.5 transition-colors focus-within:border-ember/55" style={{ animationDelay: '60ms' }}>
-          <Search size={15} className="shrink-0 text-faint" />
-          <input
-            autoFocus
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search sessions…"
-            className="min-w-0 flex-1 bg-transparent text-[13.5px] text-ink outline-none placeholder:text-faint"
-          />
-        </div>
+        <label className="mt-5 flex items-center gap-2 rounded-lg border border-line bg-raise px-3 py-2.5">
+          <Search size={15} className="shrink-0 text-faint" aria-hidden />
+          <input ref={searchRef} autoFocus value={search} onChange={event => setSearch(event.target.value)} aria-label="Search chats"
+            placeholder="Search chat titles" className="min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-faint" />
+        </label>
 
-        {visible.length === 0 ? (
-          <div className="anim-fade-up mt-16 flex flex-col items-center gap-2 text-center" style={{ animationDelay: '120ms' }}>
-            <MessageSquare size={22} className="text-faint" />
-            <div className="text-sm text-dim">{q ? `Nothing matches “${search}”.` : 'No sessions yet — they accrue as you work.'}</div>
-          </div>
-        ) : (
-          <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {visible.map((m, i) => (
-              <button
-                key={m.id}
-                onClick={() => onResume(m.id)}
-                onContextMenu={(e) => { e.preventDefault(); window.bimax.sessionExportMenu(m.id); }}
-                title={`Resume — injects this session's messages into the current context. Right-click to export or share it.`}
-                className={cn(
-                  'anim-fade-up group flex cursor-pointer flex-col rounded-xl border border-line bg-raise/70 p-4 text-left',
-                  'transition-all duration-200 hover:-translate-y-0.5 hover:border-ember/40 hover:shadow-[0_8px_28px_rgba(0,0,0,0.35)]',
-                )}
-                style={{ animationDelay: `${Math.min(i, 12) * 40 + 100}ms` }}
-              >
-                <span className="line-clamp-2 min-h-[2.6em] text-[14px] leading-snug font-medium text-ink group-hover:text-ember-bright">
-                  {m.title && m.title !== '(no messages yet)' ? m.title : 'Untitled session'}
-                </span>
-                <span className="mt-2 text-[10.5px] text-faint tabular-nums">{relTime(m.startedAt)}</span>
-                <span className="mt-3 flex items-center gap-1.5 text-[10.5px] text-faint">
-                  <FolderGit2 size={11} />
-                  <span className="truncate">{m.cwd.split('/').slice(-2).join('/')}</span>
-                  <span className="ml-auto shrink-0 tabular-nums">{m.messageCount} msgs</span>
-                </span>
-              </button>
-            ))}
-          </div>
-        )}
+        {error && <p role="alert" className="mt-3 text-sm text-rust">{error}</p>}
+        {removed && <div role="status" className="mt-3 flex items-center justify-between gap-2 text-xs text-dim">
+          <span className="min-w-0 truncate">Moved “{removed.title}” to the Bin.</span>
+          {!removed.legacy && undoBin?.id === removed.id
+            && <Button type="button" size="sm" variant="ghost" disabled={pending} onClick={() => void undoRemoval()}>Undo</Button>}
+        </div>}
+
+        {visibleChats.length > 0 && <ul className="mt-4 divide-y divide-line/65 overflow-hidden rounded-lg border border-line">
+          {visibleChats.map(chat => <li key={chat.id}>
+            <ChatRow title={projectChatTitle(chat)} time={chat.updatedAt} onOpen={() => void onOpenChat(chat.id)}
+              onDelete={() => setRemoval({ id: chat.id, title: projectChatTitle(chat), legacy: false, sessionId: chat.sessionId })} />
+          </li>)}
+        </ul>}
+
+        {visibleOlder.length > 0 && <section aria-labelledby="older-chats-heading" className="mt-6">
+          <h2 id="older-chats-heading" className="mb-2 text-sm font-semibold text-ink">Older sessions</h2>
+          <ul className="divide-y divide-line/65 overflow-hidden rounded-lg border border-line">
+            {visibleOlder.map(session => <li key={session.id}>
+              <ChatRow title={legacyTitle(session) || 'Chat without a title'} time={Date.parse(session.startedAt)}
+                detail={`${session.messageCount} message${session.messageCount === 1 ? '' : 's'}`}
+                onOpen={() => onResume(session.id)} onExport={() => window.bimax.sessionExportMenu(session.id)}
+                onDelete={() => setRemoval({ id: session.id, title: legacyTitle(session) || 'Chat without a title', legacy: true })} />
+            </li>)}
+          </ul>
+        </section>}
+
+        {legacySessions === undefined && <p role="status" className="mt-4 text-sm text-dim">Loading older sessions…</p>}
+        {legacySessions === null && <p role="status" className="mt-4 text-sm text-dim">Could not load older sessions.</p>}
+        {legacySessions && !visibleChats.length && !visibleOlder.length && <p className="mt-4 text-sm text-dim">
+          {q ? 'No chats match this search.' : 'No saved chats in this project yet.'}
+        </p>}
       </div>
-    </div>
+      <Dialog open={removal !== null} onOpenChange={open => { if (!open && !pending) setRemoval(null); }}>
+        <DialogContent locked={pending} className="approval-rules-dialog" onCloseAutoFocus={event => {
+          event.preventDefault();
+          searchRef.current?.focus();
+        }}>
+          <DialogTitle className="text-base font-semibold">Delete chat?</DialogTitle>
+          <DialogDescription className="mt-2 break-words text-sm text-dim">Move “{removal?.title}” to the Bin.</DialogDescription>
+          <div className="mt-5 flex justify-end gap-2">
+            <Button type="button" size="sm" variant="ghost" disabled={pending} onClick={() => setRemoval(null)}>Cancel</Button>
+            <Button type="button" size="sm" variant="outline" disabled={pending} onClick={() => void deleteChat()}>Move to Bin</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </main>
   );
+}
+
+function ChatRow({ title, time, detail, onOpen, onExport, onDelete }: {
+  title: string;
+  time: number;
+  detail?: string;
+  onOpen: () => void;
+  onExport?: () => void;
+  onDelete: () => void;
+}): React.ReactElement {
+  const date = chatDate(time);
+  return <div className="group flex min-w-0 items-center gap-1 px-1.5 hover:bg-hover/55">
+    <button type="button" onClick={onOpen}
+    onContextMenu={onExport ? event => { event.preventDefault(); onExport(); } : undefined}
+    className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 px-1.5 py-2.5 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ember">
+    <MessageSquare size={15} aria-hidden className="shrink-0 text-faint" />
+    <span className="min-w-0">
+      <span className="block truncate text-[13px] font-medium text-ink" title={title}>{title}</span>
+      {(date || detail) && <span className="block text-[11px] tabular-nums text-dim">{[date, detail].filter(Boolean).join(' · ')}</span>}
+    </span>
+    </button>
+    <button type="button" aria-label={`Delete ${title}`} title="Delete chat" onClick={onDelete}
+      className="workbench-tool mr-1 shrink-0 text-faint hover:text-rust focus-visible:outline-2 focus-visible:outline-ember">
+      <Trash2 size={14} aria-hidden />
+    </button>
+  </div>;
 }

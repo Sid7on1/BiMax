@@ -1,4 +1,31 @@
 /** Additive presentation data. Never conveys tool, filesystem, or approval authority. */
+export function recoverTimelineEntries<T extends {
+  role?: string; id?: string; activityId?: string; status?: string; uiComponent?: string; payload?: unknown;
+}>(entries: T[]): T[] {
+  const positions = new Map<string, number>();
+  const ordered: T[] = [];
+  for (const entry of entries) {
+    if (!entry || typeof entry !== 'object') continue;
+    const key = entry.role === 'tool' && entry.activityId ? `tool:${entry.activityId}`
+      : entry.uiComponent === 'approval-activity' && entry.id ? `approval:${entry.id}` : undefined;
+    const at = key && positions.get(key);
+    if (typeof at === 'number') ordered[at] = entry;
+    else {
+      if (key) positions.set(key, ordered.length);
+      ordered.push(entry);
+    }
+  }
+  return ordered.map(entry => {
+    if (entry.role === 'tool' && entry.status === 'running') {
+      return { ...entry, status: 'error', output: 'The run ended before this tool returned a result.' };
+    }
+    if (entry.uiComponent === 'approval-activity' && (entry.payload as { state?: string } | undefined)?.state === 'waiting') {
+      return { ...entry, payload: { state: 'interrupted' } };
+    }
+    return entry;
+  });
+}
+
 export type OutputFormat =
   | 'markdown'
   | 'document'

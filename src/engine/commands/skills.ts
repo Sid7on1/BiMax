@@ -24,7 +24,7 @@ Put any helper scripts or templates next to this SKILL.md; the agent can read or
 globalCommandRegistry.register({
   name: '/skills',
   category: 'Configuration',
-  description: 'List / create Agent Skills (SKILL.md capability packs)',
+  description: 'List, use or create Agent Skills (SKILL.md capability packs)',
   execute: async (args, context) => {
     const sub = (args[0] || '').toLowerCase();
 
@@ -38,6 +38,15 @@ globalCommandRegistry.register({
       fs.writeFileSync(file, SKILL_TEMPLATE(name), 'utf8');
       globalSkillService.load(context.cwd);
       return { type: 'message', level: 'success', content: `Created ${file} — edit it, then /skills reload.` };
+    }
+
+    if (sub === 'use') {
+      globalSkillService.refresh(context.cwd);
+      const skill = globalSkillService.get(args[1] || '');
+      if (!skill) return { type: 'message', level: 'error', content: 'Choose an enabled skill with /skills use <name> [task].' };
+      const task = args.slice(2).join(' ').trim();
+      return { type: 'redirect', command: 'Use SkillTool to load the installed Agent Skill ' + JSON.stringify(skill.name)
+        + (task ? ' before doing this task:\n\n' + task : ' and tell me what it can help with.') };
     }
 
     // Default + `/skills reload`: (re)scan and list.
@@ -61,7 +70,7 @@ globalCommandRegistry.register({
       onSelect: (opt: any) => {
         const name = String(opt.value).replace(/^skill:/, '');
         const s = globalSkillService.get(name);
-        if (s) context.addSystemMessage('info', `${s.name} — ${s.description}\nSource: ${s.dir}`);
+        if (s) context.executeCommand('/skills use ' + s.name);
       },
     };
   },

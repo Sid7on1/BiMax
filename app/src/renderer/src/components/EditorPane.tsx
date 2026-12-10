@@ -18,6 +18,7 @@ import { yaml } from '@codemirror/lang-yaml';
 import { buffers, resetEditorBuffers, setEditorPath, setEditorView } from '../editor.buffers';
 import { cn } from '../lib/cn';
 import { Markdown } from '../markdown';
+import type { EditorArtifactSelection } from './ArtifactSelection';
 
 /**
  * The workbench's file tab: real CodeMirror 6, undo history preserved per file (EditorStates
@@ -198,9 +199,28 @@ export function EditorPane({
           ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, indentWithTab,
         ]),
         EditorView.updateListener.of((u) => {
-          if (u.docChanged && activeRef.current) {
-            const buf = buffers.get(activeRef.current);
-            markDirty(activeRef.current, !!buf && u.state.doc.toString() !== buf.savedDoc);
+          const active = activeRef.current;
+          if ((u.selectionSet || u.docChanged) && active) {
+            const buf = buffers.get(active);
+            if (buf) buf.state = u.state;
+            if (u.docChanged) markDirty(active, !!buf && u.state.doc.toString() !== buf.savedDoc);
+          }
+          if (u.selectionSet || u.docChanged) {
+            u.view.requestMeasure({
+              read: (view): EditorArtifactSelection | null => {
+                const selection = view.state.selection.main;
+                const file = activeRef.current?.split('/').pop();
+                if (selection.empty || !file || !view.hasFocus) return null;
+                const point = view.coordsAtPos(selection.head);
+                if (!point) return null;
+                const anchor = view.coordsAtPos(selection.anchor) ?? point;
+                return { content: view.state.sliceDoc(selection.from, selection.to),
+                  language: file.includes('.') ? file.split('.').pop() : 'text',
+                  title: `${file} selection`, x: point.left, top: Math.min(point.top, anchor.top),
+                  bottom: Math.max(point.bottom, anchor.bottom), preferBelow: selection.head > selection.anchor };
+              },
+              write: detail => window.dispatchEvent(new CustomEvent('bimax:editor-artifact-selection', { detail })),
+            });
           }
         }),
       ],
@@ -271,7 +291,7 @@ export function EditorPane({
         <div ref={hostRef} className="h-full [&_.cm-editor]:h-full" />
       </div>
       {preview && (
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 text-[12.5px]">
+        <div data-artifact-text="" className="min-h-0 flex-1 overflow-y-auto px-4 py-3 text-[12.5px]">
           <Markdown text={previewText} />
         </div>
       )}

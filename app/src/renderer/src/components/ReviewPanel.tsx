@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   GitBranch, GitCompareArrows, ArrowLeft, RefreshCw, ChevronDown, Check, Plus,
   ArrowUp, ArrowDown, History, Camera, Undo2, Star, Dot, Clock3, CircleCheck,
@@ -7,6 +7,7 @@ import {
 import { cn } from '../lib/cn';
 import { DiffView } from './DiffView';
 import { SeedMenu, SeedMenuItem } from './ui/morph/SeedMenu';
+import { SingleFlightRefresh } from '../refresh.controller';
 import type { GitStatusResult, GitCommitEntry } from '../global';
 import { freshTestReport, type ReviewSnapshot, type ReviewStateName, type UiSnapshotCheckpoint } from '../protocol';
 
@@ -37,9 +38,10 @@ function ReviewStateIcon({ state }: { state: ReviewStateName }): React.ReactElem
   return <Wrench size={14} className="text-dim" />;
 }
 
-function TaskReviewSummary({ review, pendingCheck, openDiff }: {
+function TaskReviewSummary({ review, pendingCheck, recordedCheck, openDiff }: {
   review: ReviewSnapshot;
   pendingCheck?: string;
+  recordedCheck?: boolean;
   openDiff: (file: string) => void;
 }): React.ReactElement {
   const pending = review.approvals.filter((a) => !a.resolution);
@@ -49,6 +51,7 @@ function TaskReviewSummary({ review, pendingCheck, openDiff }: {
   const reported = review.state === 'unverified' && freshTestReport(review.changes, review.verifications) !== undefined;
   const completedTodos = review.todos.filter((t) => t.status === 'completed').length;
   const state = pendingCheck && !pending.length ? 'unverified' : review.state;
+  const scopedCheck = state === 'unverified' && !pendingCheck && recordedCheck;
 
   return (
     <section className="mb-3 shrink-0 rounded-lg border border-line bg-raise/70 p-2.5">
@@ -56,11 +59,13 @@ function TaskReviewSummary({ review, pendingCheck, openDiff }: {
         <span className="mt-0.5"><ReviewStateIcon state={state} /></span>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <span className="font-medium text-ink">{!pendingCheck && reported ? 'Passing tests reported' : STATE_LABEL[state]}</span>
+            <span className="font-medium text-ink">{scopedCheck ? 'Working-tree coverage unconfirmed'
+              : !pendingCheck && reported ? 'Passing tests reported' : STATE_LABEL[state]}</span>
             {pending.length > 0 && <span className="rounded-full bg-amber/12 px-1.5 py-0.5 text-[9.5px] font-medium text-amber">{pending.length} pending</span>}
           </div>
           <p className="mt-0.5 text-[11px] leading-relaxed text-dim [overflow-wrap:anywhere]">
-            {pendingCheck && !pending.length ? <>Run <code>{pendingCheck}</code> to verify the requested changes.</> : review.nextAction}
+            {pendingCheck && !pending.length ? <>Run <code>{pendingCheck}</code> to verify the requested changes.</>
+              : scopedCheck ? 'The receipts above describe the checks that ran for this task.' : review.nextAction}
           </p>
         </div>
       </div>
@@ -126,9 +131,9 @@ function TaskReviewSummary({ review, pendingCheck, openDiff }: {
             const scope = files.length ? `${files.length} reported file${files.length === 1 ? '' : 's'}` : 'coverage unknown';
             return (
               <div key={`${verification.at}-${verification.command}`} className="py-0.5 text-[10.5px]">
-                <div className="flex items-center gap-1.5">
-                  {verification.ok ? <CircleCheck size={10} className="shrink-0 text-moss" /> : <CircleX size={10} className="shrink-0 text-rust" />}
-                  <span className="min-w-0 flex-1 truncate font-mono text-dim" title={verification.command}>{verification.command}</span>
+                <div className="flex flex-wrap items-start gap-x-1.5 gap-y-0.5">
+                  {verification.ok ? <CircleCheck size={10} className="mt-0.5 shrink-0 text-moss" /> : <CircleX size={10} className="mt-0.5 shrink-0 text-rust" />}
+                  <code className="min-w-0 flex-1 basis-32 text-dim [overflow-wrap:anywhere]">{verification.command}</code>
                   <span className="shrink-0 text-faint">
                     {verification.reportedPasses !== undefined ? `${verification.reportedPasses} passed · ${scope}`
                       : verification.repoWide ? 'repo-wide' : `${verification.coveredFiles.length} file${verification.coveredFiles.length === 1 ? '' : 's'}`}
@@ -161,17 +166,23 @@ function TaskReviewSummary({ review, pendingCheck, openDiff }: {
  * attribution pipeline observe them. Narrow-pane layout: file list ⇄ full-pane diff.
  */
 export function ReviewPanel({
-  status, review, pendingCheck, refresh, onCommand, checkpoints,
+  status, review, pendingCheck, recordedCheck, refresh, onCommand, checkpoints, activity,
 }: {
   status: GitStatusResult | null;
   review: ReviewSnapshot | null;
   pendingCheck?: string;
+  recordedCheck?: boolean;
   refresh: () => void;
   onCommand: (cmd: string) => void;
   checkpoints?: UiSnapshotCheckpoint[];
+  activity?: React.ReactNode;
 }): React.ReactElement {
   const [selected, setSelected] = useState<string | null>(null);
-  const [diff, setDiff] = useState('');
+  const [diff, setDiff] = useState<{ path: string; text: string | null }>();
+  const diffRefresh = useRef<SingleFlightRefresh<string> | null>(null);
+  const file = status?.files.find(entry => entry.path === selected);
+  const untracked = file?.status === '?';
+  const canReadDiff = !!file;
   const [message, setMessage] = useState('');
   const [log, setLog] = useState<GitCommitEntry[]>([]);
   const [branches, setBranches] = useState<string[]>([]);
@@ -180,37 +191,51 @@ export function ReviewPanel({
   const [otherOpen, setOtherOpen] = useState(false);
 
   useEffect(() => {
-    void window.bimax.git.log(8).then(setLog).catch(() => setLog([]));
-    void window.bimax.git.branches().then((b) => setBranches(b.all)).catch(() => setBranches([]));
+    let current = true;
+    void window.bimax.git.log(8).then(value => { if (current) setLog(value); }).catch(() => undefined);
+    void window.bimax.git.branches().then(value => { if (current) setBranches(value.all); }).catch(() => undefined);
+    return () => { current = false; };
   }, [status?.branch, status?.files.length]);
 
   // Selected file's diff — refetched whenever the poller sees new state, so it tracks live edits.
   useEffect(() => {
-    if (!selected) return;
-    const file = status?.files.find((f) => f.path === selected);
-    if (!file) { setSelected(null); return; }
-    void window.bimax.git.diff(file.path, file.status === '?').then(setDiff).catch(() => setDiff(''));
-  }, [selected, status]);
+    if (!selected || !canReadDiff) return;
+    const refresh = new SingleFlightRefresh<string>({
+      expectedProject: selected,
+      fetch: () => window.bimax.git.diff(selected, untracked),
+      stampOf: () => null,
+      onResult: (text) => setDiff(current => current?.path === selected && current.text === text ? current : { path: selected, text }),
+    });
+    diffRefresh.current = refresh;
+    return () => { refresh.dispose(); diffRefresh.current = null; };
+  }, [selected, canReadDiff, untracked]);
+  useEffect(() => { diffRefresh.current?.request(); }, [selected, status]);
+
+  function openDiff(path: string | null): void {
+    setDiff(undefined);
+    setSelected(path);
+  }
 
   if (!status) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center select-none">
-        <span className="text-faint"><GitCompareArrows size={22} /></span>
-        <div className="font-semibold text-ink">Review</div>
-        <div className="text-xs leading-relaxed text-dim">This project is not a git repository.</div>
+      <div className="h-full overflow-y-auto">
+        {activity}
+        {review && <TaskReviewSummary review={review} pendingCheck={pendingCheck} recordedCheck={recordedCheck} openDiff={openDiff} />}
+        <p className="flex items-center gap-2 text-xs text-dim"><GitCompareArrows size={15} /> Git changes are unavailable for this project.</p>
       </div>
     );
   }
 
-  if (selected) {
-    const file = status.files.find((f) => f.path === selected);
+  if (selected && file) {
+    const result = diff?.path === selected ? diff : undefined;
     return (
       <div className="flex h-full flex-col">
         <div className="mb-2 flex shrink-0 items-center gap-2">
           <button
-            onClick={() => setSelected(null)}
+            onClick={() => openDiff(null)}
             className="flex size-6 cursor-pointer items-center justify-center rounded-md text-dim hover:bg-hover hover:text-ink"
-            title="Back to changes"
+            aria-label="Back to changes"
+            autoFocus
           >
             <ArrowLeft size={14} />
           </button>
@@ -223,7 +248,11 @@ export function ReviewPanel({
           )}
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <DiffView diff={diff} />
+          {activity}
+          {result?.text === null ? (
+            <p role="alert" className="p-2 text-xs text-rust">Bimax could not open this diff. <button type="button" className="underline"
+              onClick={() => diffRefresh.current?.request()}>Retry</button></p>
+          ) : !result ? <p role="status" className="p-2 text-xs text-dim">Loading diff…</p> : <DiffView diff={result.text} />}
         </div>
       </div>
     );
@@ -238,8 +267,8 @@ export function ReviewPanel({
   const fileButton = (f: GitStatusResult['files'][number]) => (
     <button
       key={f.path}
-      onClick={() => setSelected(f.path)}
-      className="flex w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left hover:bg-hover"
+      onClick={() => openDiff(f.path)}
+      className="flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left hover:bg-hover focus-visible:outline-2 focus-visible:outline-ember"
       title={f.path}
     >
       <span
@@ -342,14 +371,12 @@ export function ReviewPanel({
         </form>
       )}
 
-      {review && <TaskReviewSummary review={review} pendingCheck={pendingCheck} openDiff={setSelected} />}
-
-      {/* Files attributed to this thread are primary. Pre-existing/manual changes stay visible but
-          separate, so the task never claims ownership of the whole dirty working tree. */}
-      <div className="mb-1.5 shrink-0 text-[10.5px] font-medium tracking-[0.08em] text-faint uppercase">
-        {review ? 'Task changes' : 'Changes'}{taskFiles.length ? ` · ${taskFiles.length}` : ''}
-      </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
+        {activity}
+        {/* Only files attributed to this task belong in its changes. */}
+        <h2 className="mb-1.5 text-[10.5px] font-medium tracking-[0.08em] text-faint uppercase">
+          {review ? 'Task changes' : 'Changes'}{taskFiles.length ? ` · ${taskFiles.length}` : ''}
+        </h2>
         {taskFiles.length === 0 ? (
           <div className="py-2 text-xs text-faint">
             {dirty === 0 ? 'Working tree clean.' : review ? 'No current working-tree files are attributed to this task.' : 'Working tree clean.'}
@@ -362,6 +389,7 @@ export function ReviewPanel({
           <div className="mt-3 border-t border-line pt-2">
             <button
               onClick={() => setOtherOpen((open) => !open)}
+              aria-expanded={otherOpen}
               className="flex w-full cursor-pointer items-center gap-1.5 py-1 text-[10.5px] font-medium tracking-[0.06em] text-faint uppercase hover:text-dim"
             >
               {otherOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
@@ -377,6 +405,9 @@ export function ReviewPanel({
             )}
           </div>
         )}
+
+        {review && <div className="mt-3"><TaskReviewSummary review={review} pendingCheck={pendingCheck}
+          recordedCheck={recordedCheck} openDiff={openDiff} /></div>}
 
         {/* Time Machine — checkpoints from ui_snapshot (protocol v2; section hidden on v1 engines).
             Rewind is destructive → two-step inline confirm, red, per the UX guardrails. */}
@@ -450,9 +481,13 @@ export function ReviewPanel({
         )}
       </div>
 
+      <details className="mt-2 shrink-0 border-t border-line pt-2">
+        <summary className="w-fit cursor-pointer rounded-sm pb-1 text-xs text-dim focus-visible:outline-2 focus-visible:outline-ember">
+          Commit changes
+        </summary>
       {/* Commit box — routes through the engine (/git commit) for ledger visibility. */}
       <form
-        className="mt-2 shrink-0 border-t border-line pt-2"
+        className="mt-1"
         onSubmit={(e) => {
           e.preventDefault();
           const msg = message.trim();
@@ -486,6 +521,7 @@ export function ReviewPanel({
           {otherFiles.length > 0 ? 'Commit entire working tree' : `Commit ${dirty > 0 ? `${dirty} file${dirty === 1 ? '' : 's'}` : ''}`}
         </button>
       </form>
+      </details>
     </div>
   );
 }

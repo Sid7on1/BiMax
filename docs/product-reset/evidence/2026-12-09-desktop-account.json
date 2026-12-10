@@ -1,0 +1,192 @@
+{
+  "date": "2026-12-09",
+  "productionAsarSha256": "5038130d6b38b02c09efa0538671da6ddaa11c5ea7e72c1e88e2f1db80456b6f",
+  "fixtureAsarSha256": "0d25276c6a8e4a9c3372fd413cd44cbd683e0db9ad3dd6d526248ffc392a0a11",
+  "liveSignedBuild": {
+    "freshLoginScreen": true,
+    "wrongOtpRejected": true,
+    "providers": {
+      "google": false,
+      "github": false
+    },
+    "gatewayAnonymousStatus": 401,
+    "realEmailAccount": "Waiting for successful verification of a user-provided code; no live account session was saved."
+  },
+  "signedFixture": {
+    "fresh": true,
+    "cancelledOAuth": true,
+    "wrongOtp": true,
+    "encryptedSession": true,
+    "gatewayBearer": true,
+    "relaunch": true,
+    "localSignOut": true,
+    "signedOutAfterRelaunch": true,
+    "substitutions": "Account HTTP responses and system-browser launch adapter only. Real Desktop main, renderer, preload, loopback listener, and Electron safeStorage."
+  },
+  "focusedTestCount": 15,
+  "productionScreenshotSha256": "0bdd203c7346547810ed040f890c3aac2ce04c71aa43dc34d5ecff17ee5504f6",
+  "qualification": "Live email delivery and completed social sign-ins are separate gates. Existing account settings and gateway deployment were not changed.",
+  "installedProfile": {
+    "signedProductionBundle": true,
+    "fullUserDataUnchangedAcrossSwap": true,
+    "savedChatFilesPreserved": 204,
+    "desktopSettingsPreserved": true,
+    "engineSettingsPreserved": true,
+    "signInOpened": true,
+    "liveRelaunch": "Awaiting successful email verification in the installed app."
+  },
+  "requiredFirstLaunch": {
+    "installedAsarSha256": "1866e9806907cd2a58549597b577281fd745cc60d00241f1eba7d095aebf5bed",
+    "productionSmoke": {
+      "requiredBeforeWelcome": true,
+      "cannotDismiss": true,
+      "emailVisible": true,
+      "providers": {
+        "google": false,
+        "github": false
+      }
+    },
+    "signedFixture": {
+      "fresh": true,
+      "requiredBeforeWelcome": true,
+      "cancelledOAuth": true,
+      "wrongOtp": true,
+      "welcomeAfterSignIn": true,
+      "encryptedSession": true,
+      "gatewayBearer": true,
+      "relaunch": true,
+      "localSignOut": true,
+      "signedOutAfterRelaunch": true
+    },
+    "fixtureSubstitutions": "Only account HTTP responses and the system-browser launch adapter.",
+    "fullUserDataUnchangedAcrossSwap": true,
+    "savedChatFilesPreserved": 204,
+    "desktopSettingsPreserved": true,
+    "engineSettingsPreserved": true,
+    "signInOpenedInInstalledProfile": true,
+    "liveRelaunch": "Awaiting successful email verification in the installed app.",
+    "verification": [
+      "Electron build and arm64 package gate",
+      "Strict code signature",
+      "TypeScript typecheck",
+      "Nine account tests"
+    ]
+  },
+  "dedicatedSignInScreen": {
+    "installedAsarSha256": "06c909b55e9b6c6811a56e67edcb6f78554cc035c4004ee836e1fff47db47689",
+    "productionFreshProfile": {
+      "requiredBeforeWelcome": true,
+      "dedicatedFullscreenPage": true,
+      "cannotDismiss": true,
+      "emailVisible": true,
+      "providers": {
+        "google": true,
+        "github": true
+      }
+    },
+    "productionExistingProfileFixture": {
+      "fullPageFromWelcome": true,
+      "backRestoresWelcome": true
+    },
+    "signedAuthFixture": {
+      "fresh": true,
+      "requiredBeforeWelcome": true,
+      "cancelledOAuth": true,
+      "wrongOtp": true,
+      "welcomeAfterSignIn": true,
+      "encryptedSession": true,
+      "gatewayBearer": true,
+      "relaunch": true,
+      "localSignOut": true,
+      "signedOutAfterRelaunch": true
+    },
+    "fixtureSubstitutions": "Only account HTTP responses and the system-browser launch adapter.",
+    "productionScreenshotSha256": "f68f385d8992b03d8505e2313eba800d6d49a18d90be8b5e8d8581b684db90cf",
+    "userDataUnchangedAcrossSwap": true,
+    "installedProfileSignInPageOpened": true,
+    "liveAccountRelaunch": "Awaiting successful sign-in in the installed app.",
+    "verification": [
+      "Electron build and arm64 package gate",
+      "Strict code signature",
+      "TypeScript typecheck",
+      "Nine account tests"
+    ]
+  },
+  "mandatorySignIn": {
+    "installedAsarSha256": "1d63945c5332e74383f1055c608e03e3f62d71ce8491b70347656694b383df4c",
+    "freshSignedProduction": {
+      "requiredBeforeWelcome": true,
+      "dedicatedFullscreenPage": true,
+      "cannotDismiss": true,
+      "emailVisible": true,
+      "providers": {
+        "google": true,
+        "github": true
+      }
+    },
+    "signedAccountFixture": {
+      "fresh": true,
+      "requiredBeforeWelcome": true,
+      "cancelledOAuth": true,
+      "wrongOtp": true,
+      "welcomeAfterSignIn": true,
+      "existingProfileLockedBeforeSignIn": true,
+      "savedProjectAndChatAvailableAfterSignIn": true,
+      "encryptedSession": true,
+      "gatewayBearer": true,
+      "relaunch": true,
+      "localSignOut": true,
+      "savedDataPreservedOnSignOut": true,
+      "signedOutAfterRelaunch": true
+    },
+    "fixtureScope": "Seeded an existing project, chat and settings. Substituted only account HTTP responses and the system-browser launch adapter. This fixture ran before the final cold-launch entry-point adjustment.",
+    "installedExistingProfile": {
+      "signedIn": false,
+      "signInPageVisible": true,
+      "welcomeMounted": false,
+      "workspaceResponses": {
+        "recentProjects": 0,
+        "chats": 0,
+        "outputs": 0
+      },
+      "savedChatFilesPreserved": 204,
+      "userDataUnchangedAcrossSwap": true
+    },
+    "productionScreenshotSha256": "f68f385d8992b03d8505e2313eba800d6d49a18d90be8b5e8d8581b684db90cf",
+    "liveAccountRelaunch": "Awaiting successful sign-in in the installed app.",
+    "verification": [
+      "Electron build and arm64 package gate",
+      "Strict code signature",
+      "TypeScript typecheck",
+      "54 account and Desktop security tests"
+    ],
+    "productReset": [
+      "03_PRODUCT_EXAMPLES.md",
+      "04_FRONTEND_PLAN.md",
+      "05_TARGET_ARCHITECTURE.md",
+      "08_ACCEPTANCE_GATES.md",
+      "competitive/examples/X01_BUILD_RUN_PROVE.md"
+    ]
+  },
+  "providerFailure": {
+    "provider": "google",
+    "loggedAt": "2026-12-09T23:46:18+05:30",
+    "hostedStage": "Supabase Auth external provider callback",
+    "hostedStatus": 500,
+    "hostedError": "Google rejected the configured OAuth client secret.",
+    "desktopStage": "Loopback callback received a server error before the desktop code exchange.",
+    "providerConfigurationChangedByAgent": false,
+    "productionCandidateAsarSha256": "8e9668c8c2b3c56db844638d888e00eaec7f5dc0e23481e26174b22b4ed77ef5",
+    "candidateFreshSignedSmoke": {
+      "requiredBeforeWelcome": true,
+      "dedicatedFullscreenPage": true,
+      "cannotDismiss": true,
+      "emailVisible": true,
+      "providers": {
+        "google": true,
+        "github": true
+      }
+    },
+    "qualification": "The live Google exchange requires an updated provider credential in Supabase."
+  }
+}

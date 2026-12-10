@@ -1,17 +1,8 @@
 /**
- * Hover intent: a surface opened by pointing stays open while the pointer is on its way to it.
- *
- * The sidebar peek closed on the first `mouseleave`, and the path from the toggle to the panel's rows
- * crosses the panel's own header — a window drag region, where Chromium delivers no pointer events at
- * all — so the panel vanished the moment the pointer left the icon (owner, fix list item 15). Closing
- * is therefore a DECISION taken a beat later, cancelled by any `enter` in between: the icon, the panel
- * and the gap between them behave as one hover region. Opening stays immediate — a delay there reads
- * as lag, and only closing can be taken back.
- *
- * Pure timer logic, no React, so the contract is testable with fake timers. The Settings flyout in
- * the sidebar footer uses the same one, so the two hover surfaces cannot drift apart.
+ * Give the pointer time to cross from the window edge, over the rail, and into the sidebar.
+ * Entering an open surface cancels a pending close.
  */
-export const HOVER_CLOSE_DELAY_MS = 250;
+export const HOVER_CLOSE_DELAY_MS = 120;
 
 export interface HoverIntent {
   /** The pointer is on the trigger or the surface. Opens now, and cancels a pending close. */

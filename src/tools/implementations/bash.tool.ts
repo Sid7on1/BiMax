@@ -1,7 +1,7 @@
 import { MAX_COMMAND_OUTPUT_CHARS } from '../../utils/command.output';
 import { currentRun, type RunStep } from '../../core/run.checkpoint';
 import { checkpointVerificationCommand, javascriptRepairCheck, packageRepairDirectory, runCheckpointVerification, verificationBootId } from '../../core/run.verification';
-import { exec, execFile } from 'child_process';
+import { exec, execFile, type ChildProcess } from 'child_process';
 import { promisify } from 'util';
 import * as os from 'os';
 import { IGovernor } from '../../core/interfaces';
@@ -14,6 +14,8 @@ import { planShellChange } from '../thread.changes';
 import { binLookNote, moveToBin, movedToBinText } from '../thread.bin';
 import { recordTrash } from '../thread.journal';
 import { generalRepairDirectory } from '../../core/general.repair.check';
+import { redactLedgerText } from '../../core/execution.ledger';
+import { TOOL_PROGRESS_LIMIT } from '../../protocol/protocol';
 
 const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
@@ -50,12 +52,51 @@ function stripAnsi(text: string): string {
   return text.includes('\u001b') ? text.replace(ANSI_ESCAPE, '') : text;
 }
 
+/** A bounded, redacted preview. Keep fragmentary lines out of the live stream. */
+function watchOutput(child: ChildProcess, publish: (text: string) => void): () => void {
+  let pending = '';
+  let sent = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const flush = () => {
+    if (timer) clearTimeout(timer);
+    timer = undefined;
+    const text = pending.slice(0, TOOL_PROGRESS_LIMIT - sent);
+    pending = '';
+    if (!text) return;
+    sent += text.length;
+    try { publish(text); } catch { /* A preview cannot change the command result. */ }
+  };
+  const stop = [child.stdout, child.stderr].map(stream => {
+    let tail = '';
+    let oversized = false;
+    const onData = (chunk: string | Buffer) => {
+      if (sent + pending.length >= TOOL_PROGRESS_LIMIT) return;
+      const text = tail + String(chunk);
+      const end = text.lastIndexOf('\n');
+      if (end >= 0) {
+        const start = oversized ? text.indexOf('\n') + 1 : 0;
+        const lines = text.slice(start, end + 1);
+        if (lines.length <= TOOL_PROGRESS_LIMIT) pending += redactLedgerText(stripAnsi(lines));
+        oversized = false;
+      }
+      tail = text.slice(end + 1);
+      if (tail.length > TOOL_PROGRESS_LIMIT) { tail = ''; oversized = true; }
+      if (pending && !timer) timer = setTimeout(flush, 80);
+    };
+    stream?.on('data', onData);
+    return () => stream?.off('data', onData);
+  });
+  return () => { stop.forEach(remove => remove()); flush(); };
+}
+
 export const createBashTool = (governor: IGovernor) => buildTool({
   name: 'BashTool',
   description: `Executes a bash command and returns stdout/stderr.
 
 Runs in the agent's current working directory (changeable via ChangeDirectoryTool).
 Prefer dedicated tools over BashTool: ReadFileTool for reading, WriteFileTool for writing.
+Use GlobTool for file names and GrepTool for content. Inspect source files instead of dumping generated renderer bundles.
+For shell inspection, pass project paths directly to tools like ls and cat. Avoid inline Node or Python for reads.
 Reserve BashTool for actual shell operations (installs, builds, git, processes, deleting files or folders with rm, moving files with mv).
 
 # Directory Creation & Verification Rules:
@@ -188,7 +229,10 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
         ({stdout, stderr} = receipt);
         if (receipt.code !== 0) throw Object.assign(new Error('Verification exited with errors'), receipt);
       } else {
-        ({stdout, stderr} = sbArgv && sbBin ? await execFileAsync(sbBin, sbArgv, execOpts) : await execAsync(cmd, execOpts));
+        const childRun = sbArgv && sbBin ? execFileAsync(sbBin, sbArgv, execOpts) : execAsync(cmd, execOpts);
+        const flush = context?.reportProgress ? watchOutput(childRun.child, context.reportProgress) : undefined;
+        try { ({ stdout, stderr } = await childRun); }
+        finally { flush?.(); }
       }
       const out = stripAnsi(stdout).trim();
       const err = stripAnsi(stderr).trim();

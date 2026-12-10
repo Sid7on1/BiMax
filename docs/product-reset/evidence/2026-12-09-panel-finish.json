@@ -1,0 +1,110 @@
+{
+  "appAsarSha256": "2ac53820a933ce33e60315e4ece94a2ae4a81910d39b5136c22277e63a477d43",
+  "viewport": {
+    "width": 720,
+    "height": 480
+  },
+  "checks": {
+    "appearanceWorksOnProjectlessWelcome": true,
+    "alignedTogglesAndFooters": {
+      "leftToggle": {
+        "x": 73,
+        "y": 8,
+        "w": 28,
+        "h": 28,
+        "right": 619,
+        "color": "rgb(184, 184, 181)",
+        "icon": 16
+      },
+      "openToggle": {
+        "x": 680,
+        "y": 8,
+        "w": 28,
+        "h": 28,
+        "right": 12,
+        "color": "rgb(184, 184, 181)",
+        "icon": 16
+      },
+      "footerYs": [
+        465,
+        465,
+        465
+      ]
+    },
+    "joinedCornersAndDotDrags": {
+      "corners": {
+        "layers": [
+          {
+            "width": "7px",
+            "background": "radial-gradient(7px at 100% 100%, rgba(0, 0, 0, 0) 6.5px, rgb(24, 24, 24) 7px), radial-gradient(7px at 100% 0%, rgba(0, 0, 0, 0) 6.5px, rgb(24, 24, 24) 7px)",
+            "pointerEvents": "none"
+          },
+          {
+            "width": "7px",
+            "background": "radial-gradient(7px at 0% 100%, rgba(0, 0, 0, 0) 6.5px, rgba(20, 20, 22, 0.68) 7px), radial-gradient(7px at 0% 0%, rgba(0, 0, 0, 0) 6.5px, rgba(20, 20, 22, 0.68) 7px)",
+            "pointerEvents": "none"
+          }
+        ],
+        "left": "0px",
+        "right": "0px"
+      },
+      "narrowWidth": 720
+    },
+    "railAndAnimations": {
+      "dockOpen": {
+        "elapsed": 367,
+        "frames": 23,
+        "first": 0,
+        "last": 190
+      },
+      "peekOpen": {
+        "elapsed": 366,
+        "frames": 23,
+        "first": -255,
+        "last": 0
+      },
+      "dockClose": {
+        "elapsed": 333,
+        "frames": 21,
+        "first": 190,
+        "last": 0
+      },
+      "peekClose": {
+        "elapsed": 333,
+        "frames": 21,
+        "first": 0,
+        "last": -255
+      },
+      "closedColor": "rgba(14, 14, 15, 0.74)"
+    },
+    "alignmentAndColorChecksRejectMutations": true,
+    "edgeReentryReversesAnActiveExit": true,
+    "reducedMotionAndLightRail": true,
+    "appearancePersistsAfterAppRelaunch": true,
+    "nativeTrafficLightPlacement": {
+      "greenToLeftIconGapPoints": 4.5,
+      "toggleIconsSameCenterY": true
+    }
+  },
+  "scope": "Locally signed arm64 app with a disposable profile and repository. Tests cover local workspace UI and preference persistence.",
+  "installedAppReplaced": false,
+  "verification": {
+    "desktopTypecheck": true,
+    "productionBuild": true,
+    "jest": {
+      "suites": 7,
+      "passed": 160
+    },
+    "signature": true,
+    "desktopPackage": true,
+    "appActions": true
+  },
+  "screenshot": {
+    "path": "/private/tmp/bimax-panel-finish-signed.juUonj/ui-check.png",
+    "sha256": "ce966f07493ec914596a150a6a201a1ae20386240e02fbb1671c106ad06bb68e"
+  },
+  "nativeScreenshot": {
+    "path": "/private/tmp/bimax-panel-finish-signed.juUonj/ui-check-native.png",
+    "sha256": "33473f36024eda42b42b7882165b1046071a63b21ef33e48c61c3072f5209c51"
+  }
+}

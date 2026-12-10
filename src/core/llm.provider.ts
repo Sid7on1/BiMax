@@ -1,4 +1,5 @@
 import { ContentPart } from './multimodal';
+import type { StallPhase } from './llm.errors';
 
 export interface Message {
   role: 'system' | 'user' | 'assistant' | 'tool';
@@ -48,7 +49,7 @@ export type ChatEvent =
   | { type: 'truncated' }
   // `kind` tells the agent loop *how* to recover: 'context' → compact and retry;
   // 'transient' → bounded re-ask (new key / re-sampled output). Absent when fatal.
-  | { type: 'error'; message: string; recoverable: boolean; kind?: 'context' | 'transient'; retryAfterSecs?: number }
+  | { type: 'error'; message: string; status?: number; recoverable: boolean; kind?: 'context' | 'transient'; retryAfterSecs?: number; stallPhase?: StallPhase }
   | { type: 'done' };
 
 export interface LLMProvider {

@@ -1,13 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { ChatOptions } from '../core/llm.provider';
-import { discoverRepairStages, findRepairCandidates, proposeRepairStages } from '../core/repair.plan';
+import { discoverRepairStages } from '../core/repair.plan';
 import { reconcileRun, RunRecorder, type RunCheckpoint } from '../core/run.checkpoint';
 import { validRepairStages } from '../core/run.stages';
-import { approvedRepairTestPasses, checkpointVerificationCommand, javascriptRepairCheck, javascriptRepairCommand,
-  packageRepairDirectory, pythonUnittestPasses } from '../core/run.verification';
+import { approvedRepairTestPasses, checkpointVerificationCommand, javascriptRepairCommand,
+  pythonUnittestPasses } from '../core/run.verification';
 
 const pairs = [
   { file: 'parse.py', command: 'python3 -B -m unittest tests.test_parse' },
@@ -54,6 +53,73 @@ test('the fallback plans from read-only project evidence and refuses ungrounded 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('fallback discovery finds evidence buried in project contents and can read a different excerpt of the same file', async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'bimax-content-plan-')));
+  try {
+    const note = 'packets/zone-a/notes/flow.md';
+    mkdirSync(path.dirname(path.join(root, note)), { recursive: true });
+    const write = (file: string, contents: string) => writeFileSync(path.join(root, file), contents);
+    write(note, `# Welcome\n${'Background documentation.\n'.repeat(3000)}\nPacket integrity: run node inspect.cjs in packets/zone-a.\nPACKETS ACCEPTED\n`);
+    write('.env.local', 'Packet integrity: hidden credentials');
+    write('draft.txt', 'untracked');
+    write('source.cjs', 'module.exports = 0;');
+    write('packets/zone-a/inspect.cjs', 'require("node:fs").writeFileSync("ran-check", "executed");');
+    for (let i = 0; i < 75; i++) write(`filler-${i}.txt`, 'unrelated');
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    execFileSync('git', ['add', '.'], { cwd: root });
+    write('new-note.txt', 'Packet integrity: untracked');
+    const check = { cwd: 'packets/zone-a', argv: ['node', 'inspect.cjs'], evidenceFile: note, successLine: 'PACKETS ACCEPTED' };
+    const stages = await discoverRepairStages({
+      async *chat(messages) {
+        const toolResults = messages.filter(message => message.role === 'tool');
+        if (toolResults.length === 0) {
+          expect(messages[0].content).not.toContain(note);
+          yield { type: 'tool_call', id: 'find', name: 'FindProjectFiles', args: JSON.stringify({ query: 'PACKET INTEGRITY', in: 'contents' }) } as const;
+        } else if (toolResults.length === 1) {
+          expect(JSON.parse(String(toolResults[0].content))).toEqual({ paths: [note], matches: 1 });
+          yield { type: 'tool_call', id: 'read', name: 'ReadProjectFiles', args: JSON.stringify({ files: [note, 'source.cjs'] }) } as const;
+          yield { type: 'tool_call', id: 'focus', name: 'ReadProjectFiles', args: JSON.stringify({ files: [note], around: 'packet integrity' }) } as const;
+        } else {
+          expect(toolResults[1].content).toContain('# Welcome');
+          expect(toolResults[1].content).not.toContain('PACKETS ACCEPTED');
+          expect(JSON.parse(String(toolResults[2].content)).files).toEqual([{ file: note, startLine: 3003, truncated: true,
+            excerpt: 'Packet integrity: run node inspect.cjs in packets/zone-a.\nPACKETS ACCEPTED\n' }]);
+          yield { type: 'token', text: JSON.stringify([{ files: ['source.cjs'], goal: 'Restore packet integrity', check }]) } as const;
+        }
+        yield { type: 'done' } as const;
+      },
+    }, root, 'Fix the packet bug', signal);
+    expect(stages).toEqual([{ file: 'source.cjs', goal: 'Restore packet integrity', command: 'cd packets/zone-a && node inspect.cjs', generalCheck: check }]);
+    expect(execFileSync('git', ['status', '--short', '--untracked-files=all'], { cwd: root, encoding: 'utf8' })).not.toContain('ran-check');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('an invalid model plan can recover a tracked Expo route and a declared lint check for review', async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'bimax-route-plan-')));
+  try {
+    const source = 'apps/mobile/app/(chat)/[id].tsx';
+    mkdirSync(path.join(root, path.dirname(source)), { recursive: true });
+    writeFileSync(path.join(root, source), 'export const welcome = "Hello";');
+    writeFileSync(path.join(root, 'package.json'), JSON.stringify({ scripts: { lint: 'eslint .' } }));
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    execFileSync('git', ['add', '.'], { cwd: root });
+    const llm = { async *chat() {
+      yield { type: 'token' as const, text: '[]' };
+      yield { type: 'done' as const };
+    } };
+    const prompt = 'The mobile chat feels empty. Make it more welcoming.';
+    const plan = await discoverRepairStages(llm, root, prompt, signal, [source]);
+    expect(plan).toEqual([{
+      file: source, goal: 'Make the requested change', command: 'npm run lint',
+      generalCheck: { cwd: '.', argv: ['npm', 'run', 'lint'], evidenceFile: 'package.json' },
+    }]);
+    expect(validRepairStages([{ ...plan![0], file: 'apps/../[id].tsx' }])).toBe(false);
+    await expect(discoverRepairStages(llm, root, prompt, signal, [source], 'npm test')).resolves.toBeUndefined();
+    await expect(discoverRepairStages(llm, root, prompt, signal, ['apps/mobile/app/[unknown].tsx'])).resolves.toBeUndefined();
+    expect(execFileSync('git', ['diff', '--exit-code'], { cwd: root, encoding: 'utf8' })).toBe('');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('an approved custom check requires its saved evidence and resumes from only the pending stage', async () => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'bimax-general-run-')));
   const file = path.join(root, 'run.json');
@@ -88,127 +154,40 @@ test('an approved custom check requires its saved evidence and resumes from only
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('discovers only ordinary tracked Python file and test pairs without running them', async () => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'bimax-plan-')));
+test('a later approved stage can revisit a file and run the same command with its own receipt', async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'bimax-revisit-run-')));
+  const file = path.join(root, 'run.json');
+  const source = path.join(root, 'source.js');
   try {
-    mkdirSync(path.join(root, 'tests'));
-    for (const file of ['parse.py', 'format.py', 'tests/test_parse.py', 'tests/test_format.py', 'tests/test_link.py']) {
-      writeFileSync(path.join(root, file), 'raise RuntimeError("Planning must never import this")\n');
-    }
-    symlinkSync('parse.py', path.join(root, 'link.py'));
-    execFileSync('git', ['init', '-q'], { cwd: root });
-    execFileSync('git', ['add', '.'], { cwd: root });
-    writeFileSync(path.join(root, 'draft.py'), 'unfinished');
-    writeFileSync(path.join(root, 'tests/test_draft.py'), 'unfinished');
-    await expect(findRepairCandidates(root, signal)).resolves.toEqual([pairs[1], pairs[0]]);
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-test('discovers native JS/TS test groups from tracked imports without executing the project', async () => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'bimax-plan-node-')));
-  const grouped = { file: 'label.cjs', additionalFiles: ['normalize.cjs'], command: 'node --test --test-reporter=tap tests/label.test.cjs' };
-  const typed = { file: 'count.ts', command: 'node --test --test-reporter=tap tests/count.test.ts' };
-  try {
-    mkdirSync(path.join(root, 'tests'));
-    const files = {
-      'label.cjs': "require('./normalize.cjs'); require('./linked.cjs'); throw new Error('do not execute');",
-      'normalize.cjs': '', 'count.ts': '', 'unrelated.cjs': '',
-      'tests/label.test.cjs': "require('node:test'); require('../label.cjs'); require('../draft.cjs');",
-      'tests/count.test.ts': "import { test } from 'node:test'; import { count } from '../count.ts';",
-      'tests/other.test.ts': "import { test } from 'vitest'; import '../unrelated.cjs';",
-    };
-    for (const [file, contents] of Object.entries(files)) writeFileSync(path.join(root, file), contents);
-    symlinkSync('unrelated.cjs', path.join(root, 'linked.cjs'));
-    execFileSync('git', ['init', '-q'], { cwd: root });
-    execFileSync('git', ['add', '.'], { cwd: root });
-    writeFileSync(path.join(root, 'draft.cjs'), 'untracked');
-    await expect(findRepairCandidates(root, signal)).resolves.toEqual([typed, grouped]);
-
-    const propose = (selected: string[]) => proposeRepairStages({
-      async *chat() {
-        yield { type: 'token', text: JSON.stringify([{ id: 1, files: selected, goal: 'Repair labels' }, { id: 2, goal: 'Render zero' }]) } as const;
-        yield { type: 'done' } as const;
-      },
-    }, 'Repair both bugs', [grouped, typed], signal);
-    await expect(propose(['label.cjs', 'normalize.cjs'])).resolves.toEqual([
-      { ...grouped, goal: 'Repair labels' }, { ...typed, goal: 'Render zero' },
-    ]);
-    await expect(propose(['normalize.cjs'])).resolves.toMatchObject([{ file: 'normalize.cjs' }, { file: 'count.ts' }]);
-    await expect(propose(['label.cjs', 'unrelated.cjs'])).resolves.toBeUndefined();
-    await expect(propose(['label.cjs', 'label.cjs'])).resolves.toBeUndefined();
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-test('discovers declared, installed package runners without running package scripts', async () => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'bimax-package-plan-')));
-  try {
-    const write = (file: string, content: string) => {
-      const target = path.join(root, file);
-      mkdirSync(path.dirname(target), { recursive: true });
-      writeFileSync(target, content);
-    };
-    write('package.json', JSON.stringify({ devDependencies: { jest: '^30.0.0', vitest: '^4.0.0' }, scripts: { test: 'exit 99' } }));
-    write('node_modules/jest/bin/jest.js', 'throw new Error("discovery must not execute the runner")');
-    write('node_modules/vitest/vitest.mjs', 'throw new Error("discovery must not execute the runner")');
-    write('src/bucket.ts', '');
-    write('src/cap.cjs', '');
-    write('__tests__/cap.test.cjs', "const {test}=require('@jest/globals'); require('../src/cap.cjs');");
-    write('tests/bucket.test.ts', "import {test} from 'vitest'; import '../src/bucket';");
-    write('tests/ambiguous.test.ts', "import '../src/bucket'; test('ambiguous', () => {});");
-    execFileSync('git', ['init', '-q'], { cwd: root });
-    execFileSync('git', ['add', 'package.json', 'src', '__tests__', 'tests'], { cwd: root });
-    await expect(findRepairCandidates(root, signal)).resolves.toEqual([
-      { file: 'src/cap.cjs', command: javascriptRepairCommand('jest', '__tests__/cap.test.cjs') },
-      { file: 'src/bucket.ts', command: javascriptRepairCommand('vitest', 'tests/bucket.test.ts') },
-    ]);
-    rmSync(path.join(root, 'node_modules', 'vitest'), { recursive: true });
-    await expect(findRepairCandidates(root, signal)).resolves.toEqual([
-      { file: 'src/cap.cjs', command: javascriptRepairCommand('jest', '__tests__/cap.test.cjs') },
-    ]);
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-test('workspace stages bind hoisted and local checks to the owning package', async () => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'bimax-workspace-plan-')));
-  try {
-    const write = (file: string, value: string) => {
-      const target = path.join(root, file);
-      mkdirSync(path.dirname(target), { recursive: true });
-      writeFileSync(target, value);
-    };
-    const alpha = 'packages/alpha';
-    const beta = 'packages/beta';
-    const test = 'tests/score.test.ts';
-    write('package.json', JSON.stringify({ workspaces: { packages: ['packages/*'] }, devDependencies: { vitest: '4' } }));
-    write('node_modules/vitest/vitest.mjs', 'throw new Error("do not run during discovery");');
-    write(`${beta}/node_modules/jest/bin/jest.js`, 'throw new Error("do not run during discovery");');
-    write(`${alpha}/package.json`, '{}');
-    write(`${beta}/package.json`, JSON.stringify({ devDependencies: { jest: '30' } }));
-    write(`${alpha}/score.ts`, "import '../beta/score.ts';");
-    write(`${beta}/score.ts`, '');
-    write(`${alpha}/${test}`, "import {test} from 'vitest'; import '../score';");
-    write(`${beta}/${test}`, "import {test} from '@jest/globals'; import '../score';");
-    write('examples/loose/package.json', '{}');
-    write('examples/loose/score.ts', '');
-    write(`examples/loose/${test}`, "import {test} from 'node:test'; import '../score.ts';");
-    write('.gitignore', 'node_modules/\n');
-    execFileSync('git', ['init', '-q'], { cwd: root });
-    execFileSync('git', ['add', '.'], { cwd: root });
-    const stages = await findRepairCandidates(root, signal);
-    expect(stages).toEqual([
-      { file: `${alpha}/score.ts`, packageDir: alpha, command: `cd ${alpha} && node ../../node_modules/vitest/vitest.mjs run --reporter=json ${test}` },
-      { file: `${beta}/score.ts`, packageDir: beta, command: `cd ${beta} && node ./node_modules/jest/bin/jest.js --runInBand --runTestsByPath --json ${test}` },
-    ]);
+    writeFileSync(source, 'original');
+    const stage = (successLine: string) => ({ file: 'source.js', command: 'node check.js', generalCheck: {
+      cwd: '.', argv: ['node', 'check.js'], evidenceFile: 'check.js', successLine,
+    } });
+    const stages = [stage('FIRST PASS'), stage('SECOND PASS')];
+    const checkpoint: RunCheckpoint = { version: 1, id: 'revisit', root, title: 'Repair in two steps', status: 'running',
+      repair: true, verify: true, planApproval: 'approved', stages, steps: [] };
     expect(validRepairStages(stages)).toBe(true);
-    expect(validRepairStages([{ ...stages[0], additionalFiles: [`${beta}/other.ts`] }, stages[1]])).toBe(false);
-    expect(validRepairStages([{ ...stages[0], packageDir: beta }, stages[1]])).toBe(false);
-    const check = javascriptRepairCheck(stages[0].command)!;
-    expect(check.file).toBe(`${alpha}/${test}`);
-    expect(packageRepairDirectory(root, check)).toBe(path.join(root, alpha));
-    expect(checkpointVerificationCommand(stages[0].command + ' && node extra.js')).toBe(false);
-    rmSync(path.join(root, alpha, test));
-    symlinkSync(path.join(root, beta, test), path.join(root, alpha, test));
-    expect(packageRepairDirectory(root, check)).toBeUndefined();
+    const run = new RunRecorder(file, checkpoint);
+    const firstEdit = run.begin('EditFileTool', { path: 'source.js' });
+    writeFileSync(source, 'first');
+    run.finish(firstEdit, true);
+    const firstCheck = run.begin('BashTool', { command: 'node check.js' });
+    run.finish(firstCheck, true, 0, JSON.stringify({ stdout: 'FIRST PASS' }));
+    await expect(reconcileRun(checkpoint)).resolves.toMatchObject({ resumable: true });
+    const resumed = new RunRecorder(file, checkpoint, true);
+    expect(resumed.pendingCompactRepairReads()).toEqual(['source.js']);
+    expect(() => resumed.begin('BashTool', { command: 'node check.js' })).toThrow('pending edit');
+    writeFileSync(source, 'user change');
+    expect(() => resumed.begin('EditFileTool', { path: 'source.js' })).toThrow();
+    await expect(reconcileRun(checkpoint)).resolves.toMatchObject({ complete: false, note: expect.stringContaining('changed on disk') });
+    writeFileSync(source, 'first');
+    const secondEdit = resumed.begin('EditFileTool', { path: 'source.js' });
+    writeFileSync(source, 'second');
+    resumed.finish(secondEdit, true);
+    const secondCheck = resumed.begin('BashTool', { command: 'node check.js' });
+    expect(resumed.generalVerification(secondCheck)).toEqual(stages[1].generalCheck);
+    resumed.finish(secondCheck, true, 0, JSON.stringify({ stdout: 'SECOND PASS' }));
+    await expect(resumed.confirmedCompactRepairReceipt()).resolves.toContain('SECOND PASS');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -275,26 +254,6 @@ test('a grouped stage can resume only its remaining files and needs a verified c
     expect(approvedRepairTestPasses(command, { stdout: stdout.replace('# pass 2', '# pass 0').replace('# skipped 0', '# skipped 2') })).toBeUndefined();
     expect(approvedRepairTestPasses(command, { stdout: stdout + 'unexpected trailing output' })).toBeUndefined();
   } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-test('the planner selects known IDs and has no execution tools', async () => {
-  const withResponse = (text: string) => ({
-    async *chat(_messages: unknown, options: ChatOptions) {
-      expect(options.tools).toEqual([]);
-      yield { type: 'token', text } as const;
-      yield { type: 'done' } as const;
-    },
-  });
-  const request = 'Fix both the whitespace and zero formatting regressions.';
-  await expect(proposeRepairStages(withResponse(JSON.stringify([
-    { id: 1, goal: 'Keep internal spaces', command: 'npm install' }, { id: 2, goal: 'Show zero' },
-  ])), request, pairs, signal)).resolves.toEqual([
-    { ...pairs[0], goal: 'Keep internal spaces' }, { ...pairs[1], goal: 'Show zero' },
-  ]);
-  await expect(proposeRepairStages(withResponse('[{"id":1,"goal":"Keep spaces"},{"id":9,"goal":"Show zero"}]'),
-    request, pairs, signal)).resolves.toBeUndefined();
-  await expect(proposeRepairStages(withResponse('[{"id":1,"goal":"Keep spaces"},{"id":1,"goal":"Show zero"}]'),
-    request, pairs, signal)).resolves.toBeUndefined();
 });
 
 test('a plan must be approved before any tool can run or Resume can continue', async () => {

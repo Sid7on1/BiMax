@@ -51,16 +51,14 @@ export function maxLiveEngines(availableBytes: number, resident = 0): number {
  * when a NEW task hit the limit, so four finished tasks sat on 868 MB of an 8 GB machine
  * indefinitely, doing nothing.
  *
- * Ten minutes, because restarting is cheap and non-destructive: the thread's state is already
- * persisted, `start()` resumes its session, and the manager marks its own restarts quiet so the
- * transcript does not grow a "Resumed …" line the user did not ask for. The user-visible cost of
- * being wrong is ~350 ms on the next message; the cost of not reaping is a quarter of a gigabyte
- * per abandoned task.
+ * Keep background engines warm through brief project switches. Once a background conversation
+ * has been idle for 30 seconds, save the memory for active work. Starting an engine again resumes
+ * its saved session through the existing queue. The foreground engine is exempt.
  */
-export const IDLE_ENGINE_TTL_MS = 10 * 60_000;
+export const IDLE_ENGINE_TTL_MS = 30_000;
 
 /** How often the sweep runs. Cheap: it walks the record map and compares two numbers. */
-export const IDLE_ENGINE_SWEEP_MS = 60_000;
+export const IDLE_ENGINE_SWEEP_MS = 15_000;
 
 /** A high-priority task goes first and is stopped last (backlog F7). */
 export const priorityRank = (summary: Pick<ThreadSummary, 'priority'>): number =>
@@ -74,6 +72,7 @@ export interface EngineHolder {
   pending: { readonly size: number };
   continuingRun?: unknown;
   draining?: unknown;
+  lastSelectedAt?: number;
 }
 
 /**
@@ -86,9 +85,8 @@ export interface EngineHolder {
  * instead of use and threw away queued messages. A thread is reclaimable only when every one of
  * these holds, because a wrong reclaim costs a restart mid-thought.
  *
- * `updatedAt` is the recency signal `list()` and `ensureRoom()` already sort by, so all three
- * agree on what "least recently used" means. `onScreen` holds the main window's selection and
- * whatever the ⌘2 bar shows.
+ * The idle grace also counts a recent selection even when the user read the chat without sending.
+ * `onScreen` holds the main window's selection and whatever the ⌘2 bar shows.
  */
 export function reclaimableEngines<T extends EngineHolder>(
   threads: Iterable<T>,
@@ -103,7 +101,7 @@ export function reclaimableEngines<T extends EngineHolder>(
       && !r.pending.size                         // no approval waiting on the user
       && !r.continuingRun                        // no saved Resume waiting to dispatch
       && !r.draining                             // its previous engine is not still draining
-      && now - r.summary.updatedAt >= ttlMs)
+      && now - Math.max(r.summary.updatedAt, r.lastSelectedAt ?? 0) >= ttlMs)
     // A low-priority task is stopped first and a high-priority one last (F7); least recently used within each.
     .sort((a, b) => (priorityRank(a.summary) - priorityRank(b.summary)) || (a.summary.updatedAt - b.summary.updatedAt));
 }

@@ -1,0 +1,225 @@
+{
+  "date": "2026-12-09",
+  "liveNvidiaNim": {
+    "html": {
+      "model": "nvidia/nemotron-3-ultra-550b-a55b",
+      "outcome": "completed",
+      "elapsedMs": 70171,
+      "timing": {
+        "overheadMs": 222,
+        "providerWaitMs": 1703,
+        "totalMs": 70075,
+        "lane": "full"
+      },
+      "rendered": true,
+      "exactPrompt": "give me a html code for i love you",
+      "htmlVerified": true,
+      "stallReproduced": false
+    },
+    "read": {
+      "model": "nvidia/nemotron-3-ultra-550b-a55b",
+      "outcome": "completed",
+      "elapsedMs": 7921,
+      "timing": {
+        "overheadMs": 290,
+        "providerWaitMs": 1137,
+        "totalMs": 7850,
+        "lane": "full"
+      },
+      "rendered": true,
+      "readFileToolSucceeded": true,
+      "exactFixtureValueReturned": true
+    }
+  },
+  "signedToolJourney": {
+    "app": "/Applications/Bimax.app",
+    "asarSha256": "e7ad42e7c85317b6395975b7f5b2bea6c9dfa3795fde8722b33fb5123ff6363b",
+    "exposedTools": [
+      "AskUserTool",
+      "BashTool",
+      "ChangeDirectoryTool",
+      "CompletionCheckTool",
+      "CreateDirectoryTool",
+      "DeleteTool",
+      "DocumentTool",
+      "EditFileTool",
+      "FindProjectFiles",
+      "GitTool",
+      "GlobTool",
+      "GrepTool",
+      "MultiEditTool",
+      "OrganizePlanTool",
+      "OutcomeTool",
+      "OutputTool",
+      "PlanProjectRepair",
+      "ReadDocumentTool",
+      "ReadFileTool",
+      "ReadProjectFiles",
+      "RelatedTestsTool",
+      "SkillTool",
+      "SymbolEditTool",
+      "TaskViewTool",
+      "TasksTool",
+      "ThreadMessageTool",
+      "TodoWriteTool",
+      "ToolSearchTool",
+      "WakeTool",
+      "WebFetchTool",
+      "WebSearchTool",
+      "WriteFileTool"
+    ],
+    "results": [
+      {
+        "name": "GlobTool",
+        "returnedResult": true
+      },
+      {
+        "name": "GrepTool",
+        "returnedResult": true
+      },
+      {
+        "name": "ReadFileTool",
+        "returnedResult": true
+      },
+      {
+        "name": "GitTool",
+        "returnedResult": true
+      },
+      {
+        "name": "EditFileTool",
+        "returnedResult": true
+      }
+    ],
+    "approvals": [
+      {
+        "action": "Approve plan",
+        "afterDispatch": "EditFileTool"
+      },
+      {
+        "action": "Allow",
+        "afterDispatch": "EditFileTool"
+      },
+      {
+        "action": "Allow",
+        "afterDispatch": "BashTool"
+      }
+    ],
+    "planningRounds": 2,
+    "appliedCalls": [
+      {
+        "name": "GlobTool",
+        "inApprovedPlan": false
+      },
+      {
+        "name": "GrepTool",
+        "inApprovedPlan": false
+      },
+      {
+        "name": "ReadFileTool",
+        "inApprovedPlan": false
+      },
+      {
+        "name": "GitTool",
+        "inApprovedPlan": false
+      },
+      {
+        "name": "EditFileTool",
+        "inApprovedPlan": false
+      },
+      {
+        "name": "EditFileTool",
+        "inApprovedPlan": true
+      },
+      {
+        "name": "BashTool",
+        "inApprovedPlan": true
+      }
+    ],
+    "outcome": "completed",
+    "savedCalls": [
+      {
+        "name": "GlobTool",
+        "status": "success"
+      },
+      {
+        "name": "GrepTool",
+        "status": "success"
+      },
+      {
+        "name": "ReadFileTool",
+        "status": "success"
+      },
+      {
+        "name": "GitTool",
+        "status": "success"
+      },
+      {
+        "name": "ReadFileTool",
+        "status": "success"
+      },
+      {
+        "name": "EditFileTool",
+        "status": "success"
+      },
+      {
+        "name": "BashTool",
+        "status": "success"
+      }
+    ],
+    "failedBaseline": true,
+    "independentlyPassedTestCount": 1,
+    "protectedReadmeExact": true,
+    "actualChangedPaths": [
+      "README.md",
+      "label.cjs"
+    ],
+    "reviewShowsChangedFile": true,
+    "reviewShowsRunnerResult": true,
+    "terminalRanAndRetainedOutput": true,
+    "filesPanelShowsSourceAndReadBack": true,
+    "engineSha256": "360fc00342f85c3cfc0ec387c6529f0af3883962f9f8cd9582775da786dfaac7",
+    "deterministicLocalProvider": true,
+    "cssWindow": [
+      720,
+      480
+    ],
+    "gitStatusBefore": {
+      "modified": 0,
+      "untracked": 3,
+      "fixture": "initial installed run included generated fixture directories"
+    },
+    "gitStatusAfter": {
+      "modified": 1,
+      "deleted": 0,
+      "untracked": 0,
+      "fixture": "generated fixture directories ignored"
+    },
+    "gitMixedStatusRegressionRejectedOldCode": true,
+    "fixtureScriptSha256": "358b9c246ef40905fe82d780ca6192622b2d1a3883662acd6a4810a3fec22b4e",
+    "reviewScreenshotSha256": "140aae4c1b2b695de0be61754f02507da553156b19a50b936177ca5c2c5fecc3"
+  },
+  "verification": {
+    "tests": {
+      "core": 274,
+      "integrations": 133,
+      "gitAfterFix": 14,
+      "bunRegistryContract": 6
+    },
+    "typecheck": true,
+    "engineBuild": true,
+    "packageAndStrictSignature": true
+  },
+  "profile": {
+    "beforeChats": 200,
+    "matchedAtSwap": 200,
+    "byteIdenticalActiveChatsAfterLaunch": 199,
+    "archivedAtLimit": [
+      {
+        "messages": 0,
+        "queuedInputs": 0
+      }
+    ],
+    "settingsMatched": true
+  },
+  "scope": "One hosted HTML completion, one hosted file read, a scripted dirty-project repair, and local tool suites. Account-dependent connectors and native tool journeys were not exercised live."
+}

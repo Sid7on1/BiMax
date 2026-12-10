@@ -185,6 +185,9 @@ export function finalizeToolCalls(
 export function classifyStreamError(e: any): { status: number; recoverable: boolean; kind?: 'context' | 'transient'; retryAfterSecs?: number } {
   const msg = String(e?.message ?? '');
   let status = 500;
+  if (e?.status === 401 || e?.status === 403) {
+    return { status: e.status, recoverable: false };
+  }
   if (e instanceof OpenAI.APIConnectionTimeoutError || e?.code === 'ECONNABORTED' || /timeout/i.test(msg)) {
     status = 408;
   } else if (e?.status) {

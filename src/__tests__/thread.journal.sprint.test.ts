@@ -53,12 +53,30 @@ describe('Bimax Thread journal sprint — missing protection is explicit', () =>
   });
 
   it('round-trips a real engine journal through app undo including empty-file permissions', async () => {
-    const target = path.join(dir, 'target'); await fs.writeFile(target, ''); await fs.chmod(target, 0o750);
+    const target = path.join(dir, '[id].tsx'); await fs.writeFile(target, ''); await fs.chmod(target, 0o750);
     const entry = await recordBeforeChange(plan(target), 'WriteFileTool');
-    expect(entry?.ops[0]?.op).toBe('restore'); await fs.writeFile(target, 'after');
+    expect(entry?.ops[0]).toEqual({ op: 'restore', path: target, backup: expect.stringMatching(/0\.bimax-backup$/) });
+    await fs.writeFile(target, 'after');
     const binned = path.join(dir, 'current-version');
     await undoLast(process.env.BIMAX_STATE_DIR!, dir, { async moveToBin(p) { await fs.rename(p, binned); return null; }, restoreFromBin: jest.fn() });
     expect(await fs.readFile(target)).toEqual(Buffer.alloc(0)); expect((await fs.stat(target)).mode & 0o777).toBe(0o750);
     expect(await fs.readFile(binned, 'utf8')).toBe('after'); expect(changeHistory(process.env.BIMAX_STATE_DIR!)).toEqual([]);
+  });
+
+  it('keeps legacy file-editor backups readable alongside the new opaque suffix', async () => {
+    await jest.isolateModulesAsync(async () => {
+      const { backupFile, getBackups, undoLast: undoEdit } = await import('../engine/fileEditor');
+      const target = path.join(dir, '[id].tsx.bimax-backup');
+      await fs.writeFile(target, 'before');
+      const backup = await backupFile(target);
+      expect(backup).toMatch(/v2-\d+_\[id\]\.tsx\.bimax-backup\.bimax-backup$/);
+      const legacy = path.join(path.dirname(backup!), '1000_[id].tsx.bimax-backup');
+      await fs.writeFile(legacy, 'legacy');
+      await fs.utimes(legacy, 1, 1);
+      expect((await getBackups(target)).map(item => item.backupPath)).toEqual([backup, legacy]);
+      await fs.writeFile(target, 'after');
+      expect(await undoEdit(target)).toBe(true);
+      expect(await fs.readFile(target, 'utf8')).toBe('before');
+    });
   });
 });

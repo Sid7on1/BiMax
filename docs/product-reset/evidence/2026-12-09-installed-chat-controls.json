@@ -1,0 +1,122 @@
+{
+  "bundle": "/private/tmp/bimax-chat-controls.Kg4t17/Bimax.app",
+  "asarSha256": "97bd601ac515aec8ff4cf1e07f750bc48402795b98e976a055d22d5dae575c4c",
+  "provider": "deterministic loopback HTTP through the real Bimax engine",
+  "requests": [
+    {
+      "kind": "reply",
+      "model": "z-ai/glm-4.7",
+      "sawPrompt": true,
+      "chunks": 60,
+      "done": true
+    },
+    {
+      "kind": "title",
+      "model": "z-ai/glm-4.7",
+      "sawPrompt": true,
+      "chunks": 0,
+      "done": true
+    }
+  ],
+  "reply": {
+    "id": "msg-1796821492217-dmmi3",
+    "bytes": 5243,
+    "sha256": "321bd67243559022aa02a453f121642cdb0a3bcb65ff15533e5313cb2c339997"
+  },
+  "switchedBeforeCompletion": true,
+  "artifactsOpenBeforeAndAfterSwitch": true,
+  "previousArtifactPreviewCleared": true,
+  "savedArtifactMatchedAfterRelaunch": true,
+  "panelLayout": {
+    "narrow": {
+      "leftMinimum": 180,
+      "rightMinimum": 180,
+      "chatWidth": 312,
+      "leftClosingFrames": 16,
+      "rightClosingFrames": 16
+    },
+    "normal": {
+      "leftMinimum": 218,
+      "rightMinimum": 218,
+      "chatWidth": 696,
+      "leftClosingFrames": 16,
+      "rightClosingFrames": 16
+    }
+  },
+  "newChatKeptFilesOpen": true,
+  "continueProjectOpenedFreshChat": true,
+  "bothDraftsReopenedExactly": true,
+  "noCrossChatMessages": true,
+  "noOverflow": true,
+  "appRelaunched": true,
+  "staticProjectCaption": true,
+  "recentsAndWorkspaceInSidebar": true,
+  "savedChatTitlesAndExactNavigation": true,
+  "olderSessionTitleVisible": true,
+  "blankWelcomeAndNewChat": true,
+  "repeatedNewReusedBlank": true,
+  "unusedChatHiddenFromGallery": true,
+  "codeToolbarAndScrollVerified": true,
+  "exactCodeArtifactReopened": true,
+  "replyEndVisibleAfterJumpAtBothSizes": true,
+  "jumpFloatedWithoutResizing": true,
+  "minorScrollKeptFollowing": true,
+  "readingColumn": {
+    "leftGutter": 82,
+    "rightGutter": 92,
+    "replyWidth": 960,
+    "composerWidth": 960,
+    "leftAlignment": 5
+  },
+  "inlineReasoning": true,
+  "opaqueSelectionHover": true,
+  "forwardAndReverseSelectionAnchored": true,
+  "chatAndFilesSelectionSavedExactly": true,
+  "installedBundle": "/Applications/Bimax.app",
+  "baseline": {
+    "asarSha256": "091a3a7ecadae048a176fd1f9e8cca5f2afdc499718fcc711db06152767fc66d",
+    "failedCheck": "Jump reduced the transcript viewport instead of floating over it"
+  },
+  "profile": {
+    "entriesMatchedAcrossSwap": 1072,
+    "savedChatsMatchedAcrossSwap": 200,
+    "sameSavedChatsAfterLaunch": 199,
+    "oldChatsMovedToArchiveAfterLaunch": 1,
+    "settingsMatchedAfterLaunch": true,
+    "keysMatchedAfterLaunch": true,
+    "normalWindowOpened": true
+  },
+  "verification": {
+    "typecheck": "passed",
+    "productionBuild": "passed",
+    "signature": "passed",
+    "desktopPackage": "passed",
+    "appActions": "passed",
+    "rendererWidths": [
+      720,
+      1180,
+      1680
+    ],
+    "inFlowJumpMutationRejected": true,
+    "jest": {
+      "suites": 3,
+      "passed": 23
+    }
+  },
+  "screenshots": {
+    "reply-centered.png": {
+      "path": "/private/tmp/bimax-chat-controls.Kg4t17/verification-final/reply-centered.png",
+      "sha256": "46540b2f603574f7642d8b5d6cb7e1ed924363661b0ea502cbd466438e884615"
+    },
+    "selection-hover.png": {
+      "path": "/private/tmp/bimax-chat-controls.Kg4t17/verification-final/selection-hover.png",
+      "sha256": "b5d0b126a31dd974cdf815d5eb074b584625961cde677c67ffdae99c87c0d009"
+    }
+  },
+  "installedVerification": {
+    "bundle": "/Applications/Bimax.app",
+    "asarSha256": "97bd601ac515aec8ff4cf1e07f750bc48402795b98e976a055d22d5dae575c4c",
+    "passed": true,
+    "retry": "The first installed fixture stopped after the pointer did not select the full sentinel. A fresh profile passed the same pointer and save assertions."
+  }
+}

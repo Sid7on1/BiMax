@@ -75,7 +75,7 @@ export default function McpToolWorkspace({
             onClose();
           }}
         >
-          Saved outputs
+          Saved artifacts
         </button>
         <span>Offline · isolated tool interface</span>
       </div>

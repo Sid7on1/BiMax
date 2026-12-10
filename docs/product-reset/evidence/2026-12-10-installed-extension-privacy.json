@@ -1,0 +1,32 @@
+{
+  "build": {
+    "appAsarSha256": "3f9e1ae71592a3a51b8f41c41ec0bb2e11a4edd4917cc3c4f98317b9ae5e2646",
+    "installedSignatureVerified": true,
+    "builtAssetsMatched": 165,
+    "protectedProfileFilesMatchedDuringSwap": 208
+  },
+  "native": {
+    "signedInWindowObserved": true,
+    "skillInstructionsLoadedOnDisclosure": true,
+    "skillDisabledThenReenabled": true,
+    "fixtureSkillFileMatched": true,
+    "mcpListAndProbePromptOmittedFixturePaths": true,
+    "mcpPreviewListedOneToolBeforeConnection": true,
+    "mcpConnectListedOneApprovedTool": true,
+    "mcpDisableRemovedToolFromSettings": true,
+    "optionalArgumentsCollapsedByDefault": true,
+    "accountEmailAndSignOutVisible": true,
+    "accountIdAndUsageErrorAbsent": true
+  },
+  "verification": {
+    "focusedRegressionsPassed": 6,
+    "typechecksPassed": ["app", "engine"],
+    "settingsRendererWindowSizes": [[720, 480], [1180, 800]],
+    "realFixtureWorkerApprovalAndRevocationPassed": true,
+    "appOwnedBundleTextAssetsScanned": 101,
+    "packagedLocalBuildHomePathFound": false,
+    "packagedSensitiveFilenameMatches": 0,
+    "credentialPatternMatches": "two PostgreSQL examples with placeholder passwords",
+    "scope": "Installed Desktop settings and app-owned bundle text. Hosted connectors and a clean Mac release remain Target."
+  }
+}

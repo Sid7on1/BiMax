@@ -1,0 +1,51 @@
+{
+  "appAsarSha256": "c0635b8f758e11e584b403265dc8ec4cdcc99139c9a4db4584f268fc3d24f2b3",
+  "viewport": {
+    "width": 720,
+    "height": 480
+  },
+  "checks": {
+    "rightScrubSwitchesBeforeReleaseBothDirections": true,
+    "crossingTerminalDidNotStartShell": true,
+    "normalCursor": true,
+    "leftScrubClampsBothEndsBeforeRelease": true,
+    "overflowMenuAndKeyboardSelectCorrectFiles": true,
+    "fontSizeFitsLivePtyAndRetainsScrollback": {
+      "initial": [
+        23,
+        34
+      ],
+      "zoomed": [
+        20,
+        31
+      ],
+      "layout": {
+        "chat": 255,
+        "terminal": 273,
+        "right": 273,
+        "fits": true,
+        "overflow": 0
+      }
+    },
+    "fileAndTerminalStateSurvivePageChanges": true,
+    "reducedMotionStillSwitchesWithKeyboard": true
+  },
+  "scope": "Locally signed arm64 app launched with a disposable profile and repository",
+  "profile": "Synthetic project and saved chat, four open files, real project PTY",
+  "verification": {
+    "desktopTypecheck": true,
+    "productionBuild": true,
+    "jest": {
+      "suites": 4,
+      "passed": 102
+    },
+    "strictBundleSignature": true,
+    "sameLocalSigningRequirement": true,
+    "desktopPackageGate": true,
+    "appActionsGate": true
+  },
+  "installation": {
+    "candidateStaged": true,
+    "currentAppLeftRunningWithOpenTerminal": true
+  }
+}

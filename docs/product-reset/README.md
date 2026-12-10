@@ -1,10 +1,29 @@
 # Bimax product reset
 
+## Computer Use retirement and default tools — 2026-12-09
+
+Computer Use source, its native runtime, and its app entry points were retired.
+The signed Mac candidate registers 54 built-in tools.
+[Retirement and tool verification](131_COMPUTER_USE_RETIREMENT_AND_TOOL_AUDIT.md).
+
+## Welcome screen and first verified task
+
+The Mac welcome screen prioritizes the work the user can advance and lists
+other recent projects. Workspace hosts activity and Artifacts, and Settings
+hosts account details and the quick task lesson. [State plan and acceptance](130_WELCOME_FIRST_VERIFIED_TASK.md).
+
+## Signed Desktop performance with concurrent projects — 2026-12-08
+
+Background project engines release memory after idle. Long streaming replies
+draw less often, and Settings loads when opened. Three concurrent project runs
+verified exact chat persistence and a follow-up after engine reclamation.
+[Measurements and renderer review](119_HISTORY_LIMIT_AND_RECOVERY.md#signed-desktop-performance-with-concurrent-projects--2026-12-08).
+
 ## Model-discovered repair plans — 2026-12-08
 
-When a fast path cannot produce a plan, the selected model can inspect tracked
-files and propose an exact command and verification evidence. The signed
-custom-workflow fixture completed only the pending stage after an app crash.
+The selected model initiates repair planning from the ordinary Desktop project
+turn. It inspects tracked files and proposes the edits, exact verification
+command and expected evidence. Approval and Resume use the saved plan.
 [Implementation and comparison](129_MODEL_DISCOVERED_REPAIR_PLANS.md).
 
 ## Monorepo repair plans and phase usage — 2026-12-08

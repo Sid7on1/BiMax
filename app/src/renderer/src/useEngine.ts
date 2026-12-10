@@ -1,5 +1,3 @@
-import { computerRequest } from '../../shared/computer';
-import type { ComputerRoute } from '../../shared/computer';
 import { useEffect, useState, useRef, useCallback } from 'react';
 import {
   EngineConfig, EngineCatalog,
@@ -116,11 +114,10 @@ export function useEngine() {
     return () => clearTimeout(id);
   }, [state.status]);
 
-  const submit = useCallback(async (threadId: string | undefined, inputId: string, text: string, engineText: string, route?: ComputerRoute) => {
+  const submit = useCallback(async (threadId: string | undefined, inputId: string, text: string, engineText: string) => {
     const trimmed = text.trim();
     if (!threadId || threadId !== store.getState().threadId) throw new Error('Select the conversation again before sending.');
-    const target = route ?? (computerRequest(trimmed) !== null ? { kind: 'computer-use' as const, mode: 'do' as const } : undefined);
-    const result = await window.bimax.submit(threadId, inputId, trimmed, engineText.trim() || trimmed, target);
+    const result = await window.bimax.submit(threadId, inputId, trimmed, engineText.trim() || trimmed);
     if (!result.ok) throw new Error(result.error || 'Bimax could not accept your message. Your draft is still here.');
   }, [store]);
 

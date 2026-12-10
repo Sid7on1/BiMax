@@ -1,0 +1,88 @@
+{
+  "date": "2026-12-09",
+  "provider": "NVIDIA NIM",
+  "model": "nvidia/nemotron-3-ultra-550b-a55b",
+  "installedEngineSha256": "f5ea974cdc0d225bdf0e838f75cb91b1a480889fd058cb17233d172c728bed2c",
+  "liveApprovalAsarSha256": "55841f0b67e3a4414c57cca38af3bb022b4e4275e7411706ae22b944fb049c73",
+  "finalGalleryAsarSha256": "c6a7510f8c703035986d2eaa41c4fb232c82950173a4797a25a7196ca9b22d71",
+  "firstGalleryAttempt": "Deleting the open chat selected a blank chat and dismissed the gallery before Undo. The renderer was corrected and reinstalled without changing the tested engine.",
+  "ask": {
+    "outcome": "completed",
+    "elapsedMs": 15658,
+    "toolCalls": [
+      {
+        "tool": "ReadFileTool",
+        "status": "success"
+      },
+      {
+        "tool": "EditFileTool",
+        "status": "success"
+      },
+      {
+        "tool": "ReadFileTool",
+        "status": "success"
+      }
+    ],
+    "approvals": [
+      {
+        "kind": "prompt",
+        "beforeApproval": "status = \"pending\"\n",
+        "visible": true
+      },
+      {
+        "kind": "diff",
+        "beforeApproval": "status = \"pending\"\n",
+        "visible": true
+      }
+    ],
+    "final": "status = \"approved\"\n"
+  },
+  "automaticEdit": {
+    "outcome": "completed",
+    "elapsedMs": 25561,
+    "toolCalls": [
+      {
+        "tool": "EditFileTool",
+        "status": "error"
+      },
+      {
+        "tool": "ReadFileTool",
+        "status": "success"
+      },
+      {
+        "tool": "EditFileTool",
+        "status": "success"
+      },
+      {
+        "tool": "ReadFileTool",
+        "status": "success"
+      }
+    ],
+    "approvals": 0,
+    "final": "status = \"automatic\"\n"
+  },
+  "firstAutomaticToolAttempt": "The model attempted EditFileTool before reading the file in this turn. The read-before-edit guard deferred the call. The model read and retried successfully.",
+  "gallery": {
+    "savedCancel": true,
+    "savedMovedToBin": true,
+    "undoRestoredSavedChat": true,
+    "legacyMovedToBin": true,
+    "recentsOmitTimes": true
+  },
+  "profile": {
+    "chatsPreserved": 200,
+    "allFilesMatchedAcrossSwapAndIsolatedTest": true
+  },
+  "focusedTests": 83,
+  "grader": {
+    "rejectedMutations": [
+      "changed before approval",
+      "missing diff",
+      "automatic still asks",
+      "no edit",
+      "duplicate edit",
+      "provider timeout"
+    ]
+  },
+  "qualification": "Installed Mac app, disposable projects, one live NVIDIA NIM model for approvals and a local provider for gallery setup."
+}

@@ -1,0 +1,137 @@
+{
+  "date": "2026-12-08",
+  "scope": "Signed arm64 Desktop, isolated profile, disposable dirty Git repository. A scripted provider tests the model request, read-only project discovery, human approval port and actual crash/Resume behavior. It does not measure live model quality or token use.",
+  "appAsarSha256": "6d51ffe30c256820904f2ec18d047bcd8e17e2c9d19ae41d059693623dc1838d",
+  "engineSha256": "ef3b4f24e194b4f24cd388ea0dcd6698b23dd8dcfb389ec18951bcd68c7b0325",
+  "initialTool": "PlanProjectRepair",
+  "approval": "1. Edit src/tally.cjs, src/bracket.cjs — Fix invoice totals\n   Run node quality/gateway.cjs invoice\n   Check source: handbook/field-journal.md\n   Require exit code 0 and the output line \"INVOICE GATE PASSED\"\n\n2. Edit src/arrival.cjs — Fix arrival wording\n   Run node quality/gateway.cjs transit\n   Check source: handbook/field-journal.md\n   Require exit code 0 and the output line \"TRANSIT GATE PASSED\"\n\nEdits and commands still follow the usual approval rules.",
+  "checkOrder": [
+    "invoice",
+    "transit"
+  ],
+  "exactDiff": "diff --git a/src/arrival.cjs b/src/arrival.cjs\nindex 53fc954..ae91f67 100644\n--- a/src/arrival.cjs\n+++ b/src/arrival.cjs\n@@ -1,2 +1,2 @@\n-function arrival(hours) { return hours === 0 ? '0 hours' : hours + ' hours'; }\n+function arrival(hours) { return hours === 0 ? 'Ready now' : hours + ' hours'; }\n module.exports = { arrival };\ndiff --git a/src/bracket.cjs b/src/bracket.cjs\nindex 672a9a3..3f1809d 100644\n--- a/src/bracket.cjs\n+++ b/src/bracket.cjs\n@@ -1,2 +1,2 @@\n-function percentage(kind) { return kind === 'partner' ? 7 : 9; }\n+function percentage(kind) { return kind === 'partner' ? 4 : 9; }\n module.exports = { percentage };\ndiff --git a/src/tally.cjs b/src/tally.cjs\nindex 7eab2c5..bd56f54 100644\n--- a/src/tally.cjs\n+++ b/src/tally.cjs\n@@ -1,3 +1,3 @@\n const { percentage } = require('./bracket.cjs');\n-function total(cents, kind) { return Math.floor(cents * (100 + percentage(kind)) / 100); }\n+function total(cents, kind) { return Math.round(cents * (100 + percentage(kind)) / 100); }\n module.exports = { total };\n",
+  "steps": [
+    {
+      "kind": "read",
+      "label": "src/tally.cjs",
+      "state": "finished"
+    },
+    {
+      "kind": "read",
+      "label": "src/bracket.cjs",
+      "state": "finished"
+    },
+    {
+      "kind": "edit",
+      "label": "src/tally.cjs",
+      "state": "finished"
+    },
+    {
+      "kind": "edit",
+      "label": "src/bracket.cjs",
+      "state": "finished"
+    },
+    {
+      "kind": "command",
+      "label": "node quality/gateway.cjs invoice",
+      "state": "finished",
+      "exitCode": 0,
+      "checkConfirmed": true
+    },
+    {
+      "kind": "read",
+      "label": "src/arrival.cjs",
+      "state": "finished"
+    },
+    {
+      "kind": "edit",
+      "label": "src/arrival.cjs",
+      "state": "finished"
+    },
+    {
+      "kind": "command",
+      "label": "node quality/gateway.cjs transit",
+      "state": "finished",
+      "exitCode": 0,
+      "checkConfirmed": true
+    }
+  ],
+  "requests": [
+    {
+      "phase": "decision",
+      "status": 200,
+      "tools": [
+        "PlanProjectRepair"
+      ]
+    },
+    {
+      "phase": "planning",
+      "status": 200,
+      "tools": [
+        "FindProjectFiles"
+      ]
+    },
+    {
+      "phase": "planning",
+      "status": 200,
+      "tools": [
+        "ReadProjectFiles"
+      ]
+    },
+    {
+      "phase": "planning",
+      "status": 200,
+      "tools": [
+        "ReadProjectFiles"
+      ]
+    },
+    {
+      "phase": "planning",
+      "status": 200
+    },
+    {
+      "phase": "repair",
+      "status": 200,
+      "tools": [
+        "EditFileTool"
+      ]
+    },
+    {
+      "phase": "repair",
+      "status": 200,
+      "tools": [
+        "EditFileTool"
+      ]
+    },
+    {
+      "phase": "repair",
+      "status": 200,
+      "tools": [
+        "BashTool"
+      ]
+    },
+    {
+      "phase": "repair",
+      "status": 0,
+      "held": true
+    },
+    {
+      "phase": "resume",
+      "status": 200,
+      "tools": [
+        "EditFileTool"
+      ]
+    },
+    {
+      "phase": "resume",
+      "status": 200,
+      "tools": [
+        "BashTool"
+      ]
+    }
+  ],
+  "signedFixtureTimeMs": 7483,
+  "protectedFilesAndGitStateUnchanged": true,
+  "completedEditsUnchangedOnResume": true,
+  "fixtureRevertControls": 3
+}

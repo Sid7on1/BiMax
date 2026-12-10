@@ -1,6 +1,5 @@
-// Sub-agent coordination blackboard (parent-side). Sub-agents run isolated (thread or subprocess) and
-// share nothing at runtime by design — so coordination lives HERE, in the orchestrator: every spawn
-// records the SCOPE it covers, siblings' scopes are checked for overlap before spawning, and each
+// Sub-agent coordination blackboard (parent-side). Workers keep their model contexts separate.
+// The orchestrator records each scope, provides bounded peer context, and tracks each
 // agent's live status (running/done/failed + tool count + result) is tracked for the /subagents view
 // and the TUI panel. This is what turns "fire N blind agents and hope they don't collide" into a
 // coordinated map→reduce.
@@ -11,6 +10,7 @@ export type SubAgentPhase = 'booting' | 'working' | 'researching' | 'editing' | 
 export interface SubAgentClaim {
   taskId: string;
   outcomeTaskId?: string;
+  teamId?: string;
   agentType: string;
   scope: string;            // what this agent is responsible for (paths/globs/topic) — the claim
   prompt: string;           // first line of the task, for display
@@ -19,6 +19,7 @@ export interface SubAgentClaim {
   startedAt: number;
   endedAt?: number;
   toolCalls: number;        // live count of tool activity relayed from the agent
+  memoryNote?: string;
   result?: string;
   error?: string;
 }
@@ -58,9 +59,9 @@ export class SubAgentBlackboard {
     }
   }
 
-  register(taskId: string, agentType: string, scope: string, prompt: string, outcomeTaskId?: string): void {
+  register(taskId: string, agentType: string, scope: string, prompt: string, outcomeTaskId?: string, teamId?: string): void {
     this.claims.set(taskId, {
-      taskId, outcomeTaskId, agentType, scope: scope || '(unscoped)',
+      taskId, outcomeTaskId, teamId, agentType, scope: scope || '(unscoped)',
       prompt: (prompt || '').split('\n')[0].slice(0, 120),
       status: 'running', phase: 'booting', startedAt: Date.now(), toolCalls: 0,
     });
@@ -74,6 +75,11 @@ export class SubAgentBlackboard {
   incTool(taskId: string): void {
     const c = this.claims.get(taskId);
     if (c) c.toolCalls++;
+  }
+
+  setMemoryNote(taskId: string, note: string): void {
+    const claim = this.claims.get(taskId);
+    if (claim?.status === 'running') claim.memoryNote = note;
   }
 
   markDone(taskId: string, result: string): void {

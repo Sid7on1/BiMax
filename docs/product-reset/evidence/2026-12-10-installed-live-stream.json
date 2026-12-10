@@ -1,0 +1,197 @@
+{
+  "started": "2026-12-10T10:46:09.844Z",
+  "ended": "2026-12-10T10:47:45.131Z",
+  "bundle": "/Applications/Bimax.app",
+  "signedAsarSha256": "b381edd7fd6557076af4362f3884e6b0dfd2429412ac60fa54651848da705334",
+  "model": "nvidia/nemotron-3-ultra-550b-a55b",
+  "route": "saved provider configuration",
+  "picker": "Choose model, nemotron-3-ultra\u2026",
+  "ui": {
+    "width": 983,
+    "height": 666,
+    "systemReduceMotion": false,
+    "bimaxReduceMotion": false,
+    "visibility": "visible"
+  },
+  "promptHash": "ba7c601f9574a448473d7343dc2b1e402e8edbea92d1dc6e30e0afc51368705a",
+  "rawObservationSha256": "dddea81eacfd486c0b1feb3497717c775fabc5891235a38ec0175c2b52c4e9c1",
+  "basis": "One installed-app reply, normal composer and saved provider credentials. IPC batch and presentation times share the renderer clock. The probe starts immediately before submission.",
+  "result": {
+    "visibleLength": 4102,
+    "rawLength": 4376,
+    "wordCount": 585,
+    "endMarker": true,
+    "finalMarkerRendered": true,
+    "streamEqualsFinal": true,
+    "streamHash": "26409c539100babaecccd01c85607f17d669553d72d928cde3ff51385ffc6148",
+    "finalHash": "26409c539100babaecccd01c85607f17d669553d72d928cde3ff51385ffc6148",
+    "finishAt": 94150.4
+  },
+  "status": "completed",
+  "toolsObserved": 0,
+  "modelTiers": [
+    {
+      "tier": "heavy",
+      "pinned": null
+    }
+  ],
+  "cadence": {
+    "firstIncomingMs": 34396.6,
+    "firstPaintMs": 34478.5,
+    "firstIncomingToPaintMs": 81.9,
+    "timedVisibleIntervalMs": 59643.0,
+    "incomingBatches": 250,
+    "visibleUpdates": 388,
+    "batchGaps": {
+      "n": 249,
+      "medianMs": 55.4,
+      "p95Ms": 1430.2,
+      "maxMs": 2814.8,
+      "over200Ms": 64,
+      "over500Ms": 23
+    },
+    "paintGaps": {
+      "n": 387,
+      "medianMs": 33.1,
+      "p95Ms": 549.6,
+      "maxMs": 2800.0,
+      "over200Ms": 63,
+      "over500Ms": 22
+    },
+    "quartiles": [
+      {
+        "quarter": 1,
+        "updates": 227,
+        "gaps": {
+          "n": 226,
+          "medianMs": 29.6,
+          "p95Ms": 333.5,
+          "maxMs": 516.3,
+          "over200Ms": 26,
+          "over500Ms": 1
+        }
+      },
+      {
+        "quarter": 2,
+        "updates": 118,
+        "gaps": {
+          "n": 117,
+          "medianMs": 33.5,
+          "p95Ms": 550.7,
+          "maxMs": 1416.6,
+          "over200Ms": 20,
+          "over500Ms": 7
+        }
+      },
+      {
+        "quarter": 3,
+        "updates": 9,
+        "gaps": {
+          "n": 8,
+          "medianMs": 1866.9,
+          "p95Ms": 2300.1,
+          "maxMs": 2300.1,
+          "over200Ms": 6,
+          "over500Ms": 6
+        }
+      },
+      {
+        "quarter": 4,
+        "updates": 34,
+        "gaps": {
+          "n": 33,
+          "medianMs": 33.8,
+          "p95Ms": 2701.6,
+          "maxMs": 2800.0,
+          "over200Ms": 8,
+          "over500Ms": 6
+        }
+      }
+    ],
+    "longestPauses": [
+      {
+        "startMsSinceFirstPaint": 50326.7,
+        "visibleGapMs": 2800.0,
+        "newBatchesDuringPause": 1,
+        "firstArrivalAfterPauseStartMs": 2754.3,
+        "lastArrivalBeforePaintMs": 45.7,
+        "displayedCharsAdded": 16
+      },
+      {
+        "startMsSinceFirstPaint": 53142.7,
+        "visibleGapMs": 2701.6,
+        "newBatchesDuringPause": 1,
+        "firstArrivalAfterPauseStartMs": 2656.2,
+        "lastArrivalBeforePaintMs": 45.4,
+        "displayedCharsAdded": 11
+      },
+      {
+        "startMsSinceFirstPaint": 47643.7,
+        "visibleGapMs": 2666.6,
+        "newBatchesDuringPause": 1,
+        "firstArrivalAfterPauseStartMs": 2622.5,
+        "lastArrivalBeforePaintMs": 44.1,
+        "displayedCharsAdded": 16
+      },
+      {
+        "startMsSinceFirstPaint": 45076.8,
+        "visibleGapMs": 2566.9,
+        "newBatchesDuringPause": 1,
+        "firstArrivalAfterPauseStartMs": 2522.1,
+        "lastArrivalBeforePaintMs": 44.8,
+        "displayedCharsAdded": 9
+      },
+      {
+        "startMsSinceFirstPaint": 42626.8,
+        "visibleGapMs": 2450.0,
+        "newBatchesDuringPause": 1,
+        "firstArrivalAfterPauseStartMs": 2406.7,
+        "lastArrivalBeforePaintMs": 43.3,
+        "displayedCharsAdded": 13
+      },
+      {
+        "startMsSinceFirstPaint": 40326.7,
+        "visibleGapMs": 2300.1,
+        "newBatchesDuringPause": 1,
+        "firstArrivalAfterPauseStartMs": 2260.1,
+        "lastArrivalBeforePaintMs": 40.0,
+        "displayedCharsAdded": 5
+      },
+      {
+        "startMsSinceFirstPaint": 38143.3,
+        "visibleGapMs": 2183.4,
+        "newBatchesDuringPause": 1,
+        "firstArrivalAfterPauseStartMs": 2138.5,
+        "lastArrivalBeforePaintMs": 44.9,
+        "displayedCharsAdded": 7
+      },
+      {
+        "startMsSinceFirstPaint": 36076.8,
+        "visibleGapMs": 2066.5,
+        "newBatchesDuringPause": 1,
+        "firstArrivalAfterPauseStartMs": 2031.6,
+        "lastArrivalBeforePaintMs": 34.9,
+        "displayedCharsAdded": 13
+      }
+    ],
+    "framesOver34Ms": 0,
+    "maxLateFrameMs": 0,
+    "mainThreadTasksOver50Ms": [],
+    "scrollGapAtObservedPaints": {
+      "n": 388,
+      "maxPixels": 78,
+      "p95Pixels": 43
+    }
+  },
+  "configuredProvider": "NVIDIA NIM",
+  "threadSnapshotMatched": true,
+  "requestedWordRange": [
+    900,
+    1100
+  ],
+  "limitations": [
+    "One live provider request. The reply ended below the requested word range and below the 8192-character high-length renderer cadence.",
+    "The upstream boundary is arrival in renderer IPC. Provider, network and engine timing were not separately captured.",
+    "Presentation timestamps are sampled on animation frames. The probe ran at the current window size and motion preference."
+  ]
+}

@@ -36,6 +36,10 @@ function binName(): string {
 }
 
 function binDir(): string {
+  // The Desktop engine lives in a sealed app bundle. Share one cache across its project workers.
+  if (process.env.BIMAX_DESKTOP_ONE_MODEL === '1') {
+    return path.join(os.homedir(), '.bimax', 'cache', 'codebase-memory', VERSION, `${getPlatform()}-${getArch()}`);
+  }
   return path.join(pkgRoot(), 'vendor', 'codebase-memory', 'bin');
 }
 
@@ -136,10 +140,13 @@ export function ensureBinary(): Promise<string | null> {
     const archiveName = assetName();
     const url = `https://github.com/${REPO}/releases/download/v${VERSION}/${archiveName}`;
     const ext = archiveName.endsWith('.zip') ? 'zip' : 'tar.gz';
-    fs.mkdirSync(binDir(), { recursive: true });
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cbm-'));
-    const tmpArchive = path.join(tmpDir, `cbm.${ext}`);
+    let tmpDir: string | undefined;
     try {
+      const directory = path.dirname(target);
+      fs.mkdirSync(directory, { recursive: true });
+      // Stage on the same volume so other workers only see a fully extracted executable.
+      tmpDir = fs.mkdtempSync(path.join(directory, 'provision-'));
+      const tmpArchive = path.join(tmpDir, `cbm.${ext}`);
       Logger.info(`[codebase-memory] provisioning v${VERSION} for ${getPlatform()}/${getArch()} (one-time)...`);
       await download(url, tmpArchive);
       await verifyChecksum(tmpArchive, archiveName);
@@ -154,22 +161,23 @@ export function ensureBinary(): Promise<string | null> {
       if (!path.resolve(extracted).startsWith(path.resolve(tmpDir) + path.sep)) {
         throw new Error('Path traversal detected in archive');
       }
-      fs.copyFileSync(extracted, target);
-      fs.chmodSync(target, 0o755);
+      fs.chmodSync(extracted, 0o755);
       // macOS: strip the Gatekeeper quarantine flag so the binary can be spawned.
       if (process.platform === 'darwin') {
-        try { execFileSync('xattr', ['-d', 'com.apple.quarantine', target]); } catch { /* not quarantined */ }
+        try { execFileSync('xattr', ['-d', 'com.apple.quarantine', extracted]); } catch { /* not quarantined */ }
       }
+      fs.renameSync(extracted, target);
       Logger.info('[codebase-memory] binary ready');
       return target;
     } catch (err: any) {
       Logger.warn(`[codebase-memory] provisioning failed: ${err?.message || err}`);
-      provisioning = null; // allow a later retry
       return null;
     } finally {
-      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      if (tmpDir) {
+        try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      }
     }
-  })();
+  })().finally(() => { provisioning = null; });
   return provisioning;
 }
 

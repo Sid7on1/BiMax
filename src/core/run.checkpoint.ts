@@ -9,8 +9,8 @@ import {
   verificationFromPreviousBoot, verificationWasStopped, type VerificationJob,
 } from './run.verification';
 import { reportedNodeTests } from '../mind/outcome.sensor';
-import { isEvidenceCommand } from '../mind/epistemic.ledger';
-import { stageFiles, validRepairStages, type RepairStage } from './run.stages';
+import { isEvidenceCommand, isPythonUnittestCommand } from '../mind/epistemic.ledger';
+import { MAX_RUN_STEPS, stageFiles, validRepairStages, type RepairStage } from './run.stages';
 import type { RunTokenPhase } from '../governor/token.ledger';
 import { generalRepairOutputMatches, type GeneralRepairCheck } from './general.repair.check';
 
@@ -24,6 +24,8 @@ export interface RunStep {
   state: 'started' | 'finished' | 'failed' | 'interrupted';
   path?: string;
   hash?: string;
+  /** Matching before/after fingerprints for an edit that failed validation before writing. */
+  rejectedEditFingerprint?: string;
   exitCode?: number;
   passedTests?: number;
   checkConfirmed?: true;
@@ -62,7 +64,6 @@ export type RunTimeline = Pick<RunCheckpoint, 'id' | 'title' | 'status' | 'recov
   canStop: boolean;
 };
 
-const MAX_STEPS = 128;
 const MAX_BYTES = 256 * 1024;
 const MAX_HASH_BYTES = 8 * 1024 * 1024;
 const ID = /^[\w-]{1,80}$/;
@@ -90,7 +91,7 @@ export function readRunCheckpoint(file: string, root: string): RunCheckpoint | n
       offset += length;
     }
     const value = JSON.parse(bytes.toString('utf8')) as RunCheckpoint;
-    if (value?.version !== 1 || value.root !== root || !ID.test(value.id) || !Array.isArray(value.steps) || value.steps.length > MAX_STEPS
+    if (value?.version !== 1 || value.root !== root || !ID.test(value.id) || !Array.isArray(value.steps) || value.steps.length > MAX_RUN_STEPS
       || (value.verificationCommand !== undefined && (typeof value.verificationCommand !== 'string'
         || value.verificationCommand.length > 400 || !checkpointVerificationCommand(value.verificationCommand)))
       || (value.stages !== undefined && (!value.repair || !value.verify || !validRepairStages(value.stages)))
@@ -117,7 +118,7 @@ export function writeRunCheckpoint(file: string, checkpoint: RunCheckpoint): voi
   } finally { fs.rmSync(temporary, { force: true }); }
 }
 
-function fileHash(root: string, proposed: string): { path: string; hash: string } | undefined {
+function fileHash(root: string, proposed: string): { path: string; hash: string; fingerprint: string } | undefined {
   try {
     const target = fs.realpathSync(path.resolve(root, proposed));
     const relative = path.relative(fs.realpathSync(root), target);
@@ -129,7 +130,11 @@ function fileHash(root: string, proposed: string): { path: string; hash: string 
       const bytes = fs.readFileSync(fd);
       const after = fs.fstatSync(fd);
       if (bytes.length !== before.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) return undefined;
-      return { path: relative, hash: createHash('sha256').update(bytes).digest('hex') };
+      const hash = createHash('sha256').update(bytes).digest('hex');
+      const fingerprint = createHash('sha256').update(JSON.stringify([
+        hash, after.dev, after.ino, after.nlink, after.mode, after.mtimeMs, after.ctimeMs,
+      ])).digest('hex');
+      return { path: relative, hash, fingerprint };
     } finally { fs.closeSync(fd); }
   } catch { return undefined; }
 }
@@ -140,14 +145,25 @@ export interface VerificationRetry { stepId: string; command: string; timeout: n
 
 /** Replay the ledger against the approved plan. Edits can arrive in any order within one stage. */
 function stageProgress(checkpoint: RunCheckpoint, stages: RepairStage[]) {
-  const effects = checkpoint.steps.filter(step => step.kind !== 'read');
+  const effects: RunStep[] = [];
   const checks: RunStep[] = [];
+  const rejectedEdits = new Map<string, string>();
   let pending = new Set(stageFiles(stages[0]));
-  for (const step of effects) {
+  for (const step of checkpoint.steps) {
+    if (step.kind === 'read') continue;
     const stage = stages[checks.length];
+    if (stage && checkpoint.planApproval === 'approved' && step.state === 'failed' && step.kind === 'edit'
+      && step.tool === 'EditFileTool' && step.path && pending.has(step.path)
+      && step.rejectedEditFingerprint && /^[0-9a-f]{64}$/.test(step.rejectedEditFingerprint)) {
+      if (rejectedEdits.has(step.path) && rejectedEdits.get(step.path) !== step.rejectedEditFingerprint) return undefined;
+      rejectedEdits.set(step.path, step.rejectedEditFingerprint);
+      continue;
+    }
     if (!stage || step.state !== 'finished') return undefined;
+    effects.push(step);
     if (step.kind === 'edit') {
       if (step.tool !== 'EditFileTool' || !step.path || !step.hash || !pending.delete(step.path)) return undefined;
+      rejectedEdits.delete(step.path);
       continue;
     }
     if (pending.size || step.kind !== 'command' || step.tool !== 'BashTool' || step.exitCode !== 0 || step.background
@@ -158,12 +174,30 @@ function stageProgress(checkpoint: RunCheckpoint, stages: RepairStage[]) {
     const next = stages[checks.length];
     pending = new Set(next ? stageFiles(next) : []);
   }
-  return { effects, checks, pending };
+  return { effects, checks, pending, rejectedEdits };
+}
+
+function rejectedEditDrift(root: string, rejectedEdits: ReadonlyMap<string, string>): boolean {
+  return [...rejectedEdits].some(([file, fingerprint]) => {
+    const current = fileHash(root, file);
+    return current?.path !== file || current.fingerprint !== fingerprint;
+  });
 }
 
 function savedGeneralCheck(checkpoint: RunCheckpoint, step: RunStep): GeneralRepairCheck | undefined {
   if (checkpoint.planApproval !== 'approved' || step.kind !== 'command' || step.tool !== 'BashTool' || step.background) return undefined;
-  return checkpoint.stages?.find(stage => stage.command === step.label)?.generalCheck;
+  const offset = checkpoint.steps.indexOf(step);
+  if (offset < 0) return undefined;
+  const stage = checkpoint.stages?.[checkpoint.steps.slice(0, offset).filter(entry => entry.kind === 'command').length];
+  return stage?.command === step.label ? stage?.generalCheck : undefined;
+}
+
+function confirmApprovedCheck(checkpoint: RunCheckpoint, step: RunStep, output: { stdout?: unknown; stderr?: unknown }): void {
+  const general = savedGeneralCheck(checkpoint, step);
+  const structured = javascriptRepairCheck(step.label) || isPythonUnittestCommand(step.label);
+  if (general && !generalRepairOutputMatches(general, output)) return;
+  if (!general || structured) step.passedTests = approvedRepairTestPasses(step.label, output, checkpoint.root);
+  if (general && (!structured || step.passedTests)) step.checkConfirmed = true;
 }
 
 function retryArgs(step: RunStep): VerificationRetry | undefined {
@@ -177,6 +211,7 @@ function retryArgs(step: RunStep): VerificationRetry | undefined {
 export class RunRecorder {
   private blocked = false;
   private stoppedVerification = false;
+  private readonly editStarts = new WeakMap<RunStep, ReturnType<typeof fileHash>>();
   get checkpointFile(): string { return this.file; }
   get id(): string { return this.value.id; }
   get tracksVerification(): boolean { return this.value.verify; }
@@ -192,7 +227,8 @@ export class RunRecorder {
   }
 
   private readonly priorEdits: boolean;
-  constructor(private file: string, private value: RunCheckpoint, private continuing = false, private retry?: VerificationRetry) {
+  constructor(private file: string, private value: RunCheckpoint, private continuing = false, private retry?: VerificationRetry,
+    private onSaved?: (id: string) => void) {
     this.priorEdits = value.steps.some(step => step.kind === 'edit');
     this.save();
   }
@@ -200,6 +236,7 @@ export class RunRecorder {
   private save(): void {
     try { writeRunCheckpoint(this.file, this.value); }
     catch (error) { this.blocked = true; throw error; }
+    try { this.onSaved?.(this.value.id); } catch { /* A notification failure cannot invalidate a durable write. */ }
   }
 
   confirmPlanDecision(stages?: RepairStage[]): void {
@@ -211,26 +248,43 @@ export class RunRecorder {
     this.save();
   }
 
+  requestRepairPlan(): boolean {
+    if (this.blocked || this.value.steps.some(step => step.kind !== 'read')) return false;
+    this.value.repair = true;
+    this.value.verify = true;
+    delete this.value.verificationCommand;
+    this.value.planApproval = 'pending';
+    this.value.steps = [];
+    this.save();
+    return true;
+  }
+
   begin(tool: string, args: Record<string, unknown>): RunStep {
     if (this.blocked) throw new Error('The run checkpoint could not be saved. No further tools were started.');
     if (this.awaitingPlanApproval) throw new RunReplayRefusal('Approve the repair plan before starting tools.');
     if (this.stoppedVerification) throw new RunReplayRefusal('Verification was interrupted. Choose Resume to retry the saved check.');
-    if (this.value.steps.length >= MAX_STEPS) throw new Error('This run reached its checkpoint limit. Review the recorded work before continuing.');
+    if (this.value.steps.length >= MAX_RUN_STEPS) throw new Error('This run reached its checkpoint limit. Review the recorded work before continuing.');
     const kind = READS.has(tool) ? 'read' : EDITS.has(tool) ? 'edit' : tool === 'BashTool' ? 'command' : 'other';
     const location = typeof args.path === 'string' ? args.path : typeof args.file_path === 'string' ? args.file_path : undefined;
     const retry = this.retry;
+    let editStart: ReturnType<typeof fileHash>;
     if (this.value.stages && kind !== 'read') {
       const progress = stageProgress(this.value, this.value.stages);
       const stage = progress && this.value.stages[progress.checks.length];
       if (!progress || !stage) throw new RunReplayRefusal('There is no pending staged edit or check. Inspect the recorded results.');
+      if (rejectedEditDrift(this.value.root, progress.rejectedEdits))
+        throw new RunReplayRefusal('A rejected edit target changed on disk. Inspect the current diff in Review.');
       const { pending } = progress;
+      const file = pending.size && tool === 'EditFileTool' && location ? fileHash(this.value.root, location) : undefined;
+      const lastEdit = file && progress.effects.filter(effect => effect.kind === 'edit' && effect.path === file.path).at(-1);
       const allowed = pending.size
-        ? tool === 'EditFileTool' && !!location && pending.has(fileHash(this.value.root, location)?.path ?? '')
+        ? file && pending.has(file.path) && (!lastEdit || lastEdit.hash === file.hash)
         : tool === 'BashTool' && args.background !== true && typeof args.command === 'string'
           && (stage.generalCheck ? args.command === stage.command : normalizeVerificationCommand(args.command) === stage.command);
       if (!allowed) throw new RunReplayRefusal(pending.size
         ? `The only pending ${pending.size === 1 ? 'edit is' : 'edits are'} ${[...pending].join(', ')}. Finished effects are kept.`
         : `The pending verification is ${stage.command}. Finished effects are kept.`);
+      if (this.value.planApproval === 'approved' && file) editStart = file;
     } else if (retry) {
       if (tool !== 'BashTool' || args.command !== retry.command || args.timeout !== retry.timeout || args.background
         || this.value.steps.some(step => step.retryOf === retry.stepId)) {
@@ -254,6 +308,7 @@ export class RunRecorder {
       ...(kind === 'edit' && location ? { path: location.slice(0, 4096) } : {}),
     };
     this.value.steps.push(step);
+    if (editStart) this.editStarts.set(step, editStart);
     // A new effect can invalidate a check. Even a command with an unknown result may have written files.
     if (kind !== 'read') delete this.value.verification;
     try { this.save(); }
@@ -294,25 +349,28 @@ export class RunRecorder {
     this.save();
   }
 
-  finish(step: RunStep, ok: boolean, exitCode?: number, output?: string): void {
-    if (step.state === 'interrupted') return;
+  finish(step: RunStep, ok: boolean, exitCode?: number, output?: string, editValidationRejected = false): void {
+    if (step.state !== 'started') return;
     const proof = ok && step.path ? fileHash(this.value.root, step.path) : undefined;
+    const before = this.editStarts.get(step);
+    this.editStarts.delete(step);
+    const after = !ok && editValidationRejected && before && step.path ? fileHash(this.value.root, step.path) : undefined;
+    if (before && after?.path === before.path && after.fingerprint === before.fingerprint) {
+      step.path = before.path;
+      step.rejectedEditFingerprint = after.fingerprint;
+    }
     const settled = ok && (step.kind !== 'command' || (!step.background && Number.isInteger(exitCode)));
     if (settled && step.kind === 'command' && exitCode === 0 && this.value.planApproval === 'approved' && output) {
-      try {
-        const check = savedGeneralCheck(this.value, step);
-        const result = JSON.parse(output);
-        if (check) {
-          if (generalRepairOutputMatches(check, result)) step.checkConfirmed = true;
-        } else step.passedTests = approvedRepairTestPasses(step.label, result, this.value.root);
-      } catch { /* An unreadable result does not verify the stage. */ }
+      try { confirmApprovedCheck(this.value, step, JSON.parse(output)); }
+      catch { /* An unreadable result does not verify the stage. */ }
     }
-    Object.assign(step, { state: settled ? 'finished' : 'failed', exitCode, ...proof });
+    Object.assign(step, { state: settled ? 'finished' : 'failed', exitCode, ...(proof && { path: proof.path, hash: proof.hash }) });
     if (step.passedTests || step.checkConfirmed) this.value.verification = { step: step.id, command: step.label, passes: step.passedTests };
     try { this.save(); }
     catch (error) {
       step.state = 'started';
       delete step.hash;
+      delete step.rejectedEditFingerprint;
       delete step.exitCode;
       delete step.passedTests;
       delete step.checkConfirmed;
@@ -325,7 +383,7 @@ export class RunRecorder {
     if (!ok) return;
     const recent = this.value.steps.filter(step => step.kind !== 'read').at(-1);
     if (recent?.kind !== 'command' || recent.state !== 'finished' || recent.exitCode !== 0
-      || (this.value.planApproval === 'approved' && !recent.passedTests)
+      || (this.value.planApproval === 'approved' && !recent.passedTests && !recent.checkConfirmed)
       || recent.label !== redactForLedger(command).slice(0, 400) || command.length > 400) return;
     this.value.verification = { step: recent.id, command: recent.label, passes: recent.passedTests ?? passes,
       ...(files?.length ? { files: files.slice(0, 24).map(file => redactForLedger(file).slice(0, 512)) } : {}) };
@@ -424,9 +482,7 @@ export async function recoverVerification(file: string, checkpoint: RunCheckpoin
   step.state = 'finished';
   step.exitCode = result.code;
   if (result.code === 0 && checkpoint.planApproval === 'approved') {
-    if (general) {
-      if (generalRepairOutputMatches(general, result)) step.checkConfirmed = true;
-    } else step.passedTests = approvedRepairTestPasses(step.label, result, checkpoint.root);
+    confirmApprovedCheck(checkpoint, step, result);
   }
   const report = result.code === 0
     ? reportedNodeTests(step.label, JSON.stringify({ stdout: result.stdout, stderr: result.stderr }), checkpoint.root, checkpoint.root)
@@ -460,13 +516,16 @@ export async function reconcileRun(checkpoint: RunCheckpoint): Promise<{
       return { complete: false, note: 'A stage has an unconfirmed or failed effect. Inspect the recorded steps in Review.' };
     }
     const { effects, checks, pending } = progress;
-    for (const step of effects) {
-      if (step.kind === 'edit' && !await checkFile(checkpoint.root, step.path!, step.hash!))
+    if (rejectedEditDrift(checkpoint.root, progress.rejectedEdits))
+      return { complete: false, note: 'A rejected edit target changed on disk. Inspect the current diff in Review.' };
+    const latestEdits = new Map(effects.filter(step => step.kind === 'edit').map(step => [step.path!, step.hash!]));
+    for (const [file, hash] of latestEdits) {
+      if (!await checkFile(checkpoint.root, file, hash))
         return { complete: false, note: 'A completed stage edit changed on disk. Inspect the current diff in Review.' };
     }
     const finished = checks.length;
     const done = checkpoint.stages.slice(0, finished).map((stage, index) => {
-      const passes = checks[index].passedTests;
+      const passes = checks[index].passedTests ?? (checkpoint.verification?.step === checks[index].id ? checkpoint.verification.passes : undefined);
       const proof = stage.generalCheck?.successLine ? ` and reported ${JSON.stringify(stage.generalCheck.successLine)}`
         : passes ? ` and ${passes} passing ${passes === 1 ? 'test' : 'tests'}` : '';
       return `Edited ${stageFiles(stage).join(', ')}. ${stage.command} finished with exit code 0${proof}.`;

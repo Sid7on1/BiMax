@@ -30,6 +30,7 @@ export async function writeFileContent(root: string | ProjectFiles, rel: unknown
 export interface SessionMetaRecord {
   id: string;
   title: string;
+  summary?: string;
   cwd: string;
   startedAt: string;
   endedAt?: string;
@@ -53,6 +54,7 @@ export async function readSessionMeta(root: string | ProjectFiles): Promise<Sess
         out.push({
           id: String(m.id ?? ''),
           title: String(m.title ?? ''),
+          summary: typeof m.summary === 'string' ? m.summary : undefined,
           cwd: String(m.cwd ?? ''),
           startedAt: String(m.startedAt ?? ''),
           endedAt: m.endedAt ? String(m.endedAt) : undefined,

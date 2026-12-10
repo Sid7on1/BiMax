@@ -62,16 +62,6 @@ bash scripts/prepare-engine.sh "$target"
 # It runs the bundle the way the app does: a worker thread inside the app's process (record 64).
 npx electron scripts/verify-engine.js
 
-# Computer Use staging removed 2026-09-04. Bimax has shipped code-only since the 2026-09-02 reset,
-# and electron-builder.yml declares no `mac.extraFiles`, so the four binaries prepare-native.sh
-# built (BimaxCuService.xpc, bimax-cu-bridge, bimax-desktop-helper, bimax-mac-capability) were
-# compiled and then never packaged. The script also `rm -rf`s native-service/ BEFORE compiling, so a
-# CU build failure destroyed the staged directory on the release path — a failure mode the product
-# no longer has any reason to carry. scripts/prepare-native.sh remains on disk, unreferenced.
-
-echo "→ Bimax CU native runtime"
-bash scripts/build-computer-use.sh "$ARCH"
-
 echo "→ voice helper"
 bash scripts/build-voice.sh "$ARCH"
 

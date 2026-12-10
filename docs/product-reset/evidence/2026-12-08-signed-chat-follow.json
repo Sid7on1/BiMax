@@ -1,0 +1,141 @@
+{
+  "schemaVersion": 1,
+  "scope": "Matched long-chat streaming interval in locally signed Electron bundles on one Mac.",
+  "host": {
+    "chip": "Apple M3",
+    "macOS": "27.2.1"
+  },
+  "fixture": {
+    "authoredMarkdownCharacters": 25460,
+    "viewport": [
+      720,
+      620
+    ],
+    "streamChunks": 70,
+    "nominalChunkCadenceMs": 30,
+    "provider": "scripted local OpenAI-compatible endpoint",
+    "timelineReads": "CDP breakpoint at the actual packaged timeline runState call site",
+    "sidebarBroadcasts": "Desktop preload threads.onList subscription"
+  },
+  "baseline": {
+    "appAsarSha256": "32fdde02e8525db5fba9e3ea29ad8ddd92ef2df79cae401c1de858cf52d3d3a2",
+    "positionBefore": {
+      "top": 20575,
+      "gap": 0,
+      "visible": true,
+      "exists": true
+    },
+    "positionAfter": {
+      "top": 33206,
+      "gap": 3043,
+      "visible": false,
+      "exists": true
+    },
+    "stream": {
+      "lists": 18,
+      "stream": 70,
+      "checkpoints": 0,
+      "reads": 22
+    }
+  },
+  "updated": {
+    "appAsarSha256": "28aea456438777343e849ae361240b836cb9f00f13f2503d02c578d49e1ea6d0",
+    "positionBefore": {
+      "top": 20575,
+      "gap": 0,
+      "visible": true,
+      "exists": true
+    },
+    "positionAfter": {
+      "top": 37459,
+      "gap": -1,
+      "visible": true,
+      "exists": true
+    },
+    "stream": {
+      "lists": 0,
+      "stream": 70,
+      "checkpoints": 0,
+      "reads": 0
+    },
+    "streamWindowEvents": [
+      "health"
+    ],
+    "readingHistory": {
+      "before": {
+        "top": 36809,
+        "gap": 649,
+        "visible": false,
+        "exists": true
+      },
+      "after": {
+        "top": 36809,
+        "gap": 1647,
+        "visible": false,
+        "exists": true
+      }
+    },
+    "jumpAvailable": true,
+    "jump": {
+      "top": 38456.5,
+      "gap": -0.5,
+      "visible": true,
+      "exists": true
+    },
+    "resumed": {
+      "top": 39354,
+      "gap": 0,
+      "visible": true,
+      "exists": true
+    },
+    "layout": {
+      "windowWidth": 720,
+      "outerOverflow": 0,
+      "chatOverflow": 0,
+      "tableWidth": 211,
+      "tableScrollable": 29,
+      "scrollLeft": 29,
+      "heading": "Package",
+      "headingFragments": 1,
+      "wordWrap": "normal",
+      "outputsVisible": true
+    },
+    "verification": {
+      "runningTimeline": "Running verification\n\nnpm test\n\nStop\nReview\nModel usage by phase\n1 recorded step",
+      "completedTimeline": "Run complete\n\nCheck passed\n\nnpm test\nReview\nModel usage by phase\n1 recorded step",
+      "checkpoint": [
+        {
+          "state": "finished",
+          "exitCode": 0
+        }
+      ],
+      "commandExecutions": 1,
+      "toolReceipts": 1,
+      "fixtureSourcePreserved": true,
+      "checkpointEventsAcrossJourney": 7
+    },
+    "final": {
+      "top": 34592.5,
+      "gap": 0.5,
+      "visible": true,
+      "exists": true
+    },
+    "reopened": {
+      "top": 20942.5,
+      "gap": 0.5,
+      "visible": true,
+      "exists": true
+    },
+    "reopenedMatches": 1
+  },
+  "checks": {
+    "strictDeepSignature": true,
+    "desktopPackage": true,
+    "typecheck": true,
+    "desktopAndFocusedEngineTests": 1269,
+    "suites": 140,
+    "rendererJourney": "J13",
+    "rendererJourneyFaultsRejected": 2,
+    "alteredObservationsRejected": 11
+  }
+}

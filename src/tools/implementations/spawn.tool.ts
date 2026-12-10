@@ -19,6 +19,7 @@ import {
 } from '../../core/subagent.capacity';
 import { formatSubAgentResult } from '../../core/subagent.result';
 import { powerThrottleAdvice } from '../../governor/power.monitor';
+import { teamText, type SubAgentTeam } from '../../core/subagent.context';
 
 export function createSpawnSubagentTool(governor: IGovernor, registry: ToolRegistry, llmAdapter: LlmAdapter): BuiltTool {
   return buildTool({
@@ -28,7 +29,7 @@ export function createSpawnSubagentTool(governor: IGovernor, registry: ToolRegis
 Use it when work can genuinely run in parallel (independent sub-tasks across disjoint files) or when a big exploration would flood your own context. Do NOT use it for small sequential steps — doing those yourself is faster than a spawn round-trip.
 
 # How to spawn well
-- **Self-contained prompt:** The sub-agent boots with a BLANK memory — no conversation history, no idea what the user said. Its prompt must carry everything: the goal, relevant file paths, constraints, what "done" looks like, and what to report back.
+- **Self-contained prompt:** Give the worker a clear assignment, relevant paths, constraints, and verification steps. It also gets the bounded user request, updates from peers on the same task, and access to the project's saved memory. Launch independent assignments before waiting for results.
 - **Disjoint scopes:** Give each parallel sibling a \`scope\` that doesn't overlap the others. Coordinated writable overlaps are blocked unless isolated in worktrees; two agents on the same files waste time and require merge validation.
 - **Outcome assignment:** When an outcome task graph is active, pass \`outcome_task_id\`. The engine checks dependencies, critical-path capacity, and edit-scope safety, then owns the task↔agent link.
 - **Worktree when editing in parallel:** Set \`isolation: "worktree"\` whenever the sub-agent will EDIT files while siblings run — each gets its own git worktree + branch, so they can never clobber each other. Read-only agents don't need it.
@@ -154,6 +155,7 @@ Use it when work can genuinely run in parallel (independent sub-tasks across dis
 
       const taskId = `subagent-${randomUUID()}`;
       const outcomeSessionId = outcomeManager?.activeSessionId() || '';
+      const team = context?.subAgentTeam as SubAgentTeam | undefined;
 
       if (outcomeManager && outcomeTask) {
         try { outcomeManager.assignTask(outcomeTask.id, taskId, runtimeLimit); }
@@ -168,6 +170,9 @@ Use it when work can genuinely run in parallel (independent sub-tasks across dis
       globalSubAgentManager.spawnWorker(taskId, {
         agentType,
         prompt: assignmentPrompt,
+        ...(team ? { team: { id: team.id, request: teamText(team.request, 2200) } } : {}),
+        ...(context?.projectMemoryRoot ? { projectMemoryRoot: context.projectMemoryRoot } : {}),
+        ...(context?.preferredSubAgentKeyId ? { preferredKeyId: context.preferredSubAgentKeyId } : {}),
         cwd: currentCwd,
         parentMode: parentMode,
         scope,
@@ -179,7 +184,7 @@ Use it when work can genuinely run in parallel (independent sub-tasks across dis
         ...(outcomeSessionId ? { outcomeSessionId } : {}),
         ...(model ? { model } : {}),
         ...(isolation === 'worktree' ? { isolation: 'worktree' as const } : {}),
-        ...(outcomeTask?.mutates && isolation === 'worktree' ? { isolationRequired: true } : {}),
+        ...((team || outcomeTask?.mutates) && isolation === 'worktree' ? { isolationRequired: true } : {}),
       }).then(result => {
         Logger.info(`[SpawnSubagentTool] Sub-agent ${taskId} finished successfully.`);
         // Surface the result instead of discarding it (the prior code only logged). Posted as a

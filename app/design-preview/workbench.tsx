@@ -1,5 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import { Inspector } from '../src/renderer/src/components/Inspector';
+import { InspectorToggle } from '../src/renderer/src/components/TitleBar';
 import { inspectorTabs, resolveWorkbenchTab, type WorkbenchTab } from '../src/renderer/src/inspector.model';
 
 /**
@@ -162,7 +163,6 @@ function Workbench({ openFiles: initial, tab }: { openFiles: string[]; tab: Work
       tabs={tabs}
       active={active}
       onTab={(next) => { setRequested(next); if (next.kind === 'file') setLastFile(next.path); }}
-      onClose={() => {}}
       review={REVIEW as never}
       gitStatus={GIT_STATUS as never}
       checkpoints={[]}
@@ -209,6 +209,7 @@ function Stage({
         style={{
           width,
           height: 540,
+          position: 'relative',
           overflow: 'hidden',
           borderRadius: 14,
           background: 'linear-gradient(140deg, #2f4858 0%, #6d597a 38%, #b56576 66%, #e8a598 100%)',
@@ -216,6 +217,7 @@ function Stage({
         }}
       >
         <Workbench openFiles={openFiles} tab={tab} />
+        <InspectorToggle open onToggle={() => {}} />
       </div>
     </figure>
   );

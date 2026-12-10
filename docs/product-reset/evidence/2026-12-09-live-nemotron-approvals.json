@@ -1,0 +1,119 @@
+{
+  "product": "Bimax Desktop",
+  "build": {
+    "installedPath": "/Applications/Bimax.app",
+    "engineSha256": "1e36da8ec10dce849c15d14d4888778953a8fd494be62b38b1100099640fd126",
+    "asarSha256": "f7e20be78e286e1b0eb9ba44ae428ada4ab73cbbc79e92d7133ff908d5d4ead0"
+  },
+  "provider": "NVIDIA NIM",
+  "model": "nvidia/nemotron-3-ultra-550b-a55b",
+  "date": "2026-12-09",
+  "scope": "Installed binary, disposable user profile and plain project folder",
+  "firstAttempt": {
+    "outcome": "invalid",
+    "reason": "Permission-menu control did not open in the test viewport, before a provider request",
+    "startedAt": "2026-12-09T16:07:55.478Z",
+    "endedAt": "2026-12-09T16:08:38.834Z"
+  },
+  "ask": {
+    "startedAt": "2026-12-09T16:08:53.841Z",
+    "outcome": "completed",
+    "elapsedMs": 31250,
+    "toolCalls": [
+      {
+        "tool": "ReadFileTool",
+        "status": "success"
+      },
+      {
+        "tool": "EditFileTool",
+        "status": "success"
+      },
+      {
+        "tool": "ReadFileTool",
+        "status": "success"
+      }
+    ],
+    "approvals": [
+      {
+        "kind": "prompt",
+        "beforeApproval": "status = \"pending\"\n",
+        "visible": true
+      },
+      {
+        "kind": "diff",
+        "beforeApproval": "status = \"pending\"\n",
+        "visible": true
+      }
+    ],
+    "final": "status = \"approved\"\n"
+  },
+  "initialAutomatic": {
+    "outcome": "completed",
+    "elapsedMs": 10704,
+    "toolCalls": [
+      {
+        "tool": "WriteFileTool",
+        "status": "success"
+      },
+      {
+        "tool": "ReadFileTool",
+        "status": "success"
+      }
+    ],
+    "approvals": 0,
+    "final": "badge = \"ready\"",
+    "omittedRequestedTrailingNewline": true
+  },
+  "automaticRetest": {
+    "startedAt": "2026-12-09T16:33:28.342Z",
+    "outcome": "completed",
+    "elapsedMs": 11024,
+    "toolCalls": [
+      {
+        "tool": "WriteFileTool",
+        "status": "success"
+      }
+    ],
+    "approvals": 0,
+    "final": "badge = \"ready\""
+  },
+  "existingFileDenied": {
+    "guarded": true,
+    "kind": "prompt",
+    "beforeApproval": "status = \"approved\"\n",
+    "outcome": "completed",
+    "elapsedMs": 13022,
+    "toolCalls": [
+      {
+        "tool": "ReadFileTool",
+        "status": "success"
+      },
+      {
+        "tool": "EditFileTool",
+        "status": "error"
+      }
+    ],
+    "final": "status = \"approved\"\n"
+  },
+  "settingsPreserved": true,
+  "unrelatedFilePreserved": true,
+  "grader": {
+    "passed": true,
+    "rejectedMutations": [
+      "write before approval",
+      "missing approval observation",
+      "double write",
+      "wrong bytes",
+      "missing file",
+      "auto still prompts",
+      "provider timeout",
+      "unchecked existing-file replacement",
+      "write after denial"
+    ]
+  },
+  "screenshotSha256": {
+    "ask": "4810cc0b79a5d5c24dbea9a2a20babeb1f02365e6cbf27aa94a48ae0c49e7d75",
+    "existingFile": "39965d22d0c66dbb818ae1d6bc02aa547920955d273423ff376b4e99c10819eb"
+  },
+  "qualification": "One live model and local install. Wider provider and X01 qualification are still Target."
+}

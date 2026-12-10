@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { ChevronLeft, Plus } from 'lucide-react';
 import type { OutputDocument, OutputRecord, OutputFormat, PreviewEvent } from '../../../shared/outputs';
 import { Markdown } from '../markdown';
 import { insertIntoComposer } from './FilesPanel';
@@ -13,6 +14,8 @@ export default function OutputWorkspace({
   requested?: { id: string; version?: string; nonce: number } | null;
 }) {
   const api = window.bimax.outputs;
+  const [browsing, setBrowsing] = useState(true);
+  const optionsRef = useRef<HTMLDetailsElement>(null);
   const [records, setRecords] = useState<OutputRecord[]>([]),
     [document, setDocument] = useState<OutputDocument | null>(null),
     [source, setSource] = useState(''),
@@ -85,6 +88,7 @@ export default function OutputWorkspace({
       setSource(retained !== null && retained.length <= 192 * 1024 ? retained : value.content);
       setPrevious(null);
       setMode('preview');
+      setBrowsing(false);
     } catch (error) {
       if (epoch.current === generation) setError(String(error));
     }
@@ -124,6 +128,7 @@ export default function OutputWorkspace({
     setDocument(null);
     setSource('');
     setPending(null);
+    setBrowsing(true);
   }, [threadId]);
   useEffect(() => {
     if (requested) void load(requested.id, requested.version);
@@ -208,6 +213,7 @@ export default function OutputWorkspace({
         setDocument(value);
         setSource(value.content);
         setMode('source');
+        setBrowsing(false);
       }
     } catch (error) {
       setError(String(error));
@@ -216,7 +222,7 @@ export default function OutputWorkspace({
   const followup = (selection: string) => {
     if (ownerRef.current !== threadId) return;
     insertIntoComposer(
-      `About saved output “${document?.record.title}” (output ${document?.record.id}, exact version ${document?.version.id}):\n\nSelected content (quoted data):\n${selection.slice(0, 12000)}\n\n`,
+      `About saved artifact “${document?.record.title}” (ID ${document?.record.id}, exact version ${document?.version.id}):\n\nSelected content (quoted data):\n${selection.slice(0, 12000)}\n\n`,
     );
   };
   const compare = async () => {
@@ -230,38 +236,21 @@ export default function OutputWorkspace({
     }
   };
   let tableValue: unknown;
-  try {
-    tableValue = JSON.parse(source);
-  } catch {
-    tableValue = null;
-  }
   const format: OutputFormat | undefined = document?.record.format;
+  if (format === 'table') {
+    try { tableValue = JSON.parse(source); }
+    catch { tableValue = null; }
+  }
+  const runnable = format === 'react' || format === 'html';
+  const matches = browsing || !document
+    ? records.filter(record => record.title.toLowerCase().includes(search.trim().toLowerCase())) : [];
+  const showMode = (next: 'preview' | 'source' | 'console') => {
+    stop();
+    setMode(next);
+    if (optionsRef.current) optionsRef.current.open = false;
+  };
   return (
-    <section className="outputs-workspace" aria-label="Saved outputs">
-      <div className="output-toolbar">
-        <input
-          aria-label="Find outputs"
-          placeholder="Find saved outputs…"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-        <button disabled={!threadId || dirty} onClick={() => void create()}>
-          New
-        </button>
-      </div>
-      <div className="output-catalog">
-        {records
-          .filter((r) => r.title.toLowerCase().includes(search.toLowerCase()))
-          .map((r) => (
-            <button key={r.id} aria-pressed={document?.record.id === r.id} onClick={() => void load(r.id)}>
-              <span>{r.title}</span>
-              <small>
-                {r.format} · {r.versions.length} version{r.versions.length === 1 ? '' : 's'}
-                {r.ownerThreadId !== threadId ? ' · another conversation' : ''}
-              </small>
-            </button>
-          ))}
-      </div>
+    <section className="outputs-workspace" aria-label="Saved artifacts">
       {pending && (
         <div role="alert" className="output-toolbar">
           Unsaved draft.{' '}
@@ -274,77 +263,73 @@ export default function OutputWorkspace({
           {error}
         </p>
       )}
-      {!document ? (
-        <div className="output-empty">
-          <h3>Useful work, kept beside chat</h3>
-          <p>
-            Ask Bimax for a document, chart, diagram or small app. Saved outputs stay here after the producing
-            engine stops.
-          </p>
-          <p>Or keep a code block from chat using its “Keep output” control.</p>
-        </div>
-      ) : (
+      {!document || browsing ? (
         <>
-          <div className="output-heading">
-            <strong>{document.record.title}</strong>
-            <span>
-              {dirty
-                ? 'Draft'
-                : document.state === 'available'
-                  ? 'Available'
-                  : document.state === 'missing'
-                    ? 'Missing'
-                    : 'Changed'}{' '}
-              · correctness unchecked
-            </span>
-            <select
-              aria-label="Saved version"
-              value={document.version.id}
-              onChange={(e) => void load(document.record.id, e.target.value)}
-            >
-              {document.record.versions.map((v, i) => (
-                <option key={v.id} value={v.id}>
-                  Version {i + 1} · {new Date(v.createdAt).toLocaleString()}
-                </option>
-              ))}
-            </select>
-          </div>
           <div className="output-toolbar">
-            {(['preview', 'source', 'compare', 'console'] as Mode[]).map((m) => (
-              <button
-                key={m}
-                aria-pressed={mode === m}
-                onClick={() => {
-                  if (m === 'compare') void compare();
-                  else {
-                    stop();
-                    setMode(m);
-                  }
-                }}
-              >
-                {m[0].toUpperCase() + m.slice(1)}
+            <input aria-label="Find artifacts" placeholder="Find saved artifacts…" value={search}
+              onChange={(event) => setSearch(event.target.value)} />
+            {threadId && <button className="output-action" disabled={dirty} onClick={() => void create()}>
+              <Plus size={14} aria-hidden /> New document
+            </button>}
+          </div>
+          {matches.length > 0 ? <div className="output-catalog">
+            {matches.map(record => (
+              <button key={record.id} onClick={() => {
+                if (document?.record.id === record.id) setBrowsing(false);
+                else void load(record.id);
+              }}>
+                <span>{record.title}</span>
+                <small>
+                  {record.format} · {record.versions.length} {record.versions.length === 1 ? 'version' : 'versions'}
+                  {record.ownerThreadId !== threadId ? ' · another chat' : ''}
+                  {dirty && document?.record.id === record.id ? ' · draft' : ''}
+                </small>
               </button>
             ))}
-            <button
-              disabled={!dirty || document.record.ownerThreadId !== threadId}
-              onClick={() => void save()}
-            >
-              Save version
-            </button>
-            {document.record.ownerThreadId !== threadId && (
-              <button disabled={!threadId} onClick={() => void save(true)}>
-                Save a copy here
-              </button>
-            )}
-            <button
-              disabled={document.state !== 'available'}
-              onClick={() =>
-                void api?.export(document.record.id, document.version.id).catch((e) => setError(String(e)))
-              }
-            >
-              Export
-            </button>
+          </div> : <div className="output-empty">
+            <h3>{records.length ? 'No matching artifacts' : 'No saved artifacts yet'}</h3>
+            {!records.length && <p>Select text or code to save an artifact, or create a document here.</p>}
+          </div>}
+        </>
+      ) : (
+        <>
+          <button className="output-back" onClick={() => { stop(); setBrowsing(true); }}>
+            <ChevronLeft size={15} aria-hidden /> Saved artifacts
+          </button>
+          <div className="output-heading">
+            <strong>{document.record.title}</strong>
+            {dirty && <span>Unsaved draft</span>}
           </div>
+          <div className="output-toolbar">
+            <button aria-pressed={mode === 'preview'} onClick={() => showMode('preview')}>Preview</button>
+            <button aria-pressed={mode === 'source'} onClick={() => showMode('source')}>Source</button>
+            {dirty && document.record.ownerThreadId === threadId && <button onClick={() => void save()}>Save version</button>}
+          </div>
+          <details className="output-options" ref={optionsRef}>
+            <summary>Version &amp; actions</summary>
+            <div className="output-toolbar">
+              <select aria-label="Saved version" value={document.version.id}
+                onChange={(event) => void load(document.record.id, event.target.value)}>
+                {document.record.versions.map((version, index) => (
+                  <option key={version.id} value={version.id}>
+                    Version {index + 1} · {new Date(version.createdAt).toLocaleString()}
+                  </option>
+                ))}
+              </select>
+              {document.record.versions.length > 1 && <button aria-pressed={mode === 'compare'}
+                onClick={() => { if (optionsRef.current) optionsRef.current.open = false; void compare(); }}>Compare</button>}
+              {runnable && <button aria-pressed={mode === 'console'} onClick={() => showMode('console')}>Console</button>}
+              {document.record.ownerThreadId !== threadId &&
+                <button disabled={!threadId} onClick={() => void save(true)}>Save a copy here</button>}
+              <button disabled={document.state !== 'available'} onClick={() => {
+                void api?.export(document.record.id, document.version.id).catch(error => setError(String(error)));
+              }}>Export</button>
+              {mode === 'preview' && threadId && <button onClick={() => {
+                const selection = window.getSelection()?.toString();
+                if (selection) followup(selection);
+              }}>Ask about selection</button>}
+            </div>
+          </details>
           {document.state !== 'available' ? (
             <p role="alert">
               Retained bytes are {document.state}. No replacement was substituted. Inspect another saved
@@ -403,17 +388,7 @@ export default function OutputWorkspace({
             </>
           ) : (
             <>
-              <div className="output-toolbar">
-                <button
-                  onClick={() => {
-                    const selection = window.getSelection()?.toString();
-                    if (selection) followup(selection);
-                  }}
-                >
-                  Ask about selection
-                </button>
-                {['html', 'react'].includes(format!) && (
-                  <>
+              {runnable && <div className="output-toolbar">
                     <button disabled={!threadId || dirty} onClick={() => void start()}>
                       {token ? 'Restart' : 'Run saved preview'}
                     </button>
@@ -421,9 +396,7 @@ export default function OutputWorkspace({
                       Stop
                     </button>
                     <span>Offline · browser only</span>
-                  </>
-                )}
-              </div>
+              </div>}
               <div className="output-preview" ref={previewHost}>
                 {format === 'document' ? (
                   <OutputDocumentEditor

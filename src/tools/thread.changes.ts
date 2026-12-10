@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { isReadOnlyShellCommand } from './shell.readonly';
+import { isApprovalReadOnlyShellCommand, isReadOnlyShellCommand } from './shell.readonly';
 import { MappedOperation, mapToolCall } from '../evidence/operation.map';
 
 /**
@@ -248,7 +248,7 @@ function planSimple(ws: Word[], cwd: string, root: string): ChangePlan | null {
 /** The change a shell command makes; null for a read-only command, which needs no card and no journal entry. */
 export function planShellChange(command: string, cwd: string, root = process.env.BIMAX_THREAD_ROOT || cwd): ChangePlan | null {
   const text = String(command || '').trim();
-  if (!text || isReadOnlyShellCommand(text)) return null;
+  if (!text || isReadOnlyShellCommand(text) || isApprovalReadOnlyShellCommand(text)) return null;
   const parts = segments(text);
   if (parts) {
     let dir = cwd;

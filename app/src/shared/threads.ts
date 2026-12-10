@@ -53,6 +53,10 @@ export interface ThreadSummary {
   queued?: number;
   /** Why queued messages wait: folder ownership, engine startup, stopped task or failed saving. Never saved. */
   waiting?: 'folder' | 'engine' | 'memory' | 'resume' | 'storage';
+  /** Action available for the latest matching durable project run. Filled in for lists; never saved. */
+  runAction?: 'resume' | 'review';
+  /** A project chat without a message, named title, or recorded activity. Filled in for lists. */
+  empty?: boolean;
 }
 export interface ThreadHistoryCursor { revision: number; before: number }
 export interface ThreadHistoryPage { before: number; items: TranscriptItem[] }

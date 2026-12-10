@@ -7,6 +7,7 @@ import os from 'node:os';
 import type { EngineHandle, SpawnCallbacks } from './supervisor/supervisor';
 import { PORT_ACK, type EngineWorkerData, type PortAck } from '../../../src/engine/api';
 import { bindEmbeddedTools, type EmbeddedToolsBinding } from './embedded.tools';
+import { extensionWorkerCredentials } from './extension.credentials';
 import { ProcessProvenanceTracker, type ProcessProvenanceRecord } from '../phase9/process.provenance';
 import {
   buildEngineChildEnv, EngineArtifactError, PackagedRuntimeError, type Resolution,
@@ -297,7 +298,8 @@ export function spawnEngineWorker(
   const closeEmbedded = embeddedChannel ? bindEmbeddedTools(embeddedChannel.port1, embedded!) : () => {};
   const shellPath = prewarmEnginePath();
   const waitForPath = resolvedPath === undefined;
-  const data: EngineWorkerData = { bimaxEngineRoot: projectDir, bimaxEnginePort: enginePort,
+  const data: EngineWorkerData & { bimaxExtensionVault: ReturnType<typeof extensionWorkerCredentials> } = {
+    bimaxEngineRoot: projectDir, bimaxEnginePort: enginePort, bimaxExtensionVault: extensionWorkerCredentials(),
     ...(embeddedChannel ? { bimaxEmbeddedTools: embedded!.tools, bimaxEmbeddedToolsPort: embeddedChannel.port2 } : {}) };
   const worker = new Worker(waitForPath ? WAIT_FOR_ENGINE_PATH : modulePath, {
     eval: waitForPath,

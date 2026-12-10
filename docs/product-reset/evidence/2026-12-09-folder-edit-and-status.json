@@ -1,0 +1,104 @@
+{
+  "observedRegression": {
+    "folderHadGit": false,
+    "greetingFileChanged": false,
+    "followUpsStoppedBeforeEdit": 2
+  },
+  "locallySignedCandidate": true,
+  "installedOverRegularApp": true,
+  "selectedHostedModelTest": {
+    "provider": "NVIDIA NIM",
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "prompts": [
+      "Read hello.py and tell me what it prints.",
+      "make it hello sid",
+      "did you change it ?"
+    ],
+    "profile": "disposable",
+    "turns": [
+      {
+        "elapsedMs": 8721,
+        "outcome": "completed",
+        "toolCalls": [
+          {
+            "name": "ReadFileTool",
+            "status": "success"
+          }
+        ],
+        "replies": 1,
+        "approvedBeforeWrite": false,
+        "approvals": [],
+        "planFailure": false,
+        "response": "It prints:\n\n```\nHello, World!\n```"
+      },
+      {
+        "elapsedMs": 16084,
+        "outcome": "completed",
+        "toolCalls": [
+          {
+            "name": "EditFileTool",
+            "status": "error"
+          },
+          {
+            "name": "ReadFileTool",
+            "status": "success"
+          },
+          {
+            "name": "EditFileTool",
+            "status": "success"
+          }
+        ],
+        "replies": 1,
+        "approvedBeforeWrite": true,
+        "approvals": [
+          "write permission",
+          "exact diff"
+        ],
+        "approvalVisible": true,
+        "planFailure": false,
+        "response": "Done. It now prints `Hello, Sid`."
+      },
+      {
+        "elapsedMs": 3337,
+        "outcome": "completed",
+        "toolCalls": [],
+        "replies": 1,
+        "approvedBeforeWrite": false,
+        "approvals": [],
+        "planFailure": false,
+        "response": "Yes, I changed it. The edit was applied successfully:\n\n```diff\n-print(\"Hello, World!\")\n+print(\"Hello, Sid\")\n```"
+      }
+    ],
+    "exactWrittenCode": "print(\"Hello, Sid\")",
+    "noGit": true,
+    "unrelatedFilePreserved": true,
+    "noPendingRepair": true,
+    "engineSha256": "dc7e454ecafabebe3995850fc137afb229dc404c6a5bb177c804ba5151a18750",
+    "passed": true
+  },
+  "scriptedSignedRegression": {
+    "trackedRepair": "completed",
+    "independentPassingChecks": 1,
+    "unrelatedFilePreserved": true,
+    "inlineToolCalls": 0
+  },
+  "focusedJest": {
+    "testsPassed": 119,
+    "suitesPassed": 6
+  },
+  "forcedPlannerMutationCasesRejected": 2,
+  "excludedTrials": [
+    "Temporary fixture was under a protected macOS path.",
+    "An open-ended first turn proposed a second Python filename. The fixture denied it.",
+    "An initial harness approved write permission but did not handle the separate diff approval. The edit was not applied."
+  ],
+  "installation": {
+    "deepSignatureVerified": true,
+    "regularWindowReopened": true,
+    "matchingProfileEntriesAcrossSwap": 1080,
+    "matchingChatsAcrossSwap": 200,
+    "matchingOriginalActiveChatsAfterLaunch": 199,
+    "originalChatsMovedToArchivedAfterLaunch": 1,
+    "settingsMatchAfterLaunch": true
+  }
+}

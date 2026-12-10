@@ -6,9 +6,7 @@ import { ThinkingIndicator } from '../renderer/src/components/ThinkingIndicator'
 const read = (file: string) => fs.readFileSync(path.resolve(__dirname, '../renderer/src', file), 'utf8');
 const css = () => read('styles.css');
 
-// 2026-10-01: batch 16 (items 28/30) removed the rotating words, the welcome entrance and hover lift, the hover shine,
-// and added an outline to every pressed button. The owner asked for the words back ("why did it remove those words")
-// and for the pre-batch feel; these tests now hold that. The rotating words were the owner's own request (2026-09-13).
+// The rotating words were the owner's request. The text still surfaces the real running state.
 test('the working row rotates its words, and still shows the real retry status and reasoning', () => {
   const html = renderToStaticMarkup(<ThinkingIndicator thinking="Look at the current files first." status="Provider retry in 2s" />);
   expect(html).toContain('Provider retry in 2s');
@@ -18,15 +16,15 @@ test('the working row rotates its words, and still shows the real retry status a
   expect(source).toMatch(/nextVerb/);
   expect(css().match(/\.thinking-verb \{([^}]*)\}/)![1]).toContain('animation: thinking-shimmer');
 });
-test('the welcome choices arrive and lift under the pointer, as the owner chose (record 44)', () => {
-  expect(css().match(/\.workspace-starter \{([^}]*)\}/)![1]).toContain('animation: workspace-arrive');
-  expect(css().match(/\.workspace-starter:hover \{([^}]*)\}/)![1]).toContain('transform: translateY(-4px)');
+test('new-chat starters offer editable drafts and the shared controls still respond on hover', () => {
   expect(css().match(/\.pressable:hover::after \{([^}]*)\}/)![1]).toContain('translateX(125%)');
-  expect(read('components/HomeView.tsx')).toMatch(/animationDelay/);
+  const home = read('components/HomeView.tsx');
+  expect(home).toContain("new CustomEvent('bimax:compose-insert'");
+  expect(home).not.toContain('sessionsMeta()');
 });
 test('dense history leads with the task title before its age or metadata', () => {
   const source = read('components/GalleryView.tsx');
-  expect(source.indexOf('{m.title &&')).toBeLessThan(source.indexOf('{relTime(m.startedAt)}'));
+  expect(source).toMatch(/title=\{title\}>\{title\}<\/span>[\s\S]*?\[date, detail\]/);
 });
 test('a pressed button is not boxed in by an outline', () => {
   expect(css()).not.toMatch(/button:enabled:active[\s\S]{0,200}outline: 1px solid currentColor/);

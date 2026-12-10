@@ -5,7 +5,8 @@ import { IGovernor } from '../core/interfaces';
 import { Logger } from '../utils/logger';
 
 const mockClients: any[] = [];
-jest.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
+jest.mock('@modelcontextprotocol/client', () => ({
+  ...jest.requireActual('@modelcontextprotocol/client'),
   Client: jest.fn(() => {
     if (!mockClients.length) throw new Error('Unexpected MCP process launch');
     return mockClients.shift();
@@ -45,6 +46,23 @@ beforeEach(() => {
   jest.spyOn(Logger, 'warn').mockImplementation(() => {});
 });
 afterEach(() => { jest.restoreAllMocks(); jest.useRealTimers(); });
+
+test('additional server tools stay unavailable until included in the Desktop approval', async () => {
+  const c = client('echo');
+  const registry = new ToolRegistry();
+  const connected = await connectAndRegister({ ...spec, approvedTools: ['mcp__owned__echo'] }, registry, governor);
+  try {
+    expect(connected?.toolNames).toEqual(['mcp__owned__echo']);
+    c.listTools.mockResolvedValue(tools('echo', 'new_tool'));
+    await changed(c)();
+    expect(connected?.unapprovedToolNames).toEqual(['mcp__owned__new_tool']);
+    expect(registry.getTool('mcp__owned__new_tool')).toBeUndefined();
+    c.listTools.mockResolvedValue(tools('new_tool'));
+    await changed(c)();
+    expect(connected?.toolNames).toEqual([]);
+    expect(registry.getTool('mcp__owned__echo')).toBeUndefined();
+  } finally { await connected?.dispose?.(); }
+});
 
 test('disconnect cancels a pending handshake and never publishes its late tools', async () => {
   const c = client(); const ready = deferred();

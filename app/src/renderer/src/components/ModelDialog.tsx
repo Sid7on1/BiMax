@@ -67,6 +67,7 @@ export function ModelDialog({
       setError(result.error || 'Could not update the provider.');
       throw new Error(result.error);
     }
+    if (!await window.bimax.getProject()) return;
     setCatalog(null);
     const deadline = Date.now() + 45_000;
     while (Date.now() < deadline) {
@@ -220,16 +221,11 @@ function ProviderPane({
     [onRemoveKey, refreshStatus],
   );
 
-  const fallback: ProviderEntry[] = [['nvidia', 'NVIDIA NIM', 'NVIDIA_API_KEY']].map(([name, label, apiKeyEnv]) => ({
-    name,
-    label,
-    apiKeyEnv,
+  const localProviders: ProviderEntry[] = credentialStatus.map(status => ({
+    ...status,
     baseURL: '',
-    active: false,
-    hasKey: false,
-    keyCount: 0,
   }));
-  const rows = (catalog?.providers.length ? catalog.providers : fallback).map((provider) => {
+  const rows = (catalog?.providers.length ? catalog.providers : localProviders).map((provider) => {
     const secure = credentialStatus.find((item) => item.name === provider.name);
     // The engine counts every key it loaded (Keychain and ~/.breakglass/.env); Keychain lists its own.
     const keyCount = Math.max(provider.keyCount || 0, secure?.keyCount || 0);
@@ -245,10 +241,8 @@ function ProviderPane({
   return (
     <div className="px-5 py-4">
       <p className="mb-3 text-[11.5px] leading-relaxed text-dim">
-        Choose who serves the models Bimax uses. Keys you save here are protected by macOS Keychain and injected only
-        into the engine — never written to a project or sent through chat. Add several keys to one provider and
-        Bimax rotates them, keeping each under its per-minute limit and waiting for a free slot instead of hitting rate
-        limits.
+        Connect a provider with your own API keys. Bimax rotates keys within that provider and protects saved keys
+        with macOS Keychain.
       </p>
 
       {/* Local runtimes come FIRST: an on-machine model needs no key and sends nothing outward,
@@ -343,10 +337,10 @@ function ProviderRow({
   const rpmValid = rpm.trim() === '' || (/^\d+$/.test(rpm.trim()) && Number(rpm) <= 100_000);
   const canSave = !busy && rpmValid && (keyValue.trim() !== '' || rpm.trim() !== '' || baseURL.trim() !== (provider.baseURL || ''));
   const summary = provider.hasKey
-    ? `${provider.keyCount} key${provider.keyCount === 1 ? '' : 's'}${
+    ? `Key pool · ${provider.keyCount} key${provider.keyCount === 1 ? '' : 's'}${
         secure?.rpm ? ` · ${secure.rpm}/min each` : ''
       }`
-    : `no key · add one to use ${provider.label}`;
+    : 'No keys connected';
   return (
     <div
       className={cn(
@@ -366,9 +360,10 @@ function ProviderRow({
           onClick={onExpand}
           aria-label={`${provider.label} keys`}
           aria-expanded={expanded}
-          className="shrink-0 cursor-pointer rounded-lg border border-line px-2 py-1.5 text-[11px] text-dim transition-colors hover:border-ember/50 hover:text-ink"
+          className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] text-dim transition-colors hover:bg-well hover:text-ink"
         >
-          {provider.hasKey ? <KeyRound size={11} /> : <Plus size={11} />}
+          {provider.hasKey ? <KeyRound size={12} aria-hidden /> : <Plus size={12} aria-hidden />}
+          <span>{provider.hasKey ? 'Manage keys' : 'Add key'}</span>
         </button>
         {!provider.active && provider.hasKey && (
           <button
@@ -408,25 +403,27 @@ function ProviderRow({
               {fromEnvFile} more key{fromEnvFile === 1 ? '' : 's'} from {provider.apiKeyEnv} in ~/.breakglass/.env
             </p>
           )}
-          <label className="mb-1 block text-[10.5px] text-faint">
-            {saved.length ? 'Add more keys' : `Paste a key for ${provider.label}`} — one per line to add several. Keys
-            from different accounts add capacity; keys from one account usually share its limit.
+          <label className="block text-[11px] text-dim">
+            {saved.length ? 'Add more API keys' : 'Add API keys'}
+            <textarea
+              value={keyValue}
+              rows={keyValue.includes('\n') ? 3 : 1}
+              spellCheck={false}
+              autoComplete="off"
+              placeholder={provider.apiKeyEnv}
+              onChange={(event) => onKeyValue(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && (event.metaKey || !keyValue.includes('\n')) && canSave && !event.shiftKey) {
+                  event.preventDefault();
+                  onSave();
+                }
+              }}
+              className="mt-1 w-full resize-none rounded-lg border border-line bg-well px-2.5 py-1.5 font-mono text-[11.5px] text-ink outline-none [-webkit-text-security:disc] placeholder:text-faint focus:border-ember/60"
+            />
           </label>
-          <textarea
-            value={keyValue}
-            rows={keyValue.includes('\n') ? 3 : 1}
-            spellCheck={false}
-            autoComplete="off"
-            placeholder={provider.apiKeyEnv}
-            onChange={(event) => onKeyValue(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && (event.metaKey || !keyValue.includes('\n')) && canSave && !event.shiftKey) {
-                event.preventDefault();
-                onSave();
-              }
-            }}
-            className="w-full resize-none rounded-lg border border-line bg-well px-2.5 py-1.5 font-mono text-[11.5px] text-ink outline-none [-webkit-text-security:disc] placeholder:text-faint focus:border-ember/60"
-          />
+          <p className="mt-1 text-[11px] leading-relaxed text-dim">
+            Use one key per line. The provider sets account quotas and the model’s context limit.
+          </p>
           <div className="mt-2 flex items-end gap-2">
             <label className="flex w-36 flex-col text-[10.5px] text-faint">
               Requests / min per key

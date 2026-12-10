@@ -20,6 +20,10 @@ export interface McpServerSpec {
   forceScrubEnv?: boolean;
   /** Host-owned capability schemas that must be available without model-side discovery. */
   eager?: boolean;
+  /** A Desktop-approved catalog. A later server listing cannot grant itself new tools. */
+  approvedTools?: string[];
+  registry?: { id: string; name: string; publisher: string; version: string; description: string; };
+  networkAccess?: boolean;
   // Remote transport:
   url?: string;
   type?: 'http' | 'sse' | 'stdio';
@@ -182,8 +186,12 @@ export function loadMcpServers(dir: string = process.cwd()): McpServerSpec[] {
     return [];
   }
 
+  return parseMcpServers(cfg);
+}
+
+export function parseMcpServers(cfg: any): McpServerSpec[] {
   // Our own normalised shape: `{ servers: [ { name, ... } ] }`.
-  if (Array.isArray(cfg.servers)) {
+  if (Array.isArray(cfg?.servers)) {
     return cfg.servers
       .map((s: any) => (s && typeof s === 'object' ? { ...s, ...specFromEntry(s.name, s) } : s))
       .filter(isValidSpec).map(cleanSpec);
@@ -191,8 +199,8 @@ export function loadMcpServers(dir: string = process.cwd()): McpServerSpec[] {
   // Every keyed shape — `mcpServers` (Claude, Cursor, Windsurf, Gemini CLI) and VS Code's object
   // `servers` — used to fall through to `mcpServers` only, so a pasted VS Code config loaded NOTHING
   // and said nothing.
-  const keyed = cfg.mcpServers && typeof cfg.mcpServers === 'object' ? cfg.mcpServers
-    : cfg.servers && typeof cfg.servers === 'object' ? cfg.servers
+  const keyed = cfg?.mcpServers && typeof cfg.mcpServers === 'object' ? cfg.mcpServers
+    : cfg?.servers && typeof cfg.servers === 'object' ? cfg.servers
     : null;
   if (keyed) {
     return Object.entries(keyed)

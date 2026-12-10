@@ -1,0 +1,49 @@
+{
+  "date": "2026-12-10",
+  "installedAsarSha256": "6f081f45ef07b1818719bb7100a54c85a7f0d3c870fa34139702422afb3a98e5",
+  "signedPackageGate": "arm64 passed",
+  "userDataUnchangedAcrossSwap": true,
+  "savedProfileAfterRelaunch": {
+    "chats": 200,
+    "checked": 208,
+    "differences": 0
+  },
+  "installedRelaunch": {
+    "sameAccount": true,
+    "encryptedSession": true,
+    "welcome": "Continue project",
+    "settingsGroups": 4,
+    "accountPage": true,
+    "shortcutsPage": true,
+    "providerKeySummary": true
+  },
+  "localVerification": [
+    "Isolated Electron profiles for empty and returning Welcome, in dark and light appearance",
+    "720 × 480 Settings navigation, Account and Keyboard Shortcuts, token-limit search, Escape and Workspace Artifacts",
+    "Electron Vite build and TypeScript typecheck",
+    "66 UI and motion tests passed. Two TaskSidebar source assertions failed on pre-existing sidebar changes"
+  ],
+  "previewSha256": {
+    "welcome-empty.png": "dafbf412fa30a1063ec84f9d36058fa48250a35a444a33aefbd72eed0a822c6f",
+    "welcome-returning.png": "5dc4f07a711fb48c6f6dfc183dabb4af97fc5916b501ac2db1d4a70aa25c1c4b",
+    "settings.png": "b73f083607e847c8f24d74026dd928b75fdbfcee889c719135d5551cb9482036"
+  },
+  "productReset": [
+    "04_FRONTEND_PLAN.md",
+    "05_TARGET_ARCHITECTURE.md",
+    "07_MIGRATION_ROADMAP.md",
+    "08_ACCEPTANCE_GATES.md",
+    "130_WELCOME_FIRST_VERIFIED_TASK.md",
+    "competitive/examples/X01_BUILD_RUN_PROVE.md"
+  ],
+  "normalLaunch": {
+    "welcomeVisible": true,
+    "recentProjectsVisible": true,
+    "temporaryDiagnosticPortClosed": true,
+    "encryptedSessionFileMatched": true,
+    "settingsMatched": true,
+    "chatFilesRewrittenByGracefulQuit": 200,
+    "verificationNote": "Chat hashes matched across installation and the first relaunch. The later graceful quit flushed chat state before the normal launch. All 200 active records were still present.",
+    "screenshotSha256": "760cd57bb310a0543503f60b5a2d15e473e5f42a08f8227b27ee44dbb967614b"
+  }
+}

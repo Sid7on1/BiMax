@@ -2,6 +2,7 @@
 export const PALETTE_COMMANDS = [
   { id: 'new-thread', label: 'Start a new task', group: 'Task', shortcut: '⌘N' },
   { id: 'open-project', label: 'Open another project', group: 'Project', shortcut: '⌘O' },
+  { id: 'workspace', label: 'Open workspace activity', group: 'Project', shortcut: '⌘⇧H' },
   { id: 'review', label: 'Review changes', group: 'Evidence' },
   { id: 'github', label: 'GitHub — fetch, pull, push', group: 'Evidence' },
   { id: 'files', label: 'Browse files', group: 'Workspace' },
@@ -17,9 +18,6 @@ export const PALETTE_COMMANDS = [
   { id: 'stop-task', label: 'Stop the current task', group: 'Task', requires: 'busy' },
   { id: 'models', label: 'Choose a model', group: 'App' },
   { id: 'app-health', label: 'Open app health', group: 'App' },
-  { id: 'moonlight', label: 'Use Moonlight appearance', group: 'Appearance' },
-  { id: 'starlight', label: 'Use Starlight appearance', group: 'Appearance' },
-  { id: 'appearance-auto', label: 'Match system appearance', group: 'Appearance' },
   { id: 'quick-bar', label: 'Open the floating bar', group: 'Task' },
   { id: 'find-file', label: 'Find and replace in this file', group: 'Editor', requires: 'editor', shortcut: '⌘F' },
   { id: 'close-file', label: 'Close this file tab', group: 'Editor', requires: 'editor', shortcut: '⌘W' },

@@ -21,6 +21,15 @@ import { LoopDetector, LoopSignal } from './loop-detector';
 import { reportedNodeTests } from '../mind/outcome.sensor';
 import { observeToolOutcome } from './tool.outcome.observers';
 import { RunState, type RoundState } from './agent.run.state';
+import type { ToolProgress } from '../protocol/protocol';
+
+export const PUBLIC_PROGRESS_TOOL = 'ReportProgress';
+
+export function publicProgress(call: RoundState['toolCalls'][number]): string {
+  if (call.name !== PUBLIC_PROGRESS_TOOL || call.truncated) return '';
+  const args = canonicalToolArgs(call.args, { closeBrackets: false })?.value;
+  return typeof args?.message === 'string' && !/<\/?think(?:ing)?\b/i.test(args.message) ? args.message.trim().slice(0, 800) : '';
+}
 
 /**
  * Running one round's tool calls for the agent loop (split out of AgentLoop.execute(), flaw list C14): model-ordered
@@ -108,6 +117,7 @@ async function executeToolCall(
   // Announce the call so the UI can render live tool activity
   const entry: ToolCallEntry = {
     id: tc.id,
+    ...(options?.onTextBoundary || options?.streamToolActivity ? { activityId: randomUUID() } : {}),
     toolName: tc.name,
     input: tc.args || '{}',
     output: '',
@@ -216,11 +226,22 @@ async function executeToolCall(
     // reportOutcome is the typed-outcome side-channel: the factory fires it when the
     // tool declared its own status (v2 Phase 0), so learning gets labels, not guesses.
     let typed: TypedOutcome | undefined;
+    let progressOffset = 0;
+    const activityId = entry.activityId;
     const toolContext = {
       ...(context || { cwd: process.cwd() }), signal,
       sessionId: options?.sessionId,
+      subAgentTeam: options?.subAgentTeam,
+      projectMemoryRoot: options?.projectMemoryRoot,
+      preferredSubAgentKeyId: options?.preferredSubAgentKeyId,
       learningTrace: isReplayActive() ? undefined : toolSpan.context,
       reportOutcome: (o: TypedOutcome) => { typed = o; },
+      reportProgress: activityId ? (output: string) => {
+        if (!signal?.aborted) engineEvents.emit('tool_progress', {
+          activityId, output, offset: progressOffset, timestamp: new Date().toISOString(),
+        } satisfies ToolProgress);
+        progressOffset += output.length;
+      } : undefined,
       // The LIVE conversation array for this loop, so context-management tools
       // (FreeContextTool) can act on the real session context, not a stale copy.
       sessionMessages: host.messages,
@@ -235,6 +256,11 @@ async function executeToolCall(
     }
     if (st.checkpointBlocked) return finish('The run checkpoint is unavailable. No further tools were started.', true);
     const cwd = context?.cwd || process.cwd();
+    if (options?.requestProjectRepair && !isReplayActive()) {
+      const navigation = await st.generatedSource.inspect(tool.name, argsObj, cwd, process.cwd(), options.subAgentTeam?.request ?? '', signal);
+      if (navigation) return finish(navigation, false, undefined, true);
+      if (signal?.aborted) return finish('Tool call interrupted before it ran.', true, undefined, true);
+    }
     const file = typeof argsObj.path === 'string' ? resolvePath(argsObj.path, cwd) : undefined;
     // Replay uses recorded tool responses, including any original refusals.
     if (!isReplayActive() && tool.name === 'EditFileTool' && file && !host.messages.some(message =>
@@ -259,7 +285,8 @@ async function executeToolCall(
     const isError = (!!typed && typed.status !== 'ok') || (typeof result === 'object' && result?.ok === false);
     if (tool.name === 'ReadFileTool' && file && !isError && !signal?.aborted) st.readPaths.set(tc.id, file);
     st.failedChecks.record(check, typed?.exitCode, resultStr);
-    if (step) checkpoint!.finish(step, !isError && !signal?.aborted, typed?.exitCode, resultStr);
+    if (step) checkpoint!.finish(step, !isError && !signal?.aborted, typed?.exitCode, resultStr,
+      !signal?.aborted && typed?.editValidationRejected === true);
     // Send a concise receipt back to the model. The full runner output goes through finish()
     // into the tool transcript and the actual coverage event, including the checkpoint.
     const report = options?.focusedRepair && tool.name === 'BashTool' && typed?.exitCode === 0
@@ -267,11 +294,14 @@ async function executeToolCall(
       ? reportedNodeTests(argsObj.command, resultStr, cwd) : undefined;
     const modelResult = checkpoint?.approvedCompactRepair && (step?.passedTests || step?.checkConfirmed)
       ? JSON.stringify({ exitCode: 0, passed: step.passedTests, detail: 'Stage check verified. Continue with the next approved stage if pending.' })
+      : step?.rejectedEditFingerprint
+      ? resultStr + '\nThe checkpoint confirmed the file is unchanged. Retry with a corrected, smaller EditFileTool replacement on the same file.'
       : report?.reportedCoverageFiles?.length
       ? JSON.stringify({ exitCode: 0, passed: report.passes, coveredFiles: report.reportedCoverageFiles,
         detail: 'The full runner output is available in the verification tool result.' })
       : undefined;
-    return { ...finish(resultStr, isError, typed), modelResult, rejected: typed?.errorClass === 'invalid_args' };
+    return { ...finish(resultStr, isError, typed), modelResult,
+      rejected: typed?.errorClass === 'invalid_args' || !!step?.rejectedEditFingerprint };
   } catch (e: any) {
     // Leave a dispatched call with an unknown outcome when it threw or its result could not be saved.
     if (checkpoint && !(e instanceof RunReplayRefusal) && (!step || step.state === 'started')) st.checkpointBlocked = true;
@@ -295,7 +325,7 @@ export async function retrySavedVerification(host: ToolRoundHost, retry: Verific
   try {
     const args = JSON.stringify({ command: retry.command, timeout: retry.timeout });
     return await executeToolCall(host, new RunState(host.llm, 1), { id: randomUUID(), name: 'BashTool', args },
-      { sessionId }, { cwd: process.cwd() }, signal, span);
+      { sessionId, streamToolActivity: true }, { cwd: process.cwd() }, signal, span);
   } finally { span.end(); }
 }
 
@@ -402,7 +432,8 @@ export async function runToolRound(
   }
   host.messages.push(asstMsg);
 
-  const executableCalls = round.toolCalls;
+  const progressCalls = options?.onTextBoundary ? round.toolCalls.filter(call => call.name === PUBLIC_PROGRESS_TOOL) : [];
+  const executableCalls = progressCalls.length ? round.toolCalls.filter(call => call.name !== PUBLIC_PROGRESS_TOOL) : round.toolCalls;
   const priorReads = new Map(st.readPaths);
 
   // Group into MODEL-ORDERED batches: a maximal run of concurrency-safe calls overlaps inside
@@ -422,6 +453,10 @@ export async function runToolRound(
   });
 
   const resultById = new Map<string, { result: string; isError: boolean; modelResult?: string }>();
+  for (const call of progressCalls) {
+    const text = publicProgress(call);
+    resultById.set(call.id, { result: text ? 'Progress message acknowledged. Continue the task.' : 'Provide a short public message alongside the next real action.', isError: !text });
+  }
   let interrupted = false;
   const limit = maxParallelToolCalls();
   for (const batch of batches) {
@@ -474,6 +509,10 @@ export async function runToolRound(
   for (const tc of round.toolCalls) {
     const ran = resultById.get(tc.id);
     const result = ran ? ran.result : 'Tool call interrupted before it ran.';
+    if (progressCalls.includes(tc)) {
+      host.messages.push({ role: 'tool', tool_call_id: tc.id, content: result });
+      continue;
+    }
     // File, shell, web and MCP output goes to the model fenced as untrusted data (flaw list A5); every check below reads the
     // tool's own unfenced result.
     // A failed optional observer cannot leave newly introduced untrusted data unmarked.

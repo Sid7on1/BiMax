@@ -152,7 +152,7 @@ async function startOAuthMcpServer() {
   const base = `http://127.0.0.1:${port}`;
   const codes = new Map<string, { challenge: string; redirect: string }>();
   const issued = new Set<string>();
-  const seen = { registrations: 0, tokenExchanges: 0, unauthorized: 0 };
+  const seen = { registrations: 0, tokenExchanges: 0, refreshes: 0, unauthorized: 0 };
 
   const readBody = (req: http.IncomingMessage) => new Promise<string>((resolve) => {
     let data = '';
@@ -171,6 +171,7 @@ async function startOAuthMcpServer() {
     if (url.pathname === '/.well-known/oauth-authorization-server' || url.pathname === '/.well-known/openid-configuration') {
       json(res, 200, {
         issuer: base,
+        authorization_response_iss_parameter_supported: true,
         authorization_endpoint: `${base}/authorize`,
         token_endpoint: `${base}/token`,
         registration_endpoint: `${base}/register`,
@@ -192,12 +193,20 @@ async function startOAuthMcpServer() {
       const back = new URL(url.searchParams.get('redirect_uri')!);
       back.searchParams.set('code', code);
       back.searchParams.set('state', url.searchParams.get('state') || '');
+      back.searchParams.set('iss', base);
       res.writeHead(302, { Location: back.href }).end();
       return;
     }
     if (url.pathname === '/token' && req.method === 'POST') {
       seen.tokenExchanges++;
       const form = new URLSearchParams(await readBody(req));
+      if (form.get('grant_type') === 'refresh_token' && form.get('refresh_token') === 'refresh-1') {
+        seen.refreshes++;
+        const token = crypto.randomBytes(8).toString('hex');
+        issued.add(token);
+        json(res, 200, { access_token: token, token_type: 'Bearer', expires_in: 3600, refresh_token: 'refresh-1' });
+        return;
+      }
       const entry = codes.get(form.get('code') || '');
       const verifier = form.get('code_verifier') || '';
       if (!entry || b64url(crypto.createHash('sha256').update(verifier).digest()) !== entry.challenge) {
@@ -227,7 +236,8 @@ async function startOAuthMcpServer() {
     res.writeHead(404).end();
   });
   await new Promise<void>((resolve) => server.listen(port, '127.0.0.1', () => resolve()));
-  return { url: `${base}/mcp`, seen, close: () => new Promise<void>((r) => server.close(() => r())) };
+  return { url: `${base}/mcp`, seen, expireTokens: () => issued.clear(),
+    close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
 describe('hosted servers that require sign-in (OAuth)', () => {
@@ -275,10 +285,30 @@ describe('hosted servers that require sign-in (OAuth)', () => {
 
     // Next launch: the stored token is used, no browser, no new registration.
     const again = await openClient({ name: 'hosted', url: hosted.url });
-    expect(opened).toHaveBeenCalledTimes(1);
-    expect(hosted.seen.registrations).toBe(1);
     await again.close();
+    hosted.expireTokens();
+    const refreshed = await openClient({ name: 'hosted', url: hosted.url });
+    try {
+      expect((await refreshed.listTools()).tools.map((tool: { name: string }) => tool.name)).toEqual(['whoami']);
+      expect(hosted.seen.refreshes).toBe(1);
+      expect(hosted.seen.registrations).toBe(1);
+      expect(opened).toHaveBeenCalledTimes(1);
+    } finally { await refreshed.close(); }
   }, 30000);
+
+  test('a different callback issuer prevents the token exchange', async () => {
+    const opened = jest.spyOn(oauth, 'openInBrowser').mockImplementation(async (authUrl: URL) => {
+      const response = await fetch(authUrl, { redirect: 'manual' });
+      const callback = new URL(response.headers.get('location')!);
+      callback.searchParams.set('iss', 'https://other.example');
+      await fetch(callback);
+    });
+    await expect(openClient({ name: 'hosted', url: hosted.url }, { interactiveSignIn: true }))
+      .rejects.toThrow(/issuer mismatch/i);
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(hosted.seen.tokenExchanges).toBe(0);
+    expect(oauth.hasStoredTokens(hosted.url)).toBe(false);
+  }, 20000);
 
   test('a forged or mismatched sign-in response is ignored until the real one arrives', async () => {
     const listener = oauth.waitForAuthorizationCode(() => 'expected-state', { port: Number(process.env.BIMAX_MCP_OAUTH_PORT), timeoutMs: 10_000 });
@@ -286,7 +316,7 @@ describe('hosted servers that require sign-in (OAuth)', () => {
     const base = `http://127.0.0.1:${process.env.BIMAX_MCP_OAUTH_PORT}${oauth.OAUTH_CALLBACK_PATH}`;
     expect((await fetch(`${base}?code=evil&state=wrong`)).status).toBe(400);
     expect((await fetch(`${base}?code=good&state=expected-state`)).status).toBe(200);
-    await expect(listener.code).resolves.toBe('good');
+    await expect(listener.response).resolves.toEqual({ code: 'good', issuer: undefined });
   });
 
   test('a server with its own Authorization header is not put through OAuth', async () => {

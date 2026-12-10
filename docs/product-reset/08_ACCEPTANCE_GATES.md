@@ -1,5 +1,389 @@
 # Acceptance gates
 
+## Computer Use retirement and default registry
+
+- Reject the former native payload, menu, tool and preload IPC in the signed
+  bundle. Run the gate against an older bundle with the retired payload and
+  require that it fail.
+- Start a disposable Desktop project with stale launch flags. Verify that its
+  registry contains the previous built-ins except for Computer Use, and that
+  a retired explicit request is refused before a provider request. On reopen,
+  saved ordinary messages must remain usable and a retired queued message must
+  leave a visible notice without being sent.
+- Validate the schema and pre-execution cancellation of every built-in in the
+  default Desktop registry. For live behavior, grade actual files, command
+  exit state and stored Artifacts through the signed app. Report separately
+  any provider, index or external service prerequisite.
+- Record the local signing and whether the user's installed bundle was replaced.
+  [Record 131](131_COMPUTER_USE_RETIREMENT_AND_TOOL_AUDIT.md).
+
+## Interleaved agent commentary
+
+- Drive one user submission through the Desktop engine and renderer with two model tool rounds.
+  Observe model-written prose before the first tool result and between rounds. Hold the final
+  model stream open long enough to observe growing text. Require one user message, three distinct
+  assistant blocks and a final response that does not replace earlier commentary.
+- Start two independent tools, settle them in reverse order and require stable card positions.
+  Include a failed tool, an approval resolution, and a bounded foreground shell preview. Neither
+  a live tool start nor a preview can earn a successful result or verification receipt.
+- Retry a provider after partial text and require the discarded draft to disappear without removing
+  prior commentary. Stop during a later model stream. On reopen, require exact completed prose
+  and recorded tool results, with pending activity marked interrupted. Inspect secrets and private
+  reasoning separately from the public timeline.
+- After a cold restart, open a saved chat longer than the engine's replay window and start its
+  engine without submitting a prompt. The host must preserve the full ordered record and import
+  a newer confirmed receipt exactly once. Load the older page and inspect the first commentary.
+- A fixture pass qualifies the source path. Verify equivalent ordering and scrolling on a signed
+  Mac build with a live configured provider before claiming installed behavior.
+- Verify the installed signature again after a cold engine start and its optional first-use
+  native dependency provisioning. Runtime caches belong outside the signed bundle.
+
+## Welcome screen
+
+At the minimum Desktop window size, Welcome keeps its primary action visible
+and within the window width. Verify keyboard entry, folder picker cancellation,
+Artifacts access through Workspace, a recent folder that disappears before
+selection, and an exact recent project opening. Confirm the promoted project
+appears once and the full activity list remains in Workspace.
+Use first-launch and returning profiles in the same signed build.
+On a clean profile, pick a folder from Welcome and verify the composer is
+empty and contains no folder path row.
+For Open Project and Resume Mission, observe the left sidebar begin revealing
+before the chat canvas slides in from the left. At rest, verify the chosen
+folder or exact saved conversation and a usable composer. Picker cancellation
+keeps Welcome in place. With macOS or Bimax Reduce Motion, the destination
+appears immediately. Switching chats inside an open project skips the entrance.
+[Welcome screen validation](122_MODEL_INDEPENDENT_CODING_WORKSPACE.md#welcome-screen--2026-12-08).
+
+Require one visually primary action at each welcome state. Verify the sample,
+counters, and draft composer are absent from the entry screen.
+Use a live scripted request to grade the transition from running to waiting
+for approval. [First verified task plan](130_WELCOME_FIRST_VERIFIED_TASK.md).
+
+Historical chat failures alone must leave Home on Continue Project or Open
+Project. An interrupted project run can earn Resume only with a matching
+checkpoint containing saved work or an exact pending check. Test that stale
+checkpoint IDs, empty failures, and missing folders do not earn the action.
+For a selected provider returning HTTP 403, require one model request, a
+failed turn, and a working Providers link. Reopen the conversation and
+confirm the notice and the original request remain available.
+
+## Cross-project Workspace and Review
+
+- At 720 × 480, open Workspace with the keyboard and reach its heading and
+  actions without horizontal overflow. Open an approval and Review in two
+  separate project conversations. The selected evidence must belong to the
+  conversation named in the row.
+- Open a slow file diff, switch files, then release the old result. The current
+  file and diff must agree. Keep both the verification evidence and the file
+  list reachable at the minimum window size.
+- After a signed app crash, choose Resume from Workspace and independently
+  grade the remaining edit and check. Refuse a stale run identity before
+  dispatch. Preserve completed effects and unrelated changed files.
+- In a signed dirty-repository repair, open an approval in Review, confirm it
+  there, crash after one recorded check, then Resume from Review. Compare the
+  actual command results and diff with the visible Review receipts. Verify
+  that selecting source code and chat text saves exact artifact bytes and
+  leaves the source file intact. At 720 × 480, verify labeled pane controls
+  and that the Review panel has no horizontal overflow.
+- Before an approved repair, check the tool's Git status against Git on disk.
+  Count tracked working-tree edits separately from untracked files. Include a
+  staged rename, an unstaged deletion and filenames containing spaces in the
+  source regression. Compare the approved edit, command exit and Review with
+  the independent test run and preserve the unrelated dirty file.
+- At 720 × 480, open and close the right pane with one close control, including
+  in its enlarged layout. Drag from Files across two page dots to Artifacts.
+  Confirm the current page changes before release, both extreme positions select
+  their nearest end page, and traversing Terminal does not start a shell. Repeat
+  on the left pane. Check click, keyboard activation, direction and reduced motion.
+  With the sidebar unpinned, verify an edge peek leaves chat width fixed.
+- At 720 × 480, confirm the rail remains visible with either pane closed or
+  with the workbench enlarged. Hover on the pin button and confirm the sidebar
+  stays closed. Open from the left edge and observe an intermediate position in
+  each direction. Verify that the closing sidebar remains visible until the
+  slide completes, that re-entering the edge reverses it, and that Reduced
+  Motion skips the slide. Confirm Home and the bottom Profile button remain
+  available. Compare the rail to the sidebar when docked and during a peek,
+  and to chat when closed. In both appearances, the 1 px rail divider stays
+  visible while the sidebar is closed, docked, or peeking.
+- Start at the projectless welcome with no rail and confirm Settings opens.
+  Open a disposable project, then click the pin to close and reopen the
+  sidebar three times. Each close must remove the docked column. Repeated
+  resize callbacks must not postpone the close deadline. Confirm both the
+  dock and overlay open in 200 ms and close in 180 ms, with a separate 120 ms
+  pointer grace period for the overlay. Check that the left and right toggles
+  share size, color and vertical position. Verify both dot strips align and the side panes
+  curve into chat at the top and bottom. Inspect the straight divider and
+  its joins on both curved ends. Enter native fullscreen using the
+  green window control and verify equal 12 px insets for the two toggles.
+  Exit fullscreen and check that the left toggle returns beside the traffic lights.
+  Compare the same chat, sidebar, and workbench tints and visible seams
+  windowed, zoomed, and in native fullscreen. Verify that the rail and sidebar
+  retain the same translucent tint and that Reduce Transparency makes the
+  panes opaque in every mode. Check secondary labels against representative
+  light and dark backdrops.
+- Open both panels at 720, 1180, and 1680 px. Check that the right workbench opens
+  wider and both reopen at their defaults. Drag the sidebar to 136 px and check
+  that navigation stays usable, then test its 260 px cap where it fits. Drag the
+  workbench down to 180 px and wider than its default with both panels open.
+  Check that chat retains at least 34% of the available space. Sample both
+  pane widths and fixed toggle hit targets through open and
+  close. Verify the Artifacts shortcut moves into the opening pane, hides
+  on the Artifacts page, and returns on Files and when the workbench closes.
+  Use New with Files open. Use Continue Project with an existing chat and
+  verify it starts a separate conversation. Resume Mission keeps the saved run.
+- With four open files, switch from a visible tab to an off-screen file through
+  the picker and with the keyboard. Retain an unsaved editor buffer across a page
+  switch. With chat visible, run a command in the actual terminal and check that
+  changing text size refits the PTY. Switch away and back and check that output
+  remains visible. Keep both panels inside the window width.
+- Open a second terminal from the toolbar. Compare each shell's environment and
+  original output. Close one and verify the other still works. Switch projects
+  and require a fresh shell in the selected folder.
+
+## Settings access and saved limits
+
+Visit all 15 Settings sections at 720 × 480 and 1180 × 800. Use the
+section navigation and search to reach the same controls. Open a search
+match inside the appropriate advanced disclosure. Confirm light and dark
+appearance, visible focus and no content overflow. Open Support in Settings,
+read local health values, and expand the engine log on demand. Confirm that
+visiting Phone connection makes no enable request and that enabling it
+through the named action opens pairing. Verify Voice preview uses the saved
+voice and speed. Account shows the signed-in profile and its sign-out action.
+
+At 720 × 480 open Providers, Chat model and Usage & limits from the first
+three Settings entries. Open the provider manager and return to Settings.
+Select a chat model from a controlled catalog that also contains media
+models. Verify one active chat selection and read it back in Settings.
+Save both token limits and reopen Settings to verify the persisted values.
+From the rail, independently compare tokens used, active reservations, and
+remaining daily budget with the ledger. Cover absent and exhausted caps,
+Escape focus recovery, the two destinations, and the 720 × 480 layout.
+Open Profile by pointer and keyboard. Verify Settings opens, the selected
+appearance is announced, a choice applies immediately, and it survives
+relaunch.
+Check that Google and GitHub photos, including non-square originals, crop to
+a 20 CSS px circle centered in the Profile button and the rail. Verify the
+fallback icon. Verify the Profile menu places the email above the actions
+and Sign out last. Reject a sign-out attempt and retry directly from the menu.
+Check that Settings still offers email and Sign out on its Account page.
+Verify an older
+encrypted session can load its photo, and a reply that arrives after sign-out
+cannot restore that profile. Check the disabled Help item and the API keys
+and Usage destinations at the minimum window size.
+
+### Extensions and repeatable project fixtures
+
+Open a fresh integration project from `app/benchmarks/mini-projects`. Preview
+its project skill, disable it, and confirm it is absent on the next turn in the
+same worker. Re-enable it and confirm the original document is unchanged.
+Import a previewed `SKILL.md` into an explicit scope. Reject a duplicate or a
+preview from a different project.
+
+Check that the Skills list response omits instruction bodies and that opening
+one skill fetches only its preview. Use a fixture key and verify it is masked.
+Without an open project, confirm personal import has no destination selector.
+
+Add the local inventory server. Confirm that saving does not start it and that
+testing discovers the tool without publishing it. Approve the resulting list,
+read the expected inventory, and disable the server. Confirm that the tool is
+gone. Introduce a new tool in the server catalog and require a fresh approval
+before publishing the new name. Remove the server and confirm that the fixture
+script and unrelated configuration still exist. Verify malformed configuration
+and stale previews fail without overwriting the project file.
+
+Use an MCP configuration with a private command path, tenant URL, and header
+value. Check that the Settings inventory and test prompt omit those values and
+that the approval flow still discovers tools. Scan the packaged app-owned
+assets for account session files, source maps, credential patterns and absolute
+paths from the build machine.
+
+For the Extensions marketplace, require a live Registry page and returned
+cursor, followed by a version-specific recheck before saving. Test an older
+server, a v2 server and OAuth code exchange and refresh. Verify approval
+before the agent can call a tool, revocation after disconnect and the read,
+write and credential boundaries of a local sandbox. Test the public GitHub
+archive fallback when discovery hits a rate limit. An update and a restored
+version must begin disabled. Hosted-provider and signed-install qualification
+use an owner-approved provider account and the exact release bundle.
+
+Check that the discovery cards fit at 720 × 480 and show multiple columns
+when space allows. Verify keyboard disclosure and visible action states.
+Exercise a valid publisher image, unavailable artwork and the local glyph.
+Reject oversized or active content and keep untrusted artwork URLs out of
+the renderer. Verify the Installed list still shows scope and status.
+
+Run the streaming fixture and require the long answer, both intentional gaps and
+the exact closing words. In a live run, distinguish renderer timing, incoming
+text timing and reply completion. Run the repair fixture before and after the
+targeted change and compare the dirty README bytes. Grade interruption and
+Resume independently using the same saved run.
+
+### Desktop accounts and included usage — Target
+
+In a signed Desktop build, verify both fresh and existing signed-out profiles
+show sign-in as the whole window's content and return there after sign-out.
+Verify that Escape, a click away from the form and opening a project leave the
+gate in place. Check that Desktop workspace IPC withholds saved work until
+sign-in and that existing chats and settings are available afterward. Verify exactly six OTP digits,
+wrong-code refusal with no saved session, a successful login, encrypted relaunch
+with the same account ID, and device-only sign-out. Exercise explicit browser
+cancellation and check that it closes the one-use callback listener before
+exchange. Verify an external provider failure identifies the provider without
+exposing the upstream diagnostic or saving a session. Verify the gateway request receives the Supabase access token in main,
+and that local chats, drafts and provider keys survive sign-out.
+
+In a signed clean install, exercise email delivery, code verification, expired
+codes, relaunch, and sign-out against the intended account service. Verify
+account switching with existing local chats, drafts, and provider keys.
+Confirm that subscription access and reset times come from server entitlements
+and metering. Cover activation, expiry, concurrent admission, rejected
+requests, and recovery from an unavailable account service. For a user-owned
+provider pool, confirm provider-specific routing and local-limit enforcement.
+Verify that a phone pairing credential grants no model allowance.
+Search for token limits and verify the result opens Usage & limits.
+Search for theme, open General, change Appearance, and verify the selection
+after reopening the app.
+
+## Chat delivery and Outputs layout
+
+- In Custom rules, choose Research only and confirm Read-only is selected.
+  Cancel and verify the active approval mode is unchanged. Apply the rule and
+  verify a write is blocked. Switch to Ask before changes and check that a
+  routine write waits for a diff decision. Switch to Approve for me and check
+  that a routine write and an exact one-line edit of an existing project file
+  succeed without a prompt. Larger changes still require approval.
+- Reopen a chat with consecutive shell commands and mixed tool activity. Verify the groups start
+  collapsed, show failed and running counts, and expand from the keyboard to reveal each call and
+  its original output. During a live run, confirm an open group stays expanded while new adjacent
+  calls arrive and their states change. Verify warnings and actionable tool results remain visible.
+- In a signed app with a project open, ask to show a code example in chat.
+  Require the selected model, one response request, zero offered tools, no new
+  project file, and one saved fenced reply. Count any conversation-title
+  request separately. A failed direct reply must stay on the no-tool path.
+  Follow with a project repair and verify that edits and checks still use
+  the regular tool and approval path.
+- Switch between chats in the same folder while an old stream is arriving.
+  Verify the new-chat screen, opening state and transcript occupy the same
+  exclusive viewport, late text stays out, and each chat keeps its draft.
+  Reopen a history whose latest page only contains hidden notices.
+- At minimum and normal window sizes, check that typing, a pending send, and a
+  rejected send leave the empty composer centered. Retry the same input once
+  and confirm the same composer moves down as the accepted prompt appears.
+  Reduce Motion docks it immediately.
+- Verify Recents and Workspace are in the left sidebar. The chat header
+  shows the folder without opening another navigation menu.
+- Open Browse chats from Recents. Verify both use saved titles for the
+  current project, and selecting a result opens the matching chat and draft.
+  Search older, unlinked sessions. Verify missing titles retain dates and
+  counts and linked sessions do not appear twice. Verify Recents has no ages.
+  Cancel a delete, then move the selected chat to the Bin. Check its absence
+  in both lists, the untouched project files, and restoration through Undo.
+- Press New and ⌘N repeatedly from a blank chat. Verify one current chat
+  and one saved snapshot. From a populated chat, verify New selects a blank
+  chat and preserves the old history. Keep drafted and artifact-bearing
+  conversations available in Browse chats.
+- Click Plus once and check that macOS opens the file chooser. Cancel and
+  verify the draft remains. Select a file and check its read status before
+  sending. Open the model selector from the composer and check that the
+  circular Send and model controls fit with Artifacts open.
+- In the signed app, switch between two chats while the provider is still
+  streaming. Keep the Artifacts library open and confirm
+  its previous preview clears. Reopen the app and compare the complete reply,
+  both draft texts, and the saved artifact exactly. Count response requests
+  separately from the conversation-title call.
+- Open legacy provider access and timeout messages. Verify the actions and
+  expandable diagnostics. Scroll away during a reply, then return to the
+  latest message. Verify Jump to latest is hit-testable above the transcript
+  and leaves the scroll viewport at the same height. Following must survive
+  the swap from live text to the saved reply.
+- With Outputs open, stream a long reply containing wide tables and code
+  at 720 × 480 and at a normal working window size. The chat, composer and
+  Outputs pane must fit horizontally. Verify that long inline code wraps
+  with the prose and that fenced code scrolls beneath a separate toolbar.
+  Save a code artifact and read back the original bytes after relaunch.
+- In two consecutive replies on the same model, inject separate reasoning and
+  split the visible answer while keeping the provider stream open. Require both
+  answer prefixes on screen before completion, followed by one exact final
+  reply. Keep reasoning out of the visible answer. An opener-less route still
+  waits for its inline reasoning boundary.
+- Replay the same large text burst before and after the presentation change.
+  Observe at least three growing prefixes with motion enabled, then the full
+  text while the stream is open. Verify the exact saved reply, a long rich
+  reply and final table, bottom following, and Reduce Motion. Replay an
+  upward scroll during streaming to confirm that manual reading still wins.
+- Expand a saved reasoning disclosure and check that its text is inline.
+  Select text in both directions in chat and verify that Save as artifact
+  follows the selection end, sits outside the highlight when space allows,
+  and stays opaque on hover.
+  Save a chat selection and a Files selection and read back the exact bytes.
+- Type a follow-up during streaming and hold it. Require no model request
+  until Send now. Simulate one rejected send, verify the draft stays present,
+  then retry with the same input ID and require one accepted message and reply.
+- Open a saved conversation with a queued input. The queue count and reason
+  must appear before retry. Reopen the long conversation and the selected
+  output version. Check the exact saved text and output bytes.
+- Stall the selected Desktop model after its first reasoning payload. Check
+  that the stream closes after one attempt and the saved outcome is Failed.
+  Send a greeting in the same chat and verify the failed exchange is closed
+  in its context, only the selected model is called, and reasoning from the
+  failed request is absent from the new reply.
+
+## Model-discovered repair evidence and Resume
+
+- In an ordinary folder and a new Git project with an empty index, read an
+  existing file and send a contextual follow-up to edit it. The ordinary
+  file approval must precede the write. Require the exact changed file and
+  preserved unrelated bytes. If the user did not ask for a check and the
+  turn has no completion contract, require one final reply without an extra
+  check solicitation. A question about the completed edit must not mutate
+  the filesystem or start repair planning.
+- A symptom phrased without a repair keyword must reach plan review when the
+  model asks to repair or attempts to edit in a project with tracked planning
+  evidence. A normal answer must use one model request and create no repair
+  checkpoint. If tracked discovery fails, show the failure in the chat.
+- On an unfamiliar tracked layout, find the project-owned command in a file
+  whose opening excerpt lacks it. Keep excluded and untracked paths out of
+  search results. Approve the exact edit scope and check before any effect.
+- In an Expo project, run basic compound shell inspection and verify there
+  is no approval card. File redirections, inline interpreters and mutations
+  still require approval. If model discovery fails with an exact tracked
+  route such as `app/chat/[id].tsx`, offer a declared root lint or typecheck
+  script for plan review. Verify that the route changes only after approval,
+  the approved command runs, and unrelated edits retain their original bytes.
+  A different explicitly requested check must never be substituted.
+- Open an approved checkpoint with a bracketed Expo path in the installed
+  Review timeline. The packaged main process and engine must both accept the
+  path and reject traversal. After a source edit, run repository-wide lint
+  with both legacy and new undo copies present. Confirm lint still checks the
+  actual source and that the saved copies remain available to Undo.
+- In an approved multi-file stage, reject an invalid replacement before it
+  writes. Verify the file fingerprint is unchanged, retry the same pending
+  edit with corrected text, and check that the approved command passes after
+  every edit. Repeat after reopening the checkpoint. Change the file during
+  or after rejection and verify that retry stops for review.
+- Use a mobile source screen that loads a large tracked generated renderer.
+  From a vague UI change request, verify that inspecting the artifact returns
+  tracked caller paths through the wrapper without sending bundle bytes to the
+  model. Repeat with a shell inspection. Require an approved source diff and
+  verify the generated renderer bytes are identical. Explicit bundle inspection
+  must still use the regular tool path.
+- Crash after the first recorded check. Require exact remaining effects, a
+  passing independently rerun check, and identical dirty-file and verified-stage
+  hashes. Count calls, reported tokens and wall time separately by route.
+- Include an approved stage that revisits a file and repeats a command. Reject
+  changed on-disk hashes and bind each command result to its own stage.
+
+[Repair evidence and limits](129_MODEL_DISCOVERED_REPAIR_PLANS.md).
+
+## Code index heap benchmark
+
+Keep the RAM ledger's 75% heap bound and metadata check. Measure each populated
+store after reopening in its own process, with the same corpus and query.
+Confirm the full embedded corpus and matching top hit on Node and Bun.
+[Retrieval fixture](competitive/examples/R02_RETRIEVAL_TRUTH.md#current-status).
+
 ## Memory relevance and excerpt gate — 2026-12-06
 
 - With embeddings enabled, questions with no stored answer must omit the recalled-memory block.
@@ -95,7 +479,16 @@ command and runner-reported result. In the same installed checkout, interrupt an
 restore the provider after verification and grade one edit and one command total.
 At the native minimum width with the inspector open, measure text fragments against
 the chat pane and keep fenced code scrolling inside its own bounds.
+Keep table headings readable within their own horizontal scroll region. Verify
+that new text and the final message follow the bottom, that reading earlier
+messages holds the viewport, and that Jump to latest brings the full final line
+into view at minimum and normal window sizes. A small scroll near the bottom
+keeps following active. Measure the reply and composer widths and both reply
+gutters with the inspector closed. Count
+sidebar broadcasts and timeline reads during an interval of pure stream deltas.
+Require the timeline to show a real command start and its saved receipt.
 [Recorded completion and responsive chat](121_CLEAN_CHECKOUT_AND_DIRTY_REPO_RECOVERY.md#recorded-completion-and-responsive-chat--2026-12-06).
+[Signed chat follow-up](119_HISTORY_LIMIT_AND_RECOVERY.md#desktop-chat-following-and-timeline-updates--2026-12-08).
 
 
 ## God’s Land retirement — record 120, 2026-12-06
@@ -159,6 +552,14 @@ paging, aggregate resources, installed recovery and release remain Target; no Pr
 durability, installed responsiveness/recovery and release remain Target; no Product-ready claim.
 
 ## Classic renderer and phone streaming continuity — record 116
+
+For Desktop resource changes, compare locally signed builds on the same hardware
+and stream workload. Report spawn-to-Home, process-tree RSS, resident engine count
+after idle, key-to-frame timings and renderer CPU separately. Require the actual
+composer to retain every character, and compare persisted replies and reopened
+rendering. Background reclamation must protect selected, working and queued
+conversations and retain saved history beyond the engine's replay window.
+[Signed concurrent-project record](119_HISTORY_LIMIT_AND_RECOVERY.md#signed-desktop-performance-with-concurrent-projects--2026-12-08).
 
 [Numeric reply verification](116_CLASSIC_RENDERER_AND_STREAM_RECOVERY.md#standalone-numeric-replies-and-ordered-list-starts--2026-12-06)
 requires literal standalone numbers, decimal ordered lists at 1, 56 and zero, and stable
@@ -249,6 +650,19 @@ to a populated list. The paired installed Mac fixture passed.
 - Do not expose nested/writable teams, shared knowledge, scheduling, payments/sends or Mac actions until their inherited authority, independent end states, recovery and existing product-owner gates are qualified. Bot kernel tests do not close installed B01/R01/R02 or release.
 
 [Design 101](101_MEMORY_INTEGRITY_AND_PERSONAL_BOTS_PLAN.md), [record 102](102_MEMORY_REPAIRS_AND_BOT_KERNEL.md) and [B01](competitive/examples/B01_PERSONAL_BOT_RUN.md) define exact scope.
+
+### Parallel coding assignments
+
+- Admit ordinary coding sub-agent workers under the existing capacity, power,
+  model, provider and spend policies. With two usable keys on the selected
+  provider, hold both sibling requests open and observe distinct credentials
+  at the test endpoint. Return a rate limit and verify rotation within the pool.
+- Use one user request and disjoint scopes. Save a project memory note from one
+  worker. Check that its sibling sees the note and the completed report on a
+  later model request, and independently retrieves the persisted note from an
+  isolated worktree. Verify the parent receives the result and the source files
+  remain byte-identical. Reject observations from other tasks and scrub
+  credentials before publishing peer updates.
 
 ## Bounded messaging gate — 2026-10-11, record 84
 

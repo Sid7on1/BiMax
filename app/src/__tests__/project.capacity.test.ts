@@ -28,8 +28,8 @@ test('capacity accepts before launch, reserves boot memory, and waits for an idl
   const first = manager.create('/fixture/first', '', 'project');
   const second = manager.create('/fixture/second', '', 'project');
   manager.select(second);
-  manager.submit(first, 'first task', 'first task', true, undefined, 'one', true);
-  manager.submit(second, 'second task', 'second task', true, undefined, 'two', true);
+  manager.submit(first, 'first task', 'first task', true, 'one', true);
+  manager.submit(second, 'second task', 'second task', true, 'two', true);
   expect(manager.memoryBudget()).toMatchObject({ resident: 1, starting: 1, queued: 1 });
   expect(manager.summary(second).waiting).toBe('memory');
   expect(disk.get(second)?.inputs).toMatchObject([{ id: 'two', state: 'queued', autoStart: true }]);

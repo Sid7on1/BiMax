@@ -37,6 +37,39 @@ function fixture(saved: SavedThread[] = [], admit?: (value: SavedThread) => void
 
 const inputs = (thread: SavedThread) => (thread.inputs ?? []).map((input) => [input.display, input.state]);
 
+test('removing a project chat waits for its idle engine and refuses pending work or another project', async () => {
+  const f = fixture();
+  const root = '/fixture/remove-chat';
+  const id = f.manager.create(root, '', 'project');
+  f.manager.start(id);
+  await expect(f.manager.prepareProjectChatRemoval(id, root)).rejects.toThrow('Stop the chat');
+  f.ready(id);
+  await expect(f.manager.prepareProjectChatRemoval(id, '/fixture/wrong-root')).rejects.toThrow('does not belong');
+  let exited!: (confirmed: boolean) => void;
+  const engine = f.engines.get(id)!;
+  engine.dispose.mockReturnValue(new Promise<boolean>(resolve => { exited = resolve; }));
+  const removal = f.manager.prepareProjectChatRemoval(id, root);
+  expect(() => f.manager.release(id)).toThrow('Stop this thread first');
+  exited(true);
+  await removal;
+  expect(f.manager.release(id).summary.id).toBe(id);
+  f.manager.dispose();
+});
+
+test('the latest approval mode reaches a cold conversation before its first input', () => {
+  const f = fixture();
+  const id = f.manager.create('/fixture/approval-order');
+  f.manager.send(id, { t: 'controls', autonomy: 'auto' });
+  f.manager.send(id, { t: 'controls', autonomy: 'ask' });
+  f.manager.steer(id, 'Apply the edit', 'Apply the edit', true, '79c87815-a841-46a4-9f7b-ccf08936bfde', true);
+  f.ready(id);
+  expect(f.engines.get(id)?.sendFromRenderer.mock.calls).toEqual([
+    [{ t: 'controls', autonomy: 'ask' }],
+    [expect.objectContaining({ t: 'input', text: 'Apply the edit' })],
+  ]);
+  f.manager.dispose();
+});
+
 test.each(['queued', 'steering'] as const)('composer %s refusal stays out of the transcript and can be retried once', mode => {
   const words = 'Keep this exact draft';
   const inputId = '81c1368a-729a-4f43-b6f3-762d9682a50a';

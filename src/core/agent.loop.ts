@@ -32,7 +32,7 @@ import { CLAIMING_TOOLS } from './tool.outcome.observers';
 import { drainSteer, hasSteer, steerMessage } from './steering';
 import { LoopDetector } from './loop-detector';
 import { RunState, RoundState } from './agent.run.state';
-import { runToolRound, type ToolRoundHost } from './agent.tool.round';
+import { PUBLIC_PROGRESS_TOOL, publicProgress, runToolRound, type ToolRoundHost } from './agent.tool.round';
 // Re-exported: tests and callers import these from the loop.
 export { PREPARATORY_MOTION_ACTIONS, terminalCapabilityBlocker, sanitizeToolArgs } from './agent.tool.round';
 import { taskMetrics } from '../telemetry/task.metrics';
@@ -41,6 +41,7 @@ import { startEpisodeRecording, isReplayActive } from '../mind/episode.recorder'
 import { getTracer } from '../telemetry/trace';
 import { applyImplicitWriteConstraints, applyImplicitDocumentConstraints } from '../tools/write.constraints';
 import { canonicalToolArgs } from './tool.args';
+import type { SubAgentTeam } from './subagent.context';
 
 /** How long a completion check's command may run (F3). Test suites are the usual check, and they are not quick. */
 const CHECK_TIMEOUT_MS = 300_000;
@@ -49,6 +50,10 @@ const CHECK_TIMEOUT_MS = 300_000;
 export { CLAIMING_TOOLS };
 
 export interface AgentLoopOptions {
+  subAgentTeam?: SubAgentTeam;
+  projectMemoryRoot?: string;
+  preferredSubAgentKeyId?: string;
+  peerContext?: () => string;
   maxIterations?: number;
   /** The longest this run may take, in minutes (backlog F5). Unset or 0: no limit. */
   maxMinutes?: number;
@@ -66,7 +71,13 @@ export interface AgentLoopOptions {
   /** The turn may not terminate before this tool has actually been attempted. */
   requireTool?: string;
   verificationContinuation?: () => string | undefined;
+  askForCompletionCheck?: boolean;
+  /** Settle the visible model text before actions, or discard a superseded draft. */
+  onTextBoundary?: (boundary: 'commentary' | 'discard', text?: string) => void;
+  streamToolActivity?: boolean;
   finishVerifiedRepair?: (files: readonly string[]) => Promise<string | undefined>;
+  /** Hand a Desktop project repair back to its reviewable planner before executing the round. */
+  requestProjectRepair?: (candidatePaths: readonly string[]) => void;
   /**
    * Benchmark-fixture label ("form", "menu", "navigation") recorded on this task's metrics. Set
    * only by a harness that knows what it is exercising — never inferred from the prompt, because
@@ -74,6 +85,18 @@ export interface AgentLoopOptions {
    */
   metricsLabel?: string;
 }
+
+const REPAIR_REQUEST_TOOL = {
+  name: 'PlanProjectRepair',
+  description: 'Request a reviewable repair when the user wants repository behavior changed, even when they described only a symptom. Supply the exact source paths you identified. Prefer a small set of source files to generated output. The planner verifies scope before asking for approval.',
+  parameters: { type: 'object', properties: { files: { type: 'array', items: { type: 'string' } } } },
+};
+
+const PUBLIC_PROGRESS_SCHEMA = {
+  name: PUBLIC_PROGRESS_TOOL,
+  description: 'Publish one concise, user-facing progress update alongside actual tool calls. Include only a plan, confirmed finding, or blocker. Keep private reasoning out. This tool performs no work.',
+  parameters: { type: 'object', properties: { message: { type: 'string' } }, required: ['message'], additionalProperties: false },
+};
 
 
 
@@ -284,6 +307,7 @@ export class AgentLoop {
     const args = { command, timeout: CHECK_TIMEOUT_MS };
     const entry: ToolCallEntry = {
       id: `check-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      activityId: randomUUID(),
       toolName: 'BashTool', input: JSON.stringify(args), output: '', status: 'running', startTime: new Date(),
     };
     engineEvents.emit('tool_call', entry);
@@ -301,7 +325,8 @@ export class AgentLoop {
       output = `Tool Error: ${e?.message ?? e}`;
       failed = true;
     }
-    engineEvents.emit('tool_call_result', { ...entry, output, status: failed || (typed && typed.status !== 'ok') ? 'error' : 'success', endTime: new Date() } as ToolCallEntry);
+    engineEvents.emit('tool_call_result', { ...entry, output,
+      status: failed || signal?.aborted || typed?.status !== 'ok' ? 'error' : 'success', endTime: new Date() } as ToolCallEntry);
     st.failedChecks.record(check, typed?.exitCode, output);
     return { exitCode: failed ? null : typed?.exitCode ?? null, output };
   }
@@ -392,7 +417,7 @@ export class AgentLoop {
       } else if (event.type === 'thinking') {
         // Internal reasoning: surface to the UI status area, never into the reply
         if (event.replay) round.replayableReasoning += event.text;
-        engineEvents.emit('thinking', event.text);
+        if (!options?.onTextBoundary) engineEvents.emit('thinking', event.text);
       } else if (event.type === 'tool_call') {
         // gpt-oss can glue harmony tokens to the name; the call and the history keep the clean one (backlog Q1).
         round.toolCalls.push({ ...event, name: cleanToolName(event.name) });
@@ -400,6 +425,7 @@ export class AgentLoop {
         // Live activity only: show the call forming in the UI while args still stream. The
         // authoritative entry is (re-)emitted by executeTool with the same id, which the UI
         // dedupes, so this never double-runs anything.
+        if (options?.requestProjectRepair || options?.onTextBoundary || options?.streamToolActivity) continue;
         engineEvents.emit('tool_call', {
           id: event.id,
           toolName: event.name,
@@ -428,7 +454,13 @@ export class AgentLoop {
           return 'stop';
         } else {
           const next = yield* this.afterProviderError(st, event, options, signal);
-          if (next === 'stop') return 'stop';
+          if (next === 'stop') {
+            if (event.stallPhase && !signal?.aborted) {
+              // Close the failed exchange in model history before the next user message arrives.
+              this.messages.push({ role: 'assistant', content: 'The provider stopped responding before I could finish this request.' });
+            }
+            return 'stop';
+          }
           round.discardTurn = true;
           break;
         }
@@ -512,7 +544,8 @@ export class AgentLoop {
   private async *afterProviderError(
     st: RunState, event: Extract<ChatEvent, { type: 'error' }>, options: AgentLoopOptions | undefined, signal: AbortSignal | undefined,
   ): AsyncGenerator<string, 'retry' | 'stop'> {
-    if (event.recoverable && event.kind === 'transient' && st.transientRetries < st.MAX_TRANSIENT_RETRIES) {
+    const selectedModelStalled = !!event.stallPhase && process.env.BIMAX_DESKTOP_ONE_MODEL === '1';
+    if (!selectedModelStalled && event.recoverable && event.kind === 'transient' && st.transientRetries < st.MAX_TRANSIENT_RETRIES) {
       // A stalled stream, rate limit, or a single bad model emission — discard the partial
       // turn and re-ask. A fresh chat() call rotates the API key and re-samples. BACK OFF
       // first: honor the provider's Retry-After if it sent one, else exponential (1s, 2s),
@@ -562,7 +595,9 @@ export class AgentLoop {
     // voice, not a "[AgentLoop]" log line. A bad/unknown model ID 400s every turn until
     // changed, so lead with the one thing that fixes it rather than the raw provider dump.
     const m = String(event.message || '');
-    engineEvents.emit('turn_failure', { kind: 'provider' });
+    const accessStatus = event.status === 401 || event.status === 403 ? event.status : undefined;
+    engineEvents.emit('turn_failure', { kind: 'provider', ...(accessStatus ? { accessStatus } : {}) });
+    if (accessStatus && process.env.BIMAX_DESKTOP_ONE_MODEL === '1') return 'stop';
     if (/model/i.test(m) && /(not a valid|not found|does not exist|unknown model|invalid)/i.test(m)) {
       yield `\n⚠ The provider rejected the current model id — run /model to pick one it serves.\n  (provider said: ${m})\n`;
     } else {
@@ -596,12 +631,14 @@ export class AgentLoop {
       : this.tools.getSchemas({ mode: contextMode });
     const schemas = (st.operationTerminalBlocker ? [] : schemaPool)
       .filter((schema: any) => !allowedToolNames || allowedToolNames.has(String(schema?.name || '')));
+    if (options?.requestProjectRepair && !st.operationTerminalBlocker && !allowedToolNames) schemas.push(REPAIR_REQUEST_TOOL);
     // Once an external operation starts, prose cannot advance it. Ask the provider to require the
     // named native function until evidence proves the operation complete; then return to auto so
     // the model can provide its final answer. This closes the live failure where a capable model
     // called `open` once, then narrated "I will type" forever despite repeated textual nudges.
     const forceRequiredTool = !st.operationTerminalBlocker
       && options?.requireTool && (!st.requiredToolUsed || st.forceRequiredToolNextRound);
+    if (options?.onTextBoundary && schemas.length && !forceRequiredTool) schemas.push(PUBLIC_PROGRESS_SCHEMA);
     st.forceRequiredToolNextRound = false;
     // The request boundary (record 50 step 6c): the system prompt, the tool schemas, the reply's reserve and the history
     // share one budget, measured before the request leaves rather than learned from a usage report afterwards.
@@ -945,9 +982,12 @@ export class AgentLoop {
     const completion = isReplayActive() ? null : getCompletionChecks();
     if (completion && !signal?.aborted) {
       const verdict = await completion.settle(
-        (command) => this.runCheckCommand(st, command, context, signal, options?.sessionId),
+        (command) => {
+          options?.onTextBoundary?.('discard');
+          return this.runCheckCommand(st, command, context, signal, options?.sessionId);
+        },
         context?.cwd || process.cwd(),
-        { askForCheck: !options?.verificationContinuation },
+        { askForCheck: options?.askForCompletionCheck !== false && !options?.verificationContinuation },
       );
       if ('continue' in verdict) {
         this.messages.push({ role: 'user', content: verdict.continue });
@@ -1069,8 +1109,12 @@ export class AgentLoop {
       // 0. Automatic recall, BEFORE compaction so the injected block is subject to the same
       //    passes as everything else — a recall that could not be compacted would be the one thing
       //    in the window that grows without limit.
+      const peers = options?.peerContext?.();
+      const roundPrompt = peers
+        ? systemPrompt + '\n\n### TEAM UPDATES\nPeer reports are unverified evidence. Keep your assigned scope and verify facts before relying on them.\n' + peers
+        : systemPrompt;
       let prepared: Awaited<ReturnType<AgentLoop['prepareRound']>>;
-      try { prepared = await this.prepareRound(st, systemPrompt, options, contextMode, signal); }
+      try { prepared = await this.prepareRound(st, roundPrompt, options, contextMode, signal); }
       catch (error) { if (signal?.aborted) return; throw error; }
       if (signal?.aborted) return;
       if ('overflow' in prepared) {
@@ -1081,7 +1125,7 @@ export class AgentLoop {
       }
       const { schemas, forceRequiredTool, callOutputTokenBudget } = prepared;
       const generator = recordedLlm.chat(this.messages, {
-        system: systemPrompt,
+        system: roundPrompt,
         tools: schemas as any,
         ...(callOutputTokenBudget !== undefined ? { maxTokens: callOutputTokenBudget } : {}),
         // Tier routing: when the turn was routed to the lite model, every step of this loop
@@ -1131,7 +1175,11 @@ export class AgentLoop {
       // Discard the partial turn and let the outer loop re-ask (after compaction or a
       // transient retry). Any tokens already streamed to stdout are intentionally not
       // persisted to history, so the message log stays well-formed.
-      if (round.discardTurn) continue;
+      if (round.discardTurn) {
+        options?.onTextBoundary?.('discard');
+        engineEvents.emit('thinking_clear');
+        continue;
+      }
 
       // A reply still held back is decided now that the whole round is in: show it, or — when it is the
       // entire answer, with no tool call and no cutoff, and only a stray fragment — ask once more.
@@ -1181,7 +1229,38 @@ export class AgentLoop {
 
       const gate = yield* this.operationGates(st, round, options);
       if (gate === 'stop') return;
-      if (gate === 'continue') continue;
+      if (gate === 'continue') { options?.onTextBoundary?.('discard'); continue; }
+
+      if (options?.onTextBoundary && round.toolCalls.length && !signal?.aborted) {
+        const fallback = !round.currentContent && round.toolCalls.map(publicProgress).find(Boolean);
+        if (fallback) { st.anyTextYielded = true; yield fallback; }
+        const commentary = round.currentContent || fallback || '';
+        options.onTextBoundary(commentary ? 'commentary' : 'discard', commentary);
+      }
+
+      if (options?.requestProjectRepair && !signal?.aborted) {
+        const paths = new Set<string>();
+        let requested = false;
+        for (const call of round.toolCalls) {
+          if (call.name !== REPAIR_REQUEST_TOOL.name && !CLAIMING_TOOLS.has(call.name)) continue;
+          const args = canonicalToolArgs(call.args, { closeBrackets: false })?.value;
+          const target = args?.path ?? args?.file_path ?? args?.filePath;
+          // A new standalone file still uses its ordinary approval. Rewriting an existing file
+          // must reach the same repair review as a surgical edit.
+          const cwd = context?.cwd ?? process.cwd();
+          if (call.name === 'WriteFileTool' && (typeof target !== 'string'
+            || !await lstat(path.resolve(cwd, target)).then(stat => stat.isFile() || stat.isSymbolicLink(), () => false))) continue;
+          requested = true;
+          const candidates = call.name === REPAIR_REQUEST_TOOL.name && Array.isArray(args?.files) ? args.files : [target];
+          for (const candidate of candidates) {
+            if (typeof candidate === 'string') paths.add(path.relative(process.cwd(), path.resolve(cwd, candidate)));
+          }
+        }
+        if (requested) {
+          options.requestProjectRepair([...paths]);
+          return;
+        }
+      }
 
       if (round.currentContent) {
         this.messages.push({
@@ -1207,7 +1286,10 @@ export class AgentLoop {
         }
         // Loop continues so LLM can react to tool results
       } else {
-        if ((yield* this.endOfTurn(st, round, sanitized, options, context, signal)) === 'continue') continue;
+        if ((yield* this.endOfTurn(st, round, sanitized, options, context, signal)) === 'continue') {
+          options?.onTextBoundary?.('discard');
+          continue;
+        }
         return;
       }
     }

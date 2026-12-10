@@ -28,6 +28,55 @@ function reduceAll(msgs: Outbound[]): EngineUiState {
   return msgs.reduce((state, msg) => engineReducer(state, { type: 'outbound', msg }), initialEngineState);
 }
 
+test('tagged segments batch only contiguous deltas and stay in order between tools and approvals', () => {
+  const f = frames();
+  const emitted: Outbound[] = [];
+  const c = new StreamCoalescer({ emit: m => emitted.push(m), scheduleFrame: f.schedule });
+  const timestamp = '2026-12-10T00:00:00.000Z';
+  const at = (sequence: number, offset = 0) => ({ turnId: 'task', itemId: `item-${sequence}`, sequence, offset, timestamp });
+  const msg = (sequence: number, content: string, segment: string) => ev('message', {
+    id: at(sequence).itemId, turnId: 'task', sequence, content, role: 'assistant', segment, timestamp,
+  });
+  const tool = { id: 'provider-call', activityId: 'a', toolName: 'BashTool', status: 'running', output: '', startTime: timestamp };
+  const approval = { id: 'approval-a', role: 'system', uiComponent: 'approval-activity', content: 'Run check', timestamp };
+  const source = [ev('stream_token', 'Checking ', at(0)), ev('stream_token', 'both.', at(0, 9)),
+    ev('stream_token', 'both.', at(0, 9)), msg(0, 'Checking both.', 'commentary'), ev('tool_call', tool),
+    ev('message', { ...approval, payload: { state: 'waiting' } }), ev('message', { ...approval, payload: { state: 'approved' } }),
+    ev('tool_progress', { activityId: 'a', output: 'half done\n', offset: 0, timestamp })];
+  source.forEach(m => c.push(m));
+  expect(reduceAll(emitted)).toEqual(reduceAll(source));
+  expect(reduceAll(emitted).items[1]).toMatchObject({ call: { status: 'running', output: 'half done\n' } });
+  const rest = [ev('tool_call_result', { ...tool, status: 'success', output: 'done' }),
+    ev('stream_token', 'Bad draft', at(1)), ev('stream_discard', at(1, 9)), ev('stream_token', 'Bad draft', at(1)),
+    ev('stream_token', 'Both ', at(2)), ev('stream_token', 'passed.', at(2, 5)), msg(2, 'Both passed.', 'response'),
+    msg(2, 'Both passed.', 'response')];
+  rest.forEach(m => c.push(m));
+  c.flush();
+  const state = reduceAll(emitted);
+  expect(state).toEqual(reduceAll([...source, ...rest]));
+  expect(state.streaming).toBe('');
+  expect(state.items).toMatchObject([
+    { msg: { segment: 'commentary', content: 'Checking both.' } }, { call: { status: 'success', output: 'done' } },
+    { msg: { payload: { state: 'approved' } } }, { msg: { segment: 'response', content: 'Both passed.' } },
+  ]);
+});
+
+test('an engine exit keeps the visible prefix and marks pending tool and approval activity as interrupted', () => {
+  const timestamp = '2026-12-10T00:00:00.000Z';
+  const state = reduceAll([
+    ev('tool_call', { id: 'tool', activityId: 'run-tool', status: 'running', output: '' }),
+    ev('message', { id: 'a', role: 'system', uiComponent: 'approval-activity', content: 'Allow verification?', payload: { state: 'waiting' } }),
+    ev('stream_token', 'The last line is', { turnId: 'run', itemId: 'draft', sequence: 2, offset: 0, timestamp }),
+  ]);
+  const interrupted = engineReducer(state, { type: 'engineState', state: 'exited', detail: 'Engine stopped' });
+  expect(interrupted.streaming).toBe('');
+  expect(interrupted.items).toMatchObject([
+    { call: { status: 'error', output: 'The run ended before this tool returned a result.' } },
+    { msg: { payload: { state: 'interrupted' } } },
+    { msg: { id: 'draft', segment: 'interrupted', content: 'The last line is' } },
+  ]);
+});
+
 describe('StreamCoalescer — the transcript is byte-identical', () => {
   it('produces the same reducer state as dispatching every delta individually', () => {
     const f = frames();

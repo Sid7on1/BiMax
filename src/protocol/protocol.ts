@@ -20,6 +20,16 @@
 // which key, which of the ids that provider ACTUALLY serves) instead of a free-text model field.
 // Additive, so the major stays 3 and the `catalog` feature flag gates it.
 export const PROTOCOL_VERSION = 3;
+export { providerAccessMessage } from './provider.access';
+
+export const PROVIDER_LABEL: Readonly<Record<string, string>> = {
+  nvidia: 'NVIDIA NIM',
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  openrouter: 'OpenRouter',
+  deepseek: 'DeepSeek',
+  google: 'Google AI',
+};
 /** Semantic wire release. Major compatibility remains available to v2 clients. */
 export const PROTOCOL_SEMVER = '3.8.0';
 export const PROTOCOL_MIN_COMPATIBLE_MAJOR = 2;
@@ -52,6 +62,35 @@ export interface EventMsg {
   t: 'event';
   name: string;
   args: JsonValue[];
+}
+
+/** `stream_token` carries this optional position after its text. Offsets use UTF-16 units. */
+export interface AssistantStreamPosition {
+  turnId: string;
+  itemId: string;
+  sequence: number;
+  offset: number;
+  timestamp: string;
+}
+
+export type AssistantSegmentKind = 'commentary' | 'response' | 'interrupted';
+
+export interface ToolProgress {
+  activityId: string;
+  output: string;
+  offset: number;
+  timestamp: string;
+}
+
+export const TOOL_PROGRESS_LIMIT = 16_384;
+
+export function assistantStreamPosition(value: unknown): AssistantStreamPosition | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const at = value as AssistantStreamPosition;
+  if (typeof at.turnId !== 'string' || !at.turnId || typeof at.itemId !== 'string' || !at.itemId
+    || typeof at.timestamp !== 'string' || !Number.isSafeInteger(at.sequence) || at.sequence < 0
+    || !Number.isSafeInteger(at.offset) || at.offset < 0) return undefined;
+  return at;
 }
 
 /**
@@ -432,6 +471,7 @@ export const FORWARDED_EVENTS: readonly string[] = [
   'message',
   'tool_call',
   'tool_call_result',
+  'tool_progress',
   'spinner_state',
   'status',
   'mode_change',
@@ -477,11 +517,14 @@ export const FORWARDED_EVENTS: readonly string[] = [
   // changes, verification runs, checkpoint state). Always a FULL snapshot — a reconnecting
   // front-end is correct again on the next emit.
   'review_update',
+  // A durable run checkpoint was committed. The selected Desktop timeline rereads its receipt.
+  'run_checkpoint_changed',
   // Outcome domain: compact full snapshot of the active contract, acceptance gate, task/gap counts,
   // iteration and blocker. Null means this thread has no substantial outcome contract yet.
   'outcome_update',
   // The driver re-emits each reply token here so the out-of-process front-end can render the stream.
   'stream_token',
+  'stream_discard',
   'engine_notice',
   // Footer state read from engine singletons; snapshotted for the out-of-process front-end.
   'ui_snapshot',

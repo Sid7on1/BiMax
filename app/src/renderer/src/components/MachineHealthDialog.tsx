@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogTitle } from './ui/dialog';
 import { copyText } from '../copy.text';
 import type { Phase9View } from '../usePhase9';
 import type { WorkspaceToolStatus } from '../../../phase9/workspace.capabilities';
+import './settings.css';
 
 /**
  * Machine & Environment — measured, not asserted.
@@ -36,10 +37,10 @@ function gb(mb: number): string {
 }
 
 const PRESSURE_TONE: Record<string, string> = {
-  normal: 'text-emerald-400',
-  warning: 'text-amber-400',
-  critical: 'text-red-400',
-  unknown: 'text-zinc-400',
+  normal: 'text-green',
+  warning: 'text-amber',
+  critical: 'text-rust',
+  unknown: 'text-dim',
 };
 
 const THERMAL_LABEL: Record<string, string> = {
@@ -51,11 +52,11 @@ const THERMAL_LABEL: Record<string, string> = {
 };
 
 const THERMAL_TONE: Record<string, string> = {
-  nominal: 'text-emerald-400',
-  fair: 'text-emerald-400',
-  serious: 'text-amber-400',
-  critical: 'text-red-400',
-  unknown: 'text-zinc-400',
+  nominal: 'text-green',
+  fair: 'text-green',
+  serious: 'text-amber',
+  critical: 'text-rust',
+  unknown: 'text-dim',
 };
 
 /** A dash, never a guess: the tile renders this whenever the signal has not arrived yet. */
@@ -65,26 +66,26 @@ function Tile({ label, value, note, tone }: {
   label: string; value: string; note: string; tone?: string;
 }): React.ReactElement {
   return (
-    <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3 text-center">
-      <div className="text-[10px] text-zinc-400 uppercase tracking-wide">{label}</div>
-      <div className="text-[16px] font-semibold tabular-nums text-white mt-0.5">{value}</div>
-      <div className={`text-[9.5px] mt-0.5 ${tone ?? 'text-zinc-400'}`}>{note}</div>
+    <div className="settings-health-tile">
+      <div className="text-[10px] text-dim uppercase tracking-wide">{label}</div>
+      <div className="text-[16px] font-semibold tabular-nums text-ink mt-0.5">{value}</div>
+      <div className={`text-[9.5px] mt-0.5 ${tone ?? 'text-dim'}`}>{note}</div>
     </div>
   );
 }
 
 function ToolRow({ tool }: { tool: WorkspaceToolStatus }): React.ReactElement {
   return (
-    <div className="flex items-center justify-between gap-3 px-3.5 py-2">
-      <span className="text-zinc-300 font-mono text-[12px] truncate">{tool.label}</span>
+    <div className="settings-data-row">
+      <span className="text-ink font-mono text-[12px] truncate">{tool.label}</span>
       {tool.state === 'ready' ? (
-        <span className="font-mono text-[11px] text-zinc-400 shrink-0">
+        <span className="font-mono text-[11px] text-dim shrink-0">
           {tool.version ? `v${tool.version.replace(/^v/, '')}` : (
-            <span className="text-emerald-400 flex items-center gap-1"><CheckCircle2 size={12} /> Installed</span>
+            <span className="text-green flex items-center gap-1"><CheckCircle2 size={12} /> Installed</span>
           )}
         </span>
       ) : (
-        <span className="font-mono text-[11px] text-zinc-500 shrink-0">
+        <span className="font-mono text-[11px] text-dim shrink-0">
           {tool.state === 'missing' ? 'not found' : 'unverified'}
         </span>
       )}
@@ -140,7 +141,7 @@ function EngineLog(): React.ReactElement {
         <button
           onClick={toggle}
           aria-expanded={shown}
-          className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer"
+          className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-dim hover:text-ink transition-colors cursor-pointer"
         >
           {shown ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
           Engine log
@@ -150,7 +151,7 @@ function EngineLog(): React.ReactElement {
             <button
               onClick={() => void load()}
               aria-label="Refresh engine log"
-              className="flex items-center gap-1 rounded-lg px-1.5 py-1 text-[10px] text-zinc-400 hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
+              className="flex items-center gap-1 rounded-lg px-1.5 py-1 text-[10px] text-dim hover:bg-hover hover:text-ink transition-colors cursor-pointer"
             >
               <RefreshCcw size={10} /> Refresh
             </button>
@@ -158,9 +159,9 @@ function EngineLog(): React.ReactElement {
               onClick={copy}
               disabled={!text}
               aria-label="Copy engine log"
-              className="flex items-center gap-1 rounded-lg px-1.5 py-1 text-[10px] text-zinc-400 hover:bg-white/10 hover:text-white transition-colors cursor-pointer disabled:opacity-40 disabled:hover:bg-transparent"
+              className="flex items-center gap-1 rounded-lg px-1.5 py-1 text-[10px] text-dim hover:bg-hover hover:text-ink transition-colors cursor-pointer disabled:opacity-40 disabled:hover:bg-transparent"
             >
-              {copied ? <Check size={10} className="text-emerald-400" /> : <Copy size={10} />}
+              {copied ? <Check size={10} className="text-green" /> : <Copy size={10} />}
               {copied ? 'Copied' : 'Copy'}
             </button>
           </div>
@@ -169,22 +170,22 @@ function EngineLog(): React.ReactElement {
 
       {shown ? (
         <>
-          <div className="rounded-xl border border-white/10 bg-black/30 max-h-56 overflow-auto">
+          <div className="rounded-xl border border-line bg-well max-h-56 overflow-auto">
             {loading && text === null ? (
-              <div className="px-3.5 py-3 text-[11.5px] text-zinc-500">Reading the engine log…</div>
+              <div className="px-3.5 py-3 text-[11.5px] text-dim">Reading the engine log…</div>
             ) : text ? (
-              <pre className="px-3.5 py-2.5 text-[10.5px] leading-relaxed font-mono text-zinc-300 whitespace-pre-wrap break-words">
+              <pre className="px-3.5 py-2.5 text-[10.5px] leading-relaxed font-mono text-ink whitespace-pre-wrap break-words">
                 {text}
               </pre>
             ) : (
               // Said plainly rather than dressed as success: an empty ring buffer means no engine
               // has run in this session yet, which is information, not a clean bill of health.
-              <div className="px-3.5 py-3 text-[11.5px] text-zinc-500">
+              <div className="px-3.5 py-3 text-[11.5px] text-dim">
                 Nothing logged yet. The engine writes here as it starts and runs.
               </div>
             )}
           </div>
-          <div className="mt-2 flex items-center gap-1.5 text-[10px] text-zinc-500">
+          <div className="mt-2 flex items-center gap-1.5 text-[10px] text-dim">
             <ScrollText size={10} className="shrink-0" />
             <span>
               Recent engine output, newest last. Keys and tokens are redacted. This is not included
@@ -207,6 +208,21 @@ export function MachineHealthDialog({
   onOpenChange: (open: boolean) => void;
   phase9: Phase9View;
   notices?: CapabilityNotice[];
+}): React.ReactElement {
+  return <Dialog open={open} onOpenChange={onOpenChange}>
+    <DialogContent aria-describedby={undefined} className="w-[min(42rem,calc(100vw-32px))] max-w-none max-h-[calc(100vh-32px)] overflow-y-auto p-0">
+      <header className="settings-heading">
+        <span className="settings-page-icon" aria-hidden><Cpu size={21} /></span>
+        <DialogTitle className="flex-1">Machine &amp; Environment</DialogTitle>
+        <button type="button" onClick={() => onOpenChange(false)} aria-label="Close" className="settings-close"><X size={17} aria-hidden /></button>
+      </header>
+      <div className="p-5"><MachineDiagnostics phase9={phase9} notices={notices} /></div>
+    </DialogContent>
+  </Dialog>;
+}
+
+export function MachineDiagnostics({ phase9, notices = [] }: {
+  phase9: Phase9View; notices?: CapabilityNotice[];
 }): React.ReactElement {
   const signals = phase9.runtime?.signals ?? null;
   const environment = phase9.environment;
@@ -237,123 +253,53 @@ export function MachineHealthDialog({
     };
   })();
 
-  const healthClasses = health.tone === 'emerald'
-    ? { box: 'border-emerald-500/20 bg-emerald-500/10', icon: 'text-emerald-400', title: 'text-emerald-200', detail: 'text-emerald-300/80' }
-    : health.tone === 'amber'
-      ? { box: 'border-amber-500/20 bg-amber-500/10', icon: 'text-amber-400', title: 'text-amber-200', detail: 'text-amber-300/80' }
-      : { box: 'border-white/10 bg-white/[0.03]', icon: 'text-zinc-400', title: 'text-zinc-200', detail: 'text-zinc-400' };
+  const healthTone = health.tone === 'emerald' ? 'text-green' : health.tone === 'amber' ? 'text-amber' : 'text-dim';
 
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      {/* No border/background/blur of its own: the shell is the app's glass now, and a second
-          material here drew a box inside a box. Only the width and the light-on-dark ink are local. */}
-      <DialogContent className="w-[min(28rem,calc(100vw-min(64px,40vw)))] overflow-hidden p-0 text-zinc-100">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-white/10 px-5 py-4 bg-white/[0.02]">
-          <div className="flex items-center gap-2.5">
-            <div className="size-8 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center text-white">
-              <Cpu size={18} />
-            </div>
-            <div>
-              <DialogTitle className="text-[15px] font-semibold text-white">
-                Machine &amp; Environment
-              </DialogTitle>
-              <div className="text-[11px] text-zinc-400 font-mono">
-                {arch}{signals ? ` · ${signals.cpuCount} cores` : ''}
-              </div>
-            </div>
-          </div>
-          <button
-            onClick={() => onOpenChange(false)}
-            aria-label="Close"
-            className="flex size-7 items-center justify-center rounded-lg text-zinc-400 hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
-          >
-            <X size={15} />
-          </button>
+  return <div className="settings-diagnostics">
+    <CapabilityBanner notices={notices} />
+    <section className="settings-section" aria-label="Hardware resources">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3>Hardware resources</h3>
+        <span className="text-xs text-dim">{arch}</span>
+      </div>
+      <div className="settings-health-grid">
+        <Tile label="CPU" value={signals ? String(signals.cpuCount) : PENDING} note={signals ? 'cores' : 'reading…'} />
+        <Tile label="Memory free" value={signals ? gb(signals.availableMemoryMb) : PENDING}
+          note={signals ? `of ${gb(signals.totalMemoryMb)} · ${signals.memoryPressure}` : 'reading…'}
+          tone={signals ? PRESSURE_TONE[signals.memoryPressure] : undefined} />
+        <Tile label="Thermal" value={signals ? THERMAL_LABEL[signals.thermal] : PENDING}
+          note={signals ? (signals.powerSource === 'battery' ? 'on battery' : signals.powerSource === 'ac' ? 'on power' : 'power unknown') : 'reading…'}
+          tone={signals ? THERMAL_TONE[signals.thermal] : undefined} />
+      </div>
+    </section>
+    <section className="settings-section" aria-label="Runtime and toolchains">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3>Runtime &amp; toolchains</h3>
+        {phase9.refreshing && <span className="flex items-center gap-1 text-xs text-dim"><Activity size={11} aria-hidden /> Refreshing</span>}
+      </div>
+      <div className="settings-note">
+        <ShieldCheck size={17} className={healthTone} aria-hidden />
+        <div><h4>{health.title}</h4><p>{health.detail}</p></div>
+      </div>
+      <details className="settings-disclosure settings-diagnostics-inventory">
+        <summary>Toolchain inventory</summary>
+        <div>
+          {tools.length ? tools.map(tool => <ToolRow key={tool.id} tool={tool} />)
+            : <p className="settings-message">{environment ? 'The probe returned no tools.' : 'Probing this machine…'}</p>}
         </div>
-
-        <CapabilityBanner notices={notices} />
-        <div className="p-5 space-y-4 text-[13px]">
-          {/* Measured hardware */}
-          <div>
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 mb-2">
-              Hardware Resources
-            </div>
-            <div className="grid grid-cols-3 gap-2">
-              {/* Cores, not load. Nothing on this machine measures CPU load, and a number nobody
-                  computes is exactly what this dialog was rebuilt to remove. */}
-              <Tile
-                label="CPU"
-                value={signals ? String(signals.cpuCount) : PENDING}
-                note={signals ? 'cores' : 'reading…'}
-              />
-              <Tile
-                label="Memory free"
-                value={signals ? gb(signals.availableMemoryMb) : PENDING}
-                note={signals ? `of ${gb(signals.totalMemoryMb)} · ${signals.memoryPressure}` : 'reading…'}
-                tone={signals ? PRESSURE_TONE[signals.memoryPressure] : undefined}
-              />
-              <Tile
-                label="Thermal"
-                value={signals ? THERMAL_LABEL[signals.thermal] : PENDING}
-                note={signals ? (signals.powerSource === 'battery' ? 'on battery' : signals.powerSource === 'ac' ? 'on power' : 'power unknown') : 'reading…'}
-                tone={signals ? THERMAL_TONE[signals.thermal] : undefined}
-              />
-            </div>
-          </div>
-
-          {/* Probed toolchains */}
-          <div>
-            <div className="flex items-baseline justify-between gap-3 mb-2">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                Runtime &amp; Toolchains
-              </div>
-              {phase9.refreshing ? (
-                <span className="text-[10px] text-zinc-500 flex items-center gap-1"><Activity size={10} /> refreshing</span>
-              ) : null}
-            </div>
-            <div className="rounded-xl border border-white/10 bg-white/[0.03] divide-y divide-white/5 max-h-56 overflow-y-auto">
-              {tools.length === 0 ? (
-                <div className="px-3.5 py-3 text-[11.5px] text-zinc-500">
-                  {environment ? 'The probe returned no tools.' : 'Probing this machine…'}
-                </div>
-              ) : (
-                tools.map((tool) => <ToolRow key={tool.id} tool={tool} />)
-              )}
-            </div>
-            {environment?.declarations.length ? (
-              <div className="mt-2 flex items-center gap-1.5 text-[10.5px] text-zinc-500">
-                <HardDrive size={11} className="shrink-0" />
-                <span className="truncate">
-                  Declared by this project: {environment.declarations.map((d) => d.ecosystem).join(', ')}
-                </span>
-              </div>
-            ) : null}
-          </div>
-
-          {/* Derived health — never a blanket assertion */}
-          <div className={`rounded-xl border p-3 flex items-center gap-3 ${healthClasses.box}`}>
-            <ShieldCheck size={18} className={`shrink-0 ${healthClasses.icon}`} />
-            <div className="min-w-0">
-              <div className={`text-[12.5px] font-semibold ${healthClasses.title}`}>
-                {health.title}
-              </div>
-              <div className={`text-[11px] ${healthClasses.detail}`}>
-                {health.detail}
-              </div>
-            </div>
-          </div>
-
-          <EngineLog />
-
-          {environment ? (
-            <div className="flex items-center gap-1.5 text-[10px] text-zinc-500">
-              <Thermometer size={10} className="shrink-0" />
-              <span>Read at {new Date(environment.generatedAt).toLocaleTimeString()} · nothing was installed, no shell profile was sourced, no project script was run.</span>
-            </div>
-          ) : null}
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
+      </details>
+      {!!environment?.declarations.length && <p className="mt-2 flex items-center gap-2 text-xs text-dim">
+        <HardDrive size={13} className="shrink-0" aria-hidden />
+        Declared by this project: {environment.declarations.map(declaration => declaration.ecosystem).join(', ')}
+      </p>}
+    </section>
+    <section className="settings-section" aria-label="Engine output">
+      <h3>Engine output</h3>
+      <div className="settings-panel p-3"><EngineLog /></div>
+    </section>
+    {environment && <p className="flex items-center gap-2 text-xs text-dim">
+      <Thermometer size={12} className="shrink-0" aria-hidden />
+      Last checked at {new Date(environment.generatedAt).toLocaleTimeString()}
+    </p>}
+  </div>;
 }

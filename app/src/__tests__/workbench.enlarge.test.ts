@@ -24,17 +24,18 @@ test('the conversation leaves the flow, its separator goes, and the panel takes 
   expect(css).toMatch(/\[data-inspector-wide\] :is\(\[data-panel\]\[id="task"\][^{]*\) \+ \[data-separator\] \{ display: none; \}/);
   expect(css).toMatch(/\[data-inspector-wide\] :is\(\[data-panel\]\[id="inspector"\][^{]*\{ flex-grow: var\(--inspector-wide-grow\) !important; \}/);
   expect(app).toMatch(/data-inspector-wide=\{wide \? '' : undefined\}/);
-  expect(app).toMatch(/'--inspector-wide-grow': String\(wideGrow\)/);
+  expect(app).toMatch(/'--inspector-wide-grow': wideGrow \?\? undefined/);
 });
 
 test('with no sidebar holding the corner, the panel clears the traffic lights and can drag the window', () => {
   expect(app).toMatch(/data-edge-free=\{wide && !\(hasProject && sidebarMounted && sidebarPinned\)/);
-  expect(css).toMatch(/\[data-edge-free\] \.workbench-strip \{ padding-left: 80px; -webkit-app-region: drag; \}/);
+  expect(css).toMatch(/\[data-edge-free\] \.workbench-strip \{ padding-left: var\(--content-traffic-gutter, 76px\); -webkit-app-region: drag; \}/);
   expect(css).toMatch(/\[data-edge-free\] \.workbench-strip :is\(button, \[role="button"\], input\) \{ -webkit-app-region: no-drag; \}/);
 });
 
 test('hiding the panel, or a new project or task, gives the conversation back', () => {
   expect(app).toMatch(/useLayoutEffect\(\(\) => \{ if \(!inspectorOpen\) setWideGrow\(null\); \}, \[inspectorOpen\]\)/);
-  const reset = app.slice(app.indexOf('// New project → the open files'), app.indexOf('}, [state.project, state.threadId]);', app.indexOf('// New project → the open files')));
+  const reset = app.slice(app.indexOf('const workbenchOwner'), app.indexOf('// Commit the selected thread'));
+  expect(reset).toContain('previous.project === state.project && previous.threadId === state.threadId');
   expect(reset).toMatch(/setWideGrow\(null\)/);
 });

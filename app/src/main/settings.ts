@@ -15,8 +15,11 @@ import os from 'node:os';
  */
 
 export interface AppSettings {
+  welcomeSample?: import('../shared/welcome').WelcomeSample;
   lastProject?: string;
   recentProjects?: string[];
+  /** Older engine session IDs suppressed after their chat is moved to the Bin. */
+  hiddenProjectSessions?: Record<string, string[]>;
   /** Where the ⌘2 bar was last dragged to (its top-left, in screen coordinates). */
   quickBar?: { x: number; y: number };
   /** The model new ⌘2 tasks start with; absent means Bimax's own. */

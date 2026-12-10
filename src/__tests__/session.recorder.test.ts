@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { SessionRecorder } from '../engine/session.recorder';
-import { messageEntriesToLLM } from '../engine/session';
+import { messageEntriesToLLM, SessionStore } from '../engine/session';
 import { endSessionMeta, flushSessionMeta, listSessionMeta, getCurrentSessionId } from '../db/session.meta';
 import { MessageEntry, ToolCallEntry } from '../engine/events';
 
@@ -94,6 +94,27 @@ describe('SessionRecorder lifecycle', () => {
     r.onToolResult(tool('bash', 'yes | head -c 100000', 'x'.repeat(100_000)));
     const toolLine = readLines(`${r.currentId()}.jsonl`).find((l: any) => l.role === 'tool');
     expect(toolLine.output.length).toBe(20_000);
+  });
+
+  it('reopens interleaved commentary and parallel tool starts in display order after an interruption', async () => {
+    const recorder = new SessionRecorder();
+    recorder.onMessage(msg('user', 'Compare two inputs.'));
+    recorder.onMessage({ ...msg('assistant', 'I’ll compare both inputs.'), segment: 'commentary', turnId: 'run', sequence: 0 });
+    const slow = { ...tool('read_file', 'a.ts', ''), activityId: 'slow', status: 'running' as const };
+    const fast = { ...tool('read_file', 'b.ts', ''), activityId: 'fast', status: 'running' as const };
+    recorder.onToolResult(slow);
+    recorder.onToolResult(fast);
+    const approval = { ...msg('system', 'Inspect a resource'), uiComponent: 'approval-activity', payload: { state: 'waiting' } };
+    recorder.onMessage(approval);
+    recorder.onToolResult({ ...fast, output: 'confirmed', status: 'success' });
+    const saved = await new SessionStore().loadSession(`${recorder.currentId()}.jsonl`);
+    expect(saved.slice(1)).toMatchObject([
+      { segment: 'commentary', content: 'I’ll compare both inputs.' },
+      { activityId: 'slow', status: 'error', output: expect.stringContaining('before this tool returned a result') },
+      { activityId: 'fast', status: 'success', output: 'confirmed' },
+      { id: approval.id, payload: { state: 'interrupted' } },
+    ]);
+    expect(messageEntriesToLLM(saved).filter(entry => typeof entry.content === 'string' && entry.content.includes('→ confirmed]'))).toHaveLength(1);
   });
 
   it('rotate() (= /clear) closes the thread and the next message starts a fresh one', () => {

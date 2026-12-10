@@ -45,8 +45,6 @@ asarUnpack:
 extraResources:
   - from: project-files
     to: project-files
-  - from: cu-runtime
-    to: cu-runtime
   - from: engine
     to: engine
   # voice/ holds bimax-voice, the on-device dictation helper (native/voice, built by scripts/build-voice.sh).
@@ -84,9 +82,9 @@ mac:
   # Release signing (see docs/SECURITY_INSTALL.md). Hardened runtime + entitlements are always
   # declared so that WHEN a Developer ID cert is present (CSC_LINK/CSC_KEY_PASSWORD, or one in the
   # keychain with CSC_IDENTITY_AUTO_DISCOVERY=true) electron-builder produces a correctly hardened,
-  # signed app and nested XPC service. Keyless local builds remain unsigned; release CI must set
+  # signed app and nested components. Keyless local builds remain unsigned; release CI must set
   # CSC_LINK/CSC_KEY_PASSWORD (or expose the Developer ID identity in the keychain) and verify the
-  # nested service. Notarization below remains credential-gated and must never be inferred from a
+  # nested components. Notarization below remains credential-gated and must never be inferred from a
   # local `codesign` pass alone.
   extendInfo:
     NSLocalNetworkUsageDescription: Bimax connects to your phone on your local network only when you enable Phone connection.

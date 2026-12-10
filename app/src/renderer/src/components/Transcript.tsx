@@ -1,12 +1,12 @@
 import {ConversationMessage} from './ConversationMessage';
 import { ThinkingIndicator } from './ThinkingIndicator';
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Virtuoso, VirtuosoHandle } from 'react-virtuoso';
+import React, { createContext, memo, startTransition, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Virtuoso } from 'react-virtuoso';
 import {
   Loader, CircleCheck, CircleX, CircleAlert, CircleStop, ChevronRight, ChevronDown, Pencil, SearchCode, ArrowDown,
-  Copy, Check, X, Volume2, ThumbsUp, ThumbsDown,
+  Copy, Check, X, Volume2, ThumbsUp, ThumbsDown, ShieldCheck,
 } from 'lucide-react';
-import { TranscriptItem } from '../engine.state';
+import { isVisibleTranscriptItem, transcriptItemKey, type TranscriptItem } from '../engine.state';
 import { EngineStore } from '../engine.store';
 import { useEngineDomain } from '../useEngineDomain';
 import { MessageEntry, ToolCallEntry } from '../protocol';
@@ -17,6 +17,9 @@ import { cn } from '../lib/cn';
 import type { RunSummary } from '../run.summary.model';
 import { toolDisplayName, computerUseActivity } from '../tool.display';
 import type { ThreadHistoryView } from '../../../shared/threads';
+import { providerAccessMessage } from '../../../../../src/protocol/protocol';
+import { Button } from './ui/button';
+import { prefersReducedMotion } from './ui/motion';
 
 /**
  * Transcript v2 — virtualized scrollback (day-long sessions stay smooth), consecutive tool
@@ -24,67 +27,70 @@ import type { ThreadHistoryView } from '../../../shared/threads';
  * "Thought for Ns" expander holding the turn's actual reasoning text.
  */
 
+type ActivityKind = 'edit' | 'explore' | 'command' | 'mixed';
+type ActivityRun = { kindOf: ActivityKind; parent: string; calls: ToolCallEntry[] };
+
 type Row =
   | { kind: 'msg'; key: string; item: Extract<TranscriptItem, { kind: 'msg' }> }
   | { kind: 'tool'; key: string; call: ToolCallEntry }
-  | { kind: 'group'; key: string; kindOf: 'edit' | 'explore'; calls: ToolCallEntry[] }
+  | { kind: 'group'; key: string; kindOf: ActivityKind; calls: ToolCallEntry[] }
   | { kind: 'summary'; key: string; summary: RunSummary };
 
 const MUTATING = /edit|write|patch/i;
 const READONLY = /read|grep|glob|search|graph|list|^ls$|find|related|map|impact/i;
 
-function classify(name: string): 'edit' | 'explore' | null {
+function classify(name: string): ActivityKind {
+  if (/^(?:bash|shell|terminal|command)(?:Tool)?$/i.test(name)) return 'command';
   if (MUTATING.test(name)) return 'edit';
   if (READONLY.test(name)) return 'explore';
-  return null;
+  return 'mixed';
 }
 
-/** Fold consecutive same-category tool calls (per agent) into groups of ≥2. */
+/** Group adjacent calls from one agent, leaving rich results directly accessible. */
 export function buildRows(items: TranscriptItem[]): Row[] {
   const rows: Row[] = [];
-  let run: { kindOf: 'edit' | 'explore'; parent: string; calls: ToolCallEntry[] } | null = null;
+  let run: ActivityRun | null = null;
 
-  const flush = (): void => {
+  const flush = (run: ActivityRun | null): void => {
     if (!run) return;
+    const first = run.calls[0];
+    const key = `t-${first.activityId ?? first.id}`;
     if (run.calls.length >= 2) {
-      rows.push({ kind: 'group', key: `g-${run.calls[0].id}`, kindOf: run.kindOf, calls: run.calls });
+      rows.push({ kind: 'group', key, kindOf: run.kindOf, calls: run.calls });
     } else {
-      run.calls.forEach((c) => rows.push({ kind: 'tool', key: `t-${c.id}`, call: c }));
+      rows.push({ kind: 'tool', key, call: run.calls[0] });
     }
-    run = null;
   };
 
   for (const it of items) {
     if (it.kind === 'tool') {
-      const cat = classify(it.call.toolName);
+      if (it.call.parts?.length) {
+        flush(run);
+        run = null;
+        rows.push({ kind: 'tool', key: `t-${it.call.activityId ?? it.call.id}`, call: it.call });
+        continue;
+      }
+      const kindOf = classify(it.call.toolName);
       const parent = it.call.parentId || '';
-      if (cat && run && run.kindOf === cat && run.parent === parent) {
+      if (run && run.parent === parent) {
+        if (run.kindOf !== kindOf) run.kindOf = 'mixed';
         run.calls.push(it.call);
         continue;
       }
-      flush();
-      if (cat) {
-        run = { kindOf: cat, parent, calls: [it.call] };
-      } else {
-        rows.push({ kind: 'tool', key: `t-${it.call.id}`, call: it.call });
-      }
+      flush(run);
+      run = { kindOf, parent, calls: [it.call] };
     } else {
       // "Conversation cleared", "checkpoint created" and friends are confirmations, and
       // DESIGN_LANGUAGE.md is explicit that those do not belong in scrollback: "The best status
       // message is none… Only turn-relevant content enters the transcript." Warnings and errors are
       // turn-relevant, so those stay.
-      const chatter = it.msg.role === 'system'
-        && it.msg.level !== 'warn'
-        && it.msg.level !== 'error'
-        && !it.msg.uiComponent;
-      if (chatter) continue;
-      // Capability notices belong in Support, where the current condition replaces old notices.
-      if (it.msg.role === 'system' && it.msg.payload?.capabilityStatus) continue;
-      flush();
+      if (!isVisibleTranscriptItem(it)) continue;
+      flush(run);
+      run = null;
       rows.push({ kind: 'msg', key: it.msg.id, item: it });
     }
   }
-  flush();
+  flush(run);
   return rows;
 }
 
@@ -142,22 +148,81 @@ function toolSubject(call: ToolCallEntry): string {
 
 const TranscriptEngine = createContext<EngineStore | null>(null);
 
+const LONG_STREAM_CHARACTERS = 8192;
+const LONG_STREAM_PAINT_INTERVAL_MS = 48;
+const STREAM_PAINT_INTERVAL_MS = 12;
+const STREAM_CATCH_UP_MS = 144;
+const STREAM_STEP_CHARACTERS = 16;
+
+function visibleStreamEnd(text: string, end: number): number {
+  // Keep UTF-16 surrogate pairs together when a visual step lands inside one.
+  const next = text.charCodeAt(end);
+  return next >= 0xdc00 && next <= 0xdfff ? end + 1 : end;
+}
+
+const LiveResponse = memo(function LiveResponse({ text }: { text: string }): React.ReactElement {
+  const [rendered, setRendered] = useState(() => prefersReducedMotion()
+    ? text : text.slice(0, visibleStreamEnd(text, STREAM_STEP_CHARACTERS)));
+  const latest = useRef(text);
+  const displayed = useRef(rendered);
+  const frame = useRef<number>();
+  const lastPaint = useRef(0);
+  const deadline = useRef<number>();
+
+  useEffect(() => {
+    latest.current = text;
+    if (frame.current !== undefined || text === displayed.current) return;
+
+    function paint(now: number) {
+      const available = latest.current;
+      const long = available.length >= LONG_STREAM_CHARACTERS;
+      const interval = long ? LONG_STREAM_PAINT_INTERVAL_MS : STREAM_PAINT_INTERVAL_MS;
+      deadline.current ??= now + STREAM_CATCH_UP_MS;
+      if (now - lastPaint.current >= interval) {
+        const shown = displayed.current;
+        const remaining = Math.max(1, Math.ceil((deadline.current - now) / interval));
+        const step = Math.max(STREAM_STEP_CHARACTERS, Math.ceil((available.length - shown.length) / remaining));
+        const next = prefersReducedMotion() || !available.startsWith(shown) ? available
+          : available.slice(0, visibleStreamEnd(available, shown.length + step));
+        displayed.current = next;
+        lastPaint.current = now;
+        if (long) startTransition(() => setRendered(next));
+        else setRendered(next);
+      }
+
+      if (displayed.current === available) {
+        frame.current = undefined;
+        deadline.current = undefined;
+      } else {
+        frame.current = requestAnimationFrame(paint);
+      }
+    }
+
+    frame.current = requestAnimationFrame(paint);
+  }, [text]);
+
+  useEffect(() => () => {
+    if (frame.current !== undefined) cancelAnimationFrame(frame.current);
+    frame.current = undefined;
+  }, []);
+
+  return <ConversationMessage id="live-response" role="assistant" content={rendered} streaming />;
+});
+
 // Stable component identity: text updates must not remount the footer or virtualized rows.
 function StreamFooter(): React.ReactElement {
   const store = useContext(TranscriptEngine);
   if (!store) throw new Error('Transcript engine is missing');
   const { streaming, thinking, busy, status } = useEngineDomain(store.domains.stream);
   return (
-    <div className="px-4 pb-3">
+    <div className="chat-row">
       {/* While a turn is in flight and no answer text has arrived: a rotating status word, the elapsed
           time, and the tail of the reasoning as it streams. The reasoning used to be hidden outright
           because a looping model rendered its token loop ("ellsellsells…") straight into the transcript;
           ThinkingIndicator keeps the stream visible and hides it only once it has degenerated, which is
           the case that motivated hiding it. */}
       {busy && !streaming && <ThinkingIndicator thinking={thinking} status={status} />}
-      {streaming && (
-        <ConversationMessage id="live-response" role="assistant" content={streaming} streaming />
-      )}
+      {streaming && <LiveResponse text={streaming} />}
     </div>
   );
 }
@@ -183,23 +248,24 @@ const transcriptComponents = {
 };
 
 const FIRST_TRANSCRIPT_INDEX = 1_000_000;
-const itemKey = (item: TranscriptItem) => item.kind === 'tool' ? `tool:${item.call.id}` : `message:${item.msg.id}`;
+const BOTTOM_THRESHOLD = 48;
+const SCROLL_INTENT_MS = 200;
 
 function assembleRows(pages: TranscriptItem[][], items: TranscriptItem[]) {
   if (!pages.length) return { older: [], recent: buildRows(items) };
   // A live update to an older tool stays at its original transcript position when that page arrives.
-  const live = new Map(items.map(item => [itemKey(item), item]));
+  const live = new Map(items.map(item => [transcriptItemKey(item), item]));
   const paged = new Set<string>();
   const older = pages.flatMap(page => buildRows(page.map(item => {
-    const key = itemKey(item);
+    const key = transcriptItemKey(item);
     paged.add(key);
     return live.get(key) ?? item;
   })));
-  return { older, recent: buildRows(items.filter(item => !paged.has(itemKey(item)))) };
+  return { older, recent: buildRows(items.filter(item => !paged.has(transcriptItemKey(item)))) };
 }
 
 export function Transcript({
-  items, history, store, onMenuSelect, summary, onReview,
+  items, history, store, onMenuSelect, summary, onReview, onProviders, onModels,
 }: {
   items: TranscriptItem[];
   history?: ThreadHistoryView;
@@ -209,6 +275,8 @@ export function Transcript({
   summary?: RunSummary | null;
   /** Open the right panel on Review. */
   onReview?: () => void;
+  onProviders?: () => void;
+  onModels?: () => void;
 }): React.ReactElement {
   const [pages, setPages] = useState<TranscriptItem[][]>([]);
   const [before, setBefore] = useState(history?.before ?? 0);
@@ -251,16 +319,87 @@ export function Transcript({
     }
   }, [history, store]);
   const { older, recent } = useMemo(() => assembleRows(pages, items), [pages, items]);
+  useEffect(() => {
+    if (before > 0 && !older.length && !recent.length && !error) void loadOlder();
+  }, [before, older.length, recent.length, error, loadOlder]);
   const rows = useMemo<Row[]>(
     () => (summary ? [...older, ...recent, { kind: 'summary', key: summary.key, summary }] : [...older, ...recent]),
     [older, recent, summary],
   );
-  const virtuosoRef = useRef<VirtuosoHandle>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const [opening, setOpening] = useState(Boolean(history?.before));
   const [atBottom, setAtBottom] = useState(true);
+  const following = useRef(true);
+  const lastScrollTop = useRef(0);
+  const scrollIntent = useRef<{ direction: 'up' | 'down' | 'either'; until: number }>();
+  const frame = useRef<number>();
+  const [scroller, setScroller] = useState<HTMLElement | null>(null);
+  const scrollToBottom = useCallback(() => {
+    if (!scroller) return;
+    scrollIntent.current = undefined;
+    scroller.scrollTop = scroller.scrollHeight;
+    lastScrollTop.current = scroller.scrollTop;
+  }, [scroller]);
+  const followLayout = useCallback(() => {
+    if (!following.current || frame.current !== undefined) return;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = undefined;
+      if (following.current) scrollToBottom();
+    });
+  }, [scrollToBottom]);
+  const resumeFollowing = useCallback(() => {
+    following.current = true;
+    setAtBottom(true);
+    scrollToBottom();
+    followLayout();
+  }, [scrollToBottom, followLayout]);
+  useEffect(() => {
+    const accepted = (event: Event) => {
+      if ((event as CustomEvent).detail === store.getState().threadId) resumeFollowing();
+    };
+    window.addEventListener('bimax:chat-message-accepted', accepted);
+    return () => window.removeEventListener('bimax:chat-message-accepted', accepted);
+  }, [store, resumeFollowing]);
+  useEffect(() => {
+    if (!scroller) return undefined;
+    const observer = new ResizeObserver(followLayout);
+    observer.observe(scroller);
+    return () => {
+      observer.disconnect();
+      if (frame.current !== undefined) cancelAnimationFrame(frame.current);
+      frame.current = undefined;
+    };
+  }, [scroller, followLayout]);
+  const attachScroller = useCallback((node: HTMLElement | Window | null) => {
+    const element = node instanceof HTMLElement ? node : null;
+    lastScrollTop.current = element?.scrollTop ?? 0;
+    setScroller(element);
+  }, []);
+  const onScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
+    const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+    const movedUp = scrollTop < lastScrollTop.current;
+    const movedDown = scrollTop > lastScrollTop.current;
+    lastScrollTop.current = scrollTop;
+    const nearBottom = scrollHeight - scrollTop - clientHeight <= BOTTOM_THRESHOLD;
+    const intent = scrollIntent.current;
+    const direction = intent && performance.now() < intent.until ? intent.direction : undefined;
+    // The virtual list can move up on its own while exchanging the live footer for the final row.
+    if (following.current && !nearBottom) {
+      if (movedUp && (direction === 'up' || direction === 'either')) {
+        following.current = false;
+        setAtBottom(false);
+      } else {
+        followLayout();
+      }
+    } else if (!following.current && nearBottom && movedDown && (direction === 'down' || direction === 'either')) {
+      resumeFollowing();
+    }
+  }, [followLayout, resumeFollowing]);
+  const noteScrollIntent = (direction: 'up' | 'down' | 'either') => {
+    scrollIntent.current = { direction, until: performance.now() + SCROLL_INTENT_MS };
+  };
   const preview = opening ? recent.slice(-3).flatMap(row => row.kind === 'msg'
-    && !row.item.msg.uiComponent && row.item.msg.content.length <= 16_384 ? [row.item.msg] : []) : [];
+    && row.item.msg.role !== 'system' && !row.item.msg.uiComponent && row.item.msg.content.length <= 16_384 ? [row.item.msg] : []) : [];
 
   useEffect(() => {
     if (!preview.length) return undefined;
@@ -279,51 +418,67 @@ export function Transcript({
 
   return (
     <TranscriptEngine.Provider value={store}>
-      <div ref={viewport} className="relative min-h-0 flex-1">
-        <Virtuoso
-          ref={virtuosoRef}
-          data={rows}
-          firstItemIndex={FIRST_TRANSCRIPT_INDEX - older.length}
-          startReached={before && !error ? loadOlder : undefined}
-          context={{ paged: !!history?.before, more: before > 0, loading, error, load: loadOlder }}
-          computeItemKey={(_, row) => row.key}
-          followOutput={(isAtBottom) => (isAtBottom ? 'auto' : false)}
-          atBottomStateChange={setAtBottom}
-          atBottomThreshold={48}
-          initialTopMostItemIndex={Math.max(rows.length - 1, 0)}
-          className={cn('h-full overscroll-contain', preview.length > 0 && 'opacity-0')}
-          itemContent={(_, row) => <RowView row={row} onMenuSelect={onMenuSelect} onReview={onReview} />}
-          components={transcriptComponents}
-        />
-        {preview.length > 0 && <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex flex-col justify-end overflow-hidden px-4 pb-3">
-          {preview.map(msg => <div className="pb-5" key={msg.id}>
-            <ConversationMessage id={`opening-${msg.id}`} role={msg.role} content={msg.content} level={msg.level} />
-          </div>)}
-        </div>}
-        {!atBottom && (
-          <button
-            onClick={() => virtuosoRef.current?.scrollToIndex({ index: 'LAST', behavior: 'smooth' })}
-            className="absolute bottom-3 left-1/2 flex -translate-x-1/2 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-raise px-3 py-1 text-xs text-dim shadow-lg hover:text-ink"
-          >
-            <ArrowDown size={12} />
-            Jump to latest
-          </button>
-        )}
-      </div>
+      <section data-chat-transcript aria-label="Chat transcript" className="chat-transcript">
+        <div ref={viewport} className="chat-scroll-region"
+          onWheel={event => {
+            if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) noteScrollIntent(event.deltaY < 0 ? 'up' : 'down');
+          }}
+          onKeyDown={event => {
+            if (event.target !== scroller) return;
+            if (event.key === ' ') noteScrollIntent(event.shiftKey ? 'up' : 'down');
+            else if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) noteScrollIntent('up');
+            else if (['ArrowDown', 'PageDown', 'End'].includes(event.key)) noteScrollIntent('down');
+          }}
+          onPointerDown={event => {
+            if (event.target === scroller && scroller.getBoundingClientRect().right - event.clientX <= 12) noteScrollIntent('either');
+          }}>
+          <Virtuoso
+            data={rows}
+            firstItemIndex={FIRST_TRANSCRIPT_INDEX - older.length}
+            startReached={before && !error ? loadOlder : undefined}
+            context={{ paged: !!history?.before, more: before > 0, loading, error, load: loadOlder }}
+            computeItemKey={(_, row) => row.key}
+            scrollerRef={attachScroller}
+            onScroll={onScroll}
+            tabIndex={0}
+            // This includes the footer as it grows and the final row replacing it.
+            totalListHeightChanged={followLayout}
+            initialTopMostItemIndex={{ index: Math.max(rows.length - 1, 0), align: 'end' }}
+            style={{ overflowAnchor: 'none' }}
+            className={cn('h-full overscroll-contain', preview.length > 0 && 'opacity-0')}
+            itemContent={(_, row) => <RowView row={row} onMenuSelect={onMenuSelect} onReview={onReview} onProviders={onProviders} onModels={onModels} />}
+            components={transcriptComponents}
+          />
+          {preview.length > 0 && <div aria-hidden="true" className="chat-opening-preview pointer-events-none absolute inset-0 flex flex-col justify-end overflow-hidden pb-3">
+            {preview.map(msg => <div className="pb-5" key={msg.id}>
+              <ConversationMessage id={`opening-${msg.id}`} role={msg.role} content={msg.content} level={msg.level} />
+            </div>)}
+          </div>}
+          {!atBottom && (
+            <div className="chat-scroll-actions"><button type="button" onClick={resumeFollowing}>
+              <ArrowDown size={12} />
+              Jump to latest
+            </button></div>
+          )}
+        </div>
+      </section>
     </TranscriptEngine.Provider>
   );
 }
 
-function RowView({ row, onMenuSelect, onReview }: {
+function RowView({ row, onMenuSelect, onReview, onProviders, onModels }: {
   row: Row;
   onMenuSelect: (id: string, value: string) => void;
   onReview?: () => void;
+  onProviders?: () => void;
+  onModels?: () => void;
 }): React.ReactElement {
   // The gap lives here, once, so every row type is spaced identically — a message, a tool card and
   // a folded activity group used to each carry their own margin and none of them agreed.
   return (
-    <div data-transcript-row className="px-4 pb-5">
-      {row.kind === 'msg' && <Message item={row.item} onMenuSelect={onMenuSelect} />}
+    <div data-transcript-row data-artifact-text={row.kind === 'msg' ? '' : undefined}
+      data-assistant-segment={row.kind === 'msg' ? row.item.msg.segment : undefined} className="chat-row">
+      {row.kind === 'msg' && <Message item={row.item} onMenuSelect={onMenuSelect} onProviders={onProviders} onModels={onModels} />}
       {row.kind === 'tool' && <ToolCard call={row.call} />}
       {row.kind === 'group' && <ActivityGroup kindOf={row.kindOf} calls={row.calls} />}
       {row.kind === 'summary' && <RunSummaryRow summary={row.summary} onReview={onReview} />}
@@ -332,13 +487,36 @@ function RowView({ row, onMenuSelect, onReview }: {
 }
 
 function Message({
-  item, onMenuSelect,
+  item, onMenuSelect, onProviders, onModels,
 }: {
   item: Extract<TranscriptItem, { kind: 'msg' }>;
   onMenuSelect: (id: string, value: string) => void;
+  onProviders?: () => void;
+  onModels?: () => void;
 }): React.ReactElement {
   const { msg, menuChosen, thought } = item;
   const threadId = useContext(TranscriptEngine)?.getState().threadId;
+  if (msg.uiComponent === 'approval-activity') {
+    const labels = { waiting: 'Waiting for approval', approved: 'Approved', declined: 'Declined', answered: 'Decision recorded', interrupted: 'Approval interrupted' };
+    const state = msg.payload?.state as keyof typeof labels;
+    return <div className="reading-column mx-auto flex items-start gap-2 text-sm text-dim" data-message-id={msg.id}>
+      <ShieldCheck size={15} aria-hidden className="mt-0.5 shrink-0" />
+      <span>{labels[state] ?? 'Approval'} · {msg.content}</span>
+    </div>;
+  }
+  const problem = providerProblem(msg);
+  if (problem) return <div className="reading-column mx-auto chat-provider-card" data-message-id={msg.id}>
+    <CircleAlert size={17} aria-hidden />
+    <div className="chat-provider-body">
+      <h3>{problem.title}</h3>
+      <p>{problem.message}</p>
+      <div className="chat-provider-actions">
+        {problem.access ? onProviders && <Button variant="outline" size="sm" onClick={onProviders}>Open Providers</Button>
+          : onModels && <Button variant="outline" size="sm" onClick={onModels}>Choose model</Button>}
+        {problem.detail && <details><summary>Technical details</summary><p>{problem.detail}</p></details>}
+      </div>
+    </div>
+  </div>;
   if (msg.uiComponent === 'menu' && msg.payload) {
     return <MenuCard msg={msg} chosen={menuChosen} onSelect={onMenuSelect} />;
   }
@@ -349,10 +527,34 @@ function Message({
       </div>
     );
   }
-  return <ConversationMessage key={threadId} id={msg.id} role={msg.role} content={msg.content} reasoning={thought}
+  const reply = <ConversationMessage key={threadId} id={msg.id} role={msg.role} content={msg.content} reasoning={thought}
     loadReasoning={item.deferredThought && threadId ? () => window.bimax.threads.reasoning(threadId, msg.id) : undefined}
     thoughtMs={msg.thoughtMs} level={msg.level} actions={msg.role==='system'?undefined:<MessageActions text={msg.content} id={msg.id} align={msg.role==='user'?'right':'left'} rate={msg.role!=='user'}/>}/>;
+  return msg.segment === 'interrupted' ? <>
+    <div className="reading-column mx-auto mb-1 text-xs text-dim">Partial reply</div>
+    {reply}
+  </> : reply;
 
+}
+
+function providerProblem(msg: MessageEntry) {
+  if (msg.role !== 'system' && (msg.role !== 'assistant' || !msg.content.startsWith('⚠'))) return null;
+  const text = msg.content.trim().replace(/^⚠\s*/, '');
+  const detail = text.replace(/^(?:The provider returned an error: |Turn failed: )/, '');
+  const status = /^The provider returned an error: (401|403)\b/.exec(text)?.[1];
+  if (msg.role === 'system' && msg.uiComponent === 'provider-access') {
+    return { title: 'Provider access', message: text, access: true };
+  }
+  if (status || detail.startsWith('Provider rejected the API key') || detail.startsWith('No API key configured')) {
+    return { title: 'Provider access', message: status ? providerAccessMessage(status === '401' ? 401 : 403)
+      : 'Check the API key for the selected provider.', access: true, detail };
+  }
+  if (detail.startsWith('LLM stream timeout:')) {
+    const message = detail.includes('sent no mid-stream')
+      ? 'The model began responding, then its stream stalled.' : 'The selected model didn’t respond in time.';
+    return { title: 'Provider timed out', message, access: false, detail };
+  }
+  return null;
 }
 
 /**
@@ -538,43 +740,48 @@ export function RunSummaryRow({ summary, onReview }: { summary: RunSummary; onRe
   );
 }
 
-function ActivityGroup({ kindOf, calls }: { kindOf: 'edit' | 'explore'; calls: ToolCallEntry[] }): React.ReactElement {
+function ActivityGroup({ kindOf, calls }: { kindOf: ActivityKind; calls: ToolCallEntry[] }): React.ReactElement {
   const [open, setOpen] = useState(false);
-  const files = new Set<string>();
-  calls.forEach((c) => { const f = fileOf(c.input); if (f) files.add(f); });
-  const running = calls.some((c) => c.status === 'running');
-  const failed = calls.some((c) => c.status === 'error');
+  const detailsId = useId();
+  const runningCount = calls.filter((c) => c.status === 'running').length;
+  const running = runningCount > 0;
+  const failed = calls.filter((c) => c.status === 'error').length;
+  const files = new Set(calls.map((c) => fileOf(c.input)).filter(Boolean));
+  const locations = files.size || calls.length;
   const nested = !!calls[0].parentId;
   const settled = useJustFinished(running);
+  const allSucceeded = !running && !failed;
 
-  const label = failed
-    ? `${calls.filter(c => c.status === 'error').length} failed attempt${calls.filter(c => c.status === 'error').length === 1 ? '' : 's'} · ${calls.filter(c => c.status === 'success').length} succeeded`
-    : running ? `${calls.length} operation${calls.length === 1 ? '' : 's'} in progress`
-    : kindOf === 'edit'
-    ? `Edited ${files.size || calls.length} file${(files.size || calls.length) === 1 ? '' : 's'} · ${calls.length} edit${calls.length === 1 ? '' : 's'}`
-    : `Explored ${files.size || calls.length} ${files.size ? 'file' : 'location'}${(files.size || calls.length) === 1 ? '' : 's'}`;
+  let label = `${calls.length} tool calls`;
+  if (kindOf === 'command') label = allSucceeded ? `Ran ${calls.length} commands` : `${calls.length} commands`;
+  if (allSucceeded && kindOf === 'edit') label = `Edited ${locations} file${locations === 1 ? '' : 's'} · ${calls.length} edits`;
+  if (allSucceeded && kindOf === 'explore') label = `Explored ${locations} ${files.size ? 'file' : 'location'}${locations === 1 ? '' : 's'}`;
 
   return (
-    <div className={cn('reading-column mx-auto', nested && 'pl-[22px]')}>
+    <div data-tool-activity className={cn('reading-column mx-auto', nested && 'pl-[22px]')}>
       <button
+        type="button"
         onClick={() => setOpen((v) => !v)}
-        className="-ml-1 flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-[12px] text-dim transition-colors hover:bg-hover/55 hover:text-ink"
+        aria-expanded={open}
+        aria-controls={detailsId}
+        className="-ml-1 flex min-h-7 cursor-pointer flex-wrap items-center gap-x-2 rounded-md px-1.5 py-1 text-left text-[12px] text-dim transition-colors hover:bg-hover/55 hover:text-ink"
       >
         <span className={cn('inline-flex shrink-0', settled && 'status-settle')}>
           {running
             ? <Loader size={12} className="animate-spin text-amber" />
             : failed
               ? <CircleX size={12} className="text-rust" />
-              : kindOf === 'edit' ? <Pencil size={12} className="text-moss" /> : <SearchCode size={12} className="text-dim" />}
+              : kindOf === 'edit' ? <Pencil size={12} className="text-moss" />
+                : kindOf === 'explore' ? <SearchCode size={12} /> : <CircleCheck size={12} />}
         </span>
         <span>{label}</span>
-        {open ? <ChevronDown size={12} className="text-faint" /> : <ChevronRight size={12} className="text-faint" />}
+        {failed > 0 && <span className="text-rust">{failed} failed</span>}
+        {running && <span className="text-faint">{runningCount} running</span>}
+        {open ? <ChevronDown size={12} className="shrink-0 text-faint" /> : <ChevronRight size={12} className="shrink-0 text-faint" />}
       </button>
-      {open && (
-        <div className="mt-1 border-l border-line/70 pl-3">
-          {calls.map((c) => <ToolCard key={c.id} call={c} inGroup />)}
-        </div>
-      )}
+      <div id={detailsId} hidden={!open} className="mt-1 border-l border-line/70 pl-3">
+        {open && calls.map((c) => <ToolCard key={c.activityId ?? c.id} call={c} inGroup />)}
+      </div>
     </div>
   );
 }
@@ -649,6 +856,7 @@ function ToolCard({ call, inGroup }: { call: ToolCallEntry; inGroup?: boolean })
   return (
     <div className={cn(inGroup && 'mb-1.5', !inGroup && 'reading-column mx-auto', !inGroup && call.parentId && 'pl-[22px]')}>
       <button
+        type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         className={cn(

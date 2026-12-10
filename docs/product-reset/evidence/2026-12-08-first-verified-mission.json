@@ -1,0 +1,106 @@
+{
+  "schemaVersion": 1,
+  "qualification": "local signed arm64 app, disposable profiles",
+  "device": {
+    "architecture": "arm64",
+    "productVersion": "27.2.1"
+  },
+  "appAsarSha256": "cbca74be53fec60a104142c128fe3b9762db7780546875d83be6d8a367a95b9c",
+  "fresh": {
+    "width": 720,
+    "height": 480,
+    "accentCount": 1,
+    "horizontalOverflow": 0,
+    "buttonFits": true,
+    "reducedMotion": true,
+    "appearance": "starlight",
+    "keyboardPrimary": true,
+    "action": "Open project"
+  },
+  "keyboardActivatedPicker": true,
+  "pickerCancelledInSignedRenderer": true,
+  "quickFailureInSignedRenderer": true,
+  "sampleMutationRejected": true,
+  "sample": {
+    "checks": 2,
+    "providerCalls": 0,
+    "appCreatedFolders": 1,
+    "externalCheck": true
+  },
+  "workspaceRestoredDraft": true,
+  "workspaceRestoredScroll": true,
+  "outputsRoundTrip": true,
+  "personsWordsAndExactScopeBeforeSend": true,
+  "receiptReopened": true,
+  "returning": {
+    "width": 1100,
+    "height": 760,
+    "accentCount": 1,
+    "horizontalOverflow": 0,
+    "buttonFits": true,
+    "reducedMotion": true,
+    "appearance": "moonlight",
+    "keyboardPrimary": true,
+    "action": "Continue project"
+  },
+  "progress": [
+    1,
+    1,
+    3
+  ],
+  "movedRecentNamesPathAndRecovers": true,
+  "resume": {
+    "width": 720,
+    "height": 480,
+    "accentCount": 1,
+    "horizontalOverflow": 0,
+    "buttonFits": true,
+    "reducedMotion": true,
+    "appearance": "moonlight",
+    "keyboardPrimary": true,
+    "action": "Resume mission"
+  },
+  "resumeSelectedExactConversation": true,
+  "keyboardOpenedRunningChat": true,
+  "running": {
+    "width": 720,
+    "height": 480,
+    "accentCount": 1,
+    "horizontalOverflow": 0,
+    "buttonFits": true,
+    "reducedMotion": true,
+    "appearance": "moonlight",
+    "keyboardPrimary": true,
+    "action": "View run"
+  },
+  "notificationPreview": true,
+  "approval": {
+    "width": 720,
+    "height": 480,
+    "accentCount": 1,
+    "horizontalOverflow": 0,
+    "buttonFits": true,
+    "reducedMotion": true,
+    "appearance": "moonlight",
+    "keyboardPrimary": true,
+    "action": "Review approval"
+  },
+  "openedExactApprovalWithoutAnswering": true,
+  "liveFixtureRequests": 1,
+  "keyboardActivatedAllPrimaryStates": true,
+  "tests": {
+    "desktop": 1234,
+    "typecheck": true,
+    "motionTokens": true,
+    "strictDeepSignature": true,
+    "desktopPackage": true,
+    "appActions": true,
+    "alteredObservationsRejected": 13
+  },
+  "limits": [
+    "Native folder-dialog results were injected in the signed main process.",
+    "The approval provider was scripted on loopback.",
+    "The run preview was verified without triggering a Mac notification grant or physical delivery.",
+    "Physical VoiceOver and clean Mac distribution remain unverified."
+  ]
+}

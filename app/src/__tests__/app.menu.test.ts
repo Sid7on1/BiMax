@@ -13,11 +13,10 @@ const read = (rel: string): string => fs.readFileSync(path.resolve(__dirname, '.
 function build(isMac = true, dev = false) {
   const sent: MenuCommand[] = [];
   let quick = 0;
-  let computer = 0;
   const template = appMenuTemplate({
-    appName: 'Bimax', isMac, dev, send: (c) => sent.push(c), openQuickBar: () => { quick++; }, computerUse: () => { computer++; }, quickShortcut: '⌘2',
+    appName: 'Bimax', isMac, dev, send: (c) => sent.push(c), openQuickBar: () => { quick++; }, quickShortcut: '⌘2',
   });
-  return { template, sent, quick: () => quick, computer: () => computer };
+  return { template, sent, quick: () => quick };
 }
 
 function items(template: MenuItemConstructorOptions[]): MenuItemConstructorOptions[] {
@@ -43,7 +42,7 @@ test('Edit carries the roles text fields need — without them ⌘C and ⌘V do 
 test('every command the menu sends is one the page runs, and the page owns its keys', () => {
   const { template, sent } = build();
   const app = read('renderer/src/App.tsx');
-  const commands = items(template).filter((item) => item.click && item.label && !item.label.startsWith('New Task') && item.label !== 'Computer Use…');
+  const commands = items(template).filter((item) => item.click && item.label && !item.label.startsWith('New Task'));
   expect(commands.length).toBeGreaterThanOrEqual(8);
   for (const item of commands) {
     click(item);
@@ -73,14 +72,10 @@ test('the ⌘2 bar is in File, by its current shortcut, and opens the bar', () =
   expect(quick()).toBe(1);
 });
 
-test('Computer Use is a Mac app feature that opens its task entry without a connector manager', () => {
-  const { template, computer, sent } = build(true, true);
-  const all = items(template);
-  click(all.find(item => item.label === 'Computer Use…')!);
-  expect(computer()).toBe(1);
-  expect(sent).toEqual([]);
-  expect(all.map(item => item.label).join(' ')).not.toMatch(/MCP|Arc CU|connect computer/i);
-  expect(items(build(false).template).some(item => item.label === 'Computer Use…')).toBe(false);
+test('the menu omits retired Computer Use entry points', () => {
+  for (const isMac of [true, false]) {
+    expect(items(build(isMac).template).map(item => item.label).join(' ')).not.toMatch(/Computer Use|Arc CU|connect computer/i);
+  }
 });
 
 test('developer tools only in a development build', () => {

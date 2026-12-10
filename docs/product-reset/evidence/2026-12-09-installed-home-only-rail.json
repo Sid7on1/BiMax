@@ -1,0 +1,35 @@
+{
+  "installedPath": "/Applications/Bimax.app",
+  "appAsarSha256": "8e436b919b8b9cc4f2d259fcce98c7cfe3caa1248d7af1399c918dd894465a59",
+  "strictSignatureVerified": true,
+  "sameDesignatedRequirement": true,
+  "rollbackBundleRetained": true,
+  "profile": {
+    "identicalProfileEntriesOnSwap": 1000,
+    "savedChats": 171,
+    "savedChatsMatchedAfterLaunch": 171,
+    "settingsMatchedAfterLaunch": true,
+    "artifactsMatchedAfterLaunch": true,
+    "normalWindowOpened": true,
+    "liveRailButtons": [
+      "Home"
+    ]
+  },
+  "isolatedInstalledAppCheck": {
+    "viewport": {
+      "width": 720,
+      "height": 480
+    },
+    "railButtons": [
+      "Home"
+    ],
+    "railColor": "rgb(24, 24, 24)",
+    "sidebarColor": "rgb(24, 24, 24)",
+    "homeTileColor": "rgb(42, 42, 42)",
+    "matchesSuppliedScreenshotSamples": true,
+    "screenshot": {
+      "path": "/private/tmp/bimax-installed-home-only.BsFsbY/qa.png",
+      "sha256": "f53671dad0f314e638eea0e9370447eaabc55c7e98f1448ef0599a77e2736d29"
+    }
+  }
+}

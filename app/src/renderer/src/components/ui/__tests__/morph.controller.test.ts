@@ -1,6 +1,47 @@
 import { MorphController, liveMorphCount, type MorphFrame } from '../morph/controller';
 import type { MorphGeometry } from '../morph/geometry';
 import { MOTION, dismissForKind } from '../morph/tokens';
+import { sidebarTiming } from '../../../sidebar.motion';
+
+test('docked sidebar shares preview timing, keeps it on resize, and reverses from its current width', () => {
+  const edge = { x: 46, y: 0, width: 0, height: 480, radius: 7 };
+  let width = 240;
+  let currentWidth = 0;
+  const controller = new MorphController({
+    kind: () => 'sidebar',
+    resolve: () => ({ seed: edge, destination: { ...edge, width } }),
+    timing: () => sidebarTiming,
+  });
+  controller.subscribe(frame => { currentWidth = frame.geometry.width; });
+
+  controller.open();
+  controller.advance(0.1);
+  expect(currentWidth).toBeCloseTo(width * sidebarTiming.open.ease(0.5));
+  width = 264;
+  controller.remeasure();
+  controller.advance(0.099);
+  expect(controller.state).toBe('opening');
+  controller.advance(0.002);
+  expect(controller.state).toBe('open');
+  expect(currentWidth).toBe(264);
+
+  controller.close();
+  controller.advance(0.09);
+  expect(currentWidth).toBeCloseTo(width * (1 - sidebarTiming.close.ease(0.5)));
+  const reversingWidth = currentWidth;
+  controller.open();
+  expect(currentWidth).toBe(reversingWidth);
+  controller.advance(0.201);
+  expect(currentWidth).toBe(264);
+
+  controller.close();
+  controller.advance(0.179);
+  expect(controller.state).toBe('closing');
+  controller.advance(0.002);
+  expect(controller.state).toBe('closed');
+  expect(currentWidth).toBe(0);
+  controller.dispose();
+});
 
 /**
  * The interruption matrix, run as arithmetic.
@@ -20,7 +61,7 @@ const VIEWPORT = { width: 1440, height: 900 };
 
 function makeController(overrides: {
   seed?: MorphGeometry | null;
-  kind?: 'popover' | 'inspector' | 'palette';
+  kind?: 'popover' | 'inspector' | 'sidebar' | 'palette';
   reduced?: boolean;
   onClosed?: () => void;
   onSettled?: () => void;
@@ -520,4 +561,24 @@ describe('menus at the owner\'s pace (k 520 open, k 700 close — as before UI f
     expect(Math.min(...reveals('popover'))).toBe(0);
     expect(reveals('inspector').every((r) => r === 1)).toBe(true);
   });
+});
+
+test('repeated resize callbacks cannot postpone a closing sidebar indefinitely', () => {
+  jest.useFakeTimers();
+  const onClosed = jest.fn();
+  const { controller } = makeController({ kind: 'sidebar', seed: { ...SEED, width: 0 }, onClosed });
+  try {
+    controller.open();
+    controller.finish();
+    controller.close();
+    for (let tick = 0; tick < 14; tick++) {
+      jest.advanceTimersByTime(100);
+      controller.remeasure();
+    }
+    expect(controller.state).toBe('closed');
+    expect(onClosed).toHaveBeenCalledTimes(1);
+  } finally {
+    controller.dispose();
+    jest.useRealTimers();
+  }
 });

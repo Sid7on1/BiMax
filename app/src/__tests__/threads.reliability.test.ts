@@ -14,6 +14,7 @@ function fixture(saved: SavedThread[] = [], options: { drainable?: boolean } = {
   const created: string[] = [];
   const timers: Array<{ fn: () => void; cancelled: boolean }> = [];
   const approvals: any[] = [];
+  const save = jest.fn(), message = jest.fn(), changed = jest.fn();
   const manager = new ThreadManager({
     engine: (id) => {
       let exited!: () => void;
@@ -23,7 +24,7 @@ function fixture(saved: SavedThread[] = [], options: { drainable?: boolean } = {
       created.push(id);
       return e;
     },
-    save: jest.fn(), selected: jest.fn(), message: jest.fn(), changed: jest.fn(),
+    save, selected: jest.fn(), message, changed,
     approval: (value) => approvals.push(value),
     timer: (fn) => { const t = { fn, cancelled: false }; timers.push(t); return () => { t.cancelled = true; }; },
   }, saved);
@@ -32,8 +33,33 @@ function fixture(saved: SavedThread[] = [], options: { drainable?: boolean } = {
   const notes = (id: string) => manager.get(id).state.items
     .filter((item: any) => item.kind === 'msg' && item.msg.role === 'system').map((item: any) => String(item.msg.content)).join('\n');
   const fireTimers = () => { for (const t of timers.splice(0)) if (!t.cancelled) t.fn(); };
-  return { manager, engines, created, approvals, ready, idle, notes, fireTimers };
+  return { manager, engines, created, approvals, ready, idle, notes, fireTimers, save, message, changed };
 }
+
+test('live text reaches the chat while saves and list notifications wait for a durable message', () => {
+  const f = fixture();
+  const id = f.manager.create('/fixture/stream', 'Write a note');
+  f.ready(id);
+  f.save.mockClear();
+  f.changed.mockClear();
+  f.message.mockClear();
+
+  f.manager.receive(id, { t: 'event', name: 'thinking', args: ['reasoning'] });
+  f.manager.receive(id, { t: 'event', name: 'stream_token', args: ['56'] });
+  f.manager.receive(id, { t: 'event', name: 'stream_token', args: ['.'] });
+  f.manager.receive(id, { t: 'health', uptimeMs: 3000, rssMb: 180, heapMb: 40,
+    eventLoopDelayMs: 1, activeTurn: true, phase: 'ready' });
+  f.manager.receive(id, { t: 'event', name: 'run_checkpoint_changed', args: ['run'] });
+  expect(f.manager.get(id).state).toMatchObject({ streaming: '56.', thinking: 'reasoning' });
+  expect(f.message).toHaveBeenCalledTimes(5);
+  expect(f.changed).not.toHaveBeenCalled();
+  expect(f.save).not.toHaveBeenCalled();
+
+  f.manager.receive(id, { t: 'event', name: 'message', args: [{ id: 'reply', role: 'assistant', content: '56.' }] });
+  expect(f.save).toHaveBeenCalledTimes(1);
+  expect(f.changed).toHaveBeenCalledTimes(1);
+  expect(f.save.mock.calls[0][0].state.items.at(-1)).toMatchObject({ msg: { content: '56.' }, thought: 'reasoning' });
+});
 
 /** A thread saved with a session to resume. */
 test('an exhausted provider turn is failed and a manual inspection only dispatches the new input', () => {

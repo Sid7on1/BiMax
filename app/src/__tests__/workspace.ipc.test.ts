@@ -63,6 +63,14 @@ test('reads the project at call time, so switching projects switches what the pa
   expect(JSON.stringify(await list({}, ''))).toContain('other.txt');
 });
 
+test('a terminal request from the previous project or a projectless window cannot start a shell', () => {
+  const create = handlers.get('pty:create')!.fn;
+  project = path.join(root, 'b');
+  expect(create({}, 80, 24, path.join(root, 'a'))).toBe(-1);
+  project = '';
+  expect(create({}, 80, 24, '')).toBe(-1);
+});
+
 test('a path outside the project is refused, not revealed', async () => {
   project = path.join(root, 'a');
   const reveal = handlers.get('files:reveal')!.fn;

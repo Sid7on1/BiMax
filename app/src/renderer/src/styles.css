@@ -93,10 +93,8 @@
    One token set, two themes. Every translucent surface reads from these and from nothing else, so
    a panel can never end up dark-on-dark in Starlight the way a hardcoded rgba() surface did.
 
-   `--glass-veil` is the windowed treatment; `--glass-solid` is what replaces it when the window
-   owns the screen (see useWindowChrome.ts). They are separate tokens rather than one value at two
-   opacities because the solid state must match the app's own surfaces exactly, not approximate
-   them.
+   The same veils tint macOS vibrancy in every window mode. Solid tokens support controls and
+   Reduce Transparency.
 
    The veils are a *tint over an already-frosted material*, not a stand-in for one — macOS blurs and
    desaturates the desktop before our pixel ever lands. But that argument only holds where the
@@ -157,11 +155,9 @@
      constant, and this one drifts about 7 to 14 across the full range of wallpapers rather than
      11 to 36. Everything transmits more; nothing separates unpredictably. */
   --pane-veil: rgba(20, 20, 22, 0.68);
-  /* The solid stand-ins, used when the window is expanded and under Reduce Transparency. They have
-     to preserve the WINDOWED hierarchy, and #101011 did not: at 16 it sat ten levels BELOW the
-     canvas, so going full screen flipped the sidebar from the lightest surface to the darkest.
-     These are what the veils composite to over a mid backdrop. */
+  /* Solid inks for controls and Reduce Transparency. */
   --glass-solid: #212125;
+  --sidebar-home-active: #2a2a2a;
   --pane-solid: #1e1e22;
   --glass-edge: rgba(255, 255, 255, 0.05);
   --glass-edge-strong: rgba(255, 255, 255, 0.08);
@@ -190,6 +186,7 @@
   --pane-veil: rgba(248, 248, 246, 0.68);
   --glass-veil: rgba(243, 243, 241, 0.74);
   --glass-solid: #f3f3f1;
+  --sidebar-home-active: var(--glass-raise);
   --pane-solid: #f7f7f5;
   --glass-edge: rgba(0, 0, 0, 0.055);
   --glass-edge-strong: rgba(0, 0, 0, 0.09);
@@ -239,7 +236,7 @@
   --color-line: #242424;
   --color-ink: #f5f5f4;
   --color-dim: #b8b8b5;
-  --color-faint: #7c7c78;
+  --color-faint: #92928f;
   --color-ember: #ededeb;
   --color-ember-bright: #ffffff;
   --color-ember-deep: #c8c8c4;
@@ -257,8 +254,8 @@
   --color-well: #f5f5f3;
   --color-line: #deded9;
   --color-ink: #111111;
-  --color-dim: #555552;
-  --color-faint: #8a8a85;
+  --color-dim: #414140;
+  --color-faint: #60605e;
   --color-ember: #171717;
   --color-ember-bright: #000000;
   --color-ember-deep: #3d3d3a;
@@ -315,7 +312,7 @@
 .reading-column,
 .composer-column {
   width: 100%;
-  max-width: clamp(640px, 88vw, 1180px);
+  max-width: 780px;
 }
 
 /* The code editor's colours (EditorPane.tsx). The editor paints no ground of its own — it is glass, on the pane's
@@ -389,24 +386,7 @@
   --code-match-selected: rgba(0, 0, 0, 0.18);
 }
 
-/* Every pane that is not the glass sidebar: the transcript, the inspector, the editor. Opaque —
-   and that is a decision, not a default.
-
-   This was `--app-veil`, α 0.86 over a 24px backdrop blur, which the glass rule two hundred lines
-   above already rejects in its own words: "above ~0.68 the translucency stops being perceptible and
-   this is just a tinted panel." At 0.86 it paid for a full-surface `backdrop-filter` on the largest
-   regions in the app and bought 14% transmission nobody can read as vibrancy. What it did buy was a
-   wallpaper tint on every reading surface — which is how a front-end audit came to measure these
-   warm-neutral tokens as cool and conclude the palette was incoherent.
-
-   It also had to be switched off again for zoomed and full-screen windows, because there is nothing
-   behind those worth sampling. A material that is imperceptible when it works and must be disabled
-   when it cannot is not carrying its weight on a reading surface.
-
-   Glass is now only where it is deliberate: the sidebar, dialogs and the morph surfaces, all on
-   `--glass-veil` at 0.40 (dark) / 0.46 (light) — well below that knee, so what is behind the window
-   reads through the sidebar and title bar rather than being tinted out. The window itself stays
-   transparent so those surfaces still have real vibrancy to sample. */
+/* The large workspace surfaces tint the window's shared macOS material. */
 .app-surface {
   background: var(--app-veil);
 }
@@ -417,82 +397,233 @@
   background: var(--pane-veil);
 }
 
-/* Expanded, there is nothing behind the window to sample: the blur would be sampling our own body,
-   which reads as grey haze and lowers text contrast for no gain. Every surface goes solid together
-   — the same rule the sidebar has followed since `useWindowChrome` was introduced. */
-[data-chrome='expanded'] .app-surface {
-  background: var(--color-bg);
-}
-[data-chrome='expanded'] .pane-surface {
-  background: var(--pane-solid);
+.workspace-shell {
+  --workspace-chat-surface: var(--app-veil);
+  --sidebar-surface: var(--glass-veil);
+  --workbench-surface: var(--pane-veil);
+  --pane-divider: color-mix(in srgb, var(--color-dim) 22%, transparent);
+  --panel-corner: 9px;
+  --window-toggle-inset: 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
 }
 
-/* `.titlebar-shell` is gone (2026-09-19). There is no title bar to give a material to: the strip
-   was removed and its contents split into `SidebarChrome` and `CanvasChrome`, which paint nothing
-   and sit on the sidebar's glass and the content pane's surface respectively. See TitleBar.tsx. */
+.workspace-shell[data-project-open] {
+  --sidebar-rail-width: 46px;
+  --content-traffic-gutter: calc(76px - var(--sidebar-rail-width));
+  grid-template-columns: var(--sidebar-rail-width) minmax(0, 1fr);
+}
 
-/* The navigation shell. Translucent while the window floats; solid the moment it owns the screen —
-   `:root[data-chrome]` is published by useWindowChrome.ts. */
+.workspace-shell[data-sidebar-toggle] {
+  --content-traffic-gutter: calc(112px - var(--sidebar-rail-width));
+}
+
+.workspace-shell[data-native-fullscreen][data-sidebar-toggle] {
+  --content-traffic-gutter: 12px;
+}
+
+.sidebar-rail {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  align-items: center;
+  padding-block: 44px 1px;
+  background-color: var(--workspace-chat-surface);
+  transition: background-color var(--sidebar-close-duration) var(--sidebar-close-ease);
+}
+[data-sidebar-visible] .sidebar-rail {
+  background-color: var(--sidebar-surface);
+  transition: background-color var(--sidebar-open-duration) var(--sidebar-open-ease);
+}
+.sidebar-rail::after {
+  content: '';
+  position: absolute;
+  inset: 39px 0 0 auto;
+  width: 1px;
+  background: var(--color-line);
+  pointer-events: none;
+}
+.panel-toggle {
+  -webkit-app-region: no-drag;
+  display: grid;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--color-dim);
+  cursor: pointer;
+}
+.panel-toggle:hover { background: var(--color-hover); color: var(--color-ink); }
+.panel-toggle:focus-visible { outline: 2px solid var(--color-ember); outline-offset: -2px; }
+.sidebar-chrome-toggle, .inspector-chrome-toggle {
+  position: absolute;
+  z-index: 34;
+  top: 8px;
+}
+.sidebar-chrome-toggle { left: 73px; }
+[data-native-fullscreen] .sidebar-chrome-toggle { left: var(--window-toggle-inset); }
+.inspector-chrome-toggle { right: var(--window-toggle-inset); }
+.sidebar-rail-button {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: 8px;
+  color: var(--color-dim);
+  cursor: pointer;
+}
+.sidebar-rail-button:hover { background: var(--color-hover); color: var(--color-ink); }
+.sidebar-rail-button[aria-current="page"] { background: var(--sidebar-home-active, #2a2a2a); color: var(--color-ink); }
+.sidebar-rail-button:focus-visible { outline: 2px solid var(--color-ember); outline-offset: -2px; }
+.sidebar-rail-bottom { display: grid; justify-items: center; gap: 5px; margin-top: auto; padding-bottom: 5px; }
+.sidebar-rail-settings { height: 28px; }
+.sidebar-rail-button[aria-expanded="true"] { background: var(--color-hover); color: var(--color-ink); }
+.sidebar-rail-button.sidebar-profile { height: 28px; }
+.sidebar-profile-avatar {
+  display: grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--glass-raise);
+}
+.sidebar-profile-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.usage-popover {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  color: var(--color-dim);
+  font-size: 12px;
+}
+.usage-popover header, .usage-popover dl div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+.usage-popover h2 { color: var(--color-ink); font-size: 13px; font-weight: 600; }
+.usage-popover-total strong { color: var(--color-ink); font-size: 22px; font-weight: 600; }
+.usage-popover strong, .usage-popover dd { font-variant-numeric: tabular-nums; }
+.usage-popover dl { display: grid; gap: 5px; }
+.usage-popover dd { color: var(--color-ink); }
+.usage-popover meter { display: block; width: 100%; height: 8px; }
+.usage-popover meter::-webkit-meter-bar { background: var(--glass-well); border: 0; }
+.usage-popover meter::-webkit-meter-optimum-value { background: var(--color-dim); border-radius: 4px; }
+.usage-popover footer { display: grid; gap: 2px; padding-top: 5px; border-top: 1px solid var(--glass-edge-strong); }
+.usage-popover footer button {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px;
+  border-radius: 5px;
+  text-align: start;
+  cursor: pointer;
+}
+.usage-popover footer button:hover, .usage-popover footer button:focus-visible {
+  background: var(--color-hover);
+  color: var(--color-ink);
+}
+.sidebar-header { padding-left: var(--content-traffic-gutter, 76px); }
+.canvas-chrome { padding: 0 12px 0 var(--content-traffic-gutter, 76px); }
+[data-sidebar-joined] .canvas-chrome { padding-left: 12px; }
+.canvas-chrome[data-reserve-toggle] { padding-right: 48px; }
+[data-flight-sidebar] .canvas-chrome {
+  padding-left: max(12px, calc(var(--content-traffic-gutter, 76px) - var(--flight-sidebar)));
+}
+[data-flight-inspector] .canvas-chrome[data-workbench-toggle] {
+  padding-right: max(12px, calc(48px - var(--flight-inspector)));
+}
+
+.sidebar-peek-edge { position: absolute; z-index: 35; inset: 0 auto 0 0; width: 5px; }
+.sidebar-peek-viewport {
+  position: absolute;
+  z-index: 30;
+  inset: 0 auto 0 var(--sidebar-rail-width);
+  width: min(calc(var(--sidebar-default) + 16px), calc(100% - var(--sidebar-rail-width)));
+  overflow: hidden;
+  pointer-events: none;
+}
+.sidebar-peek {
+  width: calc(100% - 16px);
+  height: 100%;
+  visibility: hidden;
+  transform: translateX(calc(-100% - var(--panel-corner)));
+  transition: transform var(--sidebar-close-duration) var(--sidebar-close-ease),
+    visibility 0s linear var(--sidebar-close-duration);
+}
+.sidebar-peek[data-open] {
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateX(0);
+  transition: transform var(--sidebar-open-duration) var(--sidebar-open-ease), visibility 0s;
+}
+@media (prefers-reduced-motion: reduce) {
+  .workspace-shell :is(.sidebar-peek, .sidebar-rail) { transition: none; }
+}
+:root[data-reduce-motion] .workspace-shell :is(.sidebar-peek, .sidebar-rail) { transition: none; }
+
+/* Paint the chat separately so its curved corners and the glass beside it never stack. */
+.chat-canvas.app-surface { position: relative; isolation: isolate; background: none; }
+.chat-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: var(--chat-left-corner, 0px) var(--chat-right-corner, 0px)
+    var(--chat-right-corner, 0px) var(--chat-left-corner, 0px);
+  background-color: var(--workspace-chat-surface);
+  pointer-events: none;
+}
+.chat-canvas[data-sidebar-joined] { --chat-left-corner: var(--panel-corner); }
+.chat-canvas[data-inspector-joined] { --chat-right-corner: var(--panel-corner); }
+.chat-canvas[data-sidebar-joined]::before, .sidebar-peek::after {
+  --join-center: right;
+  --join-edge: left;
+  --join-surface: var(--sidebar-surface);
+}
+.chat-canvas[data-inspector-joined]::after {
+  --join-center: left;
+  --join-edge: right;
+  --join-surface: var(--workbench-surface);
+}
+/* Draw the straight and rounded parts on the same edge of the chat canvas. */
+.chat-canvas[data-sidebar-joined]::before,
+.chat-canvas[data-inspector-joined]::after,
+.sidebar-peek::after {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  inset-block: 0;
+  width: var(--panel-corner);
+  pointer-events: none;
+  background:
+    radial-gradient(circle var(--panel-corner) at var(--join-center) bottom, transparent calc(var(--panel-corner) - 1.3px), var(--pane-divider) calc(var(--panel-corner) - .75px) calc(var(--panel-corner) - .25px), var(--join-surface) var(--panel-corner)) top / 100% var(--panel-corner) no-repeat,
+    radial-gradient(circle var(--panel-corner) at var(--join-center) top, transparent calc(var(--panel-corner) - 1.3px), var(--pane-divider) calc(var(--panel-corner) - .75px) calc(var(--panel-corner) - .25px), var(--join-surface) var(--panel-corner)) bottom / 100% var(--panel-corner) no-repeat,
+    linear-gradient(var(--pane-divider), var(--pane-divider)) var(--join-edge) center / 1px calc(100% - 2 * var(--panel-corner)) no-repeat;
+}
+.chat-canvas[data-sidebar-joined]::before { left: 0; }
+.chat-canvas[data-inspector-joined]::after { right: 0; }
+.sidebar-peek::after { left: 100%; }
+
+/* The rail and both sidebar layouts share the same glass tint. */
 .sidebar-shell {
+  container: sidebar / inline-size;
   --glass-thickness: 8px;
   position: relative;
   isolation: isolate;
-  background: var(--glass-veil);
-  /* No backdrop-filter while pinned (UI fix list item 10, "the middle and left panels feel like two windows"). It was
-     the one pane with its own blur — the canvas and the right pane have none, by the rule recorded at `.app-surface` —
-     and pinned it sits over the transparent window, where macOS vibrancy already frosts the desktop, so the pass painted
-     nothing (measured: the sidebar/canvas step on screen is exactly their tints' 0.74 difference) and cost a compositor
-     pass on a full-height layer every frame a pane flies. The peek, which sits over live text, keeps it — below. */
-  /* No `border-right`, and no top sheen either. With every surface on the same alpha the panes are
-     separated by about ten levels of value, which is how Cursor and both reference apps do it; a
-     hairline on top of that reads as a seam rather than an edge.
-     `inset 0 1px 0 var(--glass-sheen)` was a 1px rgba(255,255,255,0.16) line across the very top of
-     the panel — the bright strip the owner reported along the top of the window. The internal
-     scatter stays; it has no edge. Measured 2026-09-19: `front inspo/10-cursor`. */
-  /* No inner glow either. `inset 0 0 30px var(--glass-inner-glow)` brightens the panel's whole
-     PERIMETER, which includes the edge it shares with the canvas — a soft border by another name,
-     and the residual the owner could still see after the hard rules came off. */
+  overflow: hidden;
+  background: var(--sidebar-surface);
   transition: background 200ms ease;
 }
 
-/* The rim light is OFF (2026-09-19). "Shining silver: a single rim light down the trailing edge",
-   a light source rather than a border, brightening where content begins and falling off before the
-   footer — it was the only ornament in the panel and it is genuinely nice.
-   It is also the last thing drawn at the sidebar/canvas join, and measured against Cursor there is
-   nothing there at all: the two surfaces are separated by about eleven levels of value and no mark.
-   At that step a rim stops reading as a light and starts reading as a seam, which is the tell the
-   whole round-3 change is removing. `--silver-rim` is kept so this is one line to restore. */
-.sidebar-shell::after {
-  content: none;
-}
-
-[data-chrome='expanded'] .sidebar-shell {
-  background: var(--glass-solid);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-
-/* The peek: the same panel, shown OVER the conversation while the sidebar is unpinned. Pinned, its
-   glass sits over the desktop; peeking, it sits over the transcript, and at α 0.74 the transcript's
-   text read straight through the panel's own rows (fix list item 14). A surface over live content is
-   a floating surface, so it takes the floating rule: the sidebar's own solid tint at 94%. */
-/* The sidebar's name gives way before it truncates (item 10): at 120% zoom — the owner's — the row is ~38px short of
-   the traffic lights, the toggle, "Bimax" and search, and it read "Bi…". A cut-off name is worse than none; the row is
-   the query container, so the name comes back as soon as the pane is wide enough. A query measures the CONTENT box,
-   so the 84px of traffic-light padding is not in it: toggle 28 + three 4px gaps + the name ~46 + search 28 ≈ 114. */
 .sidebar-header { container-type: inline-size; }
-@container (max-width: 117px) { .sidebar-title { display: none; } }
-
-.sidebar-peek .sidebar-shell {
-  background: color-mix(in srgb, var(--glass-solid) 94%, transparent);
-  /* Over the transcript there is something to frost: the 6% that shows through is blurred, not crisp text. */
-  backdrop-filter: blur(20px) saturate(1.2);
-  -webkit-backdrop-filter: blur(20px) saturate(1.2);
-}
-
-[data-chrome='expanded'] .sidebar-shell::after {
-  opacity: 0;
-}
+@container (max-width: 65px) { .sidebar-title { display: none; } }
+@container sidebar (max-width: 172px) { .sidebar-shortcut { display: none; } }
 
 /* The primary action, and the currently selected row.
    It used to be a raised card — a 1px rim, a drop shadow and an inset sheen — which read as a
@@ -508,12 +639,6 @@
 
 .glass-pill:hover {
   background: var(--glass-raise-hover);
-}
-
-/* Expanded: the panel is opaque, so a pill that still floated on its own shadow would be the only
-   thing in the window pretending to be glass. It flattens to a plain filled control. */
-[data-chrome='expanded'] .glass-pill {
-  box-shadow: inset 0 1px 0 var(--glass-sheen);
 }
 
 /* A control drawn smaller than 24×24 keeps its drawn size and takes clicks over 24×24 (UI fix list item 34, "minimum
@@ -555,32 +680,6 @@
   transform: scale(0.97);
   transition-duration: 40ms;
   transition-timing-function: linear;
-}
-
-/* The Machine flyout above Settings. Opaque, because it overlaps the panel's own rows — a
-   translucent popover would let the text underneath show through its own text. `--float-solid`
-   rather than `--float-veil` for exactly that reason: the floating TINT, without the transparency. */
-.glass-flyout {
-  position: absolute;
-  margin-bottom: 8px;
-  background: var(--float-solid);
-  border: 1px solid var(--glass-edge-strong);
-  box-shadow: var(--shadow-pop);
-  /* The bounce, as before item 27 made it snappy: the owner, 2026-10-01, wants every open and close at the speed it
-     had before batches 11-20 ("codex made it soo much speed that it does not feel good"). */
-  animation: pop-in var(--dur-bouncy) var(--ease-bouncy) both;
-  transform-origin: right bottom;
-}
-
-/* Bridges the 8px gap above the Settings row. It is a child of the flyout, so travelling across it
-   never fires the footer's mouseleave — which is what used to dismiss the panel mid-reach. */
-.glass-flyout::after {
-  content: '';
-  position: absolute;
-  top: 100%;
-  right: 0;
-  left: 0;
-  height: 10px;
 }
 
 /* Keycap hint. Reads as engraved rather than as a badge, so a row full of them stays quiet. */
@@ -812,22 +911,6 @@
     inset 0 0 34px var(--glass-inner-glow);
 }
 
-/* Expanded: the window owns the screen, so there is no desktop behind it to refract. Every layer
-   that was pretending to be a lens stops pretending, rather than filtering an opaque app surface
-   into a slightly-wrong grey. */
-[data-chrome='expanded'] .liquid-glass {
-  background: var(--float-solid);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  border-color: var(--color-line);
-}
-
-[data-chrome='expanded'] .liquid-glass::before,
-[data-chrome='expanded'] .glass-lens::before {
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-
 /* No `backdrop-filter` at all (a browser without it, or a compositor that dropped it): the veils are
    tuned as a tint OVER a frost, so on their own they are far too transparent to read text against.
    Fall back to the app's own opaque surface rather than to unreadable glass. */
@@ -848,7 +931,8 @@
   }
   .md .md-path { max-inline-size: 100%; white-space: normal; overflow-wrap: anywhere; text-align: start; }
   .md pre { max-inline-size: 100%; overflow-wrap: normal; }
-  .md a { @apply text-ember underline-offset-2 hover:underline; }
+  .md a { @apply text-ember underline underline-offset-2; text-decoration-color: var(--color-faint); }
+  .md a:is(:hover, :focus-visible) { text-decoration-color: currentColor; }
   .md strong { @apply font-semibold; }
   .md p { @apply my-1.5 first:mt-0 last:mb-0; }
   .md .md-h { @apply mt-3 mb-1.5 font-semibold first:mt-0; }
@@ -968,18 +1052,6 @@
   to { opacity: 1; transform: translateX(0); }
 }
 
-/*
- * The sidebar peek. It travels a shorter distance than `slide-in-right` and lands on an
- * overshoot-free curve: a peek is triggered by pointing, so it can fire on a passing cursor, and
- * anything springy reads as twitchy at that frequency. The global reduced-motion block below
- * collapses this to a near-instant reveal rather than removing it — the panel still needs to
- * announce that it arrived.
- */
-@keyframes peek-in {
-  from { opacity: 0; transform: translateX(-10px); }
-  to { opacity: 1; transform: translateX(0); }
-}
-
 @keyframes signal-breathe {
   0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-moss) 34%, transparent); }
   50% { box-shadow: 0 0 0 5px transparent; }
@@ -1022,24 +1094,6 @@
 
 .graph-node-ring {
   animation: graph-node-breathe 1.8s ease-in-out infinite;
-}
-
-.launch-console {
-  position: relative;
-}
-
-.launch-console::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  background: linear-gradient(115deg, color-mix(in srgb, var(--color-ink) 3%, transparent), transparent 28% 72%, color-mix(in srgb, var(--color-ink) 2%, transparent));
-}
-
-.launch-console > * {
-  position: relative;
-  z-index: 1;
 }
 
 /* A shared Mac-like button response: the control compresses under the pointer and its highlight
@@ -1089,10 +1143,6 @@
    translucent surface, it reads as a smudge on the glass. The canvas is now just the material. */
 
 .font-display { font-family: var(--font-display); }
-
-.theme-starlight .launch-console {
-  box-shadow: 0 18px 50px rgb(0 0 0 / 0.08), 0 2px 8px rgb(0 0 0 / 0.04);
-}
 
 /* Entrance for cards / rows / sections; pair with an inline animation-delay for stagger.
    Snappy rather than bouncy: these fire in bulk (a transcript renders dozens at a stagger), and a
@@ -1146,6 +1196,8 @@
   --glass-thickness: 8px;
   position: relative;
   isolation: isolate;
+  overflow: hidden;
+  border-radius: 0 var(--panel-corner) var(--panel-corner) 0;
   /* The tab strip's width budget is this panel's width, not the window's — the panel is resizable
      and the window is not the same thing. See `.workbench-crumb-dir`. */
   container-type: inline-size;
@@ -1155,7 +1207,7 @@
   /* No radial wash. This is the same near-white `--color-ink` ellipse that was removed from
      `.home-canvas` — it reads as a smudge on the glass rather than as depth, and the owner spotted
      it here after the canvas one went. The two must stay in step: neither surface paints light. */
-  background: var(--pane-veil);
+  background: var(--workbench-surface, var(--pane-veil));
   /* The blur stays here, unlike on `.app-surface`. macOS supplies one behind the whole window, but
      this is the only surface that reads long-form evidence over the backdrop, and removing it cost
      six nodes in the contrast checker (31 -> 37 below AA at baseline) because the backdrop stops
@@ -1167,28 +1219,18 @@
      adding nothing is what makes this pane the same material as everything around it. */
 }
 
-[data-chrome='expanded'] .evidence-studio {
-  background: var(--pane-solid);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-
-/* Row 1: the tab strip. Every open thing — the four lanes and every open file — is a chip here,
-   and the active chip is the panel's only title. It replaced a 54pt header carrying an icon, a
-   title, a subtitle and a `<select>`, none of which said anything the selected chip does not.
-   34pt, and the trace of lift the old header had: the pane is glass, and what read as opaque was
-   always the header's slab, never the surface. */
+/* The workbench title and window controls. */
 .workbench-strip {
   display: flex;
-  min-height: 34px;
+  min-height: 44px;
+  flex-shrink: 0;
   align-items: center;
   gap: 4px;
-  padding: 4px 6px 4px 8px;
-  background: color-mix(in srgb, var(--color-ink) 3%, transparent);
+  padding: 4px 44px 4px 8px;
 }
+[data-inspector-wide] .evidence-studio { border-radius: var(--panel-corner); }
 
-/* Row 2: the file tabs (UI fix list item 8; Inspector.tsx `FileTabs`). Files only — the lanes are in
-   the picker above. No fill on the row: the active tab is the one raised thing in it, in the same
+/* The file tabs appear only in Files. The active tab uses the same
    `--raise-veil` the Source|Preview segment uses, so it reads as joined to the editor under it. */
 .workbench-tabs {
   display: flex;
@@ -1211,6 +1253,18 @@
 }
 .workbench-tree:hover { color: var(--color-ink); background: var(--color-hover); }
 .workbench-tree[data-active] { color: var(--color-ink); background: var(--raise-veil); }
+.workbench-open-files {
+  display: flex;
+  height: 26px;
+  align-items: center;
+  gap: 5px;
+  padding: 0 7px;
+  border-radius: 7px;
+  color: var(--color-dim);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.workbench-open-files:hover { color: var(--color-ink); background: var(--color-hover); }
 /* Tabs keep their names and the list scrolls sideways, as Cursor's do; the active one is scrolled
    into view. They used to shrink to fit, and five of them at 430pt read "AR…", "i… w" — a tab you
    cannot read is a tab you have to click to identify. A fade marks the edge that has more. */
@@ -1533,51 +1587,6 @@
 /* Transparent, not `--color-bg`: this is the caller's box INSIDE the dialog's glass shell now, and
    an opaque fill here would hide the material it is sitting in — Settings would be the one window
    in the app that is not glass. Its own shadow goes for the same reason: the shell casts it. */
-/* The dialog took `.liquid-glass`'s background, which is `--glass-veil` — the SIDEBAR's tint, the
-   lightest one — so Settings opened as a pale grey sheet rather than the black-tinted glass the
-   rest of the app is. It takes the canvas tint instead, one step denser because a modal sits over
-   live content and has to win against it. The rim goes for the same reason it went everywhere
-   else; the drop shadow already says the sheet is above the page. */
-.settings-shell {
-  background: var(--float-veil);
-  border-color: transparent;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.14), 0 18px 44px -10px rgb(0 0 0 / 0.42), 0 48px 96px -24px rgb(0 0 0 / 0.5);
-}
-.settings-nav { display: flex; width: 236px; flex: 0 0 auto; flex-direction: column; padding: 14px 12px; background: color-mix(in srgb, var(--color-ink) 3%, transparent); }
-.settings-search { display: flex; align-items: center; gap: 7px; margin-bottom: 14px; border: 1px solid var(--color-line); border-radius: 10px; padding: 7px 9px; color: var(--color-faint); background: var(--color-well); }
-.settings-search input { min-width: 0; flex: 1; background: transparent; color: var(--color-ink); font-size: 11px; outline: none; }
-.settings-search button { cursor: pointer; }
-.settings-nav-label { margin: 0 8px 5px; color: var(--color-faint); font-size: 9px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; }
-.settings-nav-item { display: flex; width: 100%; cursor: pointer; align-items: center; gap: 10px; border-radius: 10px; padding: 8px 9px; color: var(--color-dim); font-size: 12px; text-align: left; }
-.settings-nav-item:hover { background: var(--color-hover); color: var(--color-ink); }
-.settings-nav-item--active { color: var(--color-ink); background: var(--color-selected); box-shadow: inset 2px 0 0 color-mix(in srgb, var(--color-ink) 70%, transparent); }
-.settings-support { display: flex; width: 100%; cursor: pointer; align-items: flex-start; gap: 9px; border-top: 1px solid var(--color-line); padding: 13px 8px 0; color: var(--color-faint); }
-.settings-support strong, .settings-support small { display: block; text-align: left; }
-.settings-support strong { color: var(--color-dim); font-size: 11px; font-weight: 500; }
-.settings-support small { margin-top: 2px; font-size: 9px; line-height: 1.35; }
-.settings-heading { display: flex; min-height: 70px; flex: 0 0 auto; align-items: center; justify-content: space-between; padding: 13px 20px 10px 28px; border-bottom: 1px solid color-mix(in srgb, var(--color-line) 60%, transparent); }
-.settings-capability-grid { display: grid; gap: 10px; padding-top: 18px; }
-.settings-capability-hero { display: flex; align-items: flex-start; gap: 12px; border-radius: 15px; padding: 15px; background: var(--raise-veil); }
-.settings-capability-hero h3, .settings-note h3 { color: var(--color-ink); font-size: 13px; font-weight: 600; }
-.settings-capability-hero p, .settings-note p { margin-top: 4px; color: var(--color-dim); font-size: 10.5px; line-height: 1.5; }
-.settings-note { display: flex; gap: 10px; border: 1px solid var(--color-line); border-radius: 12px; padding: 12px; color: var(--color-faint); background: var(--color-well); }
-.settings-action-card { display: flex; width: 100%; cursor: pointer; align-items: center; gap: 11px; border: 1px solid var(--color-line); border-radius: 13px; padding: 11px 12px; color: var(--color-dim); background: var(--color-raise); }
-.settings-action-card:hover { border-color: color-mix(in srgb, var(--color-ink) 22%, transparent); background: var(--color-hover); }
-.settings-action-card--static, .settings-action-card--static:hover { cursor: default; border-color: var(--color-line); background: var(--color-raise); }
-.settings-inventory { border: 1px solid var(--color-line); border-radius: 12px; padding: 10px 12px; background: var(--color-well); }
-.settings-inventory h3 { margin-bottom: 4px; color: var(--color-faint); font-size: 9.5px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
-.settings-inventory p { color: var(--color-faint); font-size: 11px; }
-.settings-inventory li { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 11.5px; border-top: 1px solid color-mix(in srgb, var(--color-line) 60%, transparent); }
-.settings-inventory li:first-child { border-top: 0; }
-.settings-action-card strong, .settings-action-card small { display: block; }
-.settings-action-card strong { color: var(--color-ink); font-size: 12px; font-weight: 550; }
-.settings-action-card small { margin-top: 2px; color: var(--color-faint); font-size: 9.5px; line-height: 1.4; }
-.settings-action-label { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; color: var(--color-dim); font-size: 9.5px; }
-.settings-select, .settings-input { appearance: none; border: 1px solid var(--color-line); border-radius: 9px; padding: 7px 28px 7px 10px; color: var(--color-ink); background: var(--color-well); font: 10.5px var(--font-mono); outline: none; }
-.settings-input { padding-right: 10px; }
-.settings-select { width: 176px; cursor: pointer; }
-.settings-select:focus, .settings-input:focus { border-color: color-mix(in srgb, var(--color-ink) 35%, transparent); }
-
 /* Reduce Motion.
    MDN's current guidance is to TONE DOWN vestibular triggers — "animations such as scaling or
    panning large objects" — rather than to strip every frame of feedback. So the transform-based
@@ -1725,21 +1734,6 @@
     --glass-edge: color-mix(in srgb, var(--color-ink) 34%, transparent);
     --glass-edge-strong: color-mix(in srgb, var(--color-ink) 52%, transparent);
   }
-  /* Increase Contrast trades translucency for legibility, as macOS itself does. Every surface is
-     glass now, so every veil densifies — leaving the canvas and the panes at 0.80 while only the
-     sidebar thickened would apply the setting to the smallest surface and skip the largest. The
-     alphas stay equal to each other, so the hierarchy between the three is unchanged; the whole
-     stack just transmits less. */
-  .theme-moonlight {
-    --app-veil: rgba(14, 14, 15, 0.92);
-    --pane-veil: rgba(18, 18, 20, 0.92);
-    --glass-veil: rgba(21, 21, 23, 0.92);
-  }
-  .theme-starlight {
-    --app-veil: rgba(252, 252, 251, 0.92);
-    --pane-veil: rgba(248, 248, 246, 0.92);
-    --glass-veil: rgba(243, 243, 241, 0.92);
-  }
   /* Focus must be unmistakable, not harmonious (§34 gives way to §31 here). */
   :focus-visible {
     outline-width: 3px;
@@ -1753,73 +1747,295 @@
   }
 }
 
+/* Increase Contrast strengthens the tints unless Reduce Transparency already made them solid. */
+@media (prefers-contrast: more) and (prefers-reduced-transparency: no-preference) {
+  .theme-moonlight {
+    --app-veil: rgba(14, 14, 15, 0.92);
+    --pane-veil: rgba(18, 18, 20, 0.92);
+    --glass-veil: rgba(21, 21, 23, 0.92);
+  }
+  .theme-starlight {
+    --app-veil: rgba(252, 252, 251, 0.92);
+    --pane-veil: rgba(248, 248, 246, 0.92);
+    --glass-veil: rgba(243, 243, 241, 0.92);
+  }
+}
+
 /* Workspace refresh: finite, compositor-friendly motion. No decorative logo mark. */
 .home-canvas { container-type: inline-size; position: relative; }
-.workspace-home-content { width: min(100%,920px); padding: 24px clamp(24px,5cqw,64px) 32px; margin: auto; flex-shrink: 0; }
-.workspace-hero { position: relative; padding-top: 32px; text-align: center; }
-.workspace-project-label { font-size: 10px; color: var(--color-faint); letter-spacing: .02em; }
-.workspace-project-label > span { margin: 0 7px; opacity: .5; }
-.workspace-starters { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; margin-top: 12px; }
-.workspace-starter { position: relative; display: flex; flex-direction: column; min-width: 0; padding: 16px; text-align: left; cursor: pointer; background: var(--raise-veil); border: 1px solid transparent; border-radius: 16px; box-shadow: 0 4px 12px #00000008; transition: transform 220ms cubic-bezier(.2,.8,.2,1),border-color 220ms,box-shadow 220ms; animation: workspace-arrive 600ms both; }
-.workspace-starter:hover { transform: translateY(-4px); border-color: color-mix(in srgb,var(--color-ink) 16%,transparent); box-shadow: 0 12px 24px #0002; }
-.workspace-starter:active { transform: translateY(-1px) scale(.985); transition-duration: 70ms; }
-.workspace-starter:focus-visible { outline: 2px solid var(--color-ink); outline-offset: 3px; }
-.workspace-starter-icon { transition: transform 220ms; }
-.workspace-starter:hover .workspace-starter-icon { transform: rotate(-7deg); }
-.workspace-starter-description { margin-top: 7px; font-size: 10px; line-height: 1.5; color: var(--color-faint); }
-.workspace-recents { margin-top: 28px; }
-.workspace-recents > div:last-child { border-radius: 12px; background: transparent; }
-.workspace-recents button { transition: background 160ms,color 160ms; }
-.project-welcome .workspace-home-content { max-width: 780px; padding-top: 20px; padding-bottom: 48px; }
-.project-welcome h1 { font-family: var(--font-sans); font-weight: 550; }
-/* The ⌘2 lesson (ProjectWelcome.tsx): a raised line, not a card — it is one sentence and one key. */
-.quick-lesson { background: var(--raise-veil); }
-.project-welcome section { margin-top: 32px; }
-.composer-column { max-width: 900px; container-type: inline-size; }
-/* No rim and no inset highlight — those two together were the white outline around the composer.
-   It separates by fill and shadow, the way every other surface in the shell now does. The focus
-   state below is the one time it is allowed to draw an edge, because that edge is information. */
-.launch-console { border-radius: 18px; background: var(--raise-veil); border-color: transparent; box-shadow: 0 6px 22px #00000012; }
-.launch-console:focus-within { border-color: color-mix(in srgb,var(--color-ink) 22%,transparent); box-shadow: 0 8px 26px #0000001a; }
+.chat-content { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; }
+.chat-content[data-composer-centered] { justify-content: safe center; overflow-y: auto; overscroll-behavior: contain; }
+.chat-content[data-composer-centered] .chat-stage { flex: 0 0 auto; grid-template-rows: auto; }
+.chat-content[data-composer-centered] .composer-editor { min-height: 56px; }
+.chat-composer-slot { flex: 0 0 auto; min-width: 0; }
+.chat-stage {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  isolation: isolate;
+  container-type: inline-size;
+}
+.chat-opening { align-self: center; justify-self: center; color: var(--color-dim); font-size: 13px; }
+.chat-create-error { margin: 4px 16px; color: var(--color-rust); font-size: 13px; }
+.chat-create-error button { margin-left: 4px; text-decoration: underline; cursor: pointer; }
+.chat-empty {
+  padding: 16px var(--chat-gutter) 20px;
+  text-align: center;
+}
+.chat-empty h1 { margin: 0 0 8px; font-size: clamp(26px, 4.5cqw, 42px); font-weight: 620; letter-spacing: -.04em; overflow-wrap: anywhere; }
+.chat-project-label { display: flex; align-items: center; justify-content: center; gap: 7px; font-size: 12px; color: var(--color-dim); }
+.chat-project-label svg { flex: none; }
+.chat-project-label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-project-caption { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: min(50%, 300px); color: var(--color-dim); font-size: 12px; }
+.chat-project-caption svg { flex: none; }
+.chat-project-caption span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-scroll-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 30px;
+  padding: 5px 10px;
+  cursor: pointer;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--color-dim);
+}
+.chat-scroll-actions button:hover {
+  background: var(--color-hover);
+  color: var(--color-ink);
+}
+.chat-transcript { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.chat-scroll-region { position: relative; flex: 1 1 0; min-height: 0; min-width: 0; }
+.chat-row { padding: 0 var(--chat-gutter) 13px; }
+.chat-opening-preview { padding-inline: var(--chat-gutter); }
+.chat-scroll-actions {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 8px;
+  z-index: 2;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.chat-scroll-actions button { pointer-events: auto; background: var(--color-raise); box-shadow: 0 2px 8px #0003; }
+.chat-provider-card {
+  display: flex;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--color-line);
+  border-left: 2px solid var(--color-amber);
+  border-radius: 10px;
+  background: var(--raise-veil);
+  font-size: 13px;
+}
+.chat-provider-card > svg { flex: none; color: var(--color-amber); margin-top: 1px; }
+.chat-provider-body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.chat-provider-body h3 { font-size: 13px; color: var(--color-ink); font-weight: 600; }
+.chat-provider-body p { margin-top: 3px; color: var(--color-dim); }
+.chat-provider-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; margin-top: 8px; }
+.chat-provider-actions details { min-width: 0; font-size: 11px; color: var(--color-dim); }
+.chat-provider-actions details[open] { flex-basis: 100%; }
+.chat-provider-actions summary { cursor: pointer; }
+.welcome-layout {
+  width: min(100%, 800px);
+  margin-inline: auto;
+  padding: 8px clamp(18px, 5cqw, 42px) 32px;
+}
+.welcome-top {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px 20px;
+  margin-block-end: 16px;
+}
+.welcome-links { display: flex; flex-wrap: wrap; gap: 4px; }
+.welcome-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 200px);
+  align-items: center;
+  gap: 24px;
+  padding: clamp(18px, 4cqw, 30px);
+  border: 1px solid var(--color-line);
+  border-radius: 14px;
+  background: var(--raise-veil);
+}
+.welcome-hero[data-empty] { grid-template-columns: minmax(0, 1fr); justify-items: center; padding-block: clamp(34px, 8cqw, 72px); border-color: transparent; background: transparent; text-align: center; }
+.welcome-hero h1 {
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: clamp(25px, 4cqw, 36px);
+  font-weight: 600;
+  line-height: 1.03;
+  letter-spacing: -.055em;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  outline: none;
+}
+.welcome-intro {
+  max-width: 39ch;
+  overflow-wrap: anywhere;
+  margin-block-start: 12px;
+  color: var(--color-dim);
+  font-size: 14px;
+  line-height: 1.55;
+}
+.welcome-actions { display: grid; gap: 8px; }
+.welcome-actions .welcome-action-primary { min-height: 44px; }
+.project-welcome .welcome-project-row:focus-visible {
+  outline: 2px solid var(--color-ink);
+  outline-offset: 2px;
+}
+.welcome-layout .welcome-project-row:disabled { cursor: wait; opacity: .62; }
+.welcome-recents { min-width: 0; margin-block-start: 24px; }
+.welcome-section-title {
+  margin-block-end: 8px;
+  color: var(--color-ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+.welcome-projects { border-block: 1px solid var(--color-line); }
+.welcome-projects > li + li { border-block-start: 1px solid var(--color-line); }
+.welcome-project-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 10px 8px;
+  border-radius: 5px;
+  text-align: start;
+  cursor: pointer;
+}
+.welcome-project-row:hover { background: var(--color-hover); }
+.welcome-project-name, .welcome-project-path { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.welcome-project-name { color: var(--color-ink); font-size: 13px; font-weight: 550; }
+.welcome-project-path, .welcome-project-arrow { color: var(--color-dim); }
+.welcome-project-path { margin-block-start: 1px; font-size: 11px; }
+.welcome-recent-status { margin-block-start: 16px; color: var(--color-dim); font-size: 13px; }
+.quick-lesson { margin-block-start: 16px; background: var(--raise-veil); }
+@container (max-width: 460px) {
+  .welcome-hero { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+}
+.chat-canvas {
+  --chat-gutter: clamp(14px, 2.6%, 24px);
+  --chat-reading-width: 720px;
+}
+.chat-canvas :is(.reading-column, .composer-column) { max-width: var(--chat-reading-width); }
+.chat-canvas .conversation-message-assistant .md :is(p, ul, ol, blockquote, .md-h, .md-text) { max-width: 100%; }
+.chat-canvas .conversation-thought-content { margin-bottom: 8px; padding: 0 0 0 15px; border: 0; background: transparent; }
+.composer-dock { position: relative; flex: 0 0 auto; min-width: 0; padding: 5px var(--chat-gutter) 13px; }
+.composer-column { container-type: inline-size; }
+.launch-console { border-radius: 18px; background: var(--color-raise); border-color: var(--color-line); }
+.launch-console:focus-within { border-color: color-mix(in srgb, var(--color-ink) 28%, var(--color-line)); box-shadow: 0 3px 12px #0002; }
+.composer-editor { display: flex; min-width: 0; padding: 12px 12px 5px; }
+.composer-editor textarea { line-height: 1.55; }
+.composer-attachments { max-height: min(100px, 20vh); overflow: auto; }
+.composer-drop-hint {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  border-radius: inherit;
+  background: var(--float-solid);
+  color: var(--color-ink);
+  font-size: 13px;
+  pointer-events: none;
+}
+.composer-delivery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin: 0 13px;
+  padding: 9px 0 6px;
+  border-bottom: 1px solid var(--color-line);
+  color: var(--color-dim);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.composer-delivery > div { min-width: 0; flex: 1 1 120px; }
+.composer-delivery strong { color: var(--color-ink); }
+.composer-delivery [role="alert"] strong { color: var(--color-rust); }
+.composer-delivery p { line-height: 1.45; }
 /* The placeholder is a hint, not content: one line, ellipsised. Wrapped onto two or three lines in a
    narrow column it overflowed a one-line field, which then drew a scrollbar for text nobody had typed
    (fix list item 1; the height rule is `composerOverflow` in composer.model.ts). */
 .composer-input::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.composer-toolbar { min-height: 40px; gap: 2px; }
-/* Every control may shrink and truncate before the row is allowed to wrap: a second line moved
-   Send away from the corner people aim at. */
+.composer-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 36px;
+  margin: 0 7px 6px;
+  padding: 0 1px;
+}
 .composer-toolbar > * { min-width: 0; }
-.composer-toolbar .composer-send { box-shadow: 0 2px 8px #00000022; }
-/* A narrow chat column — both side panels open in a small window leaves it ~240px — must still show
-   every control. Pills drop to their icon before anything clips, then lose their chevron. */
+.composer-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: min(42%, 210px);
+  height: 30px;
+  padding-inline: 5px;
+  border-radius: 5px;
+  color: var(--color-dim);
+  font-size: 12px;
+  cursor: pointer;
+}
+.composer-model span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-model svg { flex-shrink: 0; }
+.composer-model:hover { color: var(--color-ink); }
+[data-composer-busy] .composer-stop { background: var(--color-well); }
+[data-composer-busy] .composer-stop:hover { background: var(--color-hover); }
+.composer-voice { display: flex; flex: none; align-items: center; }
+.composer-icon {
+  display: grid;
+  width: 28px;
+  height: 30px;
+  place-items: center;
+  border-radius: 7px;
+  color: var(--color-dim);
+  cursor: pointer;
+}
+.composer-icon:hover { background: var(--color-hover); color: var(--color-ink); }
+.composer-icon:disabled { opacity: .4; }
+.composer-toolbar .composer-send { border-radius: 999px; }
+.composer-toolbar .composer-send--standard { width: 32px; margin-inline-start: 2px; padding: 0; }
+.composer-toolbar .composer-send:disabled { background: var(--color-hover); color: var(--color-faint); opacity: 1; }
 @container (max-width: 420px) {
   .composer-pill-label { display: none; }
 }
 @container (max-width: 300px) {
-  .composer-pill-chevron { display: none; }
-  .composer-toolbar { gap: 0; padding-inline: 8px; }
+  .composer-pill-chevron, .composer-context { display: none; }
+  .composer-toolbar { gap: 1px; margin-inline: 4px; }
+  .composer-toolbar .composer-attach, .composer-toolbar .composer-stop, .composer-icon { width: 26px; }
+  .composer-toolbar .composer-stop { margin-left: 0; }
+  .composer-model { max-width: 38%; padding-inline: 3px; }
+  .composer-send .composer-action-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }
-/* Side-pane collapse (pane.flight.ts). Only present while a pane is collapsing: the closing pane follows
-   its shell's width, its content holds its starting width and is uncovered by the moving edge, the other
-   side pane holds still, and the task column takes up the difference on the same frame. */
+/* The actual panel clips its full-size contents as it slides. Chat takes up the difference. */
 [data-flight-sidebar] :is([data-panel][id="sidebar"], [data-panel="sidebar"], [data-panel-id="sidebar"]) { flex: 0 0 var(--flight-sidebar) !important; overflow: hidden !important; }
-[data-flight-sidebar] :is([data-panel][id="sidebar"], [data-panel="sidebar"], [data-panel-id="sidebar"]) .morph-region { width: var(--flight-start-sidebar); min-width: var(--flight-start-sidebar); }
-/* One id, since 2026-09-19: the editor and the lanes are one panel, so `editor` is gone from here
-   and from `pane.flight.ts`'s PANEL_IDS together. `app/src/__tests__/phase5.renderer.models.test.ts`
-   fails if App.tsx ever mounts a side panel these rules do not name — the collapse animation keys
-   off the panel element, and a selector that silently stops matching still passes every test that
-   only checks the code ran. */
-[data-flight-sidebar] :is([data-panel][id="inspector"], [data-panel="inspector"], [data-panel-id="inspector"]) { flex: 0 0 var(--hold-inspector) !important; }
+[data-flight-sidebar] :is([data-panel][id="sidebar"], [data-panel="sidebar"], [data-panel-id="sidebar"]) .docked-pane { width: var(--flight-start-sidebar); }
+[data-flight-sidebar]:not([data-flight-inspector]) :is([data-panel][id="inspector"], [data-panel="inspector"], [data-panel-id="inspector"]) { flex: 0 0 var(--hold-inspector) !important; }
 [data-flight-inspector] :is([data-panel][id="inspector"], [data-panel="inspector"], [data-panel-id="inspector"]) { flex: 0 0 var(--flight-inspector) !important; overflow: hidden !important; }
-[data-flight-inspector] :is([data-panel][id="inspector"], [data-panel="inspector"], [data-panel-id="inspector"]) .morph-region { width: var(--flight-start-inspector); min-width: var(--flight-start-inspector); margin-left: calc(var(--flight-inspector) - var(--flight-start-inspector)); }
-[data-flight-inspector] :is([data-panel][id="sidebar"], [data-panel="sidebar"], [data-panel-id="sidebar"]) { flex: 0 0 var(--hold-sidebar) !important; }
-/* A side pane never scrolls sideways; its lists scroll inside it. The panel library wraps each pane's content in its own
-   `overflow: auto` box, and a flying pane holds its content at full width inside a narrower pane — so that box scrolled
-   sideways for the whole flight. The app's scrollbars take space (they are styled), so a grey 10px bar flashed along
-   the bottom of the pane on every open and close, and the content measured 10px short: the flying glass started short
-   and crept to full height, which stretched the sidebar's opening from ~35 frames to ~65. Permanent rather than
-   flight-only, because an opening pane is measured on its first frame, before the flight's attribute exists.
-   Found by the morph regression check (UI fix list item 22). */
+[data-flight-inspector] :is([data-panel][id="inspector"], [data-panel="inspector"], [data-panel-id="inspector"]) .docked-pane { width: var(--flight-start-inspector); margin-left: calc(var(--flight-inspector) - var(--flight-start-inspector)); }
+[data-flight-inspector]:not([data-flight-sidebar]) :is([data-panel][id="sidebar"], [data-panel="sidebar"], [data-panel-id="sidebar"]) { flex: 0 0 var(--hold-sidebar) !important; }
+/* Only the lists inside a pane scroll. The panel library's wrapper clips the slide. */
 :is([data-panel][id="sidebar"], [data-panel="sidebar"], [data-panel-id="sidebar"],
   [data-panel][id="inspector"], [data-panel="inspector"], [data-panel-id="inspector"]) > * { overflow-x: hidden !important; }
 /* The enlarged workbench (App.tsx `toggleWide`): it fills everything between the sidebar and the right edge. The
@@ -1830,7 +2046,7 @@
 [data-inspector-wide] :is([data-panel][id="task"], [data-panel="task"], [data-panel-id="task"]) + [data-separator] { display: none; }
 [data-inspector-wide] :is([data-panel][id="inspector"], [data-panel="inspector"], [data-panel-id="inspector"]) { flex-grow: var(--inspector-wide-grow) !important; }
 /* No sidebar holding the corner: the strip clears the traffic lights and is where the window is dragged from. */
-[data-edge-free] .workbench-strip { padding-left: 80px; -webkit-app-region: drag; }
+[data-edge-free] .workbench-strip { padding-left: var(--content-traffic-gutter, 76px); -webkit-app-region: drag; }
 [data-edge-free] .workbench-strip :is(button, [role="button"], input) { -webkit-app-region: no-drag; }
 #composer-help { font-size: 9px; line-height: 1.6; }
 /* A Bimax Thread row's hover actions (ThreadsList.tsx) sit over the row's right edge, so the row never
@@ -1842,59 +2058,6 @@
    drawn across the top of either surface now: the sidebar's glass and the content pane both begin
    at y=0 and the window's controls float on them. Measured on Cursor, that continuity is most of
    what makes the shell read as one object — `front inspo/10-cursor`. */
-@container (max-width: 560px) {
-  .workspace-home-content { padding: 12px 22px 24px; }
-  .workspace-hero { padding-top: 22px; }
-  .workspace-starters { gap: 7px; }
-  .workspace-starter { padding: 12px; }
-  .workspace-starter-description { display: none; }
-  .workspace-recents { margin-top: 22px; }
-}
-@container (max-width: 390px) {
-  .workspace-starters { grid-template-columns: 1fr; }
-  .workspace-starter { display: grid; grid-template-columns: 32px 1fr; align-items: center; gap: 8px; }
-  .workspace-starter > span:nth-child(2) { padding-top: 0; margin-top: 0; }
-}
-@media (max-height: 800px) {
-  .workspace-hero { padding-top: 18px; }
-  .workspace-home-content { padding-top: 14px; }
-  .workspace-recents { margin-top: 20px; }
-}
-@keyframes workspace-arrive { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
-@media (prefers-reduced-motion: reduce) {
-  .workspace-starter { animation: none; }
-  .workspace-starter:hover,.workspace-starter:active,.workspace-starter:hover .workspace-starter-icon { transform: none; }
-}
-@media (prefers-contrast: more) {
-  .workspace-project-label,.workspace-starter-description { color: var(--color-dim); }
-  .workspace-starter { border-color: var(--color-dim); }
-}
-
-@media (max-height: 800px) {
-  .workspace-hero { padding-top: 14px; }
-  .workspace-starter { padding: 12px; }
-  .workspace-starter > span:nth-child(2) { padding-top: 10px; }
-  .workspace-starter-description { display: none; }
-}
-@container (max-width: 390px) {
-  .workspace-starter > span:nth-child(2) { padding-top: 0; }
-}
-/* An evidence split is a working layout: compress the introduction before the actions. */
-@container (max-width: 720px) {
-  .workspace-home-content { padding: 10px 24px 24px; }
-  .workspace-hero { padding-top: 12px; }
-  .workspace-starters { gap: 7px; }
-  .workspace-starter { padding: 12px; min-height: 86px; }
-  .workspace-starter > span:nth-child(2) { padding-top: 9px; font-size: 11px; }
-  .workspace-starter-description { display: none; }
-  .workspace-starter-icon { width: 24px; height: 24px; }
-  .workspace-recents { margin-top: 18px; }
-}
-@container (max-width: 390px) {
-  .workspace-starter { min-height: 48px; }
-  .workspace-starter > span:nth-child(2) { padding-top: 0; }
-}
-
 /* Capability notices: quiet, theme-coloured, one line each. CapabilityBanner decides which stand and
    which fade — the palette used to be a hard-coded yellow that ignored both themes. */
 .capability-banner { flex: 0 0 auto; max-height: 96px; overflow-y: auto; padding: 6px 16px; border-bottom: 1px solid var(--color-line); background: color-mix(in srgb, var(--color-amber) 8%, var(--color-bg)); color: var(--color-dim); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
@@ -2148,10 +2311,6 @@ html.aux-surface, html.aux-surface body, html.aux-surface #root { background: tr
 :root[data-reduce-motion] { --ease-snappy: ease-out; --ease-bouncy: ease-out; --ease-glass: ease-out; --ease-exit: ease-in; --dur-snappy: 60ms; --dur-bouncy: 60ms; --dur-glass: 60ms; --dur-exit: 60ms; }
 :root[data-reduce-motion] * { transition-duration: 60ms !important; transition-property: color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, opacity, box-shadow !important; }
 :root[data-reduce-motion] .pressable::after { display: none; }
-:root[data-reduce-motion] .workspace-starter { animation: none; }
-:root[data-reduce-motion] .workspace-starter:hover,
-:root[data-reduce-motion] .workspace-starter:active,
-:root[data-reduce-motion] .workspace-starter:hover .workspace-starter-icon { transform: none; }
 :root[data-reduce-motion] .capability-notice { animation: none; }
 :root[data-reduce-motion] .thinking-verb { animation: none; background: none; color: var(--color-dim); }
 :root[data-reduce-motion] .mic-button[data-listening] { transition: none; animation: none; }
@@ -2159,69 +2318,143 @@ html.aux-surface, html.aux-surface body, html.aux-surface #root { background: tr
 :root[data-reduce-motion] .status-settle { animation: none; }
 :root[data-reduce-motion] .run-summary { animation: fade-in 120ms ease-out both; }
 
-/* Computer Use is an explicit, per-message choice in either composer. */
-/* Computer Use shares the composer’s quiet, compact controls. */
-.computer-route { margin: 7px 14px 4px; font-size: 12px; -webkit-app-region: no-drag; color: var(--color-ink); }
-.computer-route-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.computer-route-chip { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; padding: 4px 7px; border-radius: 6px; background: var(--color-hover); font-weight: 600; }
-.computer-route-hint { flex: 1; min-width: 0; color: var(--color-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.computer-icon-button { display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 6px; width: 28px; height: 28px; background: transparent; color: inherit; cursor: pointer; }
-.computer-icon-button:hover { background: var(--color-hover); }
-.computer-route button:disabled { opacity: .5; cursor: default; }
-.computer-options { display: flex; flex-wrap: wrap; gap: 12px; padding: 9px 0 3px; }
-.computer-options label { display: flex; align-items: center; gap: 8px; }
-.computer-options select { max-width: 240px; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--color-line); color: inherit; background: var(--color-raise); }
-.computer-completion { margin: 4px 14px; padding: 6px 10px; border: 0; border-radius: 6px; background: var(--color-hover); color: var(--color-ink); cursor: pointer; }
-.computer-run { margin: 10px 14px 4px; padding: 10px 12px; border: 1px solid var(--color-line); border-radius: 10px; font-size: 12px; color: var(--color-ink); background: var(--color-raise); -webkit-app-region: no-drag; }
-.computer-run-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.computer-run-title strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.computer-run-target { font-weight: 400; margin-left: 6px; }
-.computer-run-title [role="status"] { color: var(--color-dim); flex-shrink: 0; }
-.computer-run p { margin: 7px 0; line-height: 1.5; overflow-wrap: anywhere; }
-.computer-run-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 8px; }
-.computer-run button { border: 1px solid var(--color-line); border-radius: 6px; padding: 5px 9px; cursor: pointer; background: var(--color-raise); color: inherit; }
-.computer-run button:hover { background: var(--color-hover); }
-.computer-run details { margin-top: 6px; }
-.computer-run summary { color: var(--color-dim); cursor: pointer; }
-.computer-run pre { max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; padding: 8px; background: var(--color-hover); border-radius: 6px; }
-.computer-approval { margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--color-dim); }
-.computer-approval > button { margin: 8px 7px 0 0; }
-.computer-approval > button:last-child { background: var(--color-ink); color: var(--color-bg); }
-.computer-more { margin: 0 !important; }
-.computer-more button { margin-left: 6px; }
-.computer-verification button { display: block; margin-top: 6px; text-align: left; }
 
 /* Rich content shares the conversation's semantic HTML and quiet typography. */
 /* Transcript content styles live in chat-content.css and ship verbatim to mobile. */
 .rich-image { max-width:100%; max-height:420px; object-fit:contain; border-radius:8px; }
 .rich-media-placeholder { color:var(--color-faint); font-size:12px; }
 .keep-output,.output-entry { font-size:11px; color:var(--color-dim); padding:5px 9px; border:1px solid var(--color-line); border-radius:6px; cursor:pointer; }
+.artifact-handoff {
+  position: fixed;
+  z-index: 36;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  padding: 0;
+  background: var(--workbench-surface);
+}
+[data-artifact-handoff] [data-artifact-title] { animation: artifact-title-in 200ms ease-out both; }
+@keyframes artifact-title-in { 0%, 48% { opacity: 0; } 100% { opacity: 1; } }
+.artifact-selection-action { position:fixed; z-index:55; max-width:calc(100vw - 16px); box-shadow:0 4px 16px #0004; border-radius:8px; }
+.artifact-selection-action > button { background: var(--float-solid); }
+.artifact-selection-action > button:hover { background: var(--color-hover); }
+.pane-page-viewport { display:flex; flex:1; min-width:0; min-height:0; overflow:hidden; }
+.pane-page-content { display:flex; flex:1; min-width:0; min-height:0; flex-direction:column; }
+.pane-dots { display:flex; justify-content:center; flex-shrink:0; min-height:30px; align-items:center; cursor:default; user-select:none; }
+.pane-dots button { position:relative; display:grid; place-items:center; width:30px; height:28px; border-radius:6px; cursor:default; touch-action:none; }
+.pane-dots[data-dragging] button[aria-pressed="true"] { background:var(--color-hover); }
+.pane-dot { width:6px; height:6px; border-radius:99px; background:var(--color-dim); opacity:.65; }
+.pane-dots button[aria-pressed="true"] .pane-dot { width:13px; background:var(--color-ink); opacity:1; }
+.pane-dots button[data-attention]:not([aria-pressed="true"]) .pane-dot { background:var(--color-amber); opacity:1; }
+.pane-dots button:focus-visible { outline:2px solid var(--color-ember); }
+.pane-dot-label {
+  display:none; pointer-events:none; position:absolute; z-index:5; bottom:100%; left:50%;
+  transform:translateX(-50%); width:max-content; max-width:100px; text-align:center; padding:4px 8px; border:1px solid var(--color-line);
+  border-radius:6px; background:var(--color-raise); color:var(--color-ink); font-size:11px;
+}
+.pane-dots:not([data-dragging]) button:is(:hover,:focus-visible) .pane-dot-label,
+.pane-dots[data-dragging] button[aria-pressed="true"] .pane-dot-label { display:block; }
+.workbench-terminal { display:flex; height:100%; min-width:0; min-height:0; flex-direction:column; container:terminal-pane / inline-size; background:#0d0d0d; color:#eeeeec; }
+.workbench-terminal-bar { display:flex; align-items:center; gap:6px; padding:3px 8px; color:#bbb; font-size:11px; }
+.workbench-terminal-select {
+  flex:1; min-width:0; min-height:26px; padding:2px 4px; border-radius:5px;
+  color:#eee; color-scheme:dark; background:#1c1c1c;
+}
+.workbench-terminal-bar .workbench-tool { color:#ddd; }
+.workbench-terminal-bar .workbench-tool:hover:not(:disabled) { background:#262626; color:#fff; }
+@container terminal-pane (max-width: 235px) {
+  .workbench-terminal-bar { flex-wrap:wrap; row-gap:2px; }
+  .workbench-terminal-bar [role="group"] { flex-basis:100%; justify-content:flex-end; }
+}
+.workbench-terminal-screen { flex:1; min-height:0; min-width:0; overflow:hidden; padding:2px 6px 5px; }
+.workbench-terminal-restart {
+  display:flex; align-items:center; align-self:flex-start; gap:6px;
+  margin:4px 8px; padding:4px 8px; border-radius:6px; background:#262626; cursor:pointer;
+}
+.approval-rules-dialog {
+  width:min(410px, calc(100vw - 32px)); max-height:calc(100dvh - 32px); overflow:auto; background:var(--float-solid);
+}
+.bimax-sign-in-screen {
+  position:relative; box-sizing:border-box; display:grid; place-items:center;
+  height:100dvh; overflow:auto; padding:72px 28px 48px;
+  background:radial-gradient(ellipse at 50% 20%, var(--color-raise), transparent 66%), var(--color-bg);
+  color:var(--color-ink);
+}
+.bimax-sign-in-titlebar { position:absolute; inset:0 0 auto; height:48px; -webkit-app-region:drag; }
+.bimax-sign-in-content { width:min(100%, 348px); }
+.bimax-sign-in-heading { margin-bottom:30px; text-align:center; }
+.bimax-sign-in-heading h1 { margin:16px 0 6px; font-size:30px; font-weight:650; letter-spacing:-0.035em; outline:none; }
+.bimax-sign-in-heading p { font-size:13px; color:var(--color-dim); }
+.bimax-sign-in-methods { display:grid; gap:16px; }
+.bimax-sign-in-providers { display:grid; gap:8px; }
+.bimax-account-field { display:grid; gap:6px; font-size:12px; color:var(--color-dim); }
+.bimax-account-field input {
+  min-width:0; padding:10px 12px; border:1px solid var(--color-line); border-radius:8px;
+  color:var(--color-ink); background:var(--color-well); outline-offset:2px;
+}
+.approval-rules-style { display:flex; align-items:center; justify-content:space-between; gap:12px; font-size:12px; font-weight:600; }
+.approval-rules-style select {
+  min-width:0; padding:5px 8px; border:1px solid var(--color-line); border-radius:6px;
+  color:var(--color-ink); background:var(--color-well); font-weight:400;
+}
+.approval-rules-choice {
+  display:flex; align-items:baseline; gap:9px; padding:6px 8px; border-radius:7px; font-size:12px;
+}
+.approval-rules-choice:is(:hover,:has(:checked)) { background:var(--color-hover); }
+.approval-rules-choice input { flex:none; accent-color:var(--color-ember); }
 .keep-output:hover,.output-entry:hover { color:var(--color-ink); background:var(--color-hover); }
 
-.outputs-workspace { height:100%; min-height:0; display:flex; flex-direction:column; gap:10px; color:var(--color-ink); }
-.output-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:6px; flex-shrink:0; font-size:11px; color:var(--color-dim); }
+.outputs-workspace {
+  box-sizing: border-box;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  color: var(--color-ink);
+  container: outputs / inline-size;
+  overflow-wrap: anywhere;
+}
+.output-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:6px; flex-shrink:0; font-size:12px; color:var(--color-dim); }
 .output-toolbar button,.output-form button { border:1px solid var(--color-line); border-radius:6px; padding:5px 8px; cursor:pointer; }
 .output-toolbar button[aria-pressed="true"],.output-toolbar button:hover:not(:disabled) { background:var(--color-hover); color:var(--color-ink); }
 .outputs-workspace button:disabled { opacity:.4; cursor:default; }
 .outputs-workspace input,.outputs-workspace select { min-width:0; border:1px solid var(--color-line); background:var(--color-well); color:var(--color-ink); border-radius:6px; padding:5px 7px; }
-.output-toolbar input { flex:1; }
-.output-catalog { display:flex; gap:7px; overflow-x:auto; max-height:96px; flex-shrink:0; padding-bottom:4px; }
-.output-catalog button { display:flex; flex-direction:column; align-items:flex-start; gap:3px; min-width:120px; max-width:210px; text-align:left; padding:9px 11px; border:1px solid var(--color-line); border-radius:8px; }
-.output-catalog button[aria-pressed="true"] { background:var(--color-hover); border-color:var(--color-dim); }
-.output-catalog small,.output-heading span { font-size:10px; color:var(--color-faint); }
-.output-heading { display:flex; flex-wrap:wrap; align-items:center; gap:8px; flex-shrink:0; }
-.output-heading strong { flex:1; font-size:13px; }
-.output-heading select { font-size:10px; max-width:100%; }
-.output-source { flex:1; min-height:120px; overflow:hidden; border:1px solid var(--color-line); border-radius:8px; }
-.output-preview { flex:1; min-height:160px; overflow:auto; padding:10px 4px; }
+.output-toolbar input { flex:1 1 120px; }
+.output-action,.output-back { display:inline-flex; align-items:center; gap:4px; }
+.output-back {
+  align-self: flex-start;
+  border-radius: 6px;
+  padding: 3px 5px 3px 0;
+  color: var(--color-dim);
+  font-size: 12px;
+  cursor: pointer;
+}
+.output-back:hover { color:var(--color-ink); }
+.output-catalog { display:flex; flex-direction:column; gap:5px; min-height:0; overflow:auto; }
+.output-catalog button { display:flex; flex-direction:column; align-items:flex-start; gap:2px; flex:none; min-width:0; text-align:left; padding:8px 10px; border:1px solid var(--color-line); border-radius:8px; cursor:pointer; }
+.output-catalog button:hover { background:var(--color-hover); }
+.output-catalog small,.output-heading span { font-size:11px; color:var(--color-dim); }
+.output-heading { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 8px; flex-shrink:0; }
+.output-heading strong { min-width:0; font-size:15px; }
+.output-options { flex-shrink:0; font-size:12px; color:var(--color-dim); }
+.output-options summary { cursor:pointer; width:fit-content; max-width:100%; padding:3px 0; }
+.output-options select { max-width:100%; }
+.output-options .output-toolbar { padding:4px 0; }
+.output-source,.output-preview { flex:1; min-height:0; min-width:0; }
+.output-source { overflow:hidden; border:1px solid var(--color-line); border-radius:8px; }
+.output-preview { overflow:auto; padding:8px 0; }
 .output-document { min-height:200px; outline:none; padding:12px; line-height:1.7; }
 .output-document p { margin:8px 0; }.output-document h1,.output-document h2 { font-size:1.4em; font-weight:600; margin:14px 0; }.output-document ul { list-style:disc;padding-left:24px; }.output-document ol { list-style:decimal;padding-left:24px; }
 .output-chart { max-width:100%; overflow:auto; }
 .output-table { overflow:auto; max-height:65vh; }.output-table table { border-collapse:collapse; }.output-table td,.output-table th { border-bottom:1px solid var(--color-line); padding:7px 9px; white-space:nowrap; text-align:left; max-width:400px; overflow:hidden;text-overflow:ellipsis; }
 .output-form { display:flex; flex-direction:column; gap:14px; padding:10px; }.output-form label { display:flex;flex-direction:column;gap:5px; }
-.output-compare { flex:1;min-height:0;overflow:auto;display:grid;grid-template-columns:1fr 1fr;gap:12px; }.output-compare pre { font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere; }.output-compare h4 { color:var(--color-faint);margin-bottom:10px; }
-.output-console { flex:1;overflow:auto;white-space:pre-wrap;font:11px/1.7 monospace; }.output-console [data-level="error"],.output-error { color:var(--color-rust); }.output-error { font-size:11px;white-space:pre-wrap; }
-.output-empty { margin:auto; padding:24px; color:var(--color-faint); line-height:1.7; }.output-empty h3 { color:var(--color-ink);font-size:15px;margin-bottom:10px; }.output-notices { font-size:12px;line-height:1.7;padding:12px;border:1px solid var(--color-line);border-radius:8px;margin:10px 0; }
+.output-compare { flex:1;min-height:0;overflow:auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px; }.output-compare pre { font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere; }.output-compare h4 { color:var(--color-faint);margin-bottom:10px; }
+@container outputs (max-width: 440px) { .output-compare { grid-template-columns:minmax(0,1fr); } }
+.output-console { flex:1;min-height:0;overflow:auto;white-space:pre-wrap;font:11px/1.7 monospace; }.output-console [data-level="error"],.output-error { color:var(--color-rust); }.output-error { font-size:11px;white-space:pre-wrap; }
+.output-empty { padding:24px 4px; color:var(--color-dim); line-height:1.6; }.output-empty h3 { color:var(--color-ink);font-size:15px;margin-bottom:4px; }.output-notices { font-size:12px;line-height:1.7;padding:12px;border:1px solid var(--color-line);border-radius:8px;margin:10px 0; }
 .tool-presentation { display:flex; flex-wrap:wrap; gap:8px; margin:5px 0 10px 21px; }.tool-presentation button { padding:6px 9px;border:1px solid var(--color-line);border-radius:6px;font-size:11px; }.tool-presentation details { max-width:100%; }.tool-presentation pre { max-height:280px;overflow:auto;white-space:pre-wrap;font-size:11px; }
 @media (prefers-reduced-motion:reduce) { .rich-markdown * { animation:none!important;transition:none!important; } }
 .output-document table { border-collapse:collapse;width:100%;margin:12px 0; }.output-document td,.output-document th { border:1px solid var(--color-line);padding:8px;vertical-align:top; }.output-document th { font-weight:600;background:var(--color-well); }
@@ -2231,7 +2464,7 @@ html.aux-surface, html.aux-surface body, html.aux-surface #root { background: tr
 :root[data-reduce-motion] .rich-markdown *, :root[data-reduce-motion] .outputs-workspace * { animation:none!important;transition:none!important; }
 
 /* Phone pairing stays inside Settings and uses the existing foreground/status hierarchy. */
-.mobile-settings {display:flex;flex-direction:column;gap:16px;padding-top:16px;font-size:12px;line-height:1.55;}
+.mobile-settings {display:flex;flex-direction:column;gap:13px;font-size:12px;line-height:1.55;}
 .mobile-controls,.mobile-verify,.mobile-pairing {display:flex;flex-direction:column;align-items:flex-start;gap:12px;border:1px solid var(--color-line);border-radius:12px;padding:18px;}
 .mobile-actions {display:flex;flex-wrap:wrap;gap:10px;}
 .mobile-primary,.mobile-secondary,.mobile-danger {border:1px solid currentColor;border-radius:8px;padding:9px 13px;min-height:36px;font-size:12px;cursor:pointer;}

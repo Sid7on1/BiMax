@@ -4,6 +4,7 @@ import * as http from 'http';
 import * as os from 'os';
 import * as path from 'path';
 import { execFile } from 'child_process';
+import { isDesktopExtensionWorker, readExtensionSecret, vaultFile, workerVault, writeExtensionSecret } from './secret.store';
 
 /**
  * Sign-in for hosted MCP servers (OAuth 2.1, as the MCP authorization spec requires).
@@ -65,11 +66,16 @@ function authDir(): string {
 }
 
 export function authFileFor(serverUrl: string): string {
+  const vault = workerVault();
+  if (vault) return vaultFile(vault, 'oauth', new URL(serverUrl).href);
   const id = crypto.createHash('sha256').update(new URL(serverUrl).href).digest('hex').slice(0, 24);
   return path.join(authDir(), `${id}.json`);
 }
 
 function read(serverUrl: string): StoredAuth {
+  const vault = workerVault();
+  if (vault) return readExtensionSecret<StoredAuth>(vault, authFileFor(serverUrl)) ?? { serverUrl: new URL(serverUrl).href };
+  if (isDesktopExtensionWorker()) throw new Error('Unlock Keychain to sign in to this MCP server.');
   try {
     const parsed = JSON.parse(fs.readFileSync(authFileFor(serverUrl), 'utf8'));
     if (parsed && typeof parsed === 'object' && parsed.serverUrl === new URL(serverUrl).href) return parsed;
@@ -78,6 +84,12 @@ function read(serverUrl: string): StoredAuth {
 }
 
 function write(serverUrl: string, data: StoredAuth): void {
+  const vault = workerVault();
+  if (vault) {
+    writeExtensionSecret(vault, authFileFor(serverUrl), data);
+    return;
+  }
+  if (isDesktopExtensionWorker()) throw new Error('Unlock Keychain to sign in to this MCP server.');
   const file = authFileFor(serverUrl);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   try { fs.chmodSync(path.dirname(file), 0o700); } catch { /* best effort */ }
@@ -160,18 +172,21 @@ export class FileOAuthProvider {
 }
 
 /**
- * Listen on the loopback redirect for ONE authorization response. Resolves with the code when the
+ * Listen on the loopback redirect for ONE authorization response. Resolves the callback when the
  * `state` matches (CSRF protection), rejects on an error response, a mismatched state or the
  * timeout. Binds 127.0.0.1 only, and closes after the first valid response.
  */
 export function waitForAuthorizationCode(
   expectedState: () => string | undefined,
   options: { port?: number; timeoutMs?: number } = {},
-): { ready: Promise<void>; code: Promise<string>; close: () => void } {
+): { ready: Promise<void>; response: Promise<{ code: string; issuer?: string }>; close: () => void } {
   const port = options.port ?? oauthCallbackPort();
   const timeoutMs = options.timeoutMs ?? 5 * 60_000;
-  let settle!: { resolve: (c: string) => void; reject: (e: Error) => void };
-  const code = new Promise<string>((resolve, reject) => { settle = { resolve, reject }; });
+  type AuthorizationResponse = { code: string; issuer?: string };
+  let settle!: { resolve: (response: AuthorizationResponse) => void; reject: (error: Error) => void };
+  const response = new Promise<AuthorizationResponse>((resolve, reject) => { settle = { resolve, reject }; });
+  // The listener can fail before the client starts awaiting the callback.
+  void response.catch(() => {});
   const close = () => { clearTimeout(timer); try { server.close(); } catch { /* closed */ } };
   const page = (title: string, body: string) =>
     `<!doctype html><meta charset="utf-8"><title>${title}</title><body style="font:15px -apple-system,system-ui;padding:48px;max-width:520px;margin:auto"><h2>${title}</h2><p>${body}</p></body>`;
@@ -184,19 +199,23 @@ export function waitForAuthorizationCode(
     const state = url.searchParams.get('state');
     const want = expectedState();
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    if (!want || state !== want) {
+      res.writeHead(400).end(page('Sign-in link did not match', 'Start the sign-in again from Bimax.'));
+      return;
+    }
     if (error) {
       res.writeHead(400).end(page('Sign-in was not completed', `The server said: ${error.replace(/[<>&]/g, '')}. You can close this window.`));
       close();
       settle.reject(new Error(`Sign-in was refused: ${error}`));
       return;
     }
-    if (!got || (want && state !== want)) {
+    if (!got) {
       res.writeHead(400).end(page('Sign-in link did not match', 'Start the sign-in again from Bimax.'));
       return; // keep listening: a stray or forged request must not end a real sign-in
     }
-    res.writeHead(200).end(page('Signed in to Bimax', 'You can close this window and go back to Bimax.'));
+    res.writeHead(200).end(page('Sign-in returned to Bimax', 'Go back to Bimax to finish connecting.'));
     close();
-    settle.resolve(got);
+    settle.resolve({ code: got, issuer: url.searchParams.get('iss') ?? undefined });
   });
   const ready = new Promise<void>((resolve, reject) => {
     server.once('error', (e: any) => {
@@ -210,7 +229,7 @@ export function waitForAuthorizationCode(
   });
   const timer = setTimeout(() => { close(); settle.reject(new Error('Sign-in timed out after 5 minutes.')); }, timeoutMs);
   timer.unref?.();
-  return { ready, code, close };
+  return { ready, response, close };
 }
 
 /** Open a URL in the default browser. Only http(s) URLs, passed as one argument, never through a shell. */

@@ -17,7 +17,7 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { MorphController, type MorphFrame } from './controller';
+import { MorphController, type MorphFrame, type MorphTiming } from './controller';
 import type { DestinationKind, MorphGeometry } from './geometry';
 import { armSurface, disarmSurface, paintFrame, type MorphElements } from './paint';
 import { prefersReducedMotion } from '../motion';
@@ -31,6 +31,7 @@ export interface MorphDriverOptions {
    * (measured in the Motion Lab as two frozen ghost surfaces).
    */
   kind: () => DestinationKind;
+  timing?: MorphTiming;
   /** Re-measure both ends. Called on open, on close, and whenever the world moves. */
   resolve: () => { seed: MorphGeometry | null; destination: MorphGeometry };
   /**
@@ -85,6 +86,7 @@ export function useMorphDriver(options: MorphDriverOptions): MorphDriver {
   useLayoutEffect(() => {
     const controller = new MorphController({
       kind: () => latest.current.kind(),
+      timing: () => latest.current.timing,
       resolve: () => latest.current.resolve(),
       reducedMotion: prefersReducedMotion,
       onClosed: () => {

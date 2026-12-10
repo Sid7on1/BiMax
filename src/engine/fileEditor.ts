@@ -5,6 +5,8 @@ import { execSync } from 'child_process';
 import { structuredPatch } from 'diff';
 
 const BACKUP_DIR = path.join(stateDir('.breakglass'), 'backups');
+const BACKUP_SUFFIX = '.bimax-backup';
+const BACKUP_PREFIX = 'v2-';
 
 /**
  * A compact, context-limited unified diff (git-style: 3 lines of context around each change) with
@@ -45,7 +47,7 @@ export async function backupFile(filePath: string): Promise<string | null> {
     await ensureBackupDir();
     const absPath = path.resolve(filePath);
     const content = await fs.readFile(absPath, 'utf-8');
-    const backupName = `${Date.now()}_${path.basename(filePath)}`;
+    const backupName = `${BACKUP_PREFIX}${Date.now()}_${path.basename(filePath)}${BACKUP_SUFFIX}`;
     const backupPath = path.join(BACKUP_DIR, backupName);
     await fs.writeFile(backupPath, content, 'utf-8');
     return backupPath;
@@ -59,7 +61,10 @@ export async function getBackups(filePath?: string): Promise<BackupEntry[]> {
     const entries: BackupEntry[] = [];
     for (const f of files) {
       const stat = await fs.stat(path.join(BACKUP_DIR, f));
-      entries.push({ file: f, backupPath: path.join(BACKUP_DIR, f), timestamp: stat.mtimeMs });
+      if (!stat.isFile()) continue;
+      const displayName = f.startsWith(BACKUP_PREFIX) && f.endsWith(BACKUP_SUFFIX)
+        ? f.slice(BACKUP_PREFIX.length, -BACKUP_SUFFIX.length) : f;
+      entries.push({ file: displayName, backupPath: path.join(BACKUP_DIR, f), timestamp: stat.mtimeMs });
     }
     entries.sort((a, b) => b.timestamp - a.timestamp);
     if (filePath) {
