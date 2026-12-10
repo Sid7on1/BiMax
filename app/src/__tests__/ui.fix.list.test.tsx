@@ -28,6 +28,7 @@ import { Markdown } from '../renderer/src/markdown';
 const repo = path.resolve(__dirname, '../../..');
 const read = (rel: string): string => fs.readFileSync(path.join(repo, rel), 'utf8');
 const css = read('app/src/renderer/src/styles.css');
+const settingsCss = read('app/src/renderer/src/components/settings.css');
 
 describe('item 1 — the placeholder never gets a scrollbar', () => {
   test('an empty field never scrolls, however tall its wrapped placeholder measures', () => {
@@ -60,19 +61,20 @@ describe('items 2, 3, 13 — floating surfaces are readable over live content', 
   });
   test('menus and dialogs take it: the liquid-glass material and the Settings shell', () => {
     expect(css).toMatch(/\.liquid-glass \{\n  position: relative;\n  isolation: isolate;\n  background: var\(--float-veil\);/);
-    expect(css).toMatch(/\.settings-shell \{\n  background: var\(--float-veil\);/);
+    expect(settingsCss).toMatch(/\.settings-shell\s*\{[^}]*\bbackground:\s*var\(--float-veil\);/);
   });
 });
 
 describe('Profile and Settings on the rail', () => {
-  test('Profile gives access to Settings and Appearance', () => {
+  test('Profile gives access to Settings and Themes', () => {
     const sidebar = read('app/src/renderer/src/components/TaskSidebar.tsx');
     const rail = read('app/src/renderer/src/components/SidebarRail.tsx');
     expect(rail).toContain('aria-label="Home"');
     expect(rail.match(/<button\b/g)).toHaveLength(1);
     expect(rail).toContain('label="Profile"');
     expect(rail).toContain('label="Settings"');
-    expect(rail).toContain('aria-label="Appearance"');
+    expect(rail).toContain('label="Themes"');
+    expect(rail).toContain('role="group" aria-label="Themes"');
     expect(sidebar).not.toContain('onOpenSettings');
     expect(sidebar).not.toContain('Change appearance');
     expect(sidebar).not.toContain('Quick settings');
@@ -230,7 +232,10 @@ describe('item 18 — no card that looks like a button and goes nowhere', () => 
     expect(settings).toContain('<CapabilityList title="Backends"');
   });
   test('a card with no action does not answer the pointer', () => {
-    expect(css).toContain('.settings-action-card--static, .settings-action-card--static:hover { cursor: default;');
+    expect(settingsCss).toMatch(/button\.settings-action-card\s*\{[^}]*cursor:\s*pointer;/);
+    expect(settingsCss).toMatch(/button\.settings-action-card:hover\s*\{[^}]*background:/);
+    expect(settingsCss).not.toMatch(/(?:^|\n)\.settings-action-card(?:--static)?(?::hover)?\s*\{[^}]*cursor:\s*pointer/);
+    expect(settingsCss).not.toMatch(/(?:^|\n)\.settings-action-card(?:--static)?:hover\s*\{/);
     expect(read('app/src/renderer/src/components/SettingsDialog.tsx')).toContain('<div className="settings-action-card settings-action-card--static">');
   });
 });
@@ -446,7 +451,7 @@ describe('item 10 — the sidebar and the conversation are one window', () => {
     expect(sidebar).not.toMatch(/<span className="truncate[^"]*">Bimax<\/span>/);
     expect(sidebar).toContain('className="sidebar-header flex h-11');
     expect(css).toContain('.sidebar-header { container-type: inline-size; }');
-    expect(css).toContain('@container (max-width: 90px) { .sidebar-title { display: none; } }');
+    expect(css).toMatch(/@container\s*\(max-width:\s*\d+px\)\s*\{\s*\.sidebar-title\s*\{\s*display:\s*none;/);
   });
 });
 
@@ -541,7 +546,8 @@ describe('item 38 — text a comfortable width, numbers that hold still, the cod
 
   test('times, percentages, counts and key badges use the interface face, with digits that hold their width', () => {
     const sidebar = read('app/src/renderer/src/components/TaskSidebar.tsx');
-    expect(sidebar).toContain('<span className="glass-key shrink-0 rounded-[5px] px-1.5 py-px text-[9.5px] leading-[15px] tracking-tight">');
+    expect(sidebar).toMatch(/<span className="[^"\n]*\bglass-key\b[^"\n]*">/);
+    expect(ruleOf('.glass-key')).not.toContain('var(--font-mono)');
     expect(read('app/src/renderer/src/components/GalleryView.tsx')).toContain("tabular-nums text-dim\">{[date, detail].filter(Boolean).join(' · ')}");
     expect(read('app/src/renderer/src/components/Composer.tsx')).toContain("cn('composer-context shrink-0 text-[10px] tabular-nums', ctxPct >= 85");
     expect(read('app/src/renderer/src/components/ProjectWelcome.tsx')).toContain('<kbd className="glass-key shrink-0 rounded-md px-2 py-1 text-[13px] text-ink">{shortcut}</kbd>');

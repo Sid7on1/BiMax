@@ -3,7 +3,8 @@
  *
  * The app and the engine are one monolith with a boundary inside it. The app starts the engine from its built bundle
  * (never by importing it) and talks to it through protocol messages. Shared APIs available to the window are this file
- * and `src/protocol/protocol.ts`. The Desktop main process also reads shared run state through `desktop.state.api.ts`.
+ * and `src/protocol/protocol.ts`. The Desktop main process also uses `desktop.state.api.ts` for run state
+ * and `desktop.extensions.api.ts` for MCP and Skills operations.
  * `app/src/__tests__/module.boundaries.test.ts` enforces those entry points.
  *
  * This file is bundled into the app's main process and its window by Rollup, which cannot bundle the engine
@@ -40,12 +41,13 @@ export const DEFAULT_PORT_WINDOW_BYTES = 1024 * 1024;
 export * from '../evidence/schema';
 
 /** Secret detection (rules ported from gitleaks): the engine scrubs what it saves, the app what it shows and exports. */
-export { RULES, entropy, findSecrets, looksLikeSecret } from '../security/secret.scan';
+export { RULES, entropy, findSecrets, looksLikeSecret, redactSecrets } from '../security/secret.scan';
 export type { SecretRule, Found } from '../security/secret.scan';
 
 /** Types crossing the Desktop IPC bridge. Their persistence code stays in the main process. */
 export type { RunTimeline } from '../core/run.checkpoint';
 export type { TokenDashboard, TokenLimits, TokenRow, TokenTotal } from '../governor/token.ledger';
+export type { McpDraft, McpSettingsEntry, McpSettingsRequest, McpSettingsResponse, McpSettingsView } from '../mcp/settings.contract';
 
 /** Generic host seam: no native implementation or permission ownership enters the coding engine. */
 export interface EmbeddedToolSpec {

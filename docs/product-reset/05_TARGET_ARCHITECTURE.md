@@ -17,6 +17,11 @@ and token ledger through `src/engine/desktop.state.api.ts`. The window and
 preload use type-only IPC contracts from `src/engine/api.ts`. The module-boundary
 tests restrict the run-state entry point to the Desktop main process.
 
+The same boundary restricts `src/engine/desktop.extensions.api.ts` to Desktop
+main. It exposes the shared MCP configuration, credential vault, public icon
+transport and Skills service. The window and preload receive MCP IPC types
+through `src/engine/api.ts` and do not import those implementations.
+
 ## Desktop engine admission — record 121
 
 The Desktop manager owns the memory budget for project engines. It saves input identity before an

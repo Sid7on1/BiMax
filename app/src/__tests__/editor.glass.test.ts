@@ -10,6 +10,7 @@ import path from 'node:path';
 const read = (rel: string) => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
 const editor = read('renderer/src/components/EditorPane.tsx');
 const css = read('renderer/src/styles.css');
+const markdownCss = read('renderer/src/markdown.classic.css');
 // The theme and the syntax colours, without their comments (which quote the old hex values on purpose).
 const theme = editor.slice(editor.indexOf('const workbenchTheme'), editor.indexOf('function langFor'))
   .replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
@@ -22,7 +23,7 @@ test('the editor paints no ground of its own and takes every colour from a token
 });
 
 test('both themes define every code colour the editor and the chat use', () => {
-  const used = new Set([...`${theme}\n${css}`.matchAll(/var\((--code-[\w-]+)\)/g)].map((m) => m[1]));
+  const used = new Set([...`${theme}\n${css}\n${markdownCss}`.matchAll(/var\((--code-[\w-]+)\)/g)].map((m) => m[1]));
   expect(used.size).toBeGreaterThan(15);
   const block = (selector: string) => {
     const at = css.indexOf(`${selector} {\n  --code-ink`);
@@ -39,7 +40,9 @@ test('code in the chat is coloured with the same tokens, not the monochrome grey
   const hljs = css.split('\n').filter((line) => /^\s*\.hljs-/.test(line) && /color:/.test(line));
   expect(hljs.length).toBeGreaterThan(10);
   expect(hljs.filter((line) => !/var\(--code-/.test(line))).toEqual([]);
-  expect(read('renderer/src/markdown.tsx')).toMatch(/<pre className="[^"]*bg-\[var\(--code-block\)\]/);
+  const markdown = read('renderer/src/markdown.tsx');
+  expect(markdown).toMatch(/className="[^"\n]*\bchat-code\b[^"\n]*"[^>]*>[\s\S]*?<pre className="chat-code-content"/);
+  expect(markdownCss).toMatch(/\.chat-code\s*\{[^}]*\bbackground:\s*var\(--code-block\);/);
 });
 
 test('the composer has no Brief', () => {

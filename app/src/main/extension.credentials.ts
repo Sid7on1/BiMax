@@ -2,7 +2,7 @@ import { app, safeStorage } from 'electron';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ExtensionVault } from '../../../src/mcp/secret.store';
+import type { ExtensionVault } from '../../../src/engine/desktop.extensions.api';
 
 let loaded: ExtensionVault | undefined;
 

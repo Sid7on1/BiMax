@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { MarketEntry, MarketPage, MarketQuery } from '../shared/extension.market';
-import { redactSecrets } from '../../../src/security/secret.scan';
-import { parseSkillFile } from '../../../src/skills/skill.service';
+import { redactSecrets } from '../../../src/engine/api';
+import { parseSkillFile } from '../../../src/engine/desktop.extensions.api';
 import { archiveSkillFiles, publicSkillRevision, skillArchive } from './extension.archive';
 import { fetchExtensionIcon } from './extension.icons';
 

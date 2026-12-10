@@ -59,6 +59,8 @@ servers. Settings inventories omit credential values and private endpoints.
 Bimax discovers native and shared `.agents/skills` folders. It discloses names
 and descriptions to the model and loads instructions on activation. A
 shared project skill requires local consent for its current instructions.
+The engine refreshes active shared skills against the instruction digest, including
+rewrites inside the filesystem's timestamp resolution.
 Use `/skills use <name> [task]` to explicitly ask for an enabled skill.
 The SkillTool offers an approved, offline runner for supported files under
 `scripts/`. The runner uses the approved script bytes and can read the skill

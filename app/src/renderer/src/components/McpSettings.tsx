@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Cable, Plus } from 'lucide-react';
 import { Button } from './ui/button';
 import { ExtensionIcon } from './ExtensionIcon';
-import type { McpDraft, McpSettingsEntry, McpSettingsRequest, McpSettingsView } from '../../../../../src/mcp/settings.contract';
+import type { McpDraft, McpSettingsEntry, McpSettingsRequest, McpSettingsView } from '../../../../../src/engine/api';
 
 const states: Record<McpSettingsEntry['state'], string> = {
   connected: 'Connected', disabled: 'Disabled', connecting: 'Connecting',

@@ -61,11 +61,10 @@ import { unavailableExtensions, type ExtensionResult } from '../shared/extension
 import { ExtensionMarket } from './extension.market';
 import { readLocalSkillPack } from './extension.skill-packs';
 import { desktopExtensionVault } from './extension.credentials';
-import { extensionIdentity, readExtensionSecret, vaultFile, writeExtensionSecret, type McpSecrets } from '../../../src/mcp/secret.store';
 import type { ExtensionUpdate, MarketAction } from '../shared/extension.market';
-import { loadMcpServers } from '../../../src/mcp/config';
-import { MCP_SETTINGS_QUERY, draftMcpSpec, importedMcpSpecs, mcpSettingsRevision, validMcpName,
-  type McpSettingsRequest, type McpSettingsResponse } from '../../../src/mcp/settings.contract';
+import type { McpSettingsRequest, McpSettingsResponse } from '../../../src/engine/api';
+import { MCP_SETTINGS_QUERY, draftMcpSpec, extensionIdentity, importedMcpSpecs, loadMcpServers, mcpSettingsRevision,
+  readExtensionSecret, validMcpName, vaultFile, writeExtensionSecret, type McpSecrets } from '../../../src/engine/desktop.extensions.api';
 import { arrivalsSince, cleanBookmark, whereWasI } from './where.was.i';
 import { randomUUID } from 'node:crypto';
 import { macBin } from './bin';

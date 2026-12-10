@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { SkillService } from '../../../src/skills/skill.service';
-import { redactSecrets } from '../../../src/security/secret.scan';
+import { redactSecrets } from '../../../src/engine/api';
+import { SkillService } from '../../../src/engine/desktop.extensions.api';
 import type { SkillCatalogView, SkillDetails, SkillEntry, SkillImportView, SkillProvenance, SkillScope } from '../shared/extensions';
 
 export class DesktopSkills {

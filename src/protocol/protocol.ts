@@ -579,5 +579,5 @@ export function sanitizeArgs(args: any[]): JsonValue[] {
 export { freshTestReport, requiresBuildVerification, verificationState, verificationCovers } from '../review/review.verdict';
 export type { VerificationState, VerdictChange, VerdictRun } from '../review/review.verdict';
 
-export { presentationParts } from './presentation';
+export { presentationParts, recoverTimelineEntries } from './presentation';
 export type { EngineNotice, OutputFormat, OutputRecord, OutputVersion, OutputDocument, PresentationPart } from './presentation';

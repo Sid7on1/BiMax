@@ -60,7 +60,7 @@ test('every command the menu sends is one the page runs, and the page owns its k
 test('the keyboard map and the menu share one command table', () => {
   const app = read('renderer/src/App.tsx');
   expect(app).toContain('if (mod && KEYS[key]) { event.preventDefault(); runCommand(KEYS[key]); return; }');
-  expect(app).toContain('window.bimax.onMenuCommand?.((command) => { runCommand(command); })');
+  expect(app).toMatch(/window\.bimax\.onMenuCommand\?\.\(\(?command\)?\s*=>\s*\{\s*runCommand\(command\);\s*\}\)/);
 });
 
 test('the ⌘2 bar is in File, by its current shortcut, and opens the bar', () => {

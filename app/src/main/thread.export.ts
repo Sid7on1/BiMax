@@ -3,7 +3,7 @@ import { Marked } from 'marked';
 import type { TranscriptItem } from '../renderer/src/engine.state';
 import type { MessageEntry, ToolCallEntry } from '../renderer/src/protocol';
 import type { ThreadSummary } from '../shared/threads';
-import { recoverTimelineEntries } from '../../../src/protocol/presentation';
+import { recoverTimelineEntries } from '../../../src/protocol/protocol';
 
 /**
  * Export a conversation (backlog N4): Markdown to keep or send, and a PDF drawn from the same Markdown.

@@ -127,7 +127,7 @@ export function parseSkillFile(content: string): { meta: Record<string, string>;
 }
 
 export class SkillService {
-  private skills: Map<string, Skill> = new Map();
+  private skills: Map<string, CatalogSkill> = new Map();
   private lastRevision = '';
 
   constructor(private readonly warn: (message: string) => void = Logger.warn) {}
@@ -224,18 +224,26 @@ export class SkillService {
 
   public catalog(cwd: string): CatalogSkill[] { return this.scan(cwd, true); }
 
-  private revision(cwd: string): string {
+  private revision(cwd: string, fromCatalog = false): string {
     const indexes = this.dirs(cwd).flatMap(({ dir }) => [dir, path.join(dir, DISABLED_FILENAME)]);
     if (cwd) {
       try { indexes.push(this.projectConsent(cwd)); } catch { /* project is unavailable */ }
     }
-    const loaded = this.list().map(skill => path.join(skill.dir, SKILL_FILENAME));
-    return [...indexes, ...loaded].map(file => {
+    const metadata = (file: string): string => {
       try {
         const stat = fs.lstatSync(file, { bigint: true });
-        return `${stat.ino}:${stat.mtimeNs}`;
+        return `${stat.ino}:${stat.mtimeNs}:${stat.size}`;
       } catch { return ''; }
-    }).join('/');
+    };
+    const loaded = Array.from(this.skills.values(), skill => {
+      const file = path.join(skill.dir, SKILL_FILENAME);
+      if (!skill.revision) return metadata(file);
+      if (fromCatalog) return skill.revision;
+      // Project consent is bound to the instructions, including rewrites with unchanged timestamps.
+      try { return skill.key + ':' + createHash('sha256').update(readSkillDocument(file)).digest('hex'); }
+      catch { return ''; }
+    });
+    return [...indexes.map(metadata), ...loaded].join('/');
   }
 
   public refresh(cwd: string): void {
@@ -248,7 +256,7 @@ export class SkillService {
     for (const skill of this.scan(cwd, false)) {
       if (skill.enabled && !this.skills.has(skill.name)) this.skills.set(skill.name, skill);
     }
-    this.lastRevision = this.revision(cwd);
+    this.lastRevision = this.revision(cwd, true);
     return this.skills;
   }
 

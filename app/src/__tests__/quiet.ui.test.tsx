@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { HomeView } from '../renderer/src/components/HomeView';
 import { ThinkingIndicator } from '../renderer/src/components/ThinkingIndicator';
 const read = (file: string) => fs.readFileSync(path.resolve(__dirname, '../renderer/src', file), 'utf8');
 const css = () => read('styles.css');
@@ -16,11 +17,15 @@ test('the working row rotates its words, and still shows the real retry status a
   expect(source).toMatch(/nextVerb/);
   expect(css().match(/\.thinking-verb \{([^}]*)\}/)![1]).toContain('animation: thinking-shimmer');
 });
-test('new-chat starters offer editable drafts and the shared controls still respond on hover', () => {
+test('shared controls respond on hover', () => {
   expect(css().match(/\.pressable:hover::after \{([^}]*)\}/)![1]).toContain('translateX(125%)');
-  const home = read('components/HomeView.tsx');
-  expect(home).toContain("new CustomEvent('bimax:compose-insert'");
-  expect(home).not.toContain('sessionsMeta()');
+});
+test('the empty chat identifies the project and leaves the composer as the only input', () => {
+  const html = renderToStaticMarkup(<HomeView project="/work/orchard" />);
+  expect(html).toContain('<h1 id="new-chat-heading">New chat</h1>');
+  expect(html).toContain('title="/work/orchard"');
+  expect(html).toContain('<span>orchard</span>');
+  expect(html).not.toMatch(/<(?:button|input|textarea)\b/);
 });
 test('dense history leads with the task title before its age or metadata', () => {
   const source = read('components/GalleryView.tsx');

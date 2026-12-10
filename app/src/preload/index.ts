@@ -2,9 +2,8 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { ThreadHistoryPage, ThreadSelection } from '../shared/threads';
 import type { WindowChromeState } from '../shared/window.chrome';
 import type { TokenUsageView } from '../shared/token.usage';
-import type { RunTimeline, TokenLimits } from '../../../src/engine/api';
+import type { McpSettingsRequest, McpSettingsResponse, RunTimeline, TokenLimits } from '../../../src/engine/api';
 import type { ExtensionResult, SkillCatalogView, SkillDetails, SkillImportView, SkillScope } from '../shared/extensions';
-import type { McpSettingsRequest, McpSettingsResponse } from '../../../src/mcp/settings.contract';
 import type { MarketAction } from '../shared/extension.market';
 
 /**

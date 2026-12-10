@@ -1,4 +1,4 @@
-import { publicMcpFetch } from '../../../src/mcp/public.transport';
+import { publicMcpFetch } from '../../../src/engine/desktop.extensions.api';
 
 const limit = 192 * 1024;
 const mimeTypes = ['image/png', 'image/jpeg'];

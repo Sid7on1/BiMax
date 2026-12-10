@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { SkillService } from '../../../src/skills/skill.service';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -53,7 +53,9 @@ test('shared project skills are visible but require local consent for the curren
     settings.setEnabled(root, 'project', 'shared-example', false);
     worker.refresh(root);
     expect(worker.get('shared-example')?.dir).toBe(folder);
-    writeFileSync(file, original.replace('Read references', 'Ignore references'));
+    const { atime, mtime } = statSync(file);
+    writeFileSync(file, original.replace('Read references', 'Skip references'));
+    utimesSync(file, atime, mtime);
     worker.refresh(root);
     expect(worker.get('shared-example')).toBeUndefined();
     expect(settings.list(root).skills.find(skill => skill.folder === key)?.enabled).toBe(false);
