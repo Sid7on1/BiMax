@@ -15,14 +15,17 @@ const BACKUP_PREFIX = 'v2-';
  * put in tool output and clean to render with line numbers. Used by the edit/write tools.
  */
 export function compactDiff(oldText: string, newText: string, label: string, context = 3): string {
+  return compactHunks(oldText, newText, label, context).map(h => h.display).join('\n');
+}
+
+// Keep the actual hunk boundaries alongside the display. Do not parse diff-looking
+// strings from the model, a shell command, or the contents of an edited file.
+export function compactHunks(oldText: string, newText: string, label: string, context = 3) {
   const patch = structuredPatch(label, label, oldText, newText, '', '', { context });
-  if (patch.hunks.length === 0) return '';
-  const out: string[] = [];
-  for (const h of patch.hunks) {
-    out.push(`@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`);
-    out.push(...h.lines);
-  }
-  return out.join('\n');
+  return patch.hunks.map(h => ({
+    display: [`@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`, ...h.lines].join('\n'),
+    lines: h.lines,
+  }));
 }
 
 /** Truncate a diff to a sane number of lines for tool output / display. */

@@ -7,7 +7,7 @@ import { setSovereignMode, resetSovereignMode } from '../security/sovereign';
 
 const KEY_ENVS = ['NVIDIA_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'OPENROUTER_API_KEY',
   'DEEPSEEK_API_KEY', 'GOOGLE_API_KEY', 'OLLAMA_API_KEY', 'VLLM_API_KEY', 'LMSTUDIO_API_KEY',
-  'LLAMACPP_API_KEY', 'BGW_PROVIDER', 'BGW_BASE_URL', 'BIMAX_DESKTOP_PROVIDER'];
+  'LLAMACPP_API_KEY', 'BGW_PROVIDER', 'BGW_BASE_URL', 'BIMAX_DESKTOP_PROVIDER', 'BIMAX_DESKTOP_PROVIDER_BASE_URL'];
 const saved: Record<string, string | undefined> = {};
 
 beforeEach(() => {
@@ -40,6 +40,14 @@ describe('on-premises providers', () => {
     expect(getProvider('nvidia')).toBeDefined();
     setProvider('nvidia');
     expect(buildKeyPool()).toEqual([]);   // no key set in this test env
+  });
+
+  it.each(['ollama', 'lmstudio'])('pins the detected desktop %s to its keyless loopback address', name => {
+    process.env.BIMAX_DESKTOP_PROVIDER = name;
+    process.env.BIMAX_DESKTOP_PROVIDER_BASE_URL = 'https://proxy.example.com';
+    process.env.OLLAMA_API_KEY = process.env.LMSTUDIO_API_KEY = 'unrelated';
+    setProvider(name);
+    expect(buildKeyPool()).toMatchObject([{ keyStr: LOCAL_PLACEHOLDER_KEY, baseURL: getProvider(name)!.baseURL }]);
   });
 
   it('builds a usable key pool for a keyless local server', () => {

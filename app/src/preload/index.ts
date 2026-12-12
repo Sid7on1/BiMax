@@ -344,6 +344,8 @@ const api = {
 
   // Electron-native dock subsystems (P3): git reads, file tree, pty terminal.
   git: {
+    browse: (selection: import('../main/git').GitBrowseRequest): Promise<import('../main/git').GitBrowser | null> =>
+      ipcRenderer.invoke('git:browse', selection),
     status: (): Promise<unknown> => ipcRenderer.invoke('git:status'),
     diff: (file: string, untracked: boolean): Promise<string> => ipcRenderer.invoke('git:diff', file, untracked),
     branches: (): Promise<unknown> => ipcRenderer.invoke('git:branches'),

@@ -1,6 +1,6 @@
-import { cancelVerification, emptyFacts, normalizeVerificationCommand, readRunCheckpoint, reconcileRun, recoverVerification,
-  retireVerification, runCheckpointFile, TokenLedger, toSnapshot, validTokenLimits, verificationBootId, writeRunCheckpoint,
-  captureWorkspaceRevision, type ReviewSnapshot, type RunCheckpoint, type RunTimeline, type VerificationJob } from '../../../src/engine/desktop.state.api';
+import { cancelVerification, normalizeVerificationCommand, readRunCheckpoint, reconcileRun, recoverVerification,
+  retireVerification, runCheckpointFile, TokenLedger, validTokenLimits, verificationBootId, writeRunCheckpoint,
+  captureWorkspaceRevision, type RunCheckpoint, type RunTimeline, type VerificationJob } from '../../../src/engine/desktop.state.api';
 import { OutputsStore } from './outputs.store';
 import { outputBinding } from './outputs.service';
 import { OutputPreview } from './outputs.preview';
@@ -18,7 +18,7 @@ import { threadCapabilityEnvironment, threadIndexEnvironment, threadVoiceEnviron
 import { ThreadStorage } from './thread.storage';
 import { ThreadHistoryPages } from './thread.history.pages';
 import { verifyWelcomeSample } from './welcome.sample';
-import { hasRecordedRunWork, runAvailability } from './run.availability';
+import { checkpointReceiptState, hasRecordedRunWork, recoveredReview, runAvailability } from './run.availability';
 import { PROJECT_FINISH_ALERT, type WelcomeEvidence, type WelcomeProject, type WelcomeSample } from '../shared/welcome';
 import { recoveryExportAction } from './thread.recovery.export';
 import { ThreadBinRecovery, BIN_UNDO_MS } from './thread.bin.recovery';
@@ -186,22 +186,6 @@ function currentWorkspaceRevision(root: string): Promise<string | null> {
   return read;
 }
 
-function recoveredReview(id: string, checkpoint: RunCheckpoint): ReviewSnapshot | undefined {
-  const previous = threads.get(id).state.review;
-  const recorded = checkpoint.verification;
-  const step = checkpoint.steps.at(-1);
-  if (step?.kind !== 'command' || step.exitCode === undefined || (!recorded && step.exitCode === 0)) return undefined;
-  const facts = { ...emptyFacts(previous?.sessionId ?? id), ...previous, interrupted: true };
-  const at = Date.now();
-  const verifications = facts.verifications.filter(verification => verification.command !== step.label);
-  verifications.push({ command: step.label, ok: step.exitCode === 0, at, settled: 0, coveredFiles: [], repoWide: false,
-    ...(step.workspaceRevision ? { workspaceRevision: step.workspaceRevision } : {}),
-    ...(recorded?.passes ? { reportedPasses: recorded.passes } : {}),
-    ...(recorded?.files ? { reportedCoverageFiles: recorded.files } : {}) });
-  return toSnapshot({ ...facts, verifications, approvals: facts.approvals.map(approval => approval.resolution
-    ? approval : { ...approval, resolution: { approved: false, interrupted: true, value: '', at } }) });
-}
-
 function checkpointPath(id: string): string {
   return runCheckpointFile(path.join(app.getPath('userData'), 'run-checkpoints'), id);
 }
@@ -237,17 +221,8 @@ function withRunAction(thread: ThreadSummary): ThreadSummary {
   return runAction ? { ...thread, runAction } : thread;
 }
 
-async function currentCheckpointReceipt(checkpoint: RunCheckpoint, read = currentWorkspaceRevision): Promise<boolean> {
-  if (!checkpoint.verification) return false;
-  const receipt = checkpoint.verification;
-  const step = checkpoint.steps.find(candidate => candidate.id === receipt.step);
-  return step?.kind === 'command' && step.state === 'finished' && step.exitCode === 0
-    && normalizeVerificationCommand(step.label) === normalizeVerificationCommand(receipt.command)
-    && !!step.workspaceRevision && await read(checkpoint.root) === step.workspaceRevision;
-}
-
 async function verifiedCheckpoint(checkpoint: RunCheckpoint | null, id?: string): Promise<boolean> {
-  return !!id && checkpoint?.id === id && checkpoint.status === 'completed' && currentCheckpointReceipt(checkpoint);
+  return !!id && checkpoint?.id === id && checkpoint.status === 'completed' && await checkpointReceiptState(checkpoint, currentWorkspaceRevision) === 'current';
 }
 
 async function welcomeEvidence(): Promise<WelcomeEvidence> {
@@ -276,7 +251,7 @@ async function welcomeEvidence(): Promise<WelcomeEvidence> {
     if (!thread.lastInputId || thread.check === 'tests-edited' || current.summary.lastInputId !== thread.lastInputId) continue;
     try {
       const checkpoint = matchingCheckpoint(thread);
-      if (checkpoint?.status === 'completed' && await currentCheckpointReceipt(checkpoint, readRevision)) verified++;
+      if (checkpoint?.status === 'completed' && await checkpointReceiptState(checkpoint, readRevision) === 'current') verified++;
     }
     catch { /* a missing or unreadable receipt never counts */ }
   }
@@ -2764,22 +2739,25 @@ app.whenReady().then(async () => {
     const availability = runAvailability(checkpoint, summary, recovering?.runId === checkpoint.id,
       threads.continuationWaiting(id, checkpoint.id));
     const receipt = checkpoint.verification;
-    const verificationStale = !!receipt && !await currentCheckpointReceipt(checkpoint);
+    const receiptState = receipt && await checkpointReceiptState(checkpoint, currentWorkspaceRevision);
+    const verificationStale = !!receipt && receiptState !== 'current';
     const legacyApproval = checkpoint.planApproval === 'approved' && !checkpoint.planRevision && availability.canResume;
     if (threads.activeId !== id || threads.get(id).summary.lastInputId !== checkpoint.id) return null;
     const status = legacyApproval || verificationStale && availability.status === 'completed' ? 'needs-review' : availability.status;
-    const recovery = verificationStale && status === 'needs-review' ? 'The saved check is out of date. Run it again to verify the current workspace.'
+    const recovery = verificationStale && status === 'needs-review'
+      ? receiptState === 'changed' ? 'The saved check is out of date for this workspace.'
+        : 'Bimax could not confirm the saved check against the current workspace.'
       : legacyApproval ? 'Review a fresh plan to bind approval to the current workspace.'
       : checkpoint.recovery ?? (status === 'needs-review' && checkpoint.planApproval === 'pending'
       ? 'Submit the repair again to review a fresh plan.' : undefined);
     let usage: RunTimeline['usage'];
     try { usage = getTokenUsageLedger().runPhases(id, checkpoint.id); } catch { /* Usage lookup must stay independent of recovery. */ }
     return { id: checkpoint.id, title: checkpoint.title, status, recovery, verification: verificationStale ? undefined : receipt,
-      verificationStale,
+      verificationStale, verificationUnknown: receiptState === 'unknown',
       usage,
       approvedStages: checkpoint.planApproval === 'approved' ? checkpoint.stages : undefined,
       pendingCheck: status === 'completed' ? undefined : checkpoint.pendingCheck
-        ?? (status === 'needs-review' && checkpoint.verificationCommand !== normalizeVerificationCommand(checkpoint.verification?.command ?? '')
+        ?? ((status === 'needs-review' || status === 'interrupted') && checkpoint.verificationCommand !== normalizeVerificationCommand(checkpoint.verification?.command ?? '')
           ? checkpoint.verificationCommand : undefined),
       steps: checkpoint.steps.map(({ id, label, kind, state, exitCode, passedTests, checkConfirmed, retryOf, job }) => ({
         id, label, kind, state, exitCode, passedTests, checkConfirmed, retryOf, verifying: job?.phase === 'launching',
@@ -2832,7 +2810,7 @@ app.whenReady().then(async () => {
         const note = receipt === 'unconfirmed-after-restart'
           ? 'The Mac restarted before Bimax could confirm the verification result. Open Review to inspect the saved work.'
           : adopted ? result.note.replace('The saved check', 'The interrupted verification finished. The saved check') : result.note;
-        if (!threads.settleRecoveredRun(id, runId, result.complete, note, adopted ? recoveredReview(id, checkpoint) : undefined))
+        if (!threads.settleRecoveredRun(id, runId, result.complete, note, adopted ? recoveredReview(id, checkpoint, threads.get(id).state.review) : undefined))
           throw new Error('Bimax could not save the recovery result yet. Try again shortly.');
         writeRunCheckpoint(file, { ...checkpoint, status: result.complete ? 'completed' : 'needs-review', recovery: note });
         retireVerification(file, checkpoint);

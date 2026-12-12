@@ -121,7 +121,7 @@ export function ProjectWelcome({ list, onOpenRun, onOpenWorkspace, onOpenSetting
             <h1 id="welcome-heading" ref={heading} tabIndex={-1}>{recentName ?? 'Welcome to Bimax'}</h1>
             {continuing && <p className="welcome-intro">{continuing.status} · {continuing.thread.title}</p>}
             {project && !continuing && <p className="welcome-intro" title={project}>{parentPath(project)}</p>}
-            {!project && <p className="welcome-intro">Open a project folder to start a chat.</p>}
+            {!project && <p className="welcome-intro">Open a project folder to start a chat. You can describe a problem without knowing which files to change.</p>}
           </div>
           <div className="welcome-actions">
             <Button ref={primaryButton} variant="accent" size="lg" className="welcome-action-primary" disabled={opening !== null}

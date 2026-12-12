@@ -57,6 +57,12 @@ export class SqliteGraphStore extends GraphStore implements IGraphStore {
           // NULL forces one hash check for rows written by older builds.
           this.db.exec('ALTER TABLE file_hashes ADD COLUMN ctime REAL');
         }
+        // Re-index only pre-existing JSX sources once so cached projects gain
+        // control and component usage metadata. Keep the path rows for deleted-file detection.
+        if (Number(this.db.prepare('PRAGMA user_version').get()?.user_version) < 3) {
+          this.db.exec("UPDATE file_hashes SET hash = '', ctime = NULL WHERE path LIKE '%.tsx' OR path LIKE '%.jsx'");
+          this.db.exec('PRAGMA user_version = 3');
+        }
         this.db.exec('COMMIT');
       } catch (error) {
         this.db.exec('ROLLBACK');

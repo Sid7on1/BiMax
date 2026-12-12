@@ -14,7 +14,8 @@ import type { GitStatusResult } from '../global';
 import { ReviewPanel } from './ReviewPanel';
 import { FilesPanel, insertIntoComposer } from './FilesPanel';
 import { TerminalPanel } from './TerminalPanel';
-import { GitHubPanel } from './GitHubPanel';
+import { GitPanel } from './GitPanel';
+import type { TranscriptItem } from '../engine.state';
 import { EditorPane } from './EditorPane';
 import { PaneDots } from './PaneDots';
 import { ArtifactsShortcut } from './TitleBar';
@@ -26,7 +27,7 @@ const LANE_ICON: Record<InspectorTabId, React.ReactNode> = {
   files: <FolderTree size={13} />,
   review: <Code2 size={13} />,
   terminal: <TerminalSquare size={13} />,
-  github: <GitBranch size={13} />,
+  git: <GitBranch size={13} />,
   outputs: <Code2 size={13} />,
 };
 
@@ -197,7 +198,7 @@ function FileTabs({
 
 export function Inspector({
   tabs, active, onTab, onArtifacts,
-  review, pendingCheck, recordedCheck, reviewActivity, gitStatus, checkpoints, onRefreshGit, onCommand, isolated,
+  review, pendingCheck, recordedCheck, items, reviewActivity, gitStatus, checkpoints, onRefreshGit, onCommand, isolated,
   project, onOpenFile, lastFile,
   openFiles, dirtyFiles, onCloseFile, onCloseFiles, onDirty,
   wide, onToggleWide, threadId, outputSelection,
@@ -211,6 +212,7 @@ export function Inspector({
   review: ReviewSnapshot | null;
   pendingCheck?: string;
   recordedCheck?: boolean;
+  items: TranscriptItem[];
   reviewActivity?: React.ReactNode;
   gitStatus: GitStatusResult | null;
   checkpoints: UiSnapshotCheckpoint[] | undefined;
@@ -423,8 +425,8 @@ export function Inspector({
               // Files, Review, Terminal and the editor manage their own scrolling and must fill the
               // pane; padding one of them would put a gutter inside a diff and shrink the shell.
               activeFile !== null || active?.kind === 'lane' && ['terminal','outputs'].includes(active.id) ? 'overflow-hidden p-0' : 'p-3',
-              active?.kind === 'lane' && (active.id === 'review' || active.id === 'files') ? 'overflow-hidden' : '',
-              activeLane && !['review', 'files', 'terminal', 'outputs'].includes(activeLane.id) ? 'overflow-y-auto' : '',
+              active?.kind === 'lane' && (active.id === 'review' || active.id === 'git' || active.id === 'files') ? 'overflow-hidden' : '',
+              activeLane && !['review', 'git', 'files', 'terminal', 'outputs'].includes(activeLane.id) ? 'overflow-y-auto' : '',
             )}
           >
             {activeFile !== null ? (
@@ -443,16 +445,16 @@ export function Inspector({
             ) : activeLane.id === 'outputs' ? (
               <React.Suspense fallback={<p>Opening artifacts…</p>}><>{outputSelection?.grant && closedApp!==outputSelection.nonce ? <McpToolWorkspace key={`${threadId}:${outputSelection.nonce}`} threadId={threadId} grant={outputSelection.grant} onClose={()=>setClosedApp(outputSelection.nonce)} /> : <OutputWorkspace key={threadId} threadId={threadId} requested={outputSelection?.grant ? null : outputSelection} />}</></React.Suspense>
             ) : activeLane.id === 'review' ? (
-              <ReviewPanel key={`${project}:${threadId ?? ''}`} project={project} threadId={threadId} status={gitStatus} review={review} pendingCheck={pendingCheck}
-                recordedCheck={recordedCheck} activity={reviewActivity}
+              <ReviewPanel review={review} items={items} activity={reviewActivity} />
+            ) : activeLane.id === 'git' ? (
+              <GitPanel key={`${project}:${threadId ?? ''}`} project={project} threadId={threadId} status={gitStatus} review={review} pendingCheck={pendingCheck}
+                recordedCheck={recordedCheck}
                 refresh={onRefreshGit} onCommand={onCommand} checkpoints={checkpoints} isolated={isolated} />
             ) : activeLane.id === 'files' ? (
               <FilesPanel project={project} onOpenFile={onOpenFile} activeFile={lastFile} />
             ) : activeLane.id === 'terminal' ? (
               <TerminalPanel project={project} interactive={!dragging} />
-            ) : (
-              <GitHubPanel />
-            )}
+            ) : null}
           </div>
         </div>
       </div>

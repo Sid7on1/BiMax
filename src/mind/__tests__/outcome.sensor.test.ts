@@ -69,6 +69,28 @@ describe('reachable command outcome sensor', () => {
     expect(check.attributes['bimax.evidence.output_files']).toEqual(['src/a.ts']);
     expect(check.attributes['bimax.evidence.files']).toEqual([]);
   });
+  it('keeps a nested test failure until the same command reports a passing rerun', async () => {
+    const { trackTurnEvidence } = await import('../../protocol/turn.evidence');
+    const evidence = trackTurnEvidence(Date.now(), ['source.cjs']);
+    const command = 'node wrapper.cjs';
+    const run = (fail: number, background: boolean) => {
+      const stdout = `# tests 1\n# suites 0\n# pass ${1 - fail}\n# fail ${fail}\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 1`;
+      const result = JSON.stringify({ stdout });
+      const typed = { status: fail ? 'error' : 'ok', exitCode: fail } as TypedOutcome;
+      observeToolOutcome({ call: { id: 'wrap', name: 'BashTool', args: JSON.stringify({
+        command: fail ? 'cd ' + root + ' && ' + command : command,
+      }) }, result, typed, isError: !!fail, span: capture('wrap').span, durationMs: 1, cwd: root, background });
+    };
+    try {
+      run(1, true);
+      expect(evidence.report()?.incomplete).toBe(false);
+      run(1, false);
+      engineEvents.emit('review_evidence', { command: 'npm run typecheck', ok: true });
+      expect(evidence.report()).toMatchObject({ incomplete: true, text: expect.stringContaining(command) });
+      run(0, false);
+      expect(evidence.report()?.incomplete).toBe(false);
+    } finally { evidence.dispose(); }
+  });
   it.each([false, true])('preserves the real Node wrapper receipt with runner coverage enabled: %s', async coverage => {
     fs.writeFileSync(path.join(root, 'source.cjs'), 'exports.add = (a, b) => a + b;');
     fs.writeFileSync(path.join(root, 'unexecuted.cjs'), 'exports.add = (a, b) => a - b;');

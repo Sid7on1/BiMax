@@ -57,6 +57,8 @@ export interface ModelCapabilities {
   reasoningEffortKnob: boolean;
   /** Prior assistant reasoning_content must be replayed with tool calls on the next request. */
   requiresReasoningReplay: boolean;
+  /** Native coding template and optional same-turn tool state on NVIDIA's endpoint. */
+  nativeToolContinuation?: boolean;
   /**
    * Model REJECTS sampling control — `temperature`/`top_p` must be left at the provider default or
    * the request 400s ("Unsupported value: 'temperature' does not support …"). True for OpenAI's
@@ -236,6 +238,11 @@ const RULES: CapabilityRule[] = [
       visionInput: true,
       contextWindow: 131_072,
     },
+  },
+  // NVIDIA Nemotron 3 Ultra model card, API Client / coding agents.
+  {
+    match: ['nemotron-3-ultra-550b-a55b'],
+    caps: { nativeToolContinuation: true },
   },
   // --- Nemotron 3.5 Lightning: text-only long-running agent with optional reasoning and 1M
   //     context. Its hosted parameter contract is model-specific, so generic structured-output

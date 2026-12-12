@@ -171,6 +171,26 @@ describe('post-compact file restoration is stat-verified and honestly labeled', 
     expect(full.mtime).toBe(111);
   });
 
+  it('keeps the request and skips optional files that would refill a small window after summary failure', async () => {
+    const file = path.join(dir, 'large.ts');
+    const body = 'const variable = 123456;\n'.repeat(600);
+    fs.writeFileSync(file, body);
+    const { fileStateCache } = require('../memory/file-state-cache');
+    fileStateCache.set(file, fs.statSync(file).mtimeMs, body);
+    const msgs: Message[] = Array.from({ length: 24 }, (_, i) => ({
+      role: i % 2 ? 'assistant' : 'user', content: 'turn ' + i,
+    }));
+    msgs.push({ role: 'user', content: 'keep my exact latest request' });
+    const cm = new ContextManager({ ...fakeLlm, chat: async function* () {
+      yield { type: 'error', error: new Error('429 Too Many Requests') };
+    } }, 2048);
+    const out = await cm.compact(msgs);
+    expect(out.some(m => String(m.content).includes('Context summary unavailable'))).toBe(true);
+    expect(out).toContainEqual(msgs.at(-1));
+    expect(out.some(m => String(m.content).includes(body))).toBe(false);
+    expect(cm.requestTokens(out)).toBeLessThan(2048);
+  });
+
   it('does not restore externally modified files, and labels partial reads as partial', async () => {
     const file = path.join(dir, 'live.ts');
     fs.writeFileSync(file, 'original');

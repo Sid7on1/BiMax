@@ -52,7 +52,7 @@ describe('EditFileTool', () => {
       expect(result?.moduleExports).toBeUndefined();
       expect(await fs.readFile(file, 'utf8')).toBe(before);
       await tool.execute(args, context);
-      expect(result?.moduleExports).toEqual([{ file, added: ['half'], removed: [] }]);
+      expect(result?.moduleExports).toEqual([{ file: await fs.realpath(file), added: ['half'], removed: [] }]);
     } finally {
       registerDiffApprover(null);
       setDiffApprovalEnabled(wasEnabled);
@@ -63,7 +63,10 @@ describe('EditFileTool', () => {
     const file = path.join(dir, 'b.txt');
     await fs.writeFile(file, 'dup\ndup\n');
     const res = await tool.execute({ path: file, oldString: 'dup', newString: 'uniq' }, { cwd: dir });
-    expect(res).toContain('appears 2 times');
+    expect(res).toContain('ambiguous oldString');
+    expect(res).toContain('1: dup');
+    expect(res).toContain('2: dup');
+    expect(await fs.readFile(file, 'utf8')).toBe('dup\ndup\n');
 
     const all = await tool.execute({ path: file, oldString: 'dup', newString: 'uniq', replaceAll: true }, { cwd: dir });
     expect(all).toContain('2 replacements');
@@ -77,12 +80,14 @@ describe('EditFileTool', () => {
     const file = path.join(dir, 'c.txt');
     await fs.writeFile(file, 'content');
     const noMatch = await tool.execute({ path: file, oldString: 'absent', newString: 'y' }, { cwd: dir });
-    expect(noMatch).toContain('not found in');
+    expect(noMatch).toContain('oldString not found');
+    expect(await fs.readFile(file, 'utf8')).toBe('content');
   });
 
   it('rejects identical oldString and newString', async () => {
     const res = await tool.execute({ path: 'whatever.txt', oldString: 'same', newString: 'same' }, { cwd: dir });
-    expect(res).toContain('must be different');
+    expect(res).toContain('different newString');
+    await expect(fs.access(path.join(dir, 'whatever.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });
 

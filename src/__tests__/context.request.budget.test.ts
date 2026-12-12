@@ -6,6 +6,9 @@ import { AgentLoop } from '../core/agent.loop';
 import { ToolRegistry } from '../tools/tool.registry';
 import { buildTool } from '../tools/tool.factory';
 import { CONTINUATION_PREFIX, ContinuationState } from '../context/continuation';
+import { ContextManager } from '../memory/context.manager';
+import { retainRecentHistory } from '../context/history';
+import type { Message } from '../core/llm.provider';
 
 /**
  * Record 50 step 6c: one budget at the request boundary. The request that leaves fits the window, what gave way is
@@ -128,4 +131,89 @@ test('rendered within a character budget, the continuation state keeps the task 
   expect(small).toContain('left out to fit the request');
   // Rendering small is not destructive: the full state renders the same again.
   expect(state.render(archive)).toBe(full);
+});
+
+
+test('every correction to the current request survives repeated trimming in order', () => {
+  const requests: Message[] = [
+    { role: 'user', origin: 'human', content: 'Repair the upload.' },
+    { role: 'user', origin: 'steering', content: 'Preserve the old transport.' },
+    { role: 'user', origin: 'steering', content: 'Use the existing tests.' },
+  ];
+  const history: Message[] = [{ role: 'user', content: 'Previous task' }, ...requests, { role: 'assistant', content: 'Working' }];
+  expect(retainRecentHistory(retainRecentHistory(history, 1), 1).slice(0, 3)).toEqual(requests);
+});
+
+test('an early large read can leave the active turn without losing the final tool exchange or asking for a summary', async () => {
+  const chat = jest.fn();
+  const manager = new ContextManager({ chat });
+  const history: Message[] = [{ role: 'user', origin: 'human', content: QUESTION }];
+  for (const id of ['first', 'last']) {
+    history.push({ role: 'assistant', tool_calls: [{ id, type: 'function', function: { name: 'ReadFileTool', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: id, content: id === 'first' ? prose(10000) : 'limit = 2' });
+  }
+  const result = await manager.fitWithin(history, 500);
+  expect(result.tokens).toBeLessThanOrEqual(500);
+  expect(result.messages[0]).toEqual(history[0]);
+  expect(result.messages[2].content).toMatch(/archive:/);
+  expect(result.messages.slice(-2)).toEqual(history.slice(-2));
+  expect(chat).not.toHaveBeenCalled();
+});
+
+function exchange(ids: string[], size: number): Message[] {
+  return [
+    { role: 'assistant', content: '', tool_calls: ids.map(id => ({
+      id, type: 'function' as const, function: { name: 'EditFileTool', arguments: JSON.stringify({ text: prose(size) }) },
+    })) },
+    ...ids.map(id => ({ role: 'tool' as const, tool_call_id: id, content: 'Result ' + id })),
+  ];
+}
+
+test('one long task sheds old calls as whole exchanges while keeping steering and the latest parallel results', async () => {
+  const chat = jest.fn();
+  const manager = new ContextManager({ chat });
+  const original: Message = { role: 'user', origin: 'human', content: QUESTION };
+  const correction: Message = { role: 'user', origin: 'steering', content: 'Keep the same API.' };
+  const latest = exchange(['left', 'right'], 30);
+  const history = [original, ...exchange(['old', 'older'], 12000), correction, ...latest];
+  const fit = await manager.fitWithin(history, 500);
+  expect(fit.tokens).toBeLessThanOrEqual(500);
+  expect(fit.messages.filter(m => m.role !== 'system')).toEqual([original, correction, ...latest]);
+  expect(chat).not.toHaveBeenCalled();
+});
+
+test('an oversized final exchange stays intact and does not spend a futile summary request', async () => {
+  const chat = jest.fn(async function* () { yield { type: 'token' as const, text: 'Summary.' }; });
+  const manager = new ContextManager({ chat }, 4000);
+  const history: Message[] = Array.from({ length: 32 }, () => ({ role: 'assistant', content: prose(120) }));
+  const latest = exchange(['last'], 12000);
+  const fit = await manager.fitWithin([...history, { role: 'user', content: QUESTION }, ...latest], 500);
+  expect(fit.tokens).toBeGreaterThan(500);
+  expect(fit.messages.slice(-2)).toEqual(latest);
+  expect(chat).not.toHaveBeenCalled();
+});
+
+test('a disposable outline cannot force an extra provider request', async () => {
+  const chat = jest.fn(async function* () { yield { type: 'token' as const, text: 'Summary.' }; });
+  const manager = new ContextManager({ chat }, 4000);
+  const history: Message[] = Array.from({ length: 32 }, () => ({ role: 'assistant', content: prose(120) }));
+  const request: Message = { role: 'user', origin: 'human', content: '[RepoMap] is the label I want to change.' };
+  const checked = await manager.checkAndCompact([...history, { role: 'system', content: '[RepoMap]' + prose(14000) }, request], 'smart', undefined, 2000);
+  const fit = await manager.fitWithin(checked, 2000);
+  expect(fit.messages).toEqual([...history, request]);
+  expect(chat).not.toHaveBeenCalled();
+});
+
+test('summary preserves a complete parallel group behind a correction even when the default suffix cannot fit', async () => {
+  const chat = jest.fn(async function* () { yield { type: 'token' as const, text: 'Summary.' }; });
+  const manager = new ContextManager({ chat }, 4000);
+  const backlog: Message[] = Array.from({ length: 32 }, () => ({ role: 'assistant', content: prose(380) }));
+  const request: Message = { role: 'user', origin: 'human', content: QUESTION };
+  const correction: Message = { role: 'user', origin: 'steering', content: 'Keep the old API.' };
+  const last = exchange(['one', 'two'], 60);
+  const fit = await manager.fitWithin([request, ...backlog, ...last, correction], 500);
+  expect(chat).toHaveBeenCalledTimes(1);
+  expect(fit.tokens).toBeLessThanOrEqual(500);
+  expect(fit.messages).toContainEqual(request);
+  expect(fit.messages.slice(-4)).toEqual([...last, correction]);
 });

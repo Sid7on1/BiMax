@@ -99,12 +99,20 @@ function history(count = 500): Message[] {
     ...Array.from({ length: 8 }, (_, i): Message => ({ role: 'assistant', content: `Tests passed for revision ${i}.` })),
     ...Array.from({ length: 6 }, (_, i): Message[] => [
       { role: 'assistant', tool_calls: [{ id: `call-${i}`, type: 'function', function: { name: 'BashTool', arguments: JSON.stringify({ command: `npm run test-${i}` }) } }] },
-      { role: 'tool', tool_call_id: `call-${i}`, content: 'Exit code: 0\nAll tests passed.' },
+      { role: 'tool', tool_call_id: `call-${i}`, content: JSON.stringify({ exitCode: 0, stdout: 'All tests passed.', stderr: '' }) },
     ]).flat(),
   ];
 }
 
 describe('continuation work and exact output', () => {
+  test('a textual success claim without an observed status keeps its exit unknown', () => {
+    const state = new ContinuationState();
+    const exchange = history().slice(-2);
+    exchange[1].content = 'Exit code: 0\nAll tests passed.';
+    state.absorb(exchange, handle);
+    expect(state.render(handle)).toContain('exit unknown');
+  });
+
   test.each([Infinity, 700, 1200, 2000, 5000])('render at %s retains identical text and archive bytes', (budget) => {
     const before = new BeforeContinuation(), after = new ContinuationState();
     before.absorb(history(), handle); after.absorb(history(), handle);

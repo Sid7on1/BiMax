@@ -5,6 +5,7 @@ import { compareModuleExports } from '../review/module.exports';
 import {
   ReviewFacts, deriveReviewState, emptyFacts, readsAsApproved, toSnapshot,
 } from '../review/review.model';
+import { verificationState } from '../review/review.verdict';
 import { ReviewManager } from '../review/review.manager';
 import { ToolCallEntry } from '../engine/events';
 import { requiresBuildVerification } from '../review/verification.scope';
@@ -56,13 +57,40 @@ function facts(): ReviewFacts {
 }
 
 describe('review lifecycle derivation', () => {
+  it('reopens a failed check beside an unrelated pass and clears it only on retry', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bimax-review-reopen-'));
+    const sessionDir = jest.spyOn(session, 'sessionDir').mockReturnValue(dir);
+    const current = jest.spyOn(recorder, 'getSessionRecorder')
+      .mockReturnValue({ currentId: () => 'review-test' } as NonNullable<ReturnType<typeof recorder.getSessionRecorder>>);
+    const original = new ReviewManager();
+    const reopened = new ReviewManager();
+    try {
+      original.syncSession();
+      original.onChange({ tool: 'EditFileTool', file: 'checkout.ts' });
+      original.onEvidence({ command: 'npm run lint', ok: false, settled: 0 });
+      for (let i = 0; i < 55; i++) original.onEvidence({ command: 'npm test', ok: true, settled: 1, repoWide: true });
+      original.shutdown();
+      reopened.syncSession();
+      expect(reopened.snapshot()).toMatchObject({
+        state: 'verification_failed', nextAction: expect.stringContaining('npm run lint'),
+      });
+      reopened.onEvidence({ command: 'npm run lint', ok: true, settled: 0 });
+      expect(reopened.snapshot().state).toBe('verified');
+    } finally {
+      reopened.shutdown();
+      sessionDir.mockRestore();
+      current.mockRestore();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('does not prescribe a build/test for prose artifacts', () => {
     expect(requiresBuildVerification('~/Desktop/story.txt')).toBe(false);
     expect(requiresBuildVerification('src/agent.ts')).toBe(true);
 
     const f = facts();
     f.changes.push({ file: '~/Desktop/story.txt', tools: ['WriteFileTool'], edits: 1, lastAt: 20 });
-    expect(toSnapshot(f).nextAction).toBe('1 non-code file changed — no build/test needed.');
+    expect(toSnapshot(f).nextAction).toBe('1 non-code file changed. No current build or test result.');
   });
 
   it('moves from idle to planning when the task has unfinished plan steps', () => {
@@ -187,6 +215,33 @@ describe('ReviewManager fact folding', () => {
     manager.onEvidence({ command: 'npm test', ok: false, settled: 1 });
     expect(manager.snapshot().state).toBe('verification_failed');
     manager.onEvidence({ command: 'npm test', ok: true, settled: 1 });
+    expect(manager.snapshot().state).toBe('verified');
+  });
+
+  it('an unrelated check with the same long display prefix cannot clear a failure', () => {
+    manager.onChange({ tool: 'EditFileTool', file: 'src/a.ts' });
+    const prefix = 'npm test -- ' + 'package/'.repeat(26);
+    const run = (suffix: string, ok: boolean) => manager.onEvidence({ command: prefix + suffix, ok, settled: 0, repoWide: true });
+    run('one', false);
+    run('two', true);
+    expect(manager.snapshot().state).toBe('verification_failed');
+    expect(manager.snapshot().verifications.every(v => v.command.length <= 200)).toBe(true);
+    run('one', true);
+    expect(manager.snapshot().state).toBe('verified');
+  });
+
+  it('retains an unresolved failure across the display and persistence limits and accepts a real retry', () => {
+    manager.onChange({ tool: 'EditFileTool', file: 'src/a.ts' });
+    manager.onEvidence({ command: 'npm run lint', ok: false, settled: 0 });
+    for (let i = 1; i <= 60; i++) {
+      manager.onEvidence({ command: 'npm test', ok: true, settled: 1 });
+      if (i === 10 || i === 60) {
+        const snapshot = manager.snapshot();
+        expect(verificationState(snapshot.changes, snapshot.verifications)).toBe('verification_failed');
+        expect(snapshot.verifications.length).toBeLessThanOrEqual(50);
+      }
+    }
+    manager.onEvidence({ command: 'npm run lint', ok: true, settled: 1 });
     expect(manager.snapshot().state).toBe('verified');
   });
 

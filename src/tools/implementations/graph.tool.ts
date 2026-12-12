@@ -3,7 +3,7 @@ import { buildTool } from '../tool.factory';
 import { GraphStore } from '../../graph/graph.store';
 import { GraphNode, IGraphStore } from '../../graph/models';
 import { ImpactEngine } from '../../graph/impact.engine';
-import { fmtNode, searchNodes, resolveNodeId } from '../../graph/node.search';
+import { fmtNode, discoverNodes, resolveNodeId } from '../../graph/node.search';
 import { readSymbolSource } from '../../graph/symbol.source';
 import { planContext } from '../../graph/context.planner';
 import { getTopNodes } from '../../graph/pagerank';
@@ -118,7 +118,7 @@ Prefix any query with \`repo:<name>\` to run it against another registered repo'
         return `Most central ${top.length} nodes (use these names with READ_SYMBOL / GET_DEPENDENTS / BLAST_RADIUS):\n` +
           top.map(r => `- ${r.type} ${r.label}${r.filePath ? ` (${r.filePath})` : ''}`).join('\n');
       }
-      const hits = searchNodes(store, target);
+      const hits = discoverNodes(store, target);
       if (hits.length === 0) return `No nodes match "${target}".` + graphOrientation(store);
       return `Found ${hits.length} node(s) for "${target}":\n` + hits.map(n => '- ' + fmtNode(n)).join('\n');
     }

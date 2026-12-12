@@ -1,3 +1,4 @@
+import { prepareTestLoopback } from '../../sandbox/test.loopback';
 import { commandPreview } from '../../utils/command.output';
 import { currentRun, RunReplayRefusal, type RunStep } from '../../core/run.checkpoint';
 import { checkpointVerificationCommand, javascriptRepairCheck, packageRepairDirectory, runCheckpointVerification, verificationBootId } from '../../core/run.verification';
@@ -112,7 +113,7 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
 - Chain dependent commands with \`&&\`. Each call is a fresh subshell.
 - NEVER run interactive commands — they produce no output and hang until the timeout kills them: no \`git rebase -i\`, no editors (vim/nano), no commands that prompt for input. Use non-interactive flags (\`-y\`, \`--no-edit\`, \`CI=1\`).
 - LONG-RUNNING work (a build, a full test suite, a dev server, anything over ~30s): set \`background: true\`. The command becomes a tracked background task — you get a task id immediately, the user sees it in the task panel, and its output/result arrive via the task system (inspect with the TasksTool or /tasks). Do NOT run watch modes or servers in the foreground.
-- Run checks directly. Long output keeps the beginning and end. Piping to head, tail or grep can hide a failing exit code.
+- Run checks directly in the current directory. Omit redundant cd, 2>&1 and pipes to head, tail or grep. Both streams are captured and long outputs keep both ends. Pipes can hide a failing exit code.
 - Use \`~\` for home directory — it will be resolved.
 - Quote paths with spaces using double quotes.
 - Git: never force-push or reset --hard unless explicitly asked; never commit unless asked.`,
@@ -168,6 +169,7 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
     const timeoutMs = Number.isFinite(rawTimeout)
       ? Math.min(Math.max(0, Math.floor(rawTimeout)), 600_000)
       : 30_000;
+    let loopback: ReturnType<typeof prepareTestLoopback>;
     let verificationGeneration: number | undefined;
     let workspaceRevision: string | null | undefined;
     let revisionRoot: string | undefined;
@@ -210,7 +212,8 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       // When sandboxing is on (B3), run the command under the OS sandbox binary (sandbox-exec on
       // macOS, bwrap on Linux) via execFile so the profile + the command pass as discrete argv (no
       // shell re-quoting). Otherwise run it through the shell exactly as before.
-      const sbArgv = flArgv ?? sandboxArgv(cmd, checkCwd);
+      loopback = prepareTestLoopback(cmd, checkCwd);
+      const sbArgv = flArgv ?? sandboxArgv(cmd, checkCwd, loopback?.dir);
       const sbBin = sbArgv ? sandboxBin() : null;
       // signal: when the user hits esc mid-turn, the agent loop aborts it and Node kills this child
       // process immediately instead of waiting out the command / its timeout.
@@ -220,6 +223,7 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
         // Floored episodes (even soft-bypassed ones) never expose the parent env to children.
         env: colourlessEnv((floorRoot() || process.env.BIMAX_THREAD_ROOT) ? floorChildEnv() : process.env),
       };
+      if (loopback && sbBin === 'sandbox-exec') execOpts.env.NODE_OPTIONS = '--require=' + loopback.preload;
       const durable = recorder?.tracksVerification && step && timeoutMs > 0 && (general || checkpointVerificationCommand(command))
         && currentCwd === process.env.BIMAX_THREAD_ROOT;
       if (step?.retryOf && !durable) throw classifiedError('The saved verification no longer meets the conditions for a tracked retry.', 'interrupted');
@@ -318,6 +322,8 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       const wrapped: any = classifiedError(`Bash execution failed: ${e.message}${binNote ? `\n${binNote}` : ''}`, 'external');
       wrapped.cause = e;
       throw wrapped;
+    } finally {
+      loopback?.dispose();
     }
   }
 }, governor);

@@ -169,3 +169,14 @@ test('configuration notices update settings without replacing progress or enteri
  expect(store.domains.settings.getSnapshot().notices).toMatchObject({'pricing:provider/model':{text:'Spend is estimated.'}});
  expect(settings).toHaveBeenCalledTimes(1);expect(stream.mock.calls).toHaveLength(before);
 });
+
+test('replacing a discarded stream with identical text still changes the live response identity', () => {
+  const store = new EngineStore();
+  const first = { itemId: 'commentary', turnId: 'turn', sequence: 0, offset: 0, timestamp: '2026-12-12T00:00:00Z' };
+  store.dispatch(event('stream_token', 'Here', first));
+  const before = store.domains.stream.getSnapshot();
+  store.dispatch(event('stream_discard', first));
+  store.dispatch(event('stream_token', 'Here', { ...first, itemId: 'answer', sequence: 1 }));
+  expect(before.streamItemId).toBe('commentary');
+  expect(store.domains.stream.getSnapshot()).toMatchObject({ streaming: 'Here', streamItemId: 'answer' });
+});

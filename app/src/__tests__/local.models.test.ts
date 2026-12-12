@@ -74,7 +74,7 @@ describe('local model discovery', () => {
     // entry sits beside them — only the listed Ollama model may come back.
     hubEntry('Org/Real', 2_000_000);
     jest.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      if (String(input) !== 'http://localhost:11434/api/tags') throw new Error('connection refused');
+      if (String(input) !== 'http://127.0.0.1:11434/api/tags') throw new Error('connection refused');
       return {
         ok: true,
         json: async () => ({ models: [{ name: 'qwen2.5:0.5b', size: 397_821_319 }, { size: 1 }] }),
@@ -84,7 +84,7 @@ describe('local model discovery', () => {
     const report = await discoverLocalModels();
     const ollama = report.runtimes.find((r: { id: string }) => r.id === 'ollama');
     expect(ollama.running).toBe(true);
-    expect(ollama.baseURL).toBe('http://localhost:11434/v1');
+    expect(ollama.baseURL).toBe('http://127.0.0.1:11434/v1');
     expect(report.servable.map((m: { id: string }) => m.id)).toEqual(['qwen2.5:0.5b']);
   });
 });

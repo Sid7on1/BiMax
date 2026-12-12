@@ -160,6 +160,13 @@ export function rpmFor(provider: LlmProvider, env: NodeJS.ProcessEnv = process.e
 }
 
 function keysForProvider(provider: LlmProvider): KeyConfig[] {
+  // A desktop discovery selection is keyless and pinned to the runtime
+  // queried by the picker, even when a previous hosted proxy is configured.
+  if (provider.keyless && provider.name === process.env.BIMAX_DESKTOP_PROVIDER &&
+      (provider.name === 'ollama' || provider.name === 'lmstudio')) {
+    return [{ keyStr: LOCAL_PLACEHOLDER_KEY, model: provider.defaultModel,
+      baseURL: provider.baseURL, provider: provider.name, label: provider.name + ' (local)', rpm: 0 }];
+  }
   const envVal = process.env[provider.apiKeyEnv];
   // A local server has no account and therefore no key. Returning an empty pool here is what used
   // to make the local path unusable without an undocumented env var: the rotation was empty, so

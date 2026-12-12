@@ -10,9 +10,11 @@ import {
 } from './run.verification';
 import { reportedNodeTests } from '../mind/outcome.sensor';
 import { isEvidenceCommand, isPythonUnittestCommand } from '../mind/epistemic.ledger';
+import { isReplayActive } from './replay.scope';
 import { MAX_RUN_STEPS, stageFiles, validRepairStages, type RepairStage } from './run.stages';
 import type { RunTokenPhase } from '../governor/token.ledger';
 import { generalRepairOutputMatches, type GeneralRepairCheck } from './general.repair.check';
+import { reviewGeneration } from '../review/review.generation';
 import { captureWorkspaceRevision, captureWorkspaceRevisions } from '../review/workspace.revision';
 import { normalizePatchArguments } from '../tools/edit.arguments';
 
@@ -34,6 +36,7 @@ export interface RunStep {
   passedTests?: number;
   checkConfirmed?: true;
   workspaceRevision?: string | null;
+  verificationGeneration?: number;
   job?: VerificationJob;
   retryTimeout?: number;
   retryOf?: string;
@@ -64,6 +67,7 @@ export interface RunCheckpoint {
 }
 export type RunTimeline = Pick<RunCheckpoint, 'id' | 'title' | 'status' | 'recovery' | 'verification' | 'pendingCheck'> & {
   verificationStale?: boolean;
+  verificationUnknown?: boolean;
   approvedStages?: RepairStage[];
   usage?: RunTokenPhase[];
   steps: (Pick<RunStep, 'id' | 'label' | 'kind' | 'state' | 'exitCode' | 'passedTests' | 'checkConfirmed' | 'retryOf'> & { verifying?: boolean })[];
@@ -76,10 +80,14 @@ const MAX_HASH_BYTES = 8 * 1024 * 1024;
 const ID = /^[\w-]{1,80}$/;
 const HASH = /^[a-f0-9]{64}$/;
 const planDigest = (stages: RepairStage[]) => createHash('sha256').update(JSON.stringify(stages)).digest('hex');
-const READS = new Set(['ReadFileTool', 'ToolSearchTool', 'GrepTool', 'GlobTool', 'ListDirectoryTool', 'CodeSearchTool', 'SearchCodeTool']);
+const READS = new Set(['ReadFileTool', 'ToolSearchTool', 'GrepTool', 'GlobTool', 'ListDirectoryTool', 'CodeSearchTool', 'SearchCodeTool',
+  'GraphQueryTool', 'GraphContextTool', 'ComposerSearchTool']);
+export const checkpointRead = (tool: string, declared = false) => declared || READS.has(tool);
 const EDITS = new Set(['EditFileTool', 'WriteFileTool', 'MultiEditTool']);
 const context = new AsyncLocalStorage<RunRecorder>();
-export const currentRun = () => context.getStore();
+// Nested replay has its own async scope but still inherits the caller's
+// AsyncLocalStorage. Never lend the live recorder to a recorded tool.
+export const currentRun = () => isReplayActive() ? undefined : context.getStore();
 export const runCheckpointFile = (directory: string, threadId: string) => {
   if (!ID.test(threadId)) throw new Error('Invalid conversation ID');
   return path.join(directory, `${threadId}.json`);
@@ -118,7 +126,7 @@ export function readRunCheckpoint(file: string, root: string): RunCheckpoint | n
 
 export function writeRunCheckpoint(file: string, checkpoint: RunCheckpoint): void {
   const contents = JSON.stringify(checkpoint);
-  if (Buffer.byteLength(contents) > MAX_BYTES) throw new Error('Run checkpoint is too large');
+  if (Buffer.byteLength(contents) > MAX_BYTES) throw new CheckpointLimitError('The run checkpoint reached its storage limit.');
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
@@ -156,6 +164,13 @@ export function recordedEdits(step: RunStep): Array<{ path: string; hash: string
   return step.edits ?? (step.path && step.hash ? [{ path: step.path, hash: step.hash }] : []);
 }
 
+function rejectedTargets(step: RunStep): Array<{ path: string; fingerprint: string }> {
+  if (step.kind !== 'edit' || step.state !== 'failed') return [];
+  if (step.tool === 'MultiEditTool') return step.rejectedEdits ?? [];
+  return step.tool === 'EditFileTool' && step.path && step.rejectedEditFingerprint
+    ? [{ path: step.path, fingerprint: step.rejectedEditFingerprint }] : [];
+}
+
 type EditBaseline = NonNullable<ReturnType<typeof fileHash>>;
 
 function collectEditBaselines(root: string, tool: string, args: Record<string, unknown>): EditBaseline[] {
@@ -171,6 +186,23 @@ function collectEditBaselines(root: string, tool: string, args: Record<string, u
 }
 
 export class RunReplayRefusal extends Error {}
+class CheckpointLimitError extends Error {}
+
+// Do not show raw filesystem errors (paths, temp filenames) in the conversation.
+export function checkpointFailure(error: unknown, started: boolean, toolFailure = false): string {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  const kind = (error as { errorClass?: string } | undefined)?.errorClass;
+  const reason = error instanceof CheckpointLimitError ? error.message
+    : toolFailure && (kind === 'timeout' || code === 'ETIMEDOUT') ? 'The operation timed out.'
+    : toolFailure && (code === 'ENOSPC' || code === 'EDQUOT') ? 'The operation ran out of disk space.'
+    : toolFailure ? 'Bimax could not confirm the operation’s result.'
+    : code === 'ENOSPC' || code === 'EDQUOT' ? 'There is no space to save the run checkpoint.'
+    : code === 'EACCES' || code === 'EPERM' || code === 'EROFS' ? 'Bimax cannot write to its checkpoint folder.'
+    : started ? 'Bimax could not confirm the operation’s result.' : 'Bimax could not save the run checkpoint.';
+  return reason + (started
+    ? ' The operation may have changed files. Inspect the changes before retrying.'
+    : ' The requested operation did not start.');
+}
 
 export interface VerificationRetry { stepId: string; command: string; timeout: number }
 
@@ -265,10 +297,8 @@ export class RunRecorder {
     return !!last && last.state !== 'started' && !last.checkConfirmed && !!savedGeneralCheck(this.value, last);
   }
 
-  private readonly priorEdits: boolean;
   constructor(private file: string, private value: RunCheckpoint, private continuing = false, private retry?: VerificationRetry,
     private onSaved?: (id: string) => void, deferUntilEffect = false) {
-    this.priorEdits = value.steps.some(step => step.kind === 'edit');
     if (!deferUntilEffect) this.save();
   }
   within<T>(fn: () => T): T { return context.run(this, fn); }
@@ -329,7 +359,15 @@ export class RunRecorder {
   }
 
   /** Begin a durable run when the agent actually attempts an edit or a verifiable command. */
-  recordTool(tool: string, args: Record<string, unknown>): RunStep | undefined {
+  recordTool(tool: string, args: Record<string, unknown>, readOnly = false): RunStep | undefined {
+    if (isReplayActive()) return undefined;
+    // Reads already have a transcript. They cannot invalidate a receipt or
+    // need duplicate-write protection. Keep plan and resume admission guards.
+    if (checkpointRead(tool, readOnly)) {
+      this.assertReady();
+      if (this.retry) throw new RunReplayRefusal('Resume can only retry the interrupted verification once per attempt.');
+      return undefined;
+    }
     const edit = EDITS.has(tool);
     const command = tool === 'BashTool' && args.background !== true && typeof args.command === 'string'
       ? normalizeVerificationCommand(args.command) : '';
@@ -340,12 +378,17 @@ export class RunRecorder {
     return this.begin(tool, args);
   }
 
-  begin(tool: string, args: Record<string, unknown>): RunStep {
+  private assertReady(): void {
     if (this.blocked) throw new Error('The run checkpoint could not be saved. No further tools were started.');
     if (this.stalePlan) throw new RunReplayRefusal('Review a new plan before making more changes.');
     if (this.awaitingPlanApproval) throw new RunReplayRefusal('Approve the repair plan before starting tools.');
     if (this.stoppedVerification) throw new RunReplayRefusal('Verification was interrupted. Choose Resume to retry the saved check.');
-    if (this.value.steps.length >= MAX_RUN_STEPS) throw new Error('This run reached its checkpoint limit. Review the recorded work before continuing.');
+  }
+
+  begin(tool: string, args: Record<string, unknown>): RunStep {
+    this.assertReady();
+    if (this.value.steps.length >= MAX_RUN_STEPS)
+      throw new CheckpointLimitError('This run reached its ' + MAX_RUN_STEPS + '-step checkpoint limit.');
     args = normalizePatchArguments(tool, args) as Record<string, unknown>;
     const kind = READS.has(tool) ? 'read' : EDITS.has(tool) ? 'edit' : tool === 'BashTool' ? 'command' : 'other';
     const location = typeof args.path === 'string' ? args.path : typeof args.file_path === 'string' ? args.file_path : undefined;
@@ -376,8 +419,14 @@ export class RunRecorder {
       const permitsFirstCheck = kind === 'command' && typeof args.command === 'string' && args.background !== true
         && checkpointVerificationCommand(args.command) && !this.value.steps.some(step => step.kind === 'command')
         && (!this.value.verificationCommand || normalizeVerificationCommand(args.command) === this.value.verificationCommand);
-      const permitsFirstEdit = editStart.length > 0 && !this.priorEdits
-        && !this.value.steps.some(step => step.kind === 'command' || step.kind === 'edit');
+      // Recheck at admission too. A failed validation cannot consume the
+      // first write, nor authorize different targets after recovery.
+      const permitsFirstEdit = editStart.length > 0 && this.value.steps.every(step => {
+        if (step.kind === 'read') return true;
+        const targets = rejectedTargets(step);
+        return targets.length === editStart.length && editStart.every(file =>
+          targets.some(target => target.path === file.path && target.fingerprint === file.fingerprint));
+      });
       if (!permitsFirstEdit && !permitsFirstCheck) throw new RunReplayRefusal(
         'Resume preserved the previous effects. This tool call was refused before execution. Use the saved results and do only the remaining verification.');
     }
@@ -407,6 +456,7 @@ export class RunRecorder {
     if (step.kind !== 'command' || step.background || step.state !== 'started' || step.job) throw new Error('Verification was already admitted.');
     const job: VerificationJob = { id: step.id, deadline: Date.now() + timeout + 3000, bootId, phase: 'prepared' };
     step.job = job;
+    step.verificationGeneration = reviewGeneration();
     // The label can serve as exact replay data only when it contains the entire approved invocation.
     if (command.trim() === step.label && checkpointVerificationCommand(command)) step.retryTimeout = timeout;
     this.save();
@@ -524,7 +574,7 @@ export class RunRecorder {
   }
 
   settle(status: RunOutcome, pendingCheck?: string): void {
-    if (!this.persisted) return;
+    if (!this.persisted && (!pendingCheck || pendingCheck !== this.value.verificationCommand)) return;
     this.value.status = this.awaitingPlanApproval || this.stalePlan ? 'needs-review' : this.stoppedVerification ? 'interrupted' : status;
     if (this.awaitingPlanApproval) this.value.recovery = 'Submit the repair again to review a fresh plan.';
     if (this.stalePlan) this.value.recovery = 'The workspace changed after plan review. Review a new plan before resuming.';
@@ -649,8 +699,29 @@ export async function reconcileRun(checkpoint: RunCheckpoint): Promise<{
       : `${files.length === 1 ? 'The edit to' : 'The edits to'} ${files.join(', ')} ${files.length === 1 ? 'is' : 'are'} saved. Run ${stage.command}.`;
     return { complete: false, resumable: true, note: [...done, `Stage ${finished + 1} is pending. ${next}`].join('\n\n') };
   }
-  const effects = checkpoint.steps.filter(step => step.kind !== 'read');
+  const effects: RunStep[] = [];
   const uncertain = { complete: false, note: 'A step may have had an effect before the interruption. Review the workspace before giving Bimax a new instruction.' };
+  // A validation refusal proven to precede any write is not an unknown
+  // effect. Recheck the fingerprint unless a later confirmed edit supersedes
+  // it (the latest postimage is independently checked below).
+  const rejected = new Map<string, string>();
+  for (const step of checkpoint.steps) {
+    if (step.kind === 'read') continue;
+    if (step.kind === 'edit' && step.state === 'failed') {
+      const proofs = rejectedTargets(step);
+      if (!proofs.length) return uncertain;
+      for (const { path, fingerprint } of proofs) {
+        if (!/^[0-9a-f]{64}$/.test(fingerprint) || (rejected.has(path) && rejected.get(path) !== fingerprint)) return uncertain;
+        rejected.set(path, fingerprint);
+      }
+      continue;
+    }
+    if (step.kind === 'edit' && step.state === 'finished') {
+      for (const edit of recordedEdits(step)) rejected.delete(edit.path);
+    }
+    effects.push(step);
+  }
+  if (rejectedEditDrift(checkpoint.root, rejected)) return uncertain;
   const relevant = effects.at(-1);
   const retry = checkpoint.verify && relevant?.state === 'interrupted'
     && (!checkpoint.verificationCommand || normalizeVerificationCommand(relevant.label) === checkpoint.verificationCommand)
@@ -688,8 +759,12 @@ export async function reconcileRun(checkpoint: RunCheckpoint): Promise<{
     && normalizeVerificationCommand(check.command) !== checkpoint.verificationCommand) {
     return { complete: false, note: 'The requested verification has no confirmed result. Open Review to inspect the recorded work.' };
   }
-  if ((checkpoint.repair && !edits.size) || (checkpoint.verify && (!check || check.step !== relevant?.id)) || !effects.length) {
-    return { complete: false, resumable: !effects.some(step => step.kind === 'command'), note: 'Recorded work was checked. Verification or implementation is still pending.' };
+  if (lastEffect !== relevant || (checkpoint.repair && !edits.size) || (checkpoint.verify && (!check || check.step !== relevant?.id)) || !effects.length) {
+    const saved = edits.size ? 'Saved edits match the files on disk.' : 'No completed edit was confirmed.';
+    const pending = relevant?.kind === 'command' && relevant.exitCode
+      ? 'The last command exited with code ' + relevant.exitCode + '. Review the recorded output before continuing.'
+      : checkpoint.verificationCommand ? 'The requested check has no confirmed result.' : 'The run stopped before a final response.';
+    return { complete: false, resumable: !effects.some(step => step.kind === 'command'), note: saved + ' ' + pending };
   }
   // Arbitrary commands alone cannot establish that the user's intent was achieved.
   if (!check || check.step !== relevant?.id) {

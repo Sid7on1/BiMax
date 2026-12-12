@@ -196,6 +196,7 @@ declare global {
         onAdaptiveChanged: (cb: (snapshot: AdaptiveRuntimeSnapshot) => void) => () => void;
       };
       git: {
+        browse: BimaxApi['git']['browse'];
         status: () => Promise<StampedGitStatus | null>;
         diff: (file: string, untracked: boolean) => Promise<string>;
         branches: () => Promise<{ current: string; all: string[] }>;

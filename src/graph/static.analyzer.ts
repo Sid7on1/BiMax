@@ -1,11 +1,16 @@
 import * as ts from 'typescript';
 import * as path from 'path';
-import * as fs from 'fs';
 import { minimatch } from 'minimatch';
 import { IGraphStore, GraphNode, GraphEdge, NodeType, EdgeType } from './models';
 import { Logger } from '../utils';
 import { GraphStore } from './graph.store';
 import { publishFileGraph } from './file.graph';
+
+function isTextValue(node: ts.Expression): boolean {
+  if (ts.isParenthesizedExpression(node)) return isTextValue(node.expression);
+  if (ts.isConditionalExpression(node)) return isTextValue(node.whenTrue) && isTextValue(node.whenFalse);
+  return ts.isStringLiteralLike(node);
+}
 
 export interface IStaticAnalyzer {
   analyzeProject(): void;
@@ -120,7 +125,7 @@ export class StaticAnalyzer implements IStaticAnalyzer {
    * declaration's first line as a short signature. Lets the graph point the agent at the
    * exact span of a symbol so it can read just that symbol instead of the whole file.
    */
-  private locOf(node: ts.Node, sourceFile: ts.SourceFile): { startLine: number; endLine: number; signature: string } {
+  private locOf(node: ts.Node, sourceFile: ts.SourceFile): { startLine: number; endLine: number; signature: string; jsxTags?: string[] } {
     const start = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
     const end = sourceFile.getLineAndCharacterOfPosition(node.getEnd());
     const declaration = node.getText(sourceFile);
@@ -128,7 +133,25 @@ export class StaticAnalyzer implements IStaticAnalyzer {
     let signature = firstLine.length > 200 ? firstLine.slice(0, 197) + '...' : firstLine;
     // Detach the <=200 UTF-16 units from large bodies; sliced strings can retain source text.
     if (declaration.length > 4096) signature = Buffer.from(signature, 'utf16le').toString('utf16le');
-    return { startLine: start.line + 1, endLine: end.line + 1, signature };
+    const tags = new Set<string>();
+    if (sourceFile.languageVariant === ts.LanguageVariant.JSX && ts.isFunctionLike(node)) {
+      const collect = (child: ts.Node): void => {
+        if (tags.size >= 32) return;
+        if (ts.isJsxOpeningElement(child) || ts.isJsxSelfClosingElement(child)) {
+          // Match the words in a request against the public inputs of a
+          // rendered component as well as intrinsic control names. No values.
+          if (ts.isIdentifier(child.tagName) && /^[a-z]/.test(child.tagName.text)) tags.add(child.tagName.text.slice(0, 64));
+          for (const attr of child.attributes.properties) {
+            if (tags.size >= 32) break;
+            if (ts.isJsxAttribute(attr) && ts.isIdentifier(attr.name)) tags.add(attr.name.text.slice(0, 64));
+          }
+        }
+        ts.forEachChild(child, collect);
+      };
+      ts.forEachChild(node, collect);
+    }
+    return { startLine: start.line + 1, endLine: end.line + 1, signature,
+      ...(tags.size ? { jsxTags: [...tags] } : {}) };
   }
 
   private extractNodes(sourceFile: ts.SourceFile) {
@@ -262,31 +285,73 @@ export class StaticAnalyzer implements IStaticAnalyzer {
     const relPath = this.getRelativePath(sourceFile.fileName);
     const fileNodeId = `file:${relPath}`;
 
+    const imports = new Map<ts.ImportDeclaration, GraphEdge>();
+    const imported = (id: ts.Identifier) => {
+      const symbol = typeChecker.getSymbolAtLocation(id);
+      const binding = symbol?.declarations?.[0];
+      if (!symbol || !binding || !(ts.isImportSpecifier(binding) || ts.isImportClause(binding))) return undefined;
+      const declaration = ts.isImportSpecifier(binding) ? binding.parent.parent.parent : binding.parent;
+      const edge = ts.isImportDeclaration(declaration) && imports.get(declaration);
+      return edge ? { edge, symbol, binding } : undefined;
+    };
     const visit = (node: ts.Node) => {
       // Find the most granular container for this node
       const currentContainerId = this.findNearestContainerId(node, relPath, fileNodeId);
 
-      // Detect Imports
-      if (ts.isImportDeclaration(node)) {
-        const moduleSpecifier = node.moduleSpecifier;
-        if (ts.isStringLiteral(moduleSpecifier)) {
-          const importPath = moduleSpecifier.text;
-          
-          // Heuristic: If it's a relative path, try to resolve to a file node
-          if (importPath.startsWith('.')) {
-            let resolvedExt = '';
-            const absoluteImportDir = path.dirname(sourceFile.fileName);
-            const resolvedPath = path.resolve(absoluteImportDir, importPath);
-            
-            // Basic resolution (very simplified, usually TS Compiler API does this better)
-            if (fs.existsSync(resolvedPath + '.ts')) resolvedExt = '.ts';
-            else if (fs.existsSync(path.join(resolvedPath, 'index.ts'))) resolvedExt = '/index.ts';
+      if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) &&
+          node.moduleSpecifier.text.startsWith('.')) {
+        // Use the project's own resolution, including JSX and directory entry points.
+        const target = typeChecker.getSymbolAtLocation(node.moduleSpecifier)?.declarations?.find(ts.isSourceFile);
+        if (target && !target.isDeclarationFile && !this.isExcluded(target.fileName)) {
+          const file = this.getRelativePath(target.fileName);
+          if (!path.isAbsolute(file) && !file.startsWith('..' + path.sep)) {
+            const edge: GraphEdge = { sourceId: fileNodeId, targetId: 'file:' + file, type: 'IMPORTS' };
+            imports.set(node, edge);
+            this.addEdge(edge);
+          }
+        }
+      }
 
-            if (resolvedExt) {
-              const targetRelPath = this.getRelativePath(resolvedPath + resolvedExt);
-              const targetNodeId = `file:${targetRelPath}`;
-              this.addEdge({ sourceId: fileNodeId, targetId: targetNodeId, type: 'IMPORTS' });
+      if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && ts.isIdentifier(node.tagName)) {
+        const link = imported(node.tagName);
+        if (link) {
+          const { edge, binding } = link;
+          const symbol = ts.isImportSpecifier(binding) ? (binding.propertyName ?? binding.name).text : 'default';
+          for (const attr of node.attributes.properties) {
+            if (!ts.isJsxAttribute(attr) || !ts.isIdentifier(attr.name) || !attr.initializer) continue;
+            const value = ts.isJsxExpression(attr.initializer) ? attr.initializer.expression : attr.initializer;
+            if (!value || !isTextValue(value)) continue;
+            // Keep only the shape of sibling calls, never the actual copy.
+            const meta = edge.metadata ??= {};
+            const uses: string[] = meta.textProps ??= [];
+            const key = symbol + '.' + attr.name.text;
+            if (uses.length >= 32 || uses.includes(key)) continue;
+            uses.push(key);
+            // A literal alone doesn't establish an API. Resolve the attribute
+            // against the component at this JSX site, without storing values.
+            const field = typeChecker.getContextualType(node.attributes)?.getProperty(attr.name.text);
+            const decl = field?.valueDeclaration;
+            if (decl && ts.isPropertySignature(decl) && decl.questionToken &&
+                decl.type?.kind === ts.SyntaxKind.StringKeyword) {
+              (meta.optionalStrings ??= []).push(key);
             }
+          }
+        }
+      }
+
+      // A member on an imported data object can look like a filename. Resolve
+      // aliases (including re-exports) using the program already in memory.
+      // Record the import origin, never the JSON content or literal types.
+      if (sourceFile.languageVariant === ts.LanguageVariant.JSX && ts.isPropertyAccessExpression(node)
+          && ts.isIdentifier(node.expression) && ts.isIdentifier(node.name)) {
+        const link = imported(node.expression);
+        const data = link && typeChecker.getAliasedSymbol(link.symbol).declarations?.[0]?.getSourceFile();
+        if (link && data && (data.flags & ts.NodeFlags.JsonFile) && !this.isExcluded(data.fileName)) {
+          const file = this.getRelativePath(data.fileName);
+          if (!path.isAbsolute(file) && !file.startsWith('..' + path.sep)) {
+            const sources: { member: string; file: string }[] = (link.edge.metadata ??= {}).dataMembers ??= [];
+            const member = node.expression.text + '.' + node.name.text;
+            if (sources.length < 8 && !sources.some(item => item.member === member)) sources.push({ member, file });
           }
         }
       }

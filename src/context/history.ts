@@ -18,14 +18,14 @@ export function isHumanRequest(message: Message): boolean {
 }
 
 export function activeHumanMessages(messages: readonly Message[]): Message[] {
-  const latest = latestHumanRequest(messages);
-  if (!latest) return [];
-  if (latest.origin !== 'steering') return [latest];
+  const active: Message[] = [];
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    if (message.origin !== 'steering' && isHumanRequest(message)) return [message, latest];
+    if (!isHumanRequest(message)) continue;
+    active.push(message);
+    if (message.origin !== 'steering') break;
   }
-  return [latest];
+  return active.reverse();
 }
 
 /**

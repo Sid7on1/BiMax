@@ -37,7 +37,8 @@ export class FailedVerificationCache {
     if (!checkpointVerificationCommand(normalizeVerificationCommand(command))) return undefined;
     const target = verificationInputTarget(command);
     const key = JSON.stringify([cwd, target.key]);
-    const capture = () => target.entry ? verificationInputs(cwd, target.entry, signal)
+    const capture = () => target.entry || target.key === 'npm test' || target.key === 'npm run test'
+      ? verificationInputs(cwd, target.entry, signal)
       : target.key === 'npm run lint' ? lintInputs(cwd, signal) : Promise.resolve(undefined);
     const compare = (previous: Failure, current: VerificationInputs | undefined) => {
       const refuse = (message: string) => ({ exitCode: previous.exitCode, message: message + '\nPrevious check output:\n' + previous.output });
@@ -49,6 +50,7 @@ export class FailedVerificationCache {
         const before = previous.inputs.get(file);
         if (!before || before.mode !== after.mode) return { refusal: refuse(CHANGED_INPUTS), fresh: false };
         if (before.hash === after.hash) continue;
+        if (!target.entry && file.endsWith('/package.json')) return { refusal: refuse(CHANGED_INPUTS), fresh: false };
         const edit = this.ownEdits.get(file);
         if (edit?.hash !== after.hash || edit.generation <= previous.editGeneration)
           return { refusal: refuse(CHANGED_INPUTS), fresh: false };

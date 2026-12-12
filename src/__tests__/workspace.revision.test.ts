@@ -60,3 +60,33 @@ test('covers plain folders and refuses unresolved inputs that could escape the s
   await fs.symlink('../outside', path.join(root, 'outside'));
   expect(await captureWorkspaceRevision(root)).toBeNull();
 });
+
+test('ignores only untracked root user model writes', async () => {
+  execFileSync('git', ['init', '-q', root]);
+  const initial = await captureWorkspaceRevision(root);
+  const file = path.join(root, '.bimax', 'user-model.json');
+  await fs.mkdir(path.dirname(file));
+  await fs.writeFile(file, '{}');
+  expect(await captureWorkspaceRevision(root)).toBe(initial);
+  execFileSync('git', ['-C', root, 'add', '-f', '.bimax/user-model.json']);
+  const tracked = await captureWorkspaceRevision(root);
+  expect(tracked).not.toBe(initial);
+  await fs.writeFile(file, '{"tracked":true}');
+  expect(await captureWorkspaceRevision(root)).not.toBe(tracked);
+});
+
+test('offline replay bookkeeping cannot stale a check, but tracked or unrelated lab files still can', async () => {
+  execFileSync('git', ['init', '-q', root]);
+  const initial = await captureWorkspaceRevision(root);
+  const lab = path.join(root, '.bimax', 'harness-lab');
+  const record = path.join(lab, 'cx-a00123456789.json');
+  await fs.mkdir(lab, { recursive: true });
+  for (const file of [record, record + '.tmp-123-abc123', path.join(lab, '.eval.lock'), path.join(root, '.bimax', 'harness-patches.json')])
+    await fs.writeFile(file, '{}');
+  expect(await captureWorkspaceRevision(root)).toBe(initial);
+  execFileSync('git', ['-C', root, 'add', '-f', record]);
+  const tracked = await captureWorkspaceRevision(root);
+  expect(tracked).not.toBe(initial);
+  await fs.writeFile(path.join(lab, 'input.js'), 'input');
+  expect(await captureWorkspaceRevision(root)).not.toBe(tracked);
+});

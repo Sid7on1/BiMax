@@ -11,12 +11,14 @@
 //   • the desktop app — a worker thread inside the app's process, handed a MessagePort to speak on (the monolith,
 //     record 64). Since M4 (2026-09-30) that is the only way: the separate engine process that spoke NDJSON on
 //     stdin/stdout is gone, and an engine started without the app's port stops at once and says why.
-//   • itself — a one-shot sub-agent carrying BIMAX_SUBAGENT_CONFIG.
-// Every mode is chosen by ENVIRONMENT, never by argv, so there is no argument surface to drift.
+//   • itself — a one-shot sub-agent carrying BIMAX_SUBAGENT_CONFIG, or an offline evaluation
+//     worker with no app transport, credentials, or live run state.
+// Modes are selected by the host through worker data or environment, never argv.
 
 // FIRST, before any other module runs: an engine hosted as a worker thread in the app's process (the monolith,
 // record 64) gets a working folder of its own. Does nothing on the main thread (a sub-agent re-exec, a test).
 import './engine/worker.folder';
+import { isMainThread, workerData } from 'node:worker_threads';
 
 // Buffer boot logs so they don't fight the front-end for stdout during boot
 const bootLogs: string[] = [];
@@ -39,8 +41,13 @@ import dotenv from 'dotenv';
 import { stateDir } from './utils/state.dir';
 import { redactSecrets } from './security/secret.scan';
 import { loadGlobalEnv } from './engine/env.loader';
-loadGlobalEnv();
-dotenv.config();
+// Recorded evaluations run in a fresh isolate. They must not load the user's
+// environment, the project's .env, the live host port or the provider container.
+const offlineLab = !isMainThread && workerData?.bimaxOfflineLab === true;
+if (!offlineLab) {
+  loadGlobalEnv();
+  dotenv.config();
+}
 // The egress perimeter goes up the instant the environment is readable and before any other module
 // gets a chance to open a socket. It is what makes "nothing leaves the premises" a property of the
 // process rather than a promise about sixteen call sites. See security/egress.perimeter.ts.
@@ -114,6 +121,12 @@ process.on('unhandledRejection', (reason, promise) => {
 });
 
 async function main() {
+  if (offlineLab) {
+    const { HarnessTuner } = await import('./mind/harness.tuner');
+    await new HarnessTuner(workerData.bimaxEngineRoot).labPass();
+    process.exit(0);
+  }
+
   // Sub-agent SUBPROCESS mode: the engine re-execs itself with BIMAX_SUBAGENT_CONFIG to run a
   // sub-agent (worker_threads can't carry their deps inside a bundled engine; a full re-exec can).
   // Intercept before ANY engine boot — this process is a one-shot worker, not a front-end's engine.

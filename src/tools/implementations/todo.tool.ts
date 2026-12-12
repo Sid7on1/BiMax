@@ -89,6 +89,7 @@ export function getTodoPromptBlock(): string {
 
 export const createTodoWriteTool = (governor: IGovernor) => buildTool({
   name: 'TodoWriteTool',
+  sessionOnly: true,
   description: `Maintains a structured task checklist for the current session. Use it for any multi-step work (3+ steps) so the user can see progress at a glance.
 
 # Instructions

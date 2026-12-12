@@ -13,6 +13,7 @@ export interface GraphNode {
   // they are re-indexed.
   startLine?: number;
   endLine?: number;
+  jsxTags?: string[]; // Bounded structural hints for symptom search, never source text.
   signature?: string; // The declaration's first line (e.g. `function foo(a: number): void`)
 
   // Semantic Metadata (Populated by LLM in Phase 2)

@@ -117,13 +117,17 @@ export function buildOfflineProfile(cwd: string): string {
   ].join('\n');
 }
 
-function isolatedProjectProfile(cwd: string): string {
+function isolatedProjectProfile(cwd: string, ipc?: string): string {
+  const scratch = path.join(path.dirname(cwd), 'scratch');
+  const privateIPC = ipc && !isSovereign() && !floorRoot() && path.dirname(ipc) === scratch &&
+    /^ipc-[a-zA-Z0-9]{6}$/.test(path.basename(ipc));
   return [
     '(version 1)',
     '(allow default)',
     '(deny network*)',
     '(deny file-write*)',
-    `(allow file-write* (subpath ${JSON.stringify(cwd)}) (subpath ${JSON.stringify(path.join(path.dirname(cwd), 'scratch'))})`,
+    ...(privateIPC ? [`(allow network-bind network-outbound (subpath ${JSON.stringify(ipc)}))`] : []),
+    `(allow file-write* (subpath ${JSON.stringify(cwd)}) (subpath ${JSON.stringify(scratch)})`,
     '  (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty"))',
   ].join('\n');
 }
@@ -133,7 +137,7 @@ function isolatedProjectProfile(cwd: string): string {
  * to run `command` sandboxed via execFile, so no shell-quoting hazard. Returns null when sandboxing
  * does not apply, signalling the caller to run the command normally.
  */
-export function sandboxArgv(command: string, cwd: string): string[] | null {
+export function sandboxArgv(command: string, cwd: string, ipc?: string): string[] | null {
   if (!isSandboxEnabled()) return null;
   const backend = sandboxBackend();
   if (!backend && enabled) throw new Error('Shell sandboxing is enabled but no OS backend is available.');
@@ -147,7 +151,7 @@ export function sandboxArgv(command: string, cwd: string): string[] | null {
   const denyNetwork = isSovereign();
   if (process.env.BIMAX_ISOLATED_PROJECT === '1') {
     if (backend !== 'seatbelt') throw new Error('The isolated project requires the macOS shell sandbox.');
-    return ['-p', isolatedProjectProfile(cwd), '/bin/sh', '-c', command];
+    return ['-p', isolatedProjectProfile(cwd, ipc), '/bin/sh', '-c', command];
   }
   if (backend === 'seatbelt') {
     return ['-p', denyNetwork ? buildOfflineProfile(cwd) : buildProfile(cwd), '/bin/sh', '-c', command];

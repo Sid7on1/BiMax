@@ -1,3 +1,7 @@
+import { ReviewManager } from '../review/review.manager';
+import { EpistemicLedger, __setEpistemicLedger } from '../mind/epistemic.ledger';
+import { observeCommandOutcome } from '../mind/outcome.sensor';
+import { getTracer } from '../telemetry/trace';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -24,12 +28,27 @@ const prompt = `Fix the bug in calc.cjs. Run \`${requested}\`.`;
 test.each([
   [prompt, requested],
   ['Run go test ./...', 'go test ./...'],
+  ['Please run npm run lint.', 'npm run lint'],
+  ['Please do not run npm run lint.', undefined],
   ['Fix calc.cjs. Run node verify.cjs.', 'node verify.cjs'],
   ['Explain when to run `npm test`.', undefined],
   ['Fix calc.cjs. Do not run `npm test`.', undefined],
   ['Run `npm test` and run `npm run build`.', undefined],
 ])('recognizes one explicit supported verification directive in %s', (input, command) => {
   expect(requestedVerificationCommand(input)).toBe(command);
+});
+
+test('a requested check without an edit gets one reminder and requires a result', () => {
+  const evidence = trackTurnEvidence(Date.now(), [], requested);
+  try {
+    expect(evidence.verificationContinuation()).toContain(requested);
+    expect(evidence.verificationContinuation()).toBeUndefined();
+    expect(evidence.report()?.incomplete).toBe(true);
+    engineEvents.emit('review_change', { file: 'checkout.cjs' });
+    expect(evidence.verificationContinuation()).toBeUndefined();
+    engineEvents.emit('review_evidence', { command: requested, ok: true });
+    expect(evidence.report()?.incomplete).toBe(false);
+  } finally { evidence.dispose(); }
 });
 
 test('a check before the edit and a denied attempt cannot complete the run or trigger another attempt', () => {
@@ -42,7 +61,8 @@ test('a check before the edit and a denied attempt cannot complete the run or tr
     engineEvents.emit('tool_call', check);
     engineEvents.emit('tool_call_result', { ...check, status: 'error', outcome: 'blocked', output: 'Permission denied' });
     expect(evidence.verificationContinuation()).toBeUndefined();
-    expect(evidence.report()).toMatchObject({ incomplete: true, pendingCheck: requested });
+    expect(evidence.report()).toMatchObject({ incomplete: true, pendingCheck: requested,
+      text: expect.stringContaining('blocked or declined') });
   } finally { evidence.dispose(); }
 });
 
@@ -118,6 +138,7 @@ test.each(['plain folder', 'empty Git index'])('a project with %s can edit an ex
       options: { llmAdapter: llm, maxToolIterations: 6 },
     });
     await session.dispatch('make it hello sid', undefined, undefined, 'edit');
+    expect(round).toBe(3);
     expect(errors).toEqual([]);
     expect(effects).toEqual([
       expect.objectContaining({ toolName: 'ReadFileTool', status: 'success' }),
@@ -277,3 +298,60 @@ test.each([
     }
   },
 );
+
+test.each([1, 0])('an explicit LCOV report with %i hit lines bounds the scope of a green root check', hits => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'bimax-coverage-')));
+  const mind = jest.spyOn(selfModel, 'mindSingletonRoot').mockReturnValue(root);
+  const ledger = new EpistemicLedger(root);
+  __setEpistemicLedger(ledger);
+  const span = getTracer().startSpan('test_scope');
+  try {
+    for (const name of ['parser.js', 'formatter.js']) ledger.openClaim('js', 0.9, name);
+    const result = observeCommandOutcome(span, {
+      command: 'npm test', cwd: root, background: false, exitCode: 0,
+      result: JSON.stringify({ stdout: 'SF:parser.js\nLH:' + hits + '\nend_of_record\n' }),
+    });
+    expect(result).toMatchObject({ ok: true, repoWide: false, coveredFiles: hits ? ['parser.js'] : [] });
+    expect(ledger.stats().open).toBe(2 - hits);
+  } finally {
+    span.end();
+    __setEpistemicLedger(null);
+    mind.mockRestore();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('repeated scoped checks keep file coverage independently of claim settlement, without suffix guesses', () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'bimax-retry-scope-')));
+  const mind = jest.spyOn(selfModel, 'mindSingletonRoot').mockReturnValue(root);
+  const ledger = new EpistemicLedger(root);
+  __setEpistemicLedger(ledger);
+  const span = getTracer().startSpan('scoped_retry');
+  const review = new ReviewManager();
+  try {
+    const file = 'src/parser.js';
+    review.onChange({ file, tool: 'EditFileTool' });
+    ledger.openClaim('js', 0.9, file);
+    const check = (target: string) => {
+      const evidence = observeCommandOutcome(span, {
+        command: 'npm test', cwd: root, background: false, exitCode: 0,
+        result: JSON.stringify({ stdout: 'SF:' + target + '\nLH:1\nend_of_record\n' }),
+      })!;
+      review.onEvidence({ command: 'npm test', ...evidence });
+      return review.snapshot();
+    };
+    expect(check(file).state).toBe('verified');
+    expect(ledger.stats().open).toBe(0);
+    expect(check(file).state).toBe('verified');
+    expect(check('parser.js').state).toBe('unverified');
+    expect(check('other/src/parser.js').state).toBe('unverified');
+    expect(check(path.join(root, file)).state).toBe('verified');
+    expect(check('../src/parser.js').state).toBe('unverified');
+  } finally {
+    review.shutdown();
+    span.end();
+    __setEpistemicLedger(null);
+    mind.mockRestore();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

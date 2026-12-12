@@ -162,24 +162,15 @@ export function formatRepoMapOutline(store: IGraphStore, maxTokens = 1500, focus
 
   const scores = computePageRank(store);
 
-  // Personalization (aider's `mentioned_idents`): symbols whose name/file matches a term from the
-  // CURRENT request float to the top, so the map is about THIS task — not just globally important
-  // code. Two-tier sort: focus matches first (by PageRank), then everything else (by PageRank).
-  const focus = focusTerms.map(t => t.toLowerCase()).filter(t => t.length > 2);
-  const isFocus = (n: GraphNode): boolean => {
-    if (focus.length === 0) return false;
-    const hay = (n.name + ' ' + (n.filePath || '')).toLowerCase();
-    return focus.some(t => hay.includes(t));
-  };
+  const relevance = nodeRelevance(focusTerms);
 
   // Only real top-level definitions — not STATEMENT/VARIABLE/BLOCK nodes, whose "signature" is just
   // a code line (`result = super.emit(...)`) and would fill the map with noise.
   const DEF_TYPES = new Set<GraphNode['type']>(['FUNCTION', 'CLASS', 'INTERFACE']);
   const ranked = Array.from(graph.nodes.values())
     .filter((n: GraphNode) => !!n.filePath && DEF_TYPES.has(n.type))
-    .map((n: GraphNode) => ({ n, score: scores.get(n.id) ?? 0, focus: false }))
-    .map(e => ({ ...e, focus: isFocus(e.n) }))
-    .sort((a, b) => (a.focus !== b.focus ? (a.focus ? -1 : 1) : b.score - a.score));
+    .map((n: GraphNode) => ({ n, score: scores.get(n.id) ?? 0, focus: relevance(n) }))
+    .sort((a, b) => b.focus - a.focus || b.score - a.score);
   if (ranked.length === 0) return done('');
 
   const header = headerLabel ??
@@ -214,4 +205,34 @@ export function formatRepoMapOutline(store: IGraphStore, maxTokens = 1500, focus
     for (const s of byFile.get(file)!.sort((a, b) => a.line - b.line)) lines.push(s.text);
   }
   return done(lines.join('\n'));
+}
+
+export function nodeRelevance(focusTerms: string[]) {
+  // Distinct symptom words can span the path and the symbol. A literal path or
+  // identifier outweighs incidental prose. PageRank breaks ties and handles no hits.
+  const terms = [...new Set(focusTerms.filter(term => term.length > 2))];
+  const names = terms.filter(term => /[A-Z_./-]/.test(term)).map(term => term.toLowerCase());
+  const singular = (word: string) => word.length > 4 ? word.replace(/([^s])s$/, '$1') : word;
+  const words = new Set(terms.map(term => singular(term.toLowerCase())));
+  return (n: GraphNode): number => {
+    if (!terms.length) return 0;
+    const text = n.name + ' ' + n.filePath;
+    const lower = text.toLowerCase();
+    const exact = names.some(name => lower.includes(name));
+    const parts = text.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/);
+    let score = exact ? terms.length + 1 : 0;
+    const matched = new Set(parts.map(singular));
+    for (const part of matched) if (words.has(part)) score++;
+    // A whole directory or filename stem is a stronger location match
+    // than one fragment of a compound filename. Explicit paths still win.
+    if (score && !exact && n.filePath) {
+      const segments = new Set(n.filePath.toLowerCase().replace(/\.[^./]+$/, '').split('/').map(singular));
+      const whole = [...segments].filter(part => words.has(part)).length;
+      score += whole / score;
+    }
+    // Structural clues break ties among relevant definitions. A common tag alone
+    // shouldn't make a large unrelated view outrank an exact symbol or path.
+    if (score && n.jsxTags?.some(tag => words.has(singular(tag)) && !matched.has(singular(tag)))) score += 0.5;
+    return score;
+  };
 }

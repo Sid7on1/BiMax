@@ -167,3 +167,30 @@ describe('through the real adapter', () => {
     expect(midway.hangs).toEqual([]);
   });
 });
+
+test('reasoning boundaries survive every provider chunk split, including single-character chunks', () => {
+  const body = 'Before</thinking><thinking>private</thinking>After';
+  const chunks = [...Array.from({ length: body.length }, (_, i) => [body.slice(0, i), body.slice(i)]), [...body]];
+  for (const parts of chunks) {
+    const events = all(reader(), parts.map(content => chunk({ content })));
+    expect(events.flatMap(e => e.type === 'token' ? [e.text] : []).join('')).toBe('BeforeAfter');
+    expect(events.flatMap(e => e.type === 'thinking' ? [e.text] : []).join('')).toBe('private');
+  }
+});
+
+test('parallel calls without provider IDs keep distinct identities across partial updates and turns', () => {
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(1000);
+  try {
+    const run = () => all(reader({ caps: { ...plain, partialJsonTools: true }, now: () => 1000 }), [
+      chunk({ tool_calls: [0, 1].map(index => ({ index, function: { name: 'Read', arguments: '{' } })) }),
+      chunk({ tool_calls: [0, 1].map(index => ({ index, function: { arguments: '}' } })) }),
+    ]);
+    const ids = [run(), run()].flatMap(events => {
+      const calls = events.filter(e => e.type === 'tool_call');
+      expect(calls).toHaveLength(2);
+      expect(events.find(e => e.type === 'tool_call_partial')).toMatchObject({ id: calls[1].id });
+      return calls.map(call => call.id);
+    });
+    expect(new Set(ids).size).toBe(4);
+  } finally { clock.mockRestore(); }
+});

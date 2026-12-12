@@ -222,8 +222,14 @@ export class CompletionChecks {
   }
 
   /** A new turn. A user's turn also resets the retry count, so asking again gets fresh attempts. */
-  beginTurn(internal = false): void {
+  beginTurn(internal = false, inheritChecks = true): void {
     this.syncSession();
+    // Interactive requests choose their own checks. The previous results remain
+    // in Review and the transcript, but do not schedule commands for a new request.
+    if (!internal && !inheritChecks && (this.data.checks.length || this.data.skipped)) {
+      this.data = empty(this.data.sessionId);
+      this.update('none');
+    }
     this.changed = false;
     this.asked = false;
     this.setThisTurn = false;

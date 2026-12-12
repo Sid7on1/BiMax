@@ -1,0 +1,56 @@
+import path from 'node:path';
+import * as ts from 'typescript';
+import { hashFileText } from '../memory/file-state-cache';
+import type { EditEvidence } from '../tools/edit.evidence';
+import { shieldEdit } from '../tools/syntax.check';
+import { checkpointVerificationCommand } from './run.verification';
+
+// A model often asks the shell to truncate a compiler report. The foreground
+// tool already bounds output without losing the producer's exit code. Only
+// simplify an unrequested numeric display filter, before recording or approval.
+export function directCheck(command: string, request: string): string {
+  if (!request || command.length > 2048 || /[|]|\b(?:head|tail)\b/i.test(request) || /[\r\n]/.test(command)) return command;
+  const match = /^((?:cd +[\w./@+-]+ +&& +)?)([\w./@+=:-]+(?: +[\w./@+=:-]+)*)(?: +2>&1)? *\| *(?:head|tail) +-(?:n +)?[1-9]\d{0,4} *$/.exec(command);
+  if (!match) return command;
+  const [, prefix, check] = match;
+  if (!/^(?:(?:npx +|(?:\.\/)?node_modules\/\.bin\/)?(?:tsc|jest|vitest|eslint)|(?:npm|yarn|pnpm) +(?:run +)?(?:lint|test|typecheck|build)|node +--test|pytest|go +test|cargo +(?:test|check))(?: |$)/.test(check)) return command;
+  if (!checkpointVerificationCommand(check) || /(?:^| )(-w|--watch\S*|--ui|--interactive)(?: |$)/.test(check)) return command;
+  return prefix + check;
+}
+
+// JSX quoted attributes are not JS string literals. Repair only one malformed
+// quoted attribute in an otherwise clean, completely observed JSX revision.
+// Never guess at the target, change an anchor, or repair arbitrary JS strings.
+export function jsxReplacement(args: Record<string, unknown>, cwd: string, evidence: Iterable<EditEvidence[]>): string | undefined {
+  const { path: file, oldString, newString, replaceAll } = args;
+  if (typeof file !== 'string' || !/\.[jt]sx$/i.test(file) || replaceAll ||
+      typeof oldString !== 'string' || !oldString || typeof newString !== 'string' ||
+      newString.length > 8192 || !newString.includes('\\"')) return undefined;
+  const attrs = [...newString.matchAll(/\b[\w-]+\s*=\s*("(?:[^"\\\r\n]|\\")*")/g)]
+    .filter(m => m[1].includes('\\"'));
+  if (attrs.length !== 1) return undefined;
+  const [attr] = attrs;
+  const value = attr[1];
+  const start = attr.index! + attr[0].length - value.length;
+  const fixed = value.replaceAll('\\"', '&quot;');
+  const replacement = newString.slice(0, start) + fixed + newString.slice(start + value.length);
+  const absolute = path.resolve(cwd, file);
+  let snapshot: string | undefined;
+  for (const group of evidence) for (const e of group) {
+    if (e.file === absolute && e.text.length <= 128 * 1024 && e.hash === hashFileText(e.text)) snapshot = e.text;
+  }
+  if (!snapshot) return undefined;
+  const offset = snapshot.indexOf(oldString);
+  if (offset < 0 || snapshot.indexOf(oldString, offset + 1) !== -1) return undefined;
+  const proposed = (text: string) => snapshot.slice(0, offset) + text + snapshot.slice(offset + oldString.length);
+  if (!shieldEdit(absolute, snapshot, proposed(newString))) return undefined;
+  const corrected = proposed(replacement);
+  if (shieldEdit(absolute, '', corrected)) return undefined;
+  const source = ts.createSourceFile(absolute, corrected, ts.ScriptTarget.Latest);
+  function matches(node: ts.Node): boolean {
+    if (ts.isJsxAttribute(node) && node.initializer && ts.isStringLiteral(node.initializer) &&
+        node.initializer.getStart(source) === offset + start && node.initializer.getText(source) === fixed) return true;
+    return ts.forEachChild(node, matches) ?? false;
+  }
+  return matches(source) ? replacement : undefined;
+}

@@ -1,6 +1,7 @@
 import { constants, type BigIntStats } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { isBuiltin } from 'node:module';
 import * as ts from 'typescript';
 import { hashFileBytes } from '../memory/file-state-cache';
 import { javascriptRepairCheck, normalizeVerificationCommand } from './run.verification';
@@ -25,19 +26,43 @@ export function verificationInputTarget(command: string) {
   return { key: JSON.stringify(['node', '.', match[1] ?? '', entry]), entry };
 }
 
-function localImports(file: string, text: string): string[] {
+interface ImportEdge {
+  file: string;
+  // Only static, named ESM edges can prove a re-export is unused.
+  imports?: string[];
+  forwards?: string[];
+}
+
+function localImports(file: string, text: string) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-  const imports = new Set<string>();
+  const imports: ImportEdge[] = [];
+  let opaqueBuiltin = false;
+  const declarationsOnly = file.endsWith('.mjs') && source.statements.every(statement =>
+    ts.isFunctionDeclaration(statement) || ts.isImportDeclaration(statement));
   function unknown(): never { throw new Error('Check has unresolved inputs'); }
-  const add = (spec: ts.Node | undefined) => {
+  const add = (spec: ts.Node | undefined, edge: Omit<ImportEdge, 'file'> = {}) => {
     if (!spec || !ts.isStringLiteral(spec)) unknown();
     const value = spec.text;
     if (SCOPED_BUILTINS.has(value.replace(/^node:/, ''))) return;
+    if (declarationsOnly && value.startsWith('node:') && isBuiltin(value) && spec.parent && ts.isImportDeclaration(spec.parent)) {
+      opaqueBuiltin = true;
+      return;
+    }
     if (!/^\.{1,2}\//.test(value) || !LOCAL_INPUT.test(value) || /[?#%\\]/.test(value)) unknown();
-    imports.add(value);
+    imports.push({ file: path.resolve(path.dirname(file), value), ...edge });
   };
   const visit = (node: ts.Node) => {
-    if (ts.isImportDeclaration(node) || (ts.isExportDeclaration(node) && node.moduleSpecifier)) add(node.moduleSpecifier);
+    if (ts.isImportDeclaration(node)) {
+      const clause = node.importClause;
+      const names = clause?.namedBindings;
+      const imported = names && ts.isNamedImports(names) ? names.elements.map(e => (e.propertyName ?? e.name).text) : undefined;
+      if (clause?.name) imported?.push('default');
+      add(node.moduleSpecifier, { imports: imported });
+    }
+    if (ts.isExportDeclaration(node) && node.moduleSpecifier) {
+      const names = node.exportClause;
+      add(node.moduleSpecifier, { forwards: names && ts.isNamedExports(names) ? names.elements.map(e => e.name.text) : undefined });
+    }
     if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
       ts.isIdentifier(node.expression) && node.expression.text === 'require')) {
       if (node.arguments.length !== 1) unknown();
@@ -55,7 +80,23 @@ function localImports(file: string, text: string): string[] {
     ts.forEachChild(node, visit);
   };
   visit(source);
-  return [...imports];
+  return { imports, opaqueBuiltin };
+}
+
+// ESM loads even unused named re-exports. Keep their full dependency hashes.
+// A module made solely of imports and function declarations cannot invoke its
+// functions during initialization. Only exempt it if every incoming edge is
+// a named re-export and every consumer of that barrel excludes those names.
+function unusedReExport(file: string, entry: string, parents: Map<string, Array<ImportEdge & { from: string }>>): boolean {
+  if (file === entry) return false;
+  const links = parents.get(file);
+  return !!links?.length && links.every(link => {
+    const names = link.forwards;
+    if (!names || link.from === entry || !link.from.endsWith('.mjs')) return false;
+    const consumers = parents.get(link.from);
+    return !!consumers?.length && consumers.every(edge =>
+      edge.imports && edge.imports.every(name => !names.includes(name)));
+  });
 }
 
 interface Input {
@@ -85,7 +126,7 @@ function stamp(stat: BigIntStats): string {
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mode}:${stat.ctimeNs}:${stat.mtimeNs}`;
 }
 
-export async function verificationInputs(cwd: string, entry: string, signal?: AbortSignal): Promise<VerificationInputs | undefined> {
+export async function verificationInputs(cwd: string, entry: string | undefined, signal?: AbortSignal): Promise<VerificationInputs | undefined> {
   try {
     const root = await fs.realpath(cwd);
     const inputs = new Map<string, Input>();
@@ -124,7 +165,22 @@ export async function verificationInputs(cwd: string, entry: string, signal?: Ab
       } finally { await handle.close(); }
     };
 
-    const pending = [path.resolve(root, entry)];
+    // npm's lifecycle hooks and shell wrappers can change the input set. Follow
+    // only a single Node entry, binding the manifest and local npm config too.
+    if (entry === undefined) {
+      const manifest = await observe(path.join(root, 'package.json'));
+      const scripts = JSON.parse(manifest ?? '{}').scripts;
+      if (!scripts || 'pretest' in scripts || 'posttest' in scripts || typeof scripts.test !== 'string') return undefined;
+      const match = /^node (?:--test )?([^\s]+)$/.exec(scripts.test);
+      if (!match || match[1].startsWith("-") || !SOURCE_FILE.test(match[1])) return undefined;
+      if (await observe(path.join(root, '.npmrc'), true) !== undefined) return undefined;
+      if (await observe(path.join(root, 'node_modules/.bin/node'), true) !== undefined) return undefined;
+      entry = match[1];
+    }
+    const main = path.resolve(root, entry);
+    const pending = [main];
+    const parents = new Map<string, Array<ImportEdge & { from: string }>>();
+    const opaque = new Set<string>();
     while (pending.length) {
       const file = pending.pop()!;
       const text = await observe(file);
@@ -133,8 +189,17 @@ export async function verificationInputs(cwd: string, entry: string, signal?: Ab
         await observe(path.join(directory, 'package.json'), true);
         if (directory === root) break;
       }
-      if (!file.endsWith('.json')) pending.push(...localImports(file, text).map(spec => path.resolve(path.dirname(file), spec)));
+      if (file.endsWith('.json')) continue;
+      const { imports, opaqueBuiltin } = localImports(file, text);
+      if (opaqueBuiltin) opaque.add(file);
+      for (const edge of imports) {
+        const links = parents.get(edge.file) ?? [];
+        links.push({ ...edge, from: file });
+        parents.set(edge.file, links);
+        pending.push(edge.file);
+      }
     }
+    for (const file of opaque) if (!unusedReExport(file, main, parents)) return undefined;
     for (const [file, previous] of stamps) {
       signal?.throwIfAborted();
       if (previous !== await fileStamp(file)) return undefined;

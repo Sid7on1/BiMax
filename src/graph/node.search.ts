@@ -1,3 +1,4 @@
+import { nodeRelevance } from './pagerank';
 import { IGraphStore, GraphNode } from './models';
 
 // Shared graph-node lookup/formatting used by every graph-backed tool (GraphQueryTool,
@@ -24,6 +25,23 @@ export function searchNodes(store: IGraphStore, keyword: string, limit = 25): Gr
   }
   hits.sort((a, b) => (CRIT_RANK[b.criticality || ''] || 0) - (CRIT_RANK[a.criticality || ''] || 0));
   return hits.slice(0, limit);
+}
+
+/** Discovery alone can fall back to individual terms. Never use approximate
+ * matches for id resolution, source reads or edits. Show each location once. */
+export function discoverNodes(store: IGraphStore, query: string, limit = 25): GraphNode[] {
+  const literal = searchNodes(store, query, limit);
+  const terms = query.trim().split(/\s+/);
+  if (literal.length || terms.length < 2) return literal;
+  const relevance = nodeRelevance(terms);
+  const locations = new Map<string, { node: GraphNode; score: number }>();
+  for (const node of store.getGraph().nodes.values()) {
+    if (!node.filePath) continue;
+    const score = relevance(node);
+    if (score > (locations.get(node.filePath)?.score ?? 0)) locations.set(node.filePath, { node, score });
+  }
+  return [...locations.values()].sort((a, b) => b.score - a.score)
+    .slice(0, limit).map(hit => hit.node);
 }
 
 /** Resolve a query token to a node id: exact id, then unique keyword match. */

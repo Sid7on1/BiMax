@@ -310,8 +310,8 @@ describe('admitted evidence from the pipeline', () => {
     const handle = stub.match(/archive:[0-9a-f]{32}/)?.[0];
     expect(handle).toBeDefined();
     expect(readArchivedOutput(handle!)).toMatchObject({ ok: true, text: long(0) });
-    // A result shorter than a stub with a handle keeps the short stub, and is not archived.
-    expect(tools[1]).toBe('[tool result cleared to save context]');
+    // A result cheaper than a stub stays verbatim.
+    expect(tools[1]).toBe('short');
 
     const span = manager.evidence.all().find((s) => s.rawHandle === handle)!;
     expect(span).toMatchObject({ sourceId: expect.stringMatching(/^tool-output:/), kind: 'observation', scope: {} });

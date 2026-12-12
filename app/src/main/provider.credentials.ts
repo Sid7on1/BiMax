@@ -69,9 +69,14 @@ function storePath(): string {
   return path.join(app.getPath('userData'), 'provider-credentials.v1.json');
 }
 
+// Local runtimes use the engine's fixed loopback presets. They never own
+// hosted credentials or accept an endpoint supplied by the renderer.
+function localRuntime(name: string) { return name === 'ollama' || name === 'lmstudio'; }
+function hosted(name: string) { return Object.prototype.hasOwnProperty.call(PROVIDER_ENV, name); }
+
 function assertProvider(name: string): string {
   const normalized = String(name || '').trim().toLowerCase();
-  if (!PROVIDER_ENV[normalized]) throw new Error(`Unsupported provider "${name}".`);
+  if (!hosted(normalized)) throw new Error(`Unsupported provider "${name}".`);
   return normalized;
 }
 
@@ -103,19 +108,20 @@ export function loadProviderCredentials(): boolean {
   try {
     const stored = JSON.parse(readFileSync(storePath(), 'utf8')) as StoredProviderCredentials;
     if (stored?.version !== 1 || !stored.encrypted || typeof stored.encrypted !== 'object' || Array.isArray(stored.encrypted)) return false;
-    next.activeProvider = PROVIDER_ENV[String(stored.activeProvider || '')] ? String(stored.activeProvider) : '';
-    if (next.activeProvider && typeof stored.baseURL === 'string' && stored.baseURL) next.endpoints.set(next.activeProvider, stored.baseURL);
+    const active = String(stored.activeProvider ?? '');
+    next.activeProvider = hosted(active) || localRuntime(active) ? active : '';
+    if (hosted(next.activeProvider) && typeof stored.baseURL === 'string' && stored.baseURL) next.endpoints.set(next.activeProvider, stored.baseURL);
     for (const [name, value] of Object.entries(stored.baseURLs ?? {})) {
-      if (PROVIDER_ENV[name] && typeof value === 'string' && value) next.endpoints.set(name, value);
+      if (hosted(name) && typeof value === 'string' && value) next.endpoints.set(name, value);
     }
     if (stored.rpm && typeof stored.rpm === 'object') {
       for (const [name, value] of Object.entries(stored.rpm)) {
-        if (PROVIDER_ENV[name] && Number.isInteger(value) && value >= 0 && value <= MAX_RPM) next.rpmLimits.set(name, value);
+        if (hosted(name) && Number.isInteger(value) && value >= 0 && value <= MAX_RPM) next.rpmLimits.set(name, value);
       }
     }
     const encrypted = Object.entries(stored.encrypted)
       .map(([name, value]) => [name, (Array.isArray(value) ? value : [value]).filter((v) => typeof v === 'string')] as const)
-      .filter(([name, values]) => !!PROVIDER_ENV[name] && values.length > 0);
+      .filter(([name, values]) => hosted(name) && values.length > 0);
     // An empty store still remembers the selected provider, but has nothing to decrypt. Calling
     // safeStorage.isEncryptionAvailable() here asks Keychain for Electron's storage key anyway.
     // After an ad-hoc local update macOS can block that lookup behind an authorization exchange
@@ -174,6 +180,14 @@ function persist(next: Credentials): void {
  * set its custom endpoint, and set its per-key requests-per-minute limit (0 = no limit).
  */
 export function configureProviderCredential(input: { name: string; apiKey?: string; baseURL?: string; rpm?: number }): void {
+  if (localRuntime(input.name)) {
+    if (input.apiKey !== undefined || input.baseURL !== undefined || input.rpm !== undefined)
+      throw new Error('Select a detected local runtime without provider credentials or an endpoint.');
+    const next = editCredentials();
+    next.activeProvider = input.name;
+    persist(next);
+    return;
+  }
   const name = assertProvider(input.name);
   const added = splitKeys(String(input.apiKey || ''));
   const baseURL = String(input.baseURL || '').trim();
@@ -217,6 +231,7 @@ export function removeProviderKey(input: { name: string; index: number }): void 
 export function providerCredentialEnvironment(): Record<string, string> {
   loadProviderCredentials();
   const { keys, rpmLimits, activeProvider, endpoints } = current ?? empty();
+  if (localRuntime(activeProvider)) return { BIMAX_DESKTOP_PROVIDER: activeProvider };
   const activeBaseURL = endpoints.get(activeProvider);
   const env: Record<string, string> = {};
   for (const [name, values] of keys) env[PROVIDER_ENV[name]] = values.join(',');

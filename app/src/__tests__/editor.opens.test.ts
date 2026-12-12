@@ -29,7 +29,7 @@ describe('clicking a file opens the file', () => {
   };
 
   test('a file requested while a lane is selected wins — no flag has to be cleared first', () => {
-    const tabs = inspectorTabs({ review: null, gitStatus: null, hasProject: true, isRepo: false });
+    const tabs = inspectorTabs({ review: null, gitStatus: null, hasProject: true });
     const open = ['src/api/client.ts'];
     expect(resolveWorkbenchTab(tabs, { kind: 'lane', id: 'files' }, open)).toEqual({ kind: 'lane', id: 'files' });
     expect(resolveWorkbenchTab(tabs, { kind: 'file', path: 'src/api/client.ts' }, open))

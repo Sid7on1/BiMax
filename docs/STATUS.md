@@ -1,5 +1,8 @@
 # Bimax verification status
 
+See the [stabilization checkpoint](STABILIZATION.md) for the latest local build,
+live Nemotron results and remaining work. The checks below cover earlier builds.
+
 Checked on December 12, 2026. The signed arm64 trial used a scripted loopback
 model endpoint, disposable profiles, a synthetic account, and mock Keychain storage.
 

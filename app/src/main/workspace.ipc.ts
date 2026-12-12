@@ -1,7 +1,7 @@
 import { dialog, Menu, shell, type BrowserWindow, type MessageBoxOptions } from 'electron';
 import type { IpcGate } from './ipc.gate';
 import type { ProjectFiles } from './project.files';
-import { gitDiff, gitBranches, gitLog, gitRemoteInfo, gitFetch, gitPull, gitPush, stampedGitStatus } from './git';
+import { gitBrowse, gitDiff, gitBranches, gitLog, gitRemoteInfo, gitFetch, gitPull, gitPush, stampedGitStatus } from './git';
 import { discoverLocalModels } from './local.models';
 import { listDir, readFilePreview, writeFileContent, readSessionMeta, searchFiles } from './files';
 import { createPty, writePty, resizePty, killPty } from './pty';
@@ -36,6 +36,12 @@ export function registerWorkspaceIpc(ipc: IpcGate, host: WorkspaceIpcHost): void
   // project would be applied to the current one.
   ipc.handle<unknown>('git:status', null, () => stampedGitStatus(host.projectDir(), host.projectGeneration()));
   // gitDiff contains the pathspec against the project itself — see its doc comment.
+  ipc.handle<unknown>('git:browse', null, async (_e, selection: unknown) => {
+    const generation = host.projectGeneration();
+    const project = host.projectDir();
+    const result = await gitBrowse(project, selection);
+    return host.projectGeneration() === generation && host.projectDir() === project ? result : null;
+  });
   ipc.handle<string>('git:diff', '', (_e, file: unknown, untracked: unknown) =>
     gitDiff(host.projectDir(), file, untracked === true));
   ipc.handle<unknown>('git:branches', { current: '', all: [] }, () => gitBranches(host.projectDir()));

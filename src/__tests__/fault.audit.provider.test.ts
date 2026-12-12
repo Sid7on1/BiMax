@@ -7,19 +7,28 @@ import { MemoryKeyUsageStore } from '../credits/key.usage.ledger';
 import { createRunBudget, inRunBudget, reserveRun } from '../core/run.budget';
 import { SubAgentManager } from '../core/subagent.manager';
 
+import { BudgetVeto } from '../governor/budget.veto';
+
+afterEach(() => jest.restoreAllMocks());
+
 function fixture() {
   const adapter = new LlmAdapter(new ApiKeyManager([
     { keyStr: 'synthetic-audit-key', provider: 'deepseek', model: 'deepseek-flash' },
   ], { store: new MemoryKeyUsageStore() }));
   adapter.applyConfig({ model: 'deepseek-flash' });
-  const create = jest.fn(async () => ({
-    [Symbol.asyncIterator]: async function* () {
-      yield { choices: [{ delta: { content: 'done' }, finish_reason: 'stop' }],
-        usage: { prompt_tokens: 1000, completion_tokens: 200, prompt_tokens_details: { cached_tokens: 500 } } };
-    },
-  }));
-  (adapter as any).createClient = () => ({ chat: { completions: { create } } });
-  return { adapter, create };
+  // Mock the wire below the adapter's dispatch observer. A mocked SDK
+  // client bypasses dispatch and correctly cancels the reservation.
+  const usage = { prompt_tokens: 1000, completion_tokens: 200, prompt_tokens_details: { cached_tokens: 500 } };
+  const create = jest.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) => {
+    if (!JSON.parse(String(init?.body)).stream) return Response.json({ choices: [{ message: { content: 'ok' } }], usage });
+    const chunk = { choices: [{ delta: { content: 'done' }, finish_reason: 'stop' }], usage };
+    return new Response('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+  });
+  const budget = new BudgetVeto();
+  const receipt = { dispatch: jest.fn(), finish: jest.fn() };
+  const reserve = jest.spyOn(budget, 'reserveProviderSpend').mockReturnValue(receipt);
+  adapter.setBudgetVeto(budget);
+  return { adapter, create, receipt, reserve };
 }
 
 it('denies the actual adapter request before sending when prompt plus output exceeds the run cap', async () => {
@@ -32,20 +41,18 @@ it('denies the actual adapter request before sending when prompt plus output exc
 });
 
 it('settles split usage and cached input on the actual route, including generator cancellation at usage', async () => {
-  const { adapter } = fixture();
-  const budget = { checkVeto: jest.fn(), recordSpend: jest.fn(), releaseReservation: jest.fn() };
-  adapter.setBudgetVeto(budget);
+  const { adapter, receipt, reserve } = fixture();
   const buffer = createRunBudget({ BIMAX_RUN_MAX_TOKENS: '10000', BIMAX_RUN_MAX_USD: '5' });
   await inRunBudget(buffer, async () => {
     for await (const event of adapter.chat([{ role: 'user', content: 'hello' }], { maxTokens: 1000 })) {
       if (event.type === 'usage') break;
     }
   });
-  expect(budget.recordSpend).toHaveBeenCalledTimes(1);
-  expect(budget.recordSpend.mock.calls[0][0]).toBeCloseTo(0.000393, 9);
-  expect(budget.recordSpend.mock.calls[0][2]).toBe('deepseek-flash');
+  expect(receipt.finish).toHaveBeenCalledTimes(1);
+  expect(receipt.finish.mock.calls[0][0]).toBeCloseTo(0.000393, 9);
+  expect(reserve.mock.calls[0][2]).toBe('deepseek-flash');
   expect(new BigInt64Array(buffer)[0]).toBe(1200n);
-  expect(budget.releaseReservation).not.toHaveBeenCalled();
+  expect(receipt.dispatch).toHaveBeenCalledTimes(1);
 });
 
 it('passes the same run counters through the real sub-agent worker transport', async () => {
@@ -66,12 +73,7 @@ it('passes the same run counters through the real sub-agent worker transport', a
 
 
 it('nonstreaming completions reserve input/output before the wire and settle actual cached usage once', async () => {
-  const { adapter, create } = fixture();
-  create.mockImplementation(async () => ({ choices: [{ message: { content: 'ok' } }],
-    usage: { prompt_tokens: 1000, completion_tokens: 200, prompt_tokens_details: { cached_tokens: 500 } },
-  } as any));
-  const budget = { checkVeto: jest.fn(), recordSpend: jest.fn(), releaseReservation: jest.fn() };
-  adapter.setBudgetVeto(budget);
+  const { adapter, create, receipt } = fixture();
   const small = createRunBudget({ BIMAX_RUN_MAX_TOKENS: '100', BIMAX_RUN_MAX_USD: '5' });
   await expect(inRunBudget(small, () => adapter.chatCompletion([{ role: 'user', content: 'x'.repeat(1000) }])))
     .rejects.toThrow(/token ceiling/);
@@ -79,9 +81,9 @@ it('nonstreaming completions reserve input/output before the wire and settle act
   const buffer = createRunBudget({ BIMAX_RUN_MAX_TOKENS: '10000', BIMAX_RUN_MAX_USD: '5' });
   expect(await inRunBudget(buffer, () => adapter.chatCompletion([{ role: 'user', content: 'hello' }]))).toBe('ok');
   expect(new BigInt64Array(buffer)[0]).toBe(1200n);
-  expect(budget.recordSpend).toHaveBeenCalledTimes(1);
-  expect(budget.recordSpend.mock.calls[0][0]).toBeCloseTo(0.000393, 9);
-  expect(budget.releaseReservation).not.toHaveBeenCalled();
+  expect(receipt.finish).toHaveBeenCalledTimes(1);
+  expect(receipt.finish.mock.calls[0][0]).toBeCloseTo(0.000393, 9);
+  expect(receipt.dispatch).toHaveBeenCalledTimes(1);
 });
 
 

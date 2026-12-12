@@ -2,7 +2,7 @@ import { MAX_COMMAND_OUTPUT_CHARS } from '../utils/command.output';
 import * as path from 'path';
 import { realpathSync, statSync } from 'node:fs';
 import { Span } from '../telemetry/trace';
-import { getEpistemicLedger, isEvidenceCommand, isRepoWideEvidenceCommand, outputFilePaths, coverageExecutedPaths, commandPathTokens } from './epistemic.ledger';
+import { getEpistemicLedger, isEvidenceCommand, isRepoWideEvidenceCommand, outputFilePaths, coverageExecutedPaths, executionCoverage, commandPathTokens } from './epistemic.ledger';
 import { getEventLedger } from './event.ledger';
 import { mindSingletonRoot } from './self.model';
 
@@ -27,6 +27,23 @@ export function commandOutput(result: string): string {
   return result;
 }
 
+function nodeTotals(stdout: string) {
+  let passes = 0, failures = 0;
+  for (const summary of stdout.matchAll(/^([ℹ#]) tests (\d+)\r?\n\1 suites \d+\r?\n\1 pass (\d+)\r?\n\1 fail (\d+)\r?\n\1 cancelled (\d+)\r?\n\1 skipped (\d+)\r?\n\1 todo (\d+)\r?\n\1 duration_ms [\d.]+$/gm)) {
+    const [total, passed, failed, cancelled, skipped, todo] = summary.slice(2).map(Number);
+    if (passed + skipped + todo + failed + cancelled !== total) return undefined;
+    failures += failed + cancelled;
+    passes += passed;
+  }
+  return { passes, failures };
+}
+
+/** A failed test report can disprove completion even when the shell
+ * invocation wasn't recognized as a test command. Never grant a pass here. */
+export function failedTestReport(command: string, result: string): boolean {
+  return NODE_SCRIPT_COMMAND.test(command.trim()) && (nodeTotals(commandOutput(result))?.failures ?? 0) > 0;
+}
+
 /** Read the nested runner's pass counts and reported LCOV scope from successful wrapper stdout. */
 export function reportedNodeTests(command: string, result: string, cwd: string, projectRoot = mindSingletonRoot()): { passes: number; reportedCoverageFiles?: string[] } | undefined {
   if (!NODE_SCRIPT_COMMAND.test(command.trim()) ||
@@ -35,12 +52,9 @@ export function reportedNodeTests(command: string, result: string, cwd: string, 
   try { stdout = JSON.parse(result).stdout; } catch { return undefined; }
   if (typeof stdout !== 'string') return undefined;
   if (stdout.includes('\n...[truncated]')) return undefined;
-  let passes = 0;
-  for (const summary of stdout.matchAll(/^([ℹ#]) tests (\d+)\r?\n\1 suites \d+\r?\n\1 pass (\d+)\r?\n\1 fail (\d+)\r?\n\1 cancelled (\d+)\r?\n\1 skipped (\d+)\r?\n\1 todo (\d+)\r?\n\1 duration_ms [\d.]+$/gm)) {
-    const [total, passed, failed, cancelled, skipped, todo] = summary.slice(2).map(Number);
-    if (failed || cancelled || passed + skipped + todo !== total) return undefined;
-    passes += passed;
-  }
+  const counts = nodeTotals(stdout);
+  if (!counts || counts.failures) return undefined;
+  const { passes } = counts;
   if (!Number.isSafeInteger(passes) || passes < 1) return undefined;
   const files = coverageExecutedPaths(stdout, MAX_COMMAND_OUTPUT_CHARS);
   if (files.length === 0) return { passes };
@@ -105,11 +119,13 @@ export function observeCommandOutcome(span: Span, args: {
   });
   const ledger = getEpistemicLedger();
   const before = ledger.stats();
-  const wholeProject = path.resolve(args.cwd) === path.resolve(root) && isRepoWideEvidenceCommand(args.command);
+  // Explicit runner coverage takes precedence over the implied scope of the command.
+  const coverage = ok ? executionCoverage(output, MAX_COMMAND_OUTPUT_CHARS) : undefined;
+  const wholeProject = coverage === undefined && path.resolve(args.cwd) === path.resolve(root) && isRepoWideEvidenceCommand(args.command);
   // For a scoped green runner, path arguments and success text express intent only.
   // Accept executed LCOV paths, or the exact inputs of a simple successful tsc check.
   const directCompiler = /^(?:npx )?tsc(?:\s+(?:--noEmit|[A-Za-z0-9_./-]+\.tsx?))+$/.test(args.command.trim());
-  const checked = ok ? coverageExecutedPaths(output).concat(directCompiler ? commandPathTokens(args.command) : []) : outputFilePaths(output);
+  const checked = ok ? coverage ?? (directCompiler ? commandPathTokens(args.command) : []) : outputFilePaths(output);
   const exactFiles = [...new Set(checked.map(f => claimPath(f, args.cwd, root)).filter((f): f is string => !!f))];
   const resolution = ledger.resolveDetailed(ok, { command: args.command, output,
     ...(!wholeProject ? { exactFiles } : {}) });
@@ -119,5 +135,7 @@ export function observeCommandOutcome(span: Span, args: {
     ...span.context, command: args.command, exitCode: args.exitCode, ok,
     outputFiles: files, ...resolution, before, after: ledger.stats(),
   });
-  return { ...resolution, ok };
+  // Claim settlement happens only once. Review still needs the scope actually
+  // observed on each retry, including when there are no open claims left.
+  return { ...resolution, ok, ...(ok && !wholeProject && { checkedFiles: exactFiles }) };
 }

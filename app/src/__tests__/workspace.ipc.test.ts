@@ -49,7 +49,7 @@ afterAll(async () => { await Promise.all([...authorities.values()].map(files => 
 test('registers exactly the workspace channels, all through the gate', () => {
   expect([...handlers.keys()].sort()).toEqual([
     'files:confirm-close', 'files:list', 'files:read', 'files:reveal', 'files:search', 'files:tab-menu', 'files:write',
-    'git:branches', 'git:diff', 'git:fetch', 'git:log', 'git:pull', 'git:push', 'git:remote', 'git:status',
+    'git:branches', 'git:browse', 'git:diff', 'git:fetch', 'git:log', 'git:pull', 'git:push', 'git:remote', 'git:status',
     'models:local', 'pty:create', 'sessions:meta',
   ]);
   expect([...listeners.keys()].sort()).toEqual(['pty:input', 'pty:kill', 'pty:resize']);

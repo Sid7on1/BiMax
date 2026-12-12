@@ -4,7 +4,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { EXACT_SINGLE_LINE_EDIT, type IGovernor } from '../core/interfaces';
 import { globalTransactionManager } from '../core/transaction.manager';
-import { backupFile, capDiff, compactDiff, unifiedDiff } from '../engine/fileEditor';
+import { backupFile, capDiff, compactHunks, unifiedDiff } from '../engine/fileEditor';
 import { requestDiffApproval } from '../engine/diffApproval';
 import { checkBlastRadius } from '../engine/blastGate';
 import { compareModuleExports, withExportSummary } from '../review/module.exports';
@@ -14,7 +14,7 @@ import { enforceThreadScope } from './thread.scope';
 import { detectCorruptWrite } from './write-guard';
 import { checkEditSyntax, shieldEdit } from './syntax.check';
 import { outcomeError, outcomeOk, outcomeRejected, type ErrorClass } from './outcome';
-import type { EditEvidence } from './edit.evidence';
+import type { EditEvidence, EditEvidenceSink } from './edit.evidence';
 import { normalizePatchArguments, type EditHunk } from './edit.arguments';
 import { currentRun, RunReplayRefusal } from '../core/run.checkpoint';
 
@@ -109,7 +109,7 @@ interface PreparedFile {
   writtenStamp?: string;
 }
 
-interface PatchContext { cwd?: string; signal?: AbortSignal; editEvidence?: readonly EditEvidence[] }
+interface PatchContext extends EditEvidenceSink { cwd?: string; signal?: AbortSignal; editEvidence?: readonly EditEvidence[] }
 
 function lineExcerpt(text: string, offset: number): string {
   const before = offset > 0 ? text.lastIndexOf('\n', offset - 1) : -1;
@@ -290,16 +290,44 @@ export async function applyExactPatch(tool: PatchTool, raw: unknown, governor: I
       fileStateCache.invalidate(file.absolute);
     }
 
-    const diff = capDiff(targets.map(file => compactDiff(file.base.text, file.updated, file.display)).join('\n'));
+    const editedFiles = targets.map(file => ({ path: file.absolute, hash: hashFileBytes(Buffer.from(file.updated)) }));
+    const patches = targets.map(file => compactHunks(file.base.text, file.updated, file.display));
+    const fullDiff = patches.map((hunks, i) => {
+      const label = targets.length > 1 ? '--- ' + targets[i].display + '\n' : '';
+      return label + hunks.map(h => h.display).join('\n');
+    }).join('\n');
+    const diff = capDiff(fullDiff);
     const warnings = targets.map(file => checkEditSyntax(file.absolute, file.updated) || '').join('');
     const first = targets[0];
     const result = tool === 'EditFileTool'
       ? 'Edited ' + first.display + ' (' + first.replacements + ' replacement' + (first.replacements === 1 ? '' : 's') + ')'
       : 'Applied ' + rawHunks.length + ' edit(s) across ' + targets.length + ' file(s)';
-    return outcomeOk(result + ':\n' + diff + warnings, {
-      moduleExports: exports,
-      editedFiles: targets.map(file => ({ path: file.absolute, hash: hashFileBytes(Buffer.from(file.updated)) })),
-    });
+    const outcome = outcomeOk(result + ':\n' + diff + warnings, { moduleExports: exports, editedFiles });
+    // The shown post-image is as specific as a fresh read at the committed revision.
+    // Never join separate hunks, attest removed lines or use truncated output.
+    if (context?.reportEditEvidence && diff === fullDiff && diff.length <= 128 * 1024) {
+      patches.forEach((hunks, i) => {
+        const target = targets[i];
+        const prior = context.editEvidence?.find(e => e.lineage?.length && e.file === target.absolute &&
+          e.hash === target.base.hash && e.text === target.base.text);
+        if (prior && target.updated.length <= 64 * 1024) {
+          try {
+            context.reportEditEvidence?.({ file: target.absolute, hash: editedFiles[i].hash,
+              text: target.updated, visibleDiff: diff, lineage: prior.lineage });
+          } catch { /* Evidence is optional. */ }
+        }
+        for (const { lines } of hunks) {
+          const text = lines.filter(line => line.startsWith('+') || line.startsWith(' '))
+            .map(line => line.slice(1)).join('\n');
+          if (!text || !targets[i].updated.includes(text)) continue;
+          const { path: file, hash } = editedFiles[i];
+          // An optional evidence sink cannot turn a successful write into a failed transaction.
+          try { context.reportEditEvidence?.({ file, hash, text, visibleDiff: diff }); }
+          catch { return; }
+        }
+      });
+    }
+    return outcome;
   } catch (error) {
     const left: string[] = [];
     let restored = 0;

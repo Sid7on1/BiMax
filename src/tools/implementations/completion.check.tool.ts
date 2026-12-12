@@ -9,7 +9,7 @@ import { describeCheck, getCompletionChecks, parseChecks } from '../../outcome/c
  */
 export const createCompletionCheckTool = (governor: IGovernor) => buildTool({
   name: 'CompletionCheckTool',
-  description: `State how this task's result will be checked. Bimax runs the checks itself when you finish, and the task is not done until they pass.
+  description: `Optionally set a completion condition for this task. For a one-off check you can run it directly. Bimax runs the checks itself when you finish, and the task is not done until they pass.
 
 - action "set": one or more checks. kind "command" — a command that must exit 0, such as the project's tests or build (\`npm test\`, \`pytest -q\`, \`cargo build\`). kind "file" — a file that must exist, optionally containing some text. kind "json" — a file that must be valid JSON. Paths are relative to the task's folder.
 - action "skip": when nothing meaningful can be checked; give the reason.

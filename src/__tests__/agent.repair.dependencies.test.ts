@@ -39,6 +39,7 @@ test('scope refusals and a denied command leave an ordinary project run able to 
       call('edit', 'EditFileTool', { path: 'source.txt', oldString: 'a unique line', newString: 'a better line' }),
       call('outside-after', 'GlobTool', { path: '..', pattern: '*.txt' }),
       call('deny', 'BashTool', { command: 'touch denied.txt' }),
+      call('folder', 'ReadFileTool', { path: '.' }),
       call('verify', 'ReadFileTool', { path: 'source.txt' }),
     ];
     let round = 0;
@@ -56,13 +57,14 @@ test('scope refusals and a denied command leave an ordinary project run able to 
     expect(results.get('outside-before')).toContain('outside it');
     expect(results.get('outside-after')).toContain('outside it');
     expect(results.get('deny')).toContain('Action declined.');
+    expect(results.get('folder')).toContain('directory');
     expect(results.get('verify')).toContain('a better line');
     expect(readFileSync(file, 'utf8')).toBe('a better line\n');
     expect(() => readFileSync(path.join(root, 'denied.txt'))).toThrow(/ENOENT/);
     const saved = readRunCheckpoint(checkpoint, root);
     expect(saved?.planApproval).toBeUndefined();
     expect(saved?.steps.map(step => [step.tool, step.state])).toEqual([
-      ['EditFileTool', 'finished'], ['GlobTool', 'failed'], ['BashTool', 'failed'], ['ReadFileTool', 'finished'],
+      ['EditFileTool', 'finished'], ['BashTool', 'failed'],
     ]);
   } finally {
     if (oldRoot === undefined) delete process.env.BIMAX_THREAD_ROOT;
@@ -125,6 +127,33 @@ describe('failed check retry', () => {
     attempt.record(1, 'one assertion failed');
   }
 
+  test.each(['npm test', 'npm run test'])('%s can verify a recorded correction, but rechecks after approval', async invocation => {
+    writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ scripts: { test: 'node --test check.test.mjs' } }));
+    const checks = new FailedVerificationCache();
+    await fail(checks, invocation);
+    const replacement = 'export const value = 1;';
+    writeFileSync(dependency, replacement);
+    checks.noteEdits([{ path: dependency, hash: hashFileText(replacement) }]);
+    const retry = (await checks.inspect(invocation, cwd))!;
+    expect(retry.refusal).toBeUndefined();
+    expect(await retry.beforeLaunch()).toBeUndefined();
+    const race = (await checks.inspect(invocation, cwd))!;
+    writeFileSync(dependency, 'export const value = 2;');
+    expect((await race.beforeLaunch())?.message).toMatch(/Check inputs changed/);
+  });
+
+  test.each(['hook', 'config', 'wrapper', 'dynamic'])('does not auto-retry opaque npm tests (%s)', async mode => {
+    writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ scripts: {
+      test: mode === 'wrapper' ? 'node check.test.mjs && echo ok' : 'node check.test.mjs',
+      ...(mode === 'hook' ? { pretest: 'echo setup' } : {}),
+    } }));
+    if (mode === 'config') writeFileSync(path.join(cwd, '.npmrc'), 'script-shell=/bin/sh');
+    if (mode === 'dynamic') writeFileSync(dependency, "import fs from 'node:fs/promises';");
+    const checks = new FailedVerificationCache();
+    await fail(checks, 'npm test');
+    expect((await checks.inspect('npm test', cwd))?.refusal?.message).toMatch(/could not confirm/);
+  });
+
   test('allows one retry after an unrelated edit and then holds the repeated failure', async () => {
     const checks = new FailedVerificationCache();
     await fail(checks);
@@ -182,6 +211,30 @@ describe('failed check retry', () => {
     const opaque = new FailedVerificationCache();
     await fail(opaque, 'npm run lint');
     expect((await opaque.inspect('npm run lint', cwd))?.refusal?.message).toMatch(/could not confirm/);
+  });
+
+  test('unused re-exported functions stay revision-bound without blocking a retry', async () => {
+    const io = path.join(cwd, 'io.mjs');
+    writeFileSync(io, "import { readFile } from 'node:fs/promises'; export function load(f) { return readFile(f); }");
+    writeFileSync(path.join(cwd, 'helper.mjs'), "export { value } from './value.mjs'; export { load } from './io.mjs';");
+    const checks = new FailedVerificationCache();
+    await fail(checks);
+    const retry = (await checks.inspect(command, cwd))!;
+    expect(retry.refusal).toBeUndefined();
+    writeFileSync(io, 'export function load() {}');
+    expect((await retry.beforeLaunch())?.message).toMatch(/changed/);
+  });
+
+  test.each(['direct', 'namespace', 'side effect', 'second import'])('still refuses unknown runtime inputs via %s', async mode => {
+    writeFileSync(path.join(cwd, 'io.mjs'), "import { readFile } from 'node:fs/promises'; export function load(f) { return readFile(f); }" +
+      (mode === 'side effect' ? " load('other');" : ''));
+    writeFileSync(path.join(cwd, 'helper.mjs'), "export { value } from './value.mjs'; export { load } from './io.mjs';");
+    const binding = mode === 'direct' ? '{ load }' : mode === 'namespace' ? '* as api' : '{ value }';
+    writeFileSync(path.join(cwd, 'check.test.mjs'), `import ${binding} from './helper.mjs';` +
+      (mode === 'second import' ? "import { load } from './io.mjs';" : ''));
+    const checks = new FailedVerificationCache();
+    await fail(checks);
+    expect((await checks.inspect(command, cwd))?.refusal?.message).toMatch(/could not confirm/);
   });
 
   test('opaque runners and scripts with dynamic inputs require a fresh request', async () => {

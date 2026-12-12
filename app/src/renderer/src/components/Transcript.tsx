@@ -1,6 +1,7 @@
+import type {} from '../global';
 import {ConversationMessage} from './ConversationMessage';
 import { ThinkingIndicator } from './ThinkingIndicator';
-import React, { createContext, memo, startTransition, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { createContext, memo, startTransition, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Virtuoso } from 'react-virtuoso';
 import {
   Loader, CircleCheck, CircleX, CircleAlert, CircleStop, ChevronRight, ChevronDown, Pencil, SearchCode, ArrowDown,
@@ -36,7 +37,7 @@ type Row =
   | { kind: 'group'; key: string; kindOf: ActivityKind; entries: TranscriptItem[] }
   | { kind: 'summary'; key: string; summary: RunSummary };
 
-const MUTATING = /edit|write|patch/i;
+const MUTATING = /edit|^write|patch/i;
 const READONLY = /read|grep|glob|search|graph|list|^ls$|find|related|map|impact/i;
 
 function classify(name: string): ActivityKind {
@@ -115,7 +116,7 @@ function fileOf(input: string): string | null {
  */
 const TOOL_VERBS: Array<[RegExp, string]> = [
   [/multiedit|edit|patch/i, 'Edited'],
-  [/write|create.*file/i, 'Wrote'],
+  [/^write|create.*file/i, 'Wrote'],
   [/delete|remove/i, 'Deleted'],
   [/createdirectory|mkdir/i, 'Created folder'],
   [/read|cat/i, 'Read'],
@@ -150,6 +151,7 @@ function toolSubject(call: ToolCallEntry): string {
     const value = parsed?.[key];
     if (typeof value === 'string' && value.trim()) return value.trim();
   }
+  if (Array.isArray(parsed?.todos)) return '';
   return fileOf(raw) || truncate(raw.replace(/[{}"]/g, ' ').trim(), 80);
 }
 
@@ -176,8 +178,21 @@ const LiveResponse = memo(function LiveResponse({ text }: { text: string }): Rea
   const lastPaint = useRef(0);
   const deadline = useRef<number>();
 
-  useEffect(() => {
+  // The engine already coalesces deltas once per frame. Only pace bursts
+  // and expensive long replies. Keep the current paint for ordinary typing.
+  const immediate = prefersReducedMotion() ||
+    (text.length < LONG_STREAM_CHARACTERS && text.length <= rendered.length + STREAM_STEP_CHARACTERS);
+  if (immediate && rendered !== text) setRendered(text);
+
+  useLayoutEffect(() => {
     latest.current = text;
+    if (immediate) {
+      if (frame.current !== undefined) cancelAnimationFrame(frame.current);
+      frame.current = undefined;
+      deadline.current = undefined;
+      displayed.current = text;
+      return;
+    }
     if (frame.current !== undefined || text === displayed.current) return;
 
     function paint(now: number) {
@@ -206,21 +221,22 @@ const LiveResponse = memo(function LiveResponse({ text }: { text: string }): Rea
     }
 
     frame.current = requestAnimationFrame(paint);
-  }, [text]);
+  }, [text, immediate]);
 
-  useEffect(() => () => {
+  useLayoutEffect(() => () => {
     if (frame.current !== undefined) cancelAnimationFrame(frame.current);
     frame.current = undefined;
   }, []);
 
-  return <ConversationMessage id="live-response" role="assistant" content={rendered} streaming />;
+  // Input can arrive faster than a long Markdown response can be painted.
+  return useMemo(() => <ConversationMessage id="live-response" role="assistant" content={rendered} streaming />, [rendered]);
 });
 
 // Stable component identity: text updates must not remount the footer or virtualized rows.
 function StreamFooter(): React.ReactElement {
   const store = useContext(TranscriptEngine);
   if (!store) throw new Error('Transcript engine is missing');
-  const { streaming, thinking, busy, status } = useEngineDomain(store.domains.stream);
+  const { streaming, streamItemId, thinking, busy, status } = useEngineDomain(store.domains.stream);
   return (
     <div className="chat-row">
       {/* While a turn is in flight and no answer text has arrived: a rotating status word, the elapsed
@@ -229,7 +245,7 @@ function StreamFooter(): React.ReactElement {
           ThinkingIndicator keeps the stream visible and hides it only once it has degenerated, which is
           the case that motivated hiding it. */}
       {busy && !streaming && <ThinkingIndicator thinking={thinking} status={status} />}
-      {streaming && <LiveResponse text={streaming} />}
+      {streaming && <LiveResponse key={streamItemId} text={streaming} />}
     </div>
   );
 }
@@ -739,11 +755,11 @@ export function RunSummaryRow({ summary, onReview }: { summary: RunSummary; onRe
           ))}
           {summary.checks.length ? summary.checks.map((c, i) => (
             <div key={`${i}-${c.command}`} className="flex min-w-0 items-center gap-1.5">
-              {c.ok ? <Check size={11} className="shrink-0 text-moss" /> : <X size={11} className="shrink-0 text-rust" />}
+              {c.stale ? null : c.ok ? <Check size={11} className="shrink-0 text-moss" /> : <X size={11} className="shrink-0 text-rust" />}
               <span className="min-w-0 truncate font-mono text-[11px]">{c.command}</span>
-              <span className={cn('shrink-0', c.ok ? 'text-faint' : 'text-rust')}>{c.ok ? 'passed' : 'failed'}</span>
+              <span className={cn('shrink-0', c.stale || c.ok ? 'text-faint' : 'text-rust')}>{c.revisionUnknown ? 'unconfirmed' : c.stale ? 'out of date' : c.reportedPasses !== undefined ? 'reported ' + c.reportedPasses + ' passed' : c.ok ? 'passed' : 'failed'}</span>
             </div>
-          )) : <div className="text-faint">No build or test ran during this run.</div>}
+          )) : <div className="text-faint">No build or test result recorded.</div>}
         </div>
       ) : null}
     </div>
@@ -761,7 +777,7 @@ function ActivityGroup({ kindOf, entries }: { kindOf: ActivityKind; entries: Tra
   const locations = files.size || calls.length;
   const nested = !!calls[0].parentId;
   const settled = useJustFinished(running);
-  const allSucceeded = !running && !failed;
+  const allSucceeded = calls.every(c => c.status === 'success' && !c.commandRunning);
 
   let label = `${calls.length} tool calls`;
   if (kindOf === 'command') label = allSucceeded ? `Ran ${calls.length} commands` : `${calls.length} commands`;
@@ -855,7 +871,7 @@ function MenuCard({
   );
 }
 
-function ToolCard({ call, inGroup }: { call: ToolCallEntry; inGroup?: boolean }): React.ReactElement {
+export function ToolCard({ call, inGroup }: { call: ToolCallEntry; inGroup?: boolean }): React.ReactElement {
   const [open, setOpen] = useState(false);
   const visualStatus = call.status;
   const settled = useJustFinished(visualStatus === 'running');
@@ -880,7 +896,7 @@ function ToolCard({ call, inGroup }: { call: ToolCallEntry; inGroup?: boolean })
       >
         <span className={cn('inline-flex shrink-0', settled && 'status-settle')}>{icon}</span>
         <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-          <span className="shrink-0 text-dim">{call.status === 'error' ? `${toolDisplayName(call.toolName)} failed` : call.status === 'running' ? toolDisplayName(call.toolName) : toolVerb(call.toolName)}</span>
+          <span className="shrink-0 text-dim">{call.status === 'error' ? `${toolDisplayName(call.toolName)} failed` : call.status !== 'success' || call.commandRunning ? toolDisplayName(call.toolName) : toolVerb(call.toolName)}</span>
           {subject ? <span className="min-w-0 truncate font-mono text-[11px] text-ink/85">{subject}</span> : null}
         </span>
         {call.agentLabel ? (

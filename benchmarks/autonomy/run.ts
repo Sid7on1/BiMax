@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as fsp from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -5,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import * as dotenv from 'dotenv';
 import { encode } from 'gpt-tokenizer';
+import { redactSecrets } from '../../src/security/secret.scan';
 import type { ChatEvent, ChatOptions, LLMProvider, Message } from '../../src/core/llm.provider';
 
 type RunMode = 'offline-trajectory-smoke' | 'live';
@@ -43,6 +45,7 @@ interface TaskResult {
   reasoningTokenSource: 'tokenizer-estimate-from-recorded-thinking';
   crashed?: boolean;
   agentError?: string;
+  sourceChanges?: Array<{ path: string; before: string | null; after: string | null }>;
   check: { command: string; exitCode: number; stdout: string; stderr: string };
   episode: { id: string; chainOk: boolean; file?: string };
 }
@@ -95,12 +98,17 @@ function tokenCount(value: unknown): number {
 class OfflineTrajectoryProvider implements LLMProvider {
   private index = 0;
 
+  failure?: string;
+
   constructor(private readonly steps: TrajectoryStep[]) {}
+
+  get complete() { return this.index === this.steps.length && !this.failure; }
 
   async *chat(messages: Message[], options: ChatOptions): AsyncGenerator<ChatEvent> {
     const step = this.steps[this.index++];
     if (!step) {
-      yield { type: 'error', message: 'Offline trajectory exhausted.', recoverable: false };
+      this.failure = 'Offline trajectory exhausted.';
+      yield { type: 'error', message: this.failure, recoverable: false };
       return;
     }
 
@@ -109,9 +117,10 @@ class OfflineTrajectoryProvider implements LLMProvider {
       const latest = [...messages].reverse().find(message => message.role === 'tool');
       const actual = typeof latest?.content === 'string' ? latest.content : '';
       if (!actual.includes(expected)) {
+        this.failure = 'Offline trajectory missing expected tool output: ' + JSON.stringify(expected);
         yield {
           type: 'error',
-          message: `Offline trajectory expected the latest tool result to contain ${JSON.stringify(expected)}.`,
+          message: this.failure,
           recoverable: false,
         };
         return;
@@ -269,6 +278,27 @@ async function createSuiteLogAnchor(): Promise<string> {
   }
 }
 
+// Compare the task's source tree before the independent grader runs. Runtime
+// state, rewritten tests and npm logs must never count as solving a fixture.
+async function sourceSnapshot(workspace: string): Promise<Map<string, string>> {
+  const root = path.join(workspace, 'src');
+  const files = new Map<string, string>();
+  const visit = async (dir: string) => {
+    for (const name of (await fsp.readdir(dir)).sort()) {
+      const file = path.join(dir, name);
+      const stat = await fsp.lstat(file);
+      if (stat.isDirectory()) await visit(file);
+      else if (stat.isFile()) {
+        const hash = createHash('sha256').update(await fsp.readFile(file)).digest('hex');
+        files.set(path.relative(workspace, file), hash);
+      } else throw new Error('Unexpected non-file in fixture source');
+    }
+  };
+  if (!(await fsp.lstat(root)).isDirectory()) throw new Error('Missing fixture source');
+  await visit(root);
+  return files;
+}
+
 async function runTask(
   taskDir: string,
   mode: RunMode,
@@ -289,6 +319,7 @@ async function runTask(
 
   try {
     await fsp.cp(path.join(taskDir, manifest.fixture), workspace, { recursive: true });
+    const originalSource = await sourceSnapshot(workspace);
     process.chdir(workspace);
     // BashTool's existing autonomy floor denies network and confines writes to this temp workspace.
     process.env.BIMAX_SANDBOX_FLOOR = workspace;
@@ -302,7 +333,7 @@ async function runTask(
       { createReadFileTool },
       { createEditFileTool },
       { createBashTool },
-      { cliEvents },
+      { engineEvents },
     ] = await Promise.all([
       import('../../src/core/agent.loop'),
       import('../../src/tools/tool.registry'),
@@ -320,8 +351,8 @@ async function runTask(
     const onStatus = (text: unknown): void => {
       if (/Context overflow/i.test(String(text || ''))) contextRecoveryFired = true;
     };
-    cliEvents.on('log', onLog);
-    cliEvents.on('status', onStatus);
+    engineEvents.on('log', onLog);
+    engineEvents.on('status', onStatus);
 
     const governor = { approveTaskExecution: async (): Promise<void> => {} };
     const registry = new ToolRegistry();
@@ -351,13 +382,20 @@ async function runTask(
     } catch (error: any) {
       agentError = error?.message ?? String(error);
     } finally {
-      cliEvents.off('log', onLog);
-      cliEvents.off('status', onStatus);
+      engineEvents.off('log', onLog);
+      engineEvents.off('status', onStatus);
     }
 
+    if (innerProvider instanceof OfflineTrajectoryProvider && !innerProvider.complete) {
+      agentError ??= innerProvider.failure ?? 'Offline trajectory stopped before the final step.';
+    }
     const episode = loadEpisode(writer.file());
     if (!episode) throw new Error(`Episode recorder produced no readable bundle for ${manifest.id}.`);
     const measurement = measureEpisodeCalls(episode.calls);
+    // Earlier edits may pass even if the final provider request failed.
+    const terminal = episode.calls.at(-1)?.response;
+    if (terminal?.error) agentError ??= 'Provider failure: ' + terminal.error;
+    else if (!terminal || terminal.incomplete) agentError ??= 'Provider stream did not finish.';
     const persistedEpisodeDir = path.join(
       AUTONOMY_ROOT,
       'results',
@@ -368,6 +406,11 @@ async function runTask(
     await fsp.mkdir(persistedEpisodeDir, { recursive: true });
     const persistedEpisodeFile = path.join(persistedEpisodeDir, path.basename(writer.file()));
     await fsp.copyFile(writer.file(), persistedEpisodeFile);
+    const finalSource = await sourceSnapshot(workspace);
+    const sourceChanges = [...new Set([...originalSource.keys(), ...finalSource.keys()])]
+      .filter(file => originalSource.get(file) !== finalSource.get(file))
+      .map(file => ({ path: file, before: originalSource.get(file) ?? null, after: finalSource.get(file) ?? null }));
+    if (!sourceChanges.length) agentError ??= 'No fixture source changed.';
     const checkSpec = resolveCheck(manifest, taskDir);
     const check = spawnSync(checkSpec.command, checkSpec.args, {
       cwd: workspace,
@@ -381,22 +424,27 @@ async function runTask(
       },
     });
     const exitCode = check.status ?? 1;
+    // All suite graders print this marker *after* their assertions. An early
+    // process.exit(0) in the fixture must not be mistaken for a passing check.
+    if (exitCode === 0 && check.stdout?.trim().split('\n').at(-1) !== 'success check passed')
+      agentError ??= 'Independent grader exited without completing its assertions.';
 
     return {
       id: manifest.id,
       prompt,
-      passed: exitCode === 0,
+      passed: !agentError && episode.chainOk && exitCode === 0,
+      sourceChanges,
       ...measurement,
       wallClockMs: Math.round(performance.now() - started),
       contextRecoveryFired,
       completionTokenSource: 'tokenizer-estimate-from-recorded-text-and-tool-calls',
       reasoningTokenSource: 'tokenizer-estimate-from-recorded-thinking',
-      ...(agentError ? { agentError } : {}),
+      ...(agentError ? { agentError: redactSecrets(agentError) } : {}),
       check: {
         command: [manifest.successCheck.command, ...manifest.successCheck.args].join(' '),
         exitCode,
-        stdout: String(check.stdout || '').trim(),
-        stderr: String(check.stderr || check.error?.message || '').trim(),
+        stdout: redactSecrets(String(check.stdout || '').trim()),
+        stderr: redactSecrets(String(check.stderr || check.error?.message || '').trim()),
       },
       episode: {
         id: episode.header.id,
@@ -422,7 +470,7 @@ async function runTaskIsolated(
   try {
     return await runTask(taskDir, mode, runId, liveSetup);
   } catch (error: any) {
-    const message = error?.stack || error?.message || String(error);
+    const message = redactSecrets(error?.stack || error?.message || String(error));
     let id = path.basename(taskDir);
     let prompt = '';
     let checkCommand = '';
@@ -735,6 +783,6 @@ async function main(): Promise<void> {
 }
 
 void main().catch(error => {
-  console.error(error?.stack || error);
+  console.error(redactSecrets(error?.stack || error?.message || String(error)));
   process.exitCode = 1;
 });

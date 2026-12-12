@@ -38,7 +38,7 @@ export class EngineStore {
     this.domains = {
       transcript: new EngineDomain((s) => ({ items: s.items }), state),
       stream: new EngineDomain((s) => ({
-        streaming: s.streaming, thinking: s.thinking,
+        streaming: s.streaming, streamItemId: s.streamPosition?.itemId, thinking: s.thinking,
         busy: s.spinner.state !== 'idle' && s.spinner.state !== '',
         // The engine's latest status line ("Provider hiccup — retrying in 2s", "Rate limit — waiting
         // 12s…"). Kept beside the stream so the in-flight row can say WHY a turn is waiting; changes

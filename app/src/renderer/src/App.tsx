@@ -19,7 +19,7 @@ import { isVisibleTranscriptItem } from './engine.state';
 import { RunTimeline } from './components/RunTimeline';
 import { ArtifactSelection } from './components/ArtifactSelection';
 import { Composer } from './components/Composer';
-import { RequestModal } from './components/RequestModal';
+import { ApprovalPrompt, quickApproval, RequestModal } from './components/RequestModal';
 import type { WorkspaceSheetTab } from './components/WorkspaceSheet';
 import { dropEditorBuffer, saveEditorBuffer, openEditorSearch } from './editor.buffers';
 import { closeTabs, cycleTab, neighbourAfterClose } from './workbench.tabs';
@@ -32,7 +32,6 @@ import { hasProjectDraft, projectChats } from './project.chats';
 import { workspaceResumeTarget, type WorkspaceRun } from './workspace.activity';
 import { Appearance, applyAppearance, savedAppearance } from './appearance';
 import { inspectorTabs, resolveWorkbenchTab, type InspectorTabId, type WorkbenchTab } from './inspector.model';
-import { buildFinalReceipt } from './final.receipt.model';
 import { runSummary } from './run.summary.model';
 import { useReviewRevision } from './useReviewRevision';
 import { usePhase9 } from './usePhase9';
@@ -77,7 +76,7 @@ export function App(): React.ReactElement {
 
   useEffect(() => {
     const api = window.bimax.account;
-    if (!api) { setFailed(true); return; }
+    if (!api) { setFailed(true); return undefined; }
     let live = true;
     let received = false;
     const unsubscribe = api.onState(value => { received = true; if (live) setAccount(value); });
@@ -89,7 +88,7 @@ export function App(): React.ReactElement {
 
   const signedIn = Boolean(account?.user);
   useEffect(() => {
-    if (!signedIn) return applyAppearance(savedAppearance());
+    return signedIn ? undefined : applyAppearance(savedAppearance());
   }, [signedIn]);
 
   if (!account) {
@@ -109,12 +108,12 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
     state, store, submit, interrupt, setControls, sendCommand, query, ingestAttachment, reply, menuSelect,
     clearCompletions, configGet, configSet, catalogGet,
   } = useEngine();
-  const [runEvidence, setRunEvidence] = useState<{ threadId: string; command?: string; recordedCheck: boolean } | null>(null);
+  const [runEvidence, setRunEvidence] = useState<{ threadId: string; command?: string; recordedCheck: boolean; interrupted: boolean } | null>(null);
   const currentRunEvidence = runEvidence?.threadId === state.threadId ? runEvidence : null;
   const pendingCheck = currentRunEvidence?.command;
-  const onRunEvidence = useCallback((threadId: string, command: string | undefined, recordedCheck: boolean) => {
-    setRunEvidence(current => command || recordedCheck
-      ? { threadId, command, recordedCheck }
+  const onRunEvidence = useCallback((threadId: string, command: string | undefined, recordedCheck: boolean, interrupted: boolean) => {
+    setRunEvidence(current => command || recordedCheck || interrupted
+      ? { threadId, command, recordedCheck, interrupted }
       : current?.threadId === threadId ? null : current);
   }, []);
   const { status: supervisorStatus, act: supervisorAct } = useSupervisor();
@@ -340,39 +339,17 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
   // --- Evidence lanes, derived from the protocol the task already produced --------------------
 
   const freshReview = useReviewRevision(state.threadId, state.review);
-  const receipt = useMemo(() => buildFinalReceipt({ review: freshReview }), [freshReview]);
   // Observed changes stay visible while the current run works and when its verdict settles.
-  const runEnd = useMemo(() => runSummary(state.items, freshReview, busy, state.history?.lastUser, pendingCheck),
-    [state.items, freshReview, busy, state.history, pendingCheck]);
+  const runEnd = useMemo(() => runSummary(state.items, freshReview, busy, state.history?.lastUser, pendingCheck, !!currentRunEvidence?.interrupted),
+    [state.items, freshReview, busy, state.history, pendingCheck, currentRunEvidence?.interrupted]);
 
   const hasProject = state.project.length > 0;
-  // Remote position drives the GitHub lane's badge (ahead) and attention dot (behind). Read on
-  // project change and whenever git status moves, which is already the app's "something happened
-  // in the repo" signal — no extra polling loop.
-  const [remote, setRemote] = useState<{ isRepo: boolean; ahead: number; behind: number } | null>(null);
-  useEffect(() => {
-    if (!hasProject) { setRemote(null); return undefined; }
-    let live = true;
-    // Optional-call on purpose: a renderer paired with an older preload (dev reload, partial
-    // install) would otherwise throw inside an effect and white-screen the entire app over a
-    // missing side-panel badge. The lane degrades to "not a repo" instead.
-    const read = window.bimax.git?.remote?.();
-    if (!read) { setRemote(null); return undefined; }
-    void read
-      .then((r: unknown) => { if (live) setRemote(r as { isRepo: boolean; ahead: number; behind: number } | null); })
-      .catch(() => { if (live) setRemote(null); });
-    return () => { live = false; };
-  }, [hasProject, state.project, gitStatus]);
-
   const tabs = useMemo(() => inspectorTabs({
     review: state.review,
     gitStatus,
     hasProject,
     outputsEnabled: !!window.bimax.outputs,
-    isRepo: remote?.isRepo === true,
-    ahead: remote?.ahead ?? 0,
-    behind: remote?.behind ?? 0,
-  }), [state.review, gitStatus, hasProject, remote]);
+  }), [state.review, gitStatus, hasProject]);
   const [outputSelection, setOutputSelection] = React.useState<{id:string;version?:string;grant?:string;nonce:number;owner?:string|null}|null>(null);
   const activeTab = resolveWorkbenchTab(tabs, requestedTab, openFiles);
   const artifactsOpen = inspectorOpen && activeTab?.kind === 'lane' && activeTab.id === 'outputs';
@@ -381,6 +358,9 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
   const request = state.request;
   const reviewRequest = request && state.project && request.kind !== 'input' && !request.masked
     && request.options.length > 0 && (!request.isAsk || request.body) ? request : null;
+  const requestKey = JSON.stringify([state.threadId, request?.id, (request as { approvalToken?: string } | null)?.approvalToken]);
+  const [detailFocus, setDetailFocus] = useState(0);
+  const chatPermission = reviewRequest && quickApproval(reviewRequest) ? reviewRequest : null;
 
   React.useEffect(() => {
     const open = (event: Event) => {
@@ -420,8 +400,8 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
   useEffect(() => {
     if (!reviewRequest) return;
     setView('chat');
-    openInspector('review');
-  }, [openInspector, reviewRequest]);
+    if (!chatPermission) openInspector('review');
+  }, [openInspector, reviewRequest, chatPermission]);
 
   /** One entry point for the strip: selecting a tab is the only state the panel has. */
   const selectTab = useCallback((tab: WorkbenchTab) => {
@@ -641,7 +621,7 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
       case 'settings': setSettingsOpen(true); return true;
       case 'app-health': setMachineHealthOpen(true); return true;
       case 'review': openInspector('review'); return true;
-      case 'github': openInspector('github'); return true;
+      case 'git': if (gitStatus) openInspector('git'); return !!gitStatus;
       case 'files': openInspector('files'); return true;
       case 'map': setWorkspaceSheet('map'); return true;
       case 'memory': setWorkspaceSheet('memory'); return true;
@@ -659,7 +639,7 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
       case 'close-tab': tabKeys.current.closeTab(); return true;
       default: return false;
     }
-  }, [newTask, togglePinned, toggleInspector, openInspector, showWorkspace, browseChats, toggleWide, busy, interrupt, inspectorOpen, activeTab, closeFiles, refreshGit]);
+  }, [newTask, togglePinned, toggleInspector, openInspector, showWorkspace, browseChats, toggleWide, busy, interrupt, inspectorOpen, activeTab, closeFiles, refreshGit, gitStatus]);
   useEffect(() => window.bimax.onMenuCommand?.(command => { runCommand(command); }), [runCommand]);
 
   useEffect(() => {
@@ -720,17 +700,17 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
   }, [centerComposer, composerOwner, submit]);
   useLayoutEffect(() => {
     const origin = pendingDock.current;
-    if (!origin) return;
+    if (!origin) return undefined;
     if (origin.owner !== composerOwner || view !== 'chat' || openingChat) {
       pendingDock.current = null;
-      return;
+      return undefined;
     }
-    if (centerComposer) return;
+    if (centerComposer) return undefined;
     pendingDock.current = null;
     const slot = composerSlot.current;
-    if (!slot || prefersReducedMotion()) return;
+    if (!slot || prefersReducedMotion()) return undefined;
     const offset = origin.top - slot.getBoundingClientRect().top;
-    if (offset >= -1) return;
+    if (offset >= -1) return undefined;
     const motion = slot.animate([{ transform: `translateY(${offset}px)` }, { transform: 'none' }],
       { duration: 250, easing: 'cubic-bezier(.24, .72, .3, 1)' });
     return () => motion.cancel();
@@ -743,7 +723,7 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
   useLayoutEffect(() => {
     const fromWelcome = wasOnWelcome.current;
     wasOnWelcome.current = !hasProject && view === 'chat';
-    if (!fromWelcome || !hasProject || view !== 'chat' || prefersReducedMotion()) return;
+    if (!fromWelcome || !hasProject || view !== 'chat' || prefersReducedMotion()) return undefined;
 
     // The docked sidebar starts sliding on mount. Let it lead before bringing in the chat canvas.
     const entrance = chatCanvas.current?.animate(
@@ -848,6 +828,7 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
               <CanvasChrome
                 project={state.project}
                 isolatedSource={isIsolated || undefined}
+                onGit={gitStatus ? () => openInspector('git') : undefined}
                 onIsolate={typeof window.bimax.openIsolatedProject === 'function' && isolated?.root === state.project && !isIsolated && gitStatus && !wide ? openIsolated : undefined}
                 openingIsolated={openingIsolated}
                 showProject={view === 'chat' && !showHome && !openingChat}
@@ -889,8 +870,8 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
                       onOpenSupport={() => setSettingsOpen(true)}
                     />
                   )}
-                  {!openingChat && state.threadId && !reviewVisible && <RunTimeline compact key={state.threadId} threadId={state.threadId}
-                    needsInput={!!reviewRequest} onReview={() => openInspector('review')} onEvidence={onRunEvidence} />}
+                  {!openingChat && state.threadId && <RunTimeline compact key={state.threadId} threadId={state.threadId}
+                    needsInput={!!reviewRequest && !chatPermission} onReview={() => openInspector('review')} onEvidence={onRunEvidence} />}
                   {runActionError && runActionError.threadId === state.threadId && (
                     <p role="alert" className="mx-4 my-1 rounded-lg border border-rust/25 bg-rust/10 px-3 py-2 text-xs text-rust [overflow-wrap:anywhere]">{runActionError.message}</p>
                   )}
@@ -915,8 +896,15 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
                         />
                       )}
                     </div>
+                    {chatPermission && !state.selectingThread && (
+                      <div className="reading-column mx-auto max-h-[50vh] w-full shrink-0 overflow-y-auto px-4" aria-live="polite">
+                        <ApprovalPrompt key={requestKey} req={chatPermission} onReply={reply}
+                          onDetails={() => { setDetailFocus(value => value + 1); openInspector('review'); }} />
+                      </div>
+                    )}
                     {!state.selectingThread && <div ref={composerSlot} className="chat-composer-slot" hidden={creatingChat}>
                       <Composer
+                        firstMessage={centerComposer}
                         key={composerOwner}
                         draftKey={composerOwner}
                         threadId={state.threadId}
@@ -966,11 +954,9 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
                       review={freshReview}
                       pendingCheck={pendingCheck}
                       recordedCheck={!!currentRunEvidence?.recordedCheck}
-                      reviewActivity={reviewVisible && <>
-                        {reviewRequest && <RequestModal key={reviewRequest.id} req={reviewRequest} onReply={reply} inline />}
-                        {state.threadId && <RunTimeline key={state.threadId} threadId={state.threadId} needsInput={!!reviewRequest}
-                          onReview={() => openInspector('review')} onEvidence={onRunEvidence} />}
-                      </>}
+                      items={state.items}
+                      reviewActivity={reviewVisible && reviewRequest && !state.selectingThread &&
+                        <RequestModal key={requestKey + detailFocus} req={reviewRequest} onReply={reply} inline />}
                       gitStatus={gitStatus}
                       checkpoints={state.snapshot?.checkpoints}
                       onRefreshGit={refreshGit}

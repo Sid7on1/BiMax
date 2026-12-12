@@ -1,14 +1,15 @@
 import React, { useLayoutEffect, useRef } from 'react';
-import { Folder, GitFork, PanelLeft, PanelRight } from 'lucide-react';
+import { Folder, GitBranch, GitFork, PanelLeft, PanelRight } from 'lucide-react';
 
 /** Window drag area and chat-specific shortcuts. */
 export function CanvasChrome({
-  project, showProject, isolatedSource, openingIsolated, onIsolate, protocolMismatch, inspectorToggleVisible, inspectorMounted, onArtifacts,
+  project, showProject, isolatedSource, openingIsolated, onIsolate, onGit, protocolMismatch, inspectorToggleVisible, inspectorMounted, onArtifacts,
 }: {
   project: string;
   showProject?: boolean;
   isolatedSource?: string;
   openingIsolated?: boolean;
+  onGit?: () => void;
   onIsolate?: () => void;
   protocolMismatch: number | null;
   inspectorToggleVisible: boolean;
@@ -25,6 +26,8 @@ export function CanvasChrome({
         <span className="chat-project-mode">{isolatedSource ? 'Isolated' : 'Local'}</span>
       </span>}
       <span className="drag-region h-full flex-1" />
+      {project && <button type="button" className="no-drag output-entry disabled:cursor-default disabled:opacity-35"
+        disabled={!onGit} onClick={onGit} aria-label="Git" title="Git changes and history"><GitBranch size={15} aria-hidden /></button>}
       {onIsolate && <button type="button" className="no-drag output-entry" disabled={openingIsolated} onClick={onIsolate}
         aria-label="Open isolated copy" title="Open an isolated copy from the last Git commit"><GitFork size={15} aria-hidden /></button>}
       {onArtifacts && <ArtifactsShortcut onOpen={onArtifacts} />}
@@ -49,7 +52,7 @@ export function ArtifactHandoff({ from, toX, onDone }: { from: DOMRect; toX: num
       { transform: `translateX(${(toX - from.x) * 0.79}px)`, opacity: 0.9, offset: 0.55 },
       { transform: `translateX(${toX - from.x}px) scale(0.92)`, opacity: 0 },
     ], { duration: 200, easing: 'cubic-bezier(.24, .72, .3, 1)', fill: 'forwards' });
-    if (!animation) { onDone(); return; }
+    if (!animation) { onDone(); return undefined; }
     animation.onfinish = onDone;
     return () => { animation.cancel(); };
   }, [from, toX, onDone]);

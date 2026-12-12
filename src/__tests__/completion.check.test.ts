@@ -110,6 +110,22 @@ describe('the rules', () => {
     expect(rerun.calls).toEqual(['npm test']);
   });
 
+  test('new interactive work does not inherit a previous command, but a wake keeps it', async () => {
+    const checks = checksFor();
+    checks.beginTurn(false, false);
+    checks.set([{ kind: 'command', command: 'npm test' }]);
+    const run = runner([0, 0]);
+    await checks.settle(run, dir, { askForCheck: false });
+    checks.beginTurn(true, false);
+    checks.noteChange();
+    await checks.settle(run, dir, { askForCheck: false });
+    checks.beginTurn(false, false);
+    checks.noteChange();
+    expect(checks.promptBlock()).toBe('');
+    expect(await checks.settle(run, dir, { askForCheck: false })).toEqual({ end: null });
+    expect(run.calls).toEqual(['npm test', 'npm test']);
+  });
+
   test('file and JSON checks are read directly', async () => {
     fs.writeFileSync(path.join(dir, 'report.md'), '# Totals\nGrand total: 42');
     fs.writeFileSync(path.join(dir, 'data.json'), '{"ok": tru');
@@ -273,9 +289,9 @@ describe('through the agent loop', () => {
     return { tools, shell };
   }
 
-  async function run(loop: AgentLoop, cwd?: string, prompt = 'Fix the rounding in billing/charge.ts.'): Promise<string> {
+  async function run(loop: AgentLoop, cwd?: string, prompt = 'Fix the rounding in billing/charge.ts.', askForCompletionCheck?: boolean): Promise<string> {
     let out = '';
-    for await (const chunk of loop.execute([{ role: 'user', content: prompt }] as any, 'system', {}, cwd ? { cwd } : undefined)) out += chunk;
+    for await (const chunk of loop.execute([{ role: 'user', content: prompt }] as any, 'system', { askForCompletionCheck }, cwd ? { cwd } : undefined)) out += chunk;
     return out;
   }
 
@@ -324,7 +340,23 @@ describe('through the agent loop', () => {
     expect(shell.calls).toEqual(['npm test']);
   });
 
-  test('a task that edits is asked for a check, fails it, fixes the cause and ends only when the engine sees it pass', async () => {
+  test('an ordinary edit can finish without a check or an extra model round', async () => {
+    const checks = checksFor();
+    __setCompletionChecks(checks);
+    checks.beginTurn();
+    const { tools, shell } = registry([]);
+    const { llm, seen } = scripted([
+      { tool: 'WriteFileTool', args: { path: 'billing/charge.ts' } },
+      'Changed the rounding. I did not run tests.',
+    ]);
+    const out = await run(new AgentLoop(llm, tools));
+    expect(seen).toHaveLength(2);
+    expect(out).toContain('did not run tests');
+    expect(shell).toEqual([]);
+    expect(checks.snapshot().state).toBe('unchecked');
+  });
+
+  test('an opt-in completion contract still requires a passing check after a failed attempt', async () => {
     const checks = checksFor();
     __setCompletionChecks(checks);
     checks.beginTurn();
@@ -337,7 +369,7 @@ describe('through the agent loop', () => {
       { tool: 'WriteFileTool', args: { path: 'billing/charge.ts' } },
       'Fixed the half-cent case.',
     ]);
-    const out = await run(new AgentLoop(llm, tools));
+    const out = await run(new AgentLoop(llm, tools), undefined, undefined, true);
 
     expect(seen).toContain(ASK_FOR_CHECK);
     expect(seen.some((text) => text.includes('rounds half a cent down') && text.includes('the task is not done'))).toBe(true);

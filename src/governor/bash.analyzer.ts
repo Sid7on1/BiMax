@@ -1,5 +1,5 @@
 import Parser from 'web-tree-sitter';
-import { Logger, treeSitterRuntimeAvailable } from '../utils';
+import { Logger, treeSitterOptions, treeSitterRuntimeAvailable } from '../utils';
 
 export interface Classification {
   category: 'read' | 'write' | 'network_exec' | 'install' | 'unknown';
@@ -85,7 +85,7 @@ export class BashStaticAnalyzer {
       // spikes while still giving each analyzer its own lightweight Parser instance.
       if (!BashStaticAnalyzer.languagePromise) {
         BashStaticAnalyzer.languagePromise = (async () => {
-          await Parser.init();
+          await Parser.init(treeSitterOptions());
           const wasmPath = require.resolve('tree-sitter-wasms/out/tree-sitter-bash.wasm');
           return Parser.Language.load(wasmPath);
         })();

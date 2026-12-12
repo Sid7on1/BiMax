@@ -212,3 +212,36 @@ test('reopened approved stages recognize both files in the saved patch and refus
   expect(await fs.readFile(path.join(root, 'a.txt'), 'utf-8')).toBe('a.txt after');
   expect(await fs.readFile(path.join(root, 'b.txt'), 'utf-8')).toBe('b.txt after');
 });
+
+test.each(['deny', 'outside change', 'accept'])('a follow-up based on a diff gets its own approval (%s)', async mode => {
+  const file = path.join(root, 'flags.ini');
+  await fs.writeFile(file, 'name=default\nactive=false\n');
+  const tool = createEditFileTool(governor);
+  const evidence: EditEvidence[] = [];
+  const result = await tool.execute({ path: file, oldString: 'default', newString: 'custom' }, {
+    cwd: root, reportEditEvidence: (item: EditEvidence) => evidence.push(item),
+  });
+  expect(evidence).toHaveLength(1);
+  expect(result).toContain(evidence[0].visibleDiff);
+  expect(evidence[0].text).toContain('name=custom\nactive=false');
+  expect(evidence[0].text).not.toContain('default');
+  decide.mockImplementationOnce(async () => {
+    if (mode === 'outside change') await fs.appendFile(file, 'other=true\n');
+    return mode !== 'deny';
+  });
+  await tool.execute({ path: file, oldString: 'name=custom\nactive=false', newString: 'name=custom\nactive=true' },
+    { cwd: root, editEvidence: evidence });
+  expect(decide).toHaveBeenCalledTimes(2);
+  expect(await fs.readFile(file, 'utf8')).toBe('name=custom\nactive=' + (mode === 'accept' ? 'true' : 'false') +
+    '\n' + (mode === 'outside change' ? 'other=true\n' : ''));
+});
+
+test('an unavailable evidence sink cannot undo or misreport a successful write', async () => {
+  const file = path.join(root, 'sample.txt');
+  await fs.writeFile(file, 'draft');
+  const result = await createEditFileTool(governor).execute({ path: file, oldString: 'draft', newString: 'final' }, {
+    cwd: root, reportEditEvidence() { throw new Error('observer unavailable'); },
+  });
+  expect(result).toMatch(/^Edited /);
+  expect(await fs.readFile(file, 'utf8')).toBe('final');
+});

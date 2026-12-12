@@ -1,3 +1,4 @@
+import { isReplayActive } from './replay.scope';
 import { AsyncLocalStorage } from 'async_hooks';
 import { GovernorVetoError } from './errors';
 
@@ -6,7 +7,7 @@ import { GovernorVetoError } from './errors';
 const current = new AsyncLocalStorage<SharedArrayBuffer>();
 let inherited: SharedArrayBuffer | undefined;
 export function inheritRunBudget(buffer?: SharedArrayBuffer): void { inherited = buffer; }
-export function activeRunBudget(): SharedArrayBuffer | undefined { return current.getStore() ?? inherited; }
+export function activeRunBudget(): SharedArrayBuffer | undefined { return isReplayActive() ? undefined : current.getStore() ?? inherited; }
 function positive(value: string | undefined, fallback: number, ceiling: number): number {
   const n = Number(value);
   return Number.isFinite(n) && n > 0 && n <= ceiling ? n : fallback;

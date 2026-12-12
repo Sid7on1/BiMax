@@ -149,6 +149,11 @@ export class SingleFlightRefresh<T> {
     return true;
   }
 
+  /** A timer tick is not evidence that the result of a slow read is stale. */
+  poll(): void {
+    if (!this.running) this.request();
+  }
+
   private async run(): Promise<void> {
     this.running = true;
     this.stats.issued++;
@@ -204,4 +209,28 @@ export class SingleFlightRefresh<T> {
   snapshot(): RefreshStats {
     return { ...this.stats, drops: [...this.stats.drops] };
   }
+}
+
+// The timeline and Review both validate the same workspace. Issue their
+// periodic reads together so main can share the in-flight revision scan.
+const receiptListeners = new Set<() => void>();
+let receiptTimer: ReturnType<typeof setInterval> | undefined;
+function pollReceipts(): void {
+  if (!document.hidden) for (const poll of receiptListeners) poll();
+}
+
+export function onReceiptPoll(poll: () => void): () => void {
+  receiptListeners.add(poll);
+  if (!receiptTimer) {
+    receiptTimer = setInterval(pollReceipts, 4000);
+    document.addEventListener('visibilitychange', pollReceipts);
+  }
+  return () => {
+    receiptListeners.delete(poll);
+    if (receiptListeners.size === 0) {
+      clearInterval(receiptTimer);
+      receiptTimer = undefined;
+      document.removeEventListener('visibilitychange', pollReceipts);
+    }
+  };
 }

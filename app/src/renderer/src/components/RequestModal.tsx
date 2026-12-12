@@ -5,6 +5,61 @@ import { approvalShortcut } from '../approval.keys';
 import { Dialog, DialogContent, DialogTitle } from './ui/dialog';
 import { Button } from './ui/button';
 
+// Only the governor's single-choice grants. A diff, plan, or user question keeps its own presentation.
+export function isActionPermission(req: RequestMsg): boolean {
+  const options = req.options;
+  return req.kind === 'prompt' && !req.isAsk && !req.isMulti && !req.masked
+    && options[0] === 'Allow' && options.at(-1) === 'Deny'
+    && (options.length === 2 || (options.length === 3 && options[1] === 'Allow for this task'));
+}
+
+export function quickApproval(req: RequestMsg): boolean {
+  return isActionPermission(req) || (req.kind === 'diff' && !req.isMulti && !req.isAsk && !req.masked
+    && req.options.length === 2 && req.options[0] === 'Approve' && req.options[1] === 'Reject');
+}
+
+export function ApprovalPrompt({ req, onReply, onDetails }: {
+  req: RequestMsg;
+  onReply: (id: number, value: string) => void;
+  onDetails: () => void;
+}): React.ReactElement {
+  const [collapsed, setCollapsed] = useState(false);
+  const popup = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const escape = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || document.querySelector('[role="dialog"]')) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      setCollapsed(true);
+    };
+    const outside = (event: PointerEvent): void => {
+      if (popup.current && !popup.current.contains(event.target as Node)) setCollapsed(true);
+    };
+    window.addEventListener('keydown', escape, true);
+    document.addEventListener('pointerdown', outside);
+    return () => {
+      window.removeEventListener('keydown', escape, true);
+      document.removeEventListener('pointerdown', outside);
+    };
+  }, []);
+  if (collapsed) return <button type="button" className="mb-2 rounded-full border border-amber/40 bg-raise px-3 py-1 text-xs text-amber"
+    onClick={() => setCollapsed(false)}>Approval pending</button>;
+
+  return <section ref={popup} aria-label="Approval required" className="mb-2 rounded-xl border border-amber/35 bg-raise p-3 text-sm shadow-lg">
+    <div className="flex items-start gap-3">
+      <h2 className="min-w-0 flex-1 font-medium whitespace-pre-wrap [overflow-wrap:anywhere]">{req.question}</h2>
+      <button type="button" aria-label="Dismiss approval" className="px-1 text-dim hover:text-ink" onClick={() => setCollapsed(true)}>×</button>
+    </div>
+    {req.body && <pre className="mt-2 max-h-24 overflow-auto rounded-lg bg-well p-2 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{req.body}</pre>}
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      <Button variant="accent" onClick={() => onReply(req.id, req.options[0])}>Approve</Button>
+      <Button onClick={() => onReply(req.id, req.options[req.options.length - 1])}>Deny</Button>
+      <button type="button" className="ml-auto text-xs text-dim hover:text-ink"
+        onClick={() => { setCollapsed(true); onDetails(); }}>View details</button>
+    </div>
+  </section>;
+}
+
 /**
  * The GlobalPrompter round-trip: a governor veto, diff approval, or free-form ask. A locked
  * Radix dialog (focus-trapped, no Esc/overlay dismissal) — the engine is blocked awaiting the
@@ -20,6 +75,20 @@ export function RequestModal({
   const [text, setText] = useState('');
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const inputRef = useRef<HTMLInputElement>(null);
+  const sectionRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!inline) return undefined;
+    const section = sectionRef.current;
+    const focus = (): void => {
+      section?.focus({ preventScroll: true });
+      section?.scrollIntoView({ block: 'nearest' });
+    };
+    focus();
+    // A docked pane can still be hidden until its first layout. Retry only
+    // if focus hasn't already moved to an interactive control.
+    const frame = requestAnimationFrame(() => { if (document.activeElement === document.body) focus(); });
+    return () => cancelAnimationFrame(frame);
+  }, [inline, req.id]);
 
   useEffect(() => {
     setText('');
@@ -29,7 +98,7 @@ export function RequestModal({
 
   // ⌘↩ takes the highlighted first choice and Esc the deny choice — only on prompts that have one.
   useEffect(() => {
-    if (inline) return;
+    if (inline) return undefined;
     const onKey = (e: KeyboardEvent): void => {
       const pick = approvalShortcut(e, req);
       if (pick) { e.preventDefault(); e.stopPropagation(); onReply(req.id, pick); }
@@ -38,6 +107,7 @@ export function RequestModal({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [inline, req, onReply]);
 
+  const permission = isActionPermission(req);
   const freeForm = req.kind === 'input' || (req.isAsk && req.options.length === 0);
 
   const choices = (
@@ -72,7 +142,8 @@ export function RequestModal({
                     checked={checked.has(o)}
                     onChange={(e) => {
                       const next = new Set(checked);
-                      e.target.checked ? next.add(o) : next.delete(o);
+                      if (e.target.checked) next.add(o);
+                      else next.delete(o);
                       setChecked(next);
                     }}
                   />
@@ -85,7 +156,7 @@ export function RequestModal({
             </Button>
           </>
         ) : (
-          <div className="flex flex-col gap-2">
+          <div className={permission ? 'flex flex-wrap gap-2' : 'flex flex-col gap-2'}>
             {req.options.map((o, i) => (
               <Button
                 key={o + i}
@@ -93,7 +164,7 @@ export function RequestModal({
                 className={`h-auto justify-start whitespace-normal text-left ${i === 0 ? 'border-ember/60' : ''}`}
                 onClick={() => onReply(req.id, o)}
               >
-                {o}
+                {permission && o === 'Allow' ? 'Allow once' : o}
               </Button>
             ))}
           </div>
@@ -102,7 +173,7 @@ export function RequestModal({
   );
   const heading = 'mb-3 leading-normal font-semibold whitespace-pre-wrap [overflow-wrap:anywhere]';
   return inline
-    ? <section aria-label="Approval required" className="mb-3 min-w-0 rounded-xl border border-amber/35 bg-raise p-3">
+    ? <section tabIndex={-1} ref={sectionRef} aria-label="Approval required" className="mb-3 min-w-0 rounded-xl border border-amber/35 bg-raise p-3">
       <h2 className={heading}>{req.question}</h2>
       {choices}
     </section>

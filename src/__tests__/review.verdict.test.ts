@@ -44,6 +44,12 @@ describe('verificationState', () => {
     expect(verificationState([change('a.ts', 10)], [run(true, 11), run(false, 12)])).toBe('verification_failed');
     expect(verificationState([change('a.ts', 10)], [run(false, 11), run(true, 12)])).toBe('verified');
   });
+  test('one basename cannot verify multiple changed paths', () => {
+    const changes = [change('src/a.ts', 10), change('other/a.ts', 10)];
+    expect(verificationState(changes, [run(true, 11, { repoWide: false, coveredFiles: ['a.ts'] })])).toBe('unverified');
+    expect(verificationState(changes, [run(true, 11, { repoWide: false, coveredFiles: ['src/a.ts', 'other/a.ts'] })])).toBe('verified');
+  });
+
   test('green must cover every file a build can check — a narrow run leaves the rest unverified', () => {
     const changes = [change('src/a.ts', 10), change('src/b.ts', 10)];
     expect(verificationState(changes, [run(true, 11, { repoWide: false, coveredFiles: ['src/a.ts'] })])).toBe('unverified');

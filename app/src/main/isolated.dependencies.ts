@@ -1,3 +1,4 @@
+import { Worker } from 'node:worker_threads';
 import { execFile } from 'node:child_process';
 import { copyFile, lstat, mkdir, readFile, readlink, realpath, rm, stat, statfs } from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -68,12 +69,41 @@ export async function prepareIsolatedDependencies(source: string, root: string):
       }
     }
     const generated = await copyGeneratedInputs(source, root);
+    const packages = new Set<string>();
+    for (const pkg of Object.values(expected) as { link?: boolean; resolved?: string }[]) {
+      const dir = pkg?.resolved;
+      if (pkg?.link && dir && /^[\w-]+(?:\/[\w-]+)*$/.test(dir) && manifests.includes(dir + '/package.json')) packages.add(dir);
+    }
+    const built = packages.size ? await compileLibraries(root, [...packages]) : 0;
     return 'Local npm dependencies were copied for offline checks.' +
+      (built ? ' Prepared TypeScript outputs for ' + built + ' local workspace package(s).' : '') +
       (generated ? ' Imported JSON build outputs were also copied.' : '') + ' No install scripts ran.';
   } catch {
     for (const dir of installed) await rm(dir, { recursive: true, force: true });
     return 'Local npm dependencies could not be reused. Checks that need them may be unavailable offline.';
   }
+}
+
+// Keep startup responsive and bound the cost of compiling a previously unseen workspace.
+async function compileLibraries(root: string, packages: string[]): Promise<number> {
+  try {
+    const worker = new Worker(path.join(__dirname, 'isolated.compiler.worker.js'), {
+      workerData: { root, packages },
+      env: {
+        PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin',
+        ...(process.env.DEVELOPER_DIR ? { DEVELOPER_DIR: process.env.DEVELOPER_DIR } : {}),
+        GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+      },
+      resourceLimits: { maxOldGenerationSizeMb: 256 },
+    });
+    return await new Promise<number>(resolve => {
+      const timer = setTimeout(() => void worker.terminate(), 20_000);
+      let built = 0;
+      worker.once('message', count => { if (Number.isInteger(count)) built = count; });
+      worker.once('error', () => { built = 0; });
+      worker.once('exit', code => { clearTimeout(timer); resolve(code === 0 ? built : 0); });
+    });
+  } catch { return 0; }
 }
 
 // Only bring over small, directly imported, ignored JSON build outputs. Never copy

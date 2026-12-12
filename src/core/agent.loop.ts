@@ -12,7 +12,7 @@ import { cleanToolName, extractTextToolCalls } from './tool.call.parser';
 import { ToolRegistry } from '../tools/tool.registry';
 import { IGovernor } from './interfaces';
 import { Logger } from '../utils';
-import { ContextManager, type ContextMode } from '../memory/context.manager';
+import { ContextManager, injectRepoMap, type ContextMode } from '../memory/context.manager';
 import type { VectorStore } from '../memory/vector.store';
 import { droppedRecall, recallForTurn, recallKey, recallQuery } from '../memory/recall';
 import { answerFromSavedNotes, savedNotesQuestion, SAVED_NOTES_UNAVAILABLE } from '../memory/grounded.answer';
@@ -41,6 +41,7 @@ import { startEpisodeRecording, isReplayActive } from '../mind/episode.recorder'
 import { getTracer } from '../telemetry/trace';
 import { applyImplicitWriteConstraints, applyImplicitDocumentConstraints } from '../tools/write.constraints';
 import { canonicalToolArgs } from './tool.args';
+import { directCheck, jsxReplacement } from './tool.preparation';
 import type { SubAgentTeam } from './subagent.context';
 
 /** How long a completion check's command may run (F3). Test suites are the usual check, and they are not quick. */
@@ -71,6 +72,7 @@ export interface AgentLoopOptions {
   /** The turn may not terminate before this tool has actually been attempted. */
   requireTool?: string;
   verificationContinuation?: () => string | undefined;
+  /** Opt-in for tasks that require a completion contract. Ordinary coding is model-directed. */
   askForCompletionCheck?: boolean;
   /** Settle the visible model text before actions, or discard a superseded draft. */
   onTextBoundary?: (boundary: 'commentary' | 'discard', text?: string) => void;
@@ -262,10 +264,10 @@ export class AgentLoop {
    * question still being worked on recalls its evidence again on the next round instead of losing it for
    * the rest of the session (record 47, A04).
    */
-  private async prepareContext(contextMode: ContextMode, signal?: AbortSignal): Promise<void> {
+  private async prepareContext(contextMode: ContextMode, messageBudget: number, signal?: AbortSignal): Promise<void> {
     await this.injectRecall(signal);
     const beforeCompaction = this.messages;
-    this.messages = await this.contextManager.checkAndCompact(this.messages, contextMode, signal);
+    this.messages = await this.contextManager.checkAndCompact(this.messages, contextMode, signal, messageBudget);
     if (droppedRecall(beforeCompaction, this.messages)) {
       this.recalled.clear();
       // The request about to be sent needs that evidence too: recall it again now, after compaction, rather than a
@@ -621,7 +623,7 @@ export class AgentLoop {
    */
   private async prepareRound(
     st: RunState, systemPrompt: string, options: AgentLoopOptions | undefined, contextMode: ContextMode, signal?: AbortSignal,
-  ): Promise<{ schemas: any[]; forceRequiredTool: boolean; callOutputTokenBudget: number | undefined } | { overflow: string }> {
+  ): Promise<{ messages: Message[]; schemas: any[]; forceRequiredTool: boolean; callOutputTokenBudget: number | undefined } | { overflow: string }> {
     // In smart mode the registry returns only the core working set + ToolSearch + any tools the
     // model has already surfaced via ToolSearchTool; in full mode it returns every schema. This
     // is recomputed each turn so a tool discovered mid-task becomes available immediately.
@@ -650,24 +652,32 @@ export class AgentLoop {
     });
     // Refuse impossible fixed costs before spending auxiliary recall or summary work.
     if (plan.messageBudget > 0) {
-      await this.prepareContext(contextMode, signal);
-      if (options?.skipRepoMap) {
-        // ContextManager refreshes the code RepoMap on every round. It is valuable for coding, but
-        // actively harmful during a visual-control loop: it adds thousands of irrelevant tokens and
-        // invites weak models to inspect the repository instead of the live screen.
-        this.messages = this.messages.filter(message => !(
-          (message.role === 'system' || message.role === 'user')
-          && message.origin !== 'human' && message.origin !== 'steering'
-          && typeof message.content === 'string'
-          && message.content.startsWith('[RepoMap]')
-        ));
+      if (st.discovery === 'edited' && contextMode === 'smart' && !isReplayActive()) {
+        this.messages = this.contextManager.releaseDiscovery(this.messages, st.editEvidence, st.revisitedFiles);
+        st.discovery = 'settled';
+        st.revisitedFiles.clear();
       }
+      await this.prepareContext(contextMode, plan.messageBudget, signal);
+      // The outline is for discovery. Once current-turn source is actually
+      // visible, keep the original request and tool evidence without also
+      // replaying a broad symbol catalogue. Refresh after release or steering.
+      const request = latestHumanRequest(this.messages);
+      const hasSource = contextMode === 'smart' && st.editEvidence.size > 0 && request &&
+        this.messages.slice(this.messages.lastIndexOf(request) + 1).some(message => {
+          if (message.role !== 'tool' || !message.tool_call_id || typeof message.content !== 'string') return false;
+          // Line numbers split raw source text. Compare the visible result once
+          // for all excerpts, and ignore compacted results and edit receipts.
+          const read = st.editEvidence.get(message.tool_call_id)?.find(e => e.text && !e.visibleDiff);
+          return read?.resultHash && read.resultHash === st.resultHash(message);
+        });
+      if (options?.skipRepoMap || hasSource) this.messages = injectRepoMap(this.messages, '');
     }
     const fitted = plan.messageBudget > 0
       ? await this.contextManager.fitWithin(this.messages, plan.messageBudget, signal)
       : { messages: this.messages, tokens: this.contextManager.requestTokens(this.messages), steps: [] as string[] };
     const recallDropped = droppedRecall(this.messages, fitted.messages);
     this.messages = fitted.messages;
+    st.pruneEditEvidence(this.messages);
     let messageTokens = fitted.tokens;
     if (recallDropped) {
       // Fitting removed this round's recall block: put it back if there is still room for it (audit 51, U08).
@@ -678,13 +688,19 @@ export class AgentLoop {
       if (messageTokens > plan.messageBudget) { this.messages = before; messageTokens = fitted.tokens; }
     }
     signal?.throwIfAborted();
+    const messages = isReplayActive() ? this.messages : await st.components.restore(this.messages, candidate =>
+      this.contextManager.requestTokens(candidate) <= plan.messageBudget);
+    if (messages !== this.messages) {
+      messageTokens = this.contextManager.requestTokens(messages);
+      fitted.steps.push('retained the current component call site');
+    }
     const sendable = plan.messageBudget > 0 && messageTokens <= plan.messageBudget;
     this.contextManager.recordRequest({
       ...plan, messages: messageTokens, sent: false, phase: sendable ? 'prepared' : 'overflow', steps: fitted.steps,
-      residentEvidenceIds: this.contextManager.residentEvidence(this.messages), at: new Date().toISOString(),
-    });
+      residentEvidenceIds: this.contextManager.residentEvidence(messages), at: new Date().toISOString(),
+    }, messages);
     if (!sendable) return { overflow: overflowMessage(plan, messageTokens) };
-    return { schemas, forceRequiredTool: !!forceRequiredTool, callOutputTokenBudget };
+    return { messages, schemas, forceRequiredTool: !!forceRequiredTool, callOutputTokenBudget };
   }
 
   /**
@@ -857,13 +873,33 @@ export class AgentLoop {
    * The round's tool calls made safe to record and run: exact duplicates dropped, arguments repaired into JSON, and the
    * user's own constraints (an exact word count, a document's requirements) applied before anything is persisted.
    */
-  private prepareToolCalls(round: RoundState): void {
+  private prepareToolCalls(round: RoundState, state: RunState, cwd: string, ordinary: boolean): void {
+    if (ordinary && !isReplayActive() && !currentRun()?.staged) {
+      const last = latestHumanRequest(this.messages);
+      const request = last?.humanText ?? (typeof last?.content === 'string' ? last.content : '');
+      for (const tc of round.toolCalls) {
+        if (tc.truncated || (tc.name !== 'BashTool' && tc.name !== 'EditFileTool')) continue;
+        const args = canonicalToolArgs(tc.args, { closeBrackets: false })?.value;
+        if (!args) continue;
+        if (tc.name === 'BashTool' && !args.background && typeof args.command === 'string') {
+          const command = directCheck(args.command, request);
+          if (command !== args.command) tc.args = JSON.stringify({ ...args, command });
+        } else if (tc.name === 'EditFileTool') {
+          try {
+            const fixed = jsxReplacement(args, cwd, state.editEvidence.values());
+            if (fixed) tc.args = JSON.stringify({ ...args, newString: fixed });
+          } catch { /* Fall back to the original proposal and normal syntax gate. */ }
+        }
+      }
+    }
+
     // Drop identical tool calls the model sometimes emits twice in one turn (e.g. cd x2): same name
     // + same args = redundant work and duplicate output. Keep the first of each.
     if (round.toolCalls.length > 1) {
       const seen = new Set<string>();
       const unique = round.toolCalls.filter(tc => {
-        const key = `${tc.name}:${tc.args}`;
+        const args = tc.name === 'BashTool' && !tc.truncated ? canonicalToolArgs(tc.args, { closeBrackets: false })?.json : undefined;
+        const key = `${tc.name}:${args ?? tc.args}`;
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
@@ -991,7 +1027,7 @@ export class AgentLoop {
           return this.runCheckCommand(st, command, context, signal, options?.sessionId);
         },
         context?.cwd || process.cwd(),
-        { askForCheck: options?.askForCompletionCheck ?? !options?.verificationContinuation },
+        { askForCheck: options?.askForCompletionCheck === true },
       );
       if ('continue' in verdict) {
         this.messages.push({ role: 'user', origin: 'engine', content: verdict.continue });
@@ -1005,6 +1041,8 @@ export class AgentLoop {
       engineEvents.emit('status', 'Checking verification results…');
       return 'continue';
     }
+    // Exhausting the continuation budget does not complete the model's open work.
+    if (incomplete.length && !signal?.aborted) engineEvents.emit('turn_failure', { kind: 'incomplete' });
     // A fallback notice can be shown without a usable reply.
     if (!st.anyTextYielded) {
       engineEvents.emit('turn_failure', { kind: 'empty_response' });
@@ -1041,6 +1079,7 @@ export class AgentLoop {
     // recorded (request hash + response stream) to a bundle under .bimax/episodes/,
     // self-flushing per call. /episodes replays it; BIMAX_RECORDER=0 disables.
     const recordedLlm = startEpisodeRecording(this.llm).llm;
+    const toolTurn = {};
 
     // OTel GenAI trace: one invoke_agent span per execute(), with a chat span per LLM round and
     // an execute_tool span per tool call nested under it. Exported as JSONL (+OTLP when
@@ -1130,7 +1169,8 @@ export class AgentLoop {
       }
       const { schemas, forceRequiredTool, callOutputTokenBudget } = prepared;
       const requestRecord = this.contextManager.lastRequest;
-      const generator = recordedLlm.chat(this.messages, {
+      const generator = recordedLlm.chat(prepared.messages, {
+        toolTurn,
         system: roundPrompt,
         tools: schemas as any,
         ...(callOutputTokenBudget !== undefined ? { maxTokens: callOutputTokenBudget } : {}),
@@ -1271,13 +1311,14 @@ export class AgentLoop {
         });
       }
 
-      this.prepareToolCalls(round);
+      this.prepareToolCalls(round, st, context?.cwd ?? process.cwd(),
+        !options?.focusedRepair && !options?.requireTool && !options?.askForCompletionCheck && !context?.workflowEvidence);
 
       if (round.toolCalls.length > 0) {
         const disposition = await runToolRound(this.toolRoundHost(), st, round, options, context, signal, loopDetector, rootSpan);
-        if (st.checkpointBlocked && !signal?.aborted) {
+        if (st.checkpointError && !signal?.aborted) {
           engineEvents.emit('turn_failure', { kind: 'incomplete' });
-          yield 'The last operation could not be confirmed. Further tools stopped to avoid repeating it. Open Review to inspect saved changes before retrying.';
+          yield st.checkpointError;
           return;
         }
         if (disposition === 'stop' || currentRun()?.verificationInterrupted || currentRun()?.generalCheckNeedsReview) return;

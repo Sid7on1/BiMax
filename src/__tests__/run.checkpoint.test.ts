@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { readRunCheckpoint, reconcileRun, recoverVerification, RunRecorder, type RunCheckpoint } from '../core/run.checkpoint';
+import { checkpointFailure, readRunCheckpoint, reconcileRun, recoverVerification, RunRecorder, type RunCheckpoint } from '../core/run.checkpoint';
 import { approvedRepairTestPasses, cancelVerification, javascriptRepairCommand, runCheckpointVerification } from '../core/run.verification';
-import { validRepairStages } from '../core/run.stages';
+import { MAX_RUN_STEPS, validRepairStages } from '../core/run.stages';
 import { setTimeout as delay } from 'node:timers/promises';
 import { captureWorkspaceRevision } from '../review/workspace.revision';
+import { advanceReviewGeneration } from '../review/review.generation';
 import { createBashTool } from '../tools/implementations/bash.tool';
 import type { IGovernor } from '../core/interfaces';
 import type { TypedOutcome } from '../tools/outcome';
@@ -16,6 +17,29 @@ beforeEach(() => {
   file = path.join(root, 'private', 'run.json');
 });
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+test('checkpoint failures identify the cause and whether dispatch was possible without leaking paths', () => {
+  const error = Object.assign(new Error('private storage path'), { code: 'ENOSPC' });
+  expect(checkpointFailure(error, false)).toMatch(/no space.*did not start/);
+  expect(checkpointFailure(error, true)).toMatch(/no space.*may have changed files/);
+  expect(checkpointFailure(error, true)).not.toContain(error.message);
+});
+
+test('routine reads remain available without using effect slots, including at the limit', () => {
+  const state: RunCheckpoint = { version: 1, id: 'input', root, title: 'live',
+    status: 'running', repair: false, verify: true, steps: [] };
+  const run = new RunRecorder(file, state);
+  const step = run.recordTool('BashTool', { command: 'npm test' })!;
+  run.finish(step, true, 0);
+  const saved = fs.readFileSync(file);
+  for (let i = 0; i < MAX_RUN_STEPS + 2; i++) {
+    expect(run.recordTool('ReadFileTool', { path: 'a.ts' })).toBeUndefined();
+  }
+  expect(fs.readFileSync(file)).toEqual(saved);
+  while (state.steps.length < MAX_RUN_STEPS) state.steps.push({ ...step, id: String(state.steps.length) });
+  expect(run.recordTool('GlobTool', { pattern: '*.ts' })).toBeUndefined();
+  expect(() => run.recordTool('EditFileTool', { path: 'a.ts' })).toThrow(/checkpoint limit/);
+});
 
 test('checkpoint notifications observe durable writes through tool start and settlement', () => {
   const snapshots: Array<RunCheckpoint | null> = [];
@@ -239,6 +263,14 @@ function pendingVerification(earlierCommand = 'node inspect.cjs', verification =
   return { run, step, job, args };
 }
 
+test('a durable check keeps the generation at launch across restart', () => {
+  const generation = advanceReviewGeneration();
+  const { step } = pendingVerification();
+  advanceReviewGeneration();
+  const saved = readRunCheckpoint(file, root)!.steps.find(item => item.id === step.id);
+  expect(saved?.verificationGeneration).toBe(generation);
+});
+
 test('a killed verification can retry exactly its unfinished command and retain both attempts', async () => {
   const { run, step, args } = pendingVerification();
   run.interruptVerification(step);
@@ -375,4 +407,61 @@ test('a completed check from a previous boot is imported without authorizing ano
   expect(checkpoint.steps.at(-1)).toMatchObject({ state: 'finished', exitCode: 0 });
   expect(await reconcileRun(checkpoint)).toMatchObject({ complete: true });
   expect((await reconcileRun(checkpoint)).retry).toBeUndefined();
+});
+
+test('ordinary recovery rechecks a proven pre-write refusal and keeps unknown effects blocked', async () => {
+  const state: RunCheckpoint = { version: 1, id: 'input', root: fs.realpathSync(root), title: 'live',
+    status: 'running', repair: true, verify: true, steps: [] };
+  const run = new RunRecorder(file, state);
+  const target = path.join(root, 'chapter.ts');
+  fs.writeFileSync(target, 'original');
+  const broken = run.recordTool('EditFileTool', { path: 'chapter.ts' })!;
+  run.finish(broken, false, undefined, 'Invalid syntax', true);
+  const saved = readRunCheckpoint(file, fs.realpathSync(root))!;
+  expect((await reconcileRun(saved)).resumable).toBe(true);
+  fs.writeFileSync(target, 'external');
+  expect((await reconcileRun(saved)).resumable).toBeFalsy();
+  const corrected = run.recordTool('EditFileTool', { path: 'chapter.ts' })!;
+  fs.writeFileSync(target, 'corrected');
+  run.finish(corrected, true);
+  expect((await reconcileRun(state)).resumable).toBe(true);
+  run.finish(run.recordTool('UnknownTool', {})!, true);
+  expect((await reconcileRun(state)).resumable).toBeFalsy();
+});
+
+test('resume admits only the unchanged rejected target and never repeats a confirmed edit', async () => {
+  const dir = fs.realpathSync(root);
+  const target = path.join(dir, 'a.ts');
+  fs.writeFileSync(target, 'before');
+  fs.writeFileSync(path.join(dir, 'b.ts'), 'elsewhere');
+  const run = new RunRecorder(file, { version: 1, id: 'input', root: dir, title: 'edit',
+    status: 'running', repair: true, verify: true, steps: [] });
+  const edit = run.begin('EditFileTool', { path: 'a.ts' });
+  run.finish(edit, false, undefined, 'invalid', true);
+  const saved = readRunCheckpoint(file, dir)!;
+  expect((await reconcileRun(saved)).resumable).toBe(true);
+  const resumed = new RunRecorder(file, saved, true);
+  expect(() => resumed.begin('EditFileTool', { path: 'b.ts' })).toThrow(/refused/i);
+  const correction = resumed.begin('EditFileTool', { path: 'a.ts' });
+  fs.writeFileSync(target, 'after');
+  resumed.finish(correction, true);
+  expect(() => resumed.begin('EditFileTool', { path: 'a.ts' })).toThrow(/refused/i);
+  const command = resumed.begin('BashTool', { command: 'npm test' });
+  resumed.finish(command, true, 1);
+  expect((await reconcileRun(saved)).note).toContain('exited with code 1');
+});
+
+test('resume checks for target drift between recovery and execution', async () => {
+  const dir = fs.realpathSync(root);
+  const target = path.join(dir, 'a.ts');
+  fs.writeFileSync(target, 'before');
+  const run = new RunRecorder(file, { version: 1, id: 'input', root: dir, title: 'edit',
+    status: 'running', repair: true, verify: true, steps: [] });
+  run.finish(run.begin('EditFileTool', { path: 'a.ts' }), false, undefined, 'invalid', true);
+  const saved = readRunCheckpoint(file, dir)!;
+  expect((await reconcileRun(saved)).resumable).toBe(true);
+  const resumed = new RunRecorder(file, saved, true);
+  fs.writeFileSync(target, 'external');
+  expect(() => resumed.begin('EditFileTool', { path: 'a.ts' })).toThrow(/refused/i);
+  expect(fs.readFileSync(target, 'utf8')).toBe('external');
 });

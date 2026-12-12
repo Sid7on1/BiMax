@@ -69,14 +69,50 @@ describe('formatRepoMapOutline — aider-style repo map', () => {
 
 describe('focusTermsFromMessages', () => {
   const { focusTermsFromMessages } = require('../memory/context.manager');
-  it('keeps code-ish tokens and drops prose', () => {
+  it('keeps code references ahead of ordinary words', () => {
     const terms = focusTermsFromMessages([{ role: 'user', content: 'please fix setAuthCookie in src/auth.ts now' }]);
     expect(terms).toContain('setAuthCookie');
     expect(terms).toContain('src/auth.ts');
     expect(terms).not.toContain('please'); // plain prose word skipped
     expect(terms).not.toContain('fix');
   });
-  it('returns [] for a vague request (falls back to pure PageRank)', () => {
-    expect(focusTermsFromMessages([{ role: 'user', content: 'read all the codebase and suggest improvements' }])).toEqual([]);
+  it('uses rendered elements to distinguish a control from keyboard handling without routing by verb', () => {
+    const store = storeWith([
+      node('approvalShortcut', { filePath: 'approval.keys.ts' }),
+      node('ApprovalPrompt', { filePath: 'RequestModal.tsx', jsxTags: ['button', 'section'] }),
+      node('Button', { filePath: 'controls.tsx', jsxTags: ['button'] }),
+    ]);
+    for (const content of ['the approval buttons disappear when i reopen the chat', 'buttons missing during approval']) {
+      const outline = formatRepoMapOutline(store, 100, focusTermsFromMessages([{ role: 'user', content }]));
+      expect(outline.indexOf('RequestModal.tsx')).toBeLessThan(outline.indexOf('approval.keys.ts'));
+      expect(outline).toContain('ApprovalPrompt');
+    }
+    expect(formatRepoMapOutline(store, 15, ['approval.keys.ts', 'buttons'])).toContain('approval.keys.ts');
+  });
+  it('uses exact path segments and rendered inputs to disambiguate a screen from a store', () => {
+    const store = storeWith([
+      node('loadReports', { filePath: 'app/sales/reports-store.ts' }),
+      node('ReportOwner', { filePath: 'app/sales/reports/index.tsx', jsxTags: ['reports'] }),
+    ]);
+    const outline = formatRepoMapOutline(store, 1500, ['sales', 'reports']);
+    expect(outline.indexOf('reports/index.tsx')).toBeLessThan(outline.indexOf('reports-store.ts'));
+    expect(formatRepoMapOutline(store, 1500, ['reports-store.ts']).indexOf('reports-store.ts'))
+      .toBeLessThan(formatRepoMapOutline(store, 1500, ['reports-store.ts']).indexOf('reports/index.tsx'));
+  });
+
+  it('finds a symptom across paths and symbols without using injected or earlier text', () => {
+    const store = storeWith([
+      node('subtotal', { filePath: 'src/payment.ts', signature: 'function subtotal()' }),
+      node('total', { filePath: 'src/payment.ts', signature: 'function total()' }),
+      node('removeCoupon', { filePath: 'src/checkout.ts', signature: 'function removeCoupon()' }),
+    ]);
+    const terms = focusTermsFromMessages([
+      { role: 'user', content: 'payment.ts' },
+      { role: 'user', origin: 'human', humanText: 'the checkout total doubles when I remove coupons.', content: 'payment.ts' },
+      { role: 'user', origin: 'engine', content: 'payment.ts' },
+    ]);
+    expect(terms).not.toContain('payment.ts');
+    expect(formatRepoMapOutline(store, 15, terms)).toContain('removeCoupon');
+    expect(formatRepoMapOutline(store, 15, terms)).not.toContain('payment.ts');
   });
 });

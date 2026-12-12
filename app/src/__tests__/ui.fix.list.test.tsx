@@ -1,4 +1,4 @@
-/// <reference path="../renderer/src/global.d.ts" />
+import type {} from '../renderer/src/global';
 import fs from 'fs';
 import path from 'path';
 import React from 'react';
@@ -60,7 +60,7 @@ describe('items 2, 3, 13 — floating surfaces are readable over live content', 
     ]);
   });
   test('menus and dialogs take it: the liquid-glass material and the Settings shell', () => {
-    expect(css).toMatch(/\.liquid-glass \{\n  position: relative;\n  isolation: isolate;\n  background: var\(--float-veil\);/);
+    expect(css).toMatch(/\.liquid-glass \{\n {2}position: relative;\n {2}isolation: isolate;\n {2}background: var\(--float-veil\);/);
     expect(settingsCss).toMatch(/\.settings-shell\s*\{[^}]*\bbackground:\s*var\(--float-veil\);/);
   });
 });
@@ -124,7 +124,7 @@ describe('item 7 — the current recent is marked by glass, not a white strip', 
   test('no light bar down the active row, and no sheen line across it', () => {
     expect(css).toContain('.sidebar-shell .glass-row[data-active] { background: var(--glass-raise); }');
     expect(css).not.toMatch(/glass-row\[data-active\][^{]*\{[^}]*inset 2px 0 0/);
-    expect(css).toMatch(/\.glass-row\[data-active='true'\] \{\n  background: var\(--glass-raise\);\n\}/);
+    expect(css).toMatch(/\.glass-row\[data-active='true'\] \{\n {2}background: var\(--glass-raise\);\n\}/);
   });
 });
 
@@ -325,7 +325,7 @@ describe('item 8 — open files are tabs, and the tree is one click away', () =>
   function render(active: WorkbenchTab, openFiles = FILES, dirty: string[] = []) {
     return renderToStaticMarkup(
       <Inspector
-        tabs={inspectorTabs({ review: null, gitStatus: null, hasProject: true, isRepo: true })}
+        items={[]} tabs={inspectorTabs({ review: null, gitStatus: null, hasProject: true })}
         active={active} onTab={() => {}}
         review={null} gitStatus={null} checkpoints={undefined} onRefreshGit={() => {}} onCommand={() => {}}
         project="/p" onOpenFile={() => {}} lastFile={null}

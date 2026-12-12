@@ -233,7 +233,9 @@ function ProviderPane({
     ...status,
     baseURL: '',
   }));
-  const rows = (catalog?.providers.length ? catalog.providers : localProviders).map((provider) => {
+  const rows = (catalog?.providers.length ? catalog.providers : localProviders)
+    .filter(provider => credentialStatus.some(status => status.name === provider.name))
+    .map((provider) => {
     const secure = credentialStatus.find((item) => item.name === provider.name);
     // The engine counts every key it loaded (Keychain and ~/.breakglass/.env); Keychain lists its own.
     const keyCount = Math.max(provider.keyCount || 0, secure?.keyCount || 0);
@@ -251,10 +253,8 @@ function ProviderPane({
       <div className="mb-3">
         <LocalModels
           canUse={engineReady}
-          onUse={async ({ baseURL, model }: { baseURL: string; model: string }) => {
-            // A local OpenAI-compatible server is just a provider with a base URL. Reuse the same
-            // path a hosted provider takes so there is one code path, not a parallel "local mode".
-            await onApply({ name: 'openai', baseURL });
+          onUse={async ({ runtime, model }) => {
+            await onApply({ name: runtime });
             await onPickModel(model);
           }}
         />

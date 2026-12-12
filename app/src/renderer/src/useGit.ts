@@ -14,7 +14,7 @@ import { SingleFlightRefresh } from './refresh.controller';
  * or generation. The 4s interval stays as the slow reconciliation path.
  */
 export function useGit(project: string): { status: GitStatusResult | null; refresh: () => void } {
-  const [status, setStatus] = useState<GitStatusResult | null>(null);
+  const [status, setStatus] = useState<StampedGitStatus | null>(null);
   const controller = useRef<SingleFlightRefresh<StampedGitStatus> | null>(null);
 
   useEffect(() => {
@@ -54,5 +54,5 @@ export function useGit(project: string): { status: GitStatusResult | null; refre
 
   const refresh = useCallback(() => { controller.current?.request(); }, []);
 
-  return { status, refresh };
+  return { status: status?.project && status.project !== project ? null : status, refresh };
 }

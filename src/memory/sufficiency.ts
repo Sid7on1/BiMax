@@ -86,10 +86,19 @@ interface RecallQueryEvidence {
   coverage(text: string): number[];
 }
 
+// A localized month next to a year is a date qualifier. Requiring it as
+// a literal name would exclude the same subject stored with ISO dates.
+const months = new Set(['long', 'short'].flatMap(width => {
+  const formatter = new Intl.DateTimeFormat('en', { month: width as 'long' | 'short', timeZone: 'UTC' });
+  return Array.from({ length: 12 }, (_, i) => formatter.format(Date.UTC(2000, i)));
+}));
+
 export function recallQueryEvidence(query: string): RecallQueryEvidence {
   const words = [...query.matchAll(WORD)];
   const identifiers = [...new Set(words.map(match => match[0]).filter(word => IDENTIFIER.test(word)).map(word => word.toLowerCase()))];
-  const names = [...new Set(words.slice(1).map(match => match[0])
+  const names = [...new Set(words.slice(1)
+    .filter((match, index) => !months.has(match[0]) || !/^\d{4}$/.test(words[index + 2]?.[0] ?? ''))
+    .map(match => match[0])
     .filter(word => /^\p{Lu}\p{Ll}+/u.test(word) && !IDENTIFIER.test(word)).flatMap(contentStems))];
   const anchored = identifiers.length > 0 || names.length > 0;
   const anchors = new Set([...names, ...identifiers.flatMap(contentStems)]);

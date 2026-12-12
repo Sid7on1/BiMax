@@ -20,6 +20,8 @@ export interface ToolDef<TArgs = any> {
   isDestructive?: boolean;
   /** Explicit opt-in to bounded read-only workflows; concurrency safety alone is insufficient. */
   workflowReadOnly?: boolean;
+  /** Only changes session bookkeeping. No replay, permission or workflow reuse privileges. */
+  sessionOnly?: boolean;
   /**
    * Whether a call may overlap with its siblings in one turn. A boolean declares it for the whole
    * tool; a PREDICATE decides per call, from the arguments the model actually sent.
@@ -52,6 +54,8 @@ export interface BuiltTool {
   outputSource?: 'screen';
   isDestructive: boolean;
   workflowReadOnly?: boolean;
+  /** Only changes session bookkeeping. No replay, permission or workflow reuse privileges. */
+  sessionOnly?: boolean;
   /** True only when EVERY call of this tool may overlap; a per-call tool reports false here. */
   isConcurrencySafe: boolean;
   /**
@@ -109,6 +113,7 @@ export function buildTool(def: ToolDef, governor: IGovernor): BuiltTool {
     description: def.description,
     schema: def.schema,
     isDestructive,
+    sessionOnly: def.sessionOnly === true && !isDestructive,
     workflowReadOnly: def.workflowReadOnly === true && !isDestructive,
     isConcurrencySafe,
     concurrencySafeFor,

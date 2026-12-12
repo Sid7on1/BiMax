@@ -1,6 +1,9 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { RunRecorder, currentRun, readRunCheckpoint } from '../core/run.checkpoint';
+import { activeRunBudget, createRunBudget, inRunBudget, reserveRun } from '../core/run.budget';
+import { inReplayScope } from '../core/replay.scope';
 import { AgentLoop } from '../core/agent.loop';
 import { LLMProvider, Message, ChatEvent } from '../core/llm.provider';
 import { EpisodeWriter, RecordingProvider, listEpisodes } from '../mind/episode.recorder';
@@ -72,6 +75,34 @@ describe('Replay harness (v2 Phase 4 — re-run recorded episodes, divergence re
     expect(text).toContain('Two files');
     return writer.id;
   }
+
+  it('nested offline evaluation cannot start or mutate a real checkpoint or spend its budget', async () => {
+    const id = await recordEpisode('EditFileTool');
+    const checkpoint = path.join(dir, 'live.json');
+    const updates = jest.fn();
+    const run = new RunRecorder(checkpoint, { version: 1, id: 'live', root: dir, title: 'live',
+      status: 'running', repair: false, verify: false, steps: [] }, false, undefined, updates, true);
+    const budget = createRunBudget();
+    await run.within(() => inRunBudget(budget, async () => {
+      await replayEpisode(id, { root: dir });
+      expect(fs.existsSync(checkpoint)).toBe(false);
+      expect(updates).not.toHaveBeenCalled();
+      const real = run.recordTool('BashTool', { command: 'npm test' })!;
+      const before = fs.readFileSync(checkpoint);
+      await Promise.all([replayEpisode(id, { root: dir }), inReplayScope(async () => {
+        await Promise.resolve();
+        expect(currentRun()).toBeUndefined();
+        expect(activeRunBudget()).toBeUndefined();
+        reserveRun(100, 0.1).settle();
+      })]);
+      expect(fs.readFileSync(checkpoint)).toEqual(before);
+      expect(currentRun()).toBe(run);
+      expect(activeRunBudget()).toBe(budget);
+      expect([...new BigInt64Array(budget).slice(0, 2)]).toEqual([0n, 0n]);
+      run.finish(real, true, 0);
+      expect(readRunCheckpoint(checkpoint, dir)?.steps).toEqual([expect.objectContaining({ label: 'npm test' })]);
+    }));
+  });
 
   it('replays an unchanged harness bit-for-bit — the determinism gate', async () => {
     const id = await recordEpisode();

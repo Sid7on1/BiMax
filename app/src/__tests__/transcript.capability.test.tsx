@@ -73,6 +73,7 @@ test('terminal and mixed tool runs share one row while messages and actionable r
 
   const read = tool('read', 'ReadFileTool');
   const edit = tool('edit', 'EditFileTool');
+  expect(buildRows([tool('plan', 'TodoWriteTool'), edit])[0]).toMatchObject({ kind: 'group', kindOf: 'mixed' });
   const worker = tool('worker', 'BashTool', 'success', 'subagent');
   expect(buildRows([...commands, message, read, edit, rich, worker, tool('after', 'BashTool')])).toEqual([
     expect.objectContaining({ kind: 'group', key: 't-one' }),

@@ -18,6 +18,7 @@ import { randomUUID } from 'node:crypto';
 import { GovernorVetoError } from '../core/errors';
 import { withTokenPhase, withTokenRun } from '../core/token.usage';
 import type { AgentLoopOptions } from '../core/agent.loop';
+import { cancelPendingEvaluation, scheduleIdleEvaluation } from '../mind/harness.background';
 import { activeRunBudget, createRunBudget, inRunBudget } from '../core/run.budget';
 import type { AssistantSegmentKind, AssistantStreamPosition, ControlsMsg, TurnToolScope } from './protocol';
 import { readRunCheckpoint, reconcileRun, recordedEdits, RunRecorder, type VerificationRetry } from '../core/run.checkpoint';
@@ -56,7 +57,7 @@ export function ledgerTurnSummary(
     return { text: `◇ ledger · verified ${verified} change${verified > 1 ? 's' : ''} this turn`, level: 'success' };
   }
   if (opened > 0) {
-    return { text: `◇ ledger · ${opened} change${opened > 1 ? 's' : ''} unverified — run a build/test to confirm`, level: 'info' };
+    return { text: `◇ ledger · ${opened} change${opened > 1 ? 's' : ''} unverified`, level: 'info' };
   }
   return null;
 }
@@ -194,8 +195,8 @@ export class HeadlessSession {
       if (this.busy || readRunCheckpoint(file, process.cwd())?.id !== id) throw new Error('The active run changed.');
       const files = [...new Set(checkpoint.steps.flatMap(recordedEdits).map(edit => edit.path))];
       const summary = checkpoint.stages ? recovery.note
-        : files.length ? `These exact files were already edited and checked on disk: ${files.join(', ')}. Do not edit them again. Continue with the pending verification.`
-        : 'No completed edits were recorded. Continue the requested repair, then verify it.';
+        : files.length ? `Saved edits match the files on disk: ${files.join(', ')}. Do not repeat those edits. No current verification was confirmed. ${checkpoint.verificationCommand ? 'The requested check is pending.' : 'Continue any unfinished work from the request.'}`
+        : 'No completed edits were recorded. Continue the original request.';
       const run = new RunRecorder(file, { ...checkpoint, status: 'running' }, true, recovery.retry, notifyCheckpointSaved);
       const plan = checkpoint.planApproval === 'approved' && checkpoint.stages ? `\n\nApproved repair plan\n${repairStageLines(checkpoint.stages)}` : '';
       await run.within(() => this.runTurn(`Continue the interrupted run. ${summary}${plan}\n\nThe original request follows.\n\n${original}`,
@@ -250,6 +251,7 @@ export class HeadlessSession {
       if (!opts.autonomous) engineEvents.emit('status', 'Busy — finish the current turn before sending another.');
       return 'busy';
     }
+    cancelPendingEvaluation();
     this.busy = true;
     this.turnFinished = new Promise(resolve => { this.finishTurn = resolve; });
     this.turnAbort = new AbortController();
@@ -258,16 +260,16 @@ export class HeadlessSession {
     // system never blocks something the human explicitly re-asked for.
     if (!opts.autonomous) { try { require('../core/failure.memory').getFailureMemory().newUserTurn(); } catch { /* observer */ } }
     let firstTokenMs = 0; // set on the first streamed token (perf: time-to-first-token)
-    const canReplyDirectly = (!opts.run || !!opts.projectCheckpoint) && !opts.toolScope && !opts.autonomous;
+    const requestedCheck = requestedVerificationCommand(opts.displayText ?? query);
+    const canReplyDirectly = !requestedCheck && (!opts.run || !!opts.projectCheckpoint) && !opts.toolScope && !opts.autonomous;
     const inlineCode = canReplyDirectly && isInlineCodeRequest(query);
     const actionStatus = canReplyDirectly && isActionStatusQuestion(query);
     const conversational = canReplyDirectly && (inlineCode || actionStatus || this.pinnedTier !== 'heavy' && isConversational(query));
     const useQuickReplyModel = conversational && !inlineCode && !actionStatus;
     const model = this.deps.options.llmAdapter?.userModel || this.deps.options.llmAdapter?.defaultModel;
     beginTurnTimeline(useQuickReplyModel ? 'lite' : 'full', model);
-    // Snapshot the epistemic ledger so we can report THIS turn's verification posture at the end:
-    // claims open on edits and resolve when a build/test run names the touched files.
-    const beforeLedger = (() => { try { return getEpistemicLedger().stats(); } catch { return null; } })();
+    // Desktop has a per-run summary based on actual checks. A session-wide delta can contradict it.
+    const beforeLedger = opts.projectCheckpoint || opts.recoveredFiles ? null : (() => { try { return getEpistemicLedger().stats(); } catch { return null; } })();
     if (!opts.autonomous && !opts.recoveredFiles) {
       const message = this.msg('user', opts.displayText ?? query);
       if (opts.inputId) message.id = `input-${opts.inputId}`;
@@ -316,7 +318,6 @@ export class HeadlessSession {
     const onNightFinish = () => { nightFinish = true; };
     if (process.env.BIMAX_UNATTENDED === '1') engineEvents.on('night_shift_finish_requested', onNightFinish);
     let pendingCheck: string | undefined;
-    const requestedCheck = requestedVerificationCommand(opts.displayText ?? query);
     const evidence = trackTurnEvidence(Date.now(), opts.recoveredFiles, requestedCheck);
     const enforceEvidence = !conversational && !opts.autonomous && !opts.toolScope && this.deps.options.governor?.mode !== 'plan';
     const onCheck = (event: { command: string; ok: boolean }) => opts.run?.verification(event.command, event.ok);
@@ -367,7 +368,7 @@ export class HeadlessSession {
         }
         await this.runFullHarness(active, query, !!opts.autonomous || !!opts.recoveredFiles, onToken, !!opts.projectCheckpoint, opts.toolScope,
           verify, finishVerifiedRepair, {
-            askForCompletionCheck: !requestedCheck,
+            askForCompletionCheck: !!opts.autonomous && !requestedCheck,
             onTextBoundary,
             requestProjectRepair,
           }, opts.displayText ?? query);
@@ -448,7 +449,7 @@ export class HeadlessSession {
       // that produces no text and no error must still say something actionable.
       else if (!content && !this.turnAbort.signal.aborted) {
         engineEvents.emit('message', this.msg('system',
-          '⚠ The model returned an empty response. Check /model — the configured model may not be served by your provider — or retry.', 'error'));
+          '⚠ The model returned an empty response. Retry or choose a supported chat model in Settings → Models.', 'error'));
       }
       engineEvents.emit('cost_update', totalChars);
       // Whatever partial work streamed before the interrupt is kept; tell the user it stopped early.
@@ -472,7 +473,7 @@ export class HeadlessSession {
         const strictKimiK3 = /kimi-k3/i.test(String(process.env.BIMAX_DESKTOP_STRICT_MODEL || ''));
         engineEvents.emit('message', this.msg('system', strictKimiK3
           ? '⚠ Kimi K3 needs an NVIDIA provider key. Open Bimax Settings → Models → Providers and add or select NVIDIA.'
-          : '⚠ No API key configured — run /keys to add one for the selected provider.', 'error'));
+          : '⚠ No API key configured. Open Bimax Settings → Models → Providers and add a key for the selected provider.', 'error'));
       } else if (/rejected the API key|unauthorized/i.test(detail)) {
         // Auth-dead pool (expired key): the adapter fails fast now; make the failure actionable.
         engineEvents.emit('message', this.msg('system', `⚠ ${detail}`, 'error'));
@@ -505,6 +506,8 @@ export class HeadlessSession {
         engineEvents.off('review_evidence', onCheck);
         engineEvents.off('review_test_report', onReport);
         try {
+          if (enforceEvidence && requestedCheck && (this.turnAbort.signal.aborted || result === 'interrupted'))
+            pendingCheck = evidence.report()?.pendingCheck;
           opts.run.settle(this.turnAbort.signal.aborted ? 'interrupted' : result, pendingCheck);
         }
         catch {
@@ -537,6 +540,7 @@ export class HeadlessSession {
       engineEvents.emit('spinner_state', 'idle', 'Ready');
       this.finishTurn?.();
       this.finishTurn = null;
+      if (!opts.autonomous && !this.clearing) scheduleIdleEvaluation();
     }
     return result;
   }
@@ -605,6 +609,7 @@ export class HeadlessSession {
       requireTool: toolScope?.required,
       verificationContinuation,
       finishVerifiedRepair,
+      askForCompletionCheck: autonomous,
       ...repairOptions,
       images: pictures.paths,
       maxIterations: this.deps.options.maxToolIterations,

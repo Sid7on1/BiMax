@@ -23,6 +23,8 @@ export interface Message {
 }
 
 export interface ChatOptions {
+  /** Opaque identity shared only by tool rounds of this execution. Never sent to the provider. */
+  toolTurn?: object;
   system?: string;
   tools?: any[]; // We'll pass the JSON Schema tool definitions here
   temperature?: number;

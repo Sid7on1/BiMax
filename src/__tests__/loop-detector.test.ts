@@ -111,3 +111,22 @@ describe('LoopDetector — visual provider progress', () => {
     }
   });
 });
+
+test('an unchanged read still counts across equivalent JSON and interleaved calls', () => {
+  const d = new LoopDetector();
+  for (let i = 0; i < 3; i++) {
+    d.record('ReadFileTool', i % 2 ? '{ "path":"a", "range":{"to":3,"from":1} }'
+      : '{"range":{"from":1,"to":3},"path":"a"}', 'contents', false, 'hash-a');
+    d.record('Other', JSON.stringify({ i }), 'ok');
+  }
+  expect(d.record('ReadFileTool', '{"path":"a","range":{"from":1,"to":3}}', 'unchanged', false, 'hash-a'))
+    .toMatchObject({ severity: 'hard', type: 'generic_repeat' });
+});
+
+test('a read after a real revision change is progress even when the requested line is identical', () => {
+  const d = new LoopDetector();
+  for (let i = 0; i < 8; i++) {
+    d.record('Edit', JSON.stringify({ i }), 'ok');
+    expect(d.record('ReadFileTool', '{"path":"a"}', 'same line', false, 'revision-' + i)).toBeNull();
+  }
+});

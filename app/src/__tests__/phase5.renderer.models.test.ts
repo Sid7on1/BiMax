@@ -90,13 +90,13 @@ describe('task state', () => {
 });
 
 describe('the four-lane inspector', () => {
-  test('Files, Review and Terminal ride on the project; GitHub needs a repository', () => {
-    const tabs = inspectorTabs({ review: null, gitStatus: null, hasProject: true, isRepo: false });
-    expect(tabs.map(t => t.id)).toEqual(['files', 'review', 'terminal', 'github']);
+  test('Files, Review and Terminal ride on the project; Git needs a repository', () => {
+    const tabs = inspectorTabs({ review: null, gitStatus: null, hasProject: true });
+    expect(tabs.map(t => t.id)).toEqual(['files', 'review', 'terminal']);
     expect(tabs.find(t => t.id === 'files')?.available).toBe(true);
     expect(tabs.find(t => t.id === 'review')?.available).toBe(true);
     expect(tabs.find(t => t.id === 'terminal')?.available).toBe(true);
-    expect(tabs.find(t => t.id === 'github')?.available).toBe(false);
+    expect(tabs.find(t => t.id === 'git')).toBeUndefined();
   });
 
   test('every unavailable lane explains itself instead of vanishing', () => {
@@ -106,33 +106,33 @@ describe('the four-lane inspector', () => {
     }
   });
 
-  test('a failed verification raises attention on Review; commits behind raise it on GitHub', () => {
+  test('a pending approval raises attention on Review; commits behind raise it on Git', () => {
     const failed = inspectorTabs({
-      review: review({ state: 'verification_failed' }), gitStatus: null, hasProject: true,
+      review: review({ state: 'awaiting_approval' }), gitStatus: null, hasProject: true,
     });
     expect(failed.find(tab => tab.id === 'review')?.attention).toBe(true);
 
     const behind = inspectorTabs({
-      review: null, gitStatus: null, hasProject: true, isRepo: true, ahead: 0, behind: 3,
+      review: null, gitStatus: { branch: 'main', files: [], ahead: 0, behind: 3 }, hasProject: true,
     });
-    expect(behind.find(tab => tab.id === 'github')?.attention).toBe(true);
+    expect(behind.find(tab => tab.id === 'git')?.attention).toBe(true);
   });
 
-  test('unpushed commits become the GitHub badge', () => {
-    const tabs = inspectorTabs({ review: null, gitStatus: null, hasProject: true, isRepo: true, ahead: 2, behind: 0 });
-    expect(tabs.find(tab => tab.id === 'github')?.count).toBe(2);
+  test('a clean local repository has Git without a change count', () => {
+    const tabs = inspectorTabs({ review: null, gitStatus: { branch: 'main', files: [], ahead: 0, behind: 0 }, hasProject: true });
+    expect(tabs.find(tab => tab.id === 'git')?.count).toBeNull();
   });
 
   test('resolveActiveTab never selects an unavailable lane and honours an explicit choice', () => {
-    const tabs = inspectorTabs({ review: review(), gitStatus: null, hasProject: true, isRepo: false });
-    expect(resolveActiveTab(tabs, 'github')).not.toBe('github');
+    const tabs = inspectorTabs({ review: review(), gitStatus: null, hasProject: true });
+    expect(resolveActiveTab(tabs, 'git')).not.toBe('git');
     expect(resolveActiveTab(tabs, 'review')).toBe('review');
     expect(resolveActiveTab(tabs, null)).toBe('files');
   });
 
   test('a lane needing attention wins when the user has not chosen', () => {
     const tabs = inspectorTabs({
-      review: review({ state: 'verification_failed' }), gitStatus: null, hasProject: true,
+      review: review({ state: 'awaiting_approval' }), gitStatus: null, hasProject: true,
     });
     expect(resolveActiveTab(tabs, null)).toBe('review');
   });
@@ -140,7 +140,7 @@ describe('the four-lane inspector', () => {
 
 describe('the one tabbed workbench', () => {
   const open = ['docs/ARCHITECTURE.md', 'src/api/client.ts'];
-  const tabs = () => inspectorTabs({ review: review(), gitStatus: null, hasProject: true, isRepo: false });
+  const tabs = () => inspectorTabs({ review: review(), gitStatus: null, hasProject: true });
 
   test('a lane and an open file are the same kind of tab, and the file wins while it is open', () => {
     expect(resolveWorkbenchTab(tabs(), { kind: 'file', path: 'src/api/client.ts' }, open))
@@ -168,9 +168,9 @@ describe('the one tabbed workbench', () => {
   });
 
   test('an unavailable lane is never resolved, exactly as before the merge', () => {
-    const resolved = resolveWorkbenchTab(tabs(), { kind: 'lane', id: 'github' }, []);
-    expect(resolved).not.toEqual({ kind: 'lane', id: 'github' });
-    expect(resolved).toEqual({ kind: 'lane', id: resolveActiveTab(tabs(), 'github') });
+    const resolved = resolveWorkbenchTab(tabs(), { kind: 'lane', id: 'git' }, []);
+    expect(resolved).not.toEqual({ kind: 'lane', id: 'git' });
+    expect(resolved).toEqual({ kind: 'lane', id: resolveActiveTab(tabs(), 'git') });
   });
 
   test('with no lane available at all, an open file still has somewhere to be', () => {

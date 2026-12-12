@@ -22,7 +22,16 @@ import tailwindcss from '@tailwindcss/vite';
  */
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin(), { name: 'mcp-app-host', async closeBundle() { await buildBrowser({ entryPoints:[resolve(__dirname,'src/preview/mcp.host.ts')],bundle:true,platform:'browser',format:'iife',minify:true,outfile:resolve(__dirname,'out/preview/mcp.host.js') }); } }],
+    plugins: [externalizeDepsPlugin(), {
+      name: 'isolated-compiler',
+      async closeBundle() {
+        await buildBrowser({
+          entryPoints: [resolve(__dirname, 'src/main/isolated.compiler.worker.ts')],
+          bundle: true, platform: 'node', format: 'cjs', minify: true,
+          outfile: resolve(__dirname, 'out/main/isolated.compiler.worker.js'),
+        });
+      },
+    }, { name: 'mcp-app-host', async closeBundle() { await buildBrowser({ entryPoints:[resolve(__dirname,'src/preview/mcp.host.ts')],bundle:true,platform:'browser',format:'iife',minify:true,outfile:resolve(__dirname,'out/preview/mcp.host.js') }); } }],
     build: { rollupOptions: { input: { index: resolve(__dirname, "src/main/index.ts"), "preview.compiler.worker": resolve(__dirname, "src/main/preview.compiler.worker.ts"), "thread.storage.worker": resolve(__dirname, "src/main/thread.storage.worker.ts") } } },
   },
   preload: {

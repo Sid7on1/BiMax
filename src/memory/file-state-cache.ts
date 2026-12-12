@@ -102,6 +102,13 @@ export class FileStateCache {
     return entry?.stamp === stamp && entry.fileHash ? { content: entry.content, fileHash: entry.fileHash } : undefined;
   }
 
+  async canRestore(absPath: string, hash: string): Promise<boolean> {
+    const stat = await this.getStat(absPath);
+    if (!stat) return false;
+    const entry = this.cache.get(makeKey(absPath));
+    return !!entry && !entry.evictedByModel && entry.fileHash === hash && entry.stamp === statStamp(stat);
+  }
+
   private lookup(absPath: string, currentMtime: number, offset?: number, limit?: number, currentStamp?: string) {
     const key = makeKey(absPath, offset, limit);
     const entry = this.cache.get(key);

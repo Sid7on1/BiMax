@@ -74,7 +74,7 @@ export const createOutcomeTool = (governor: IGovernor) => buildTool({
   name: 'OutcomeTool',
   description: `Manage the engine-owned outcome contract for substantial work. This is the source of truth for whether the user's requested result is actually complete.
 
-# Required workflow for substantial tasks
+# Optional for ordinary work. When using an outcome contract
 1. **define** the exact objective and measurable acceptance criteria before implementation.
 2. **set_tasks** with dependencies and owners when the work has multiple steps or parallel agents.
 3. Keep tasks current with **update_task**.

@@ -175,6 +175,7 @@ export interface ReviewChange {
 }
 
 export interface ReviewVerification {
+  commandHash?: string;
   reportedPasses?: number;
   reportedCoverageFiles?: string[];
   command: string;
@@ -186,6 +187,7 @@ export interface ReviewVerification {
   generation?: number;
   workspaceRevision?: string;
   stale?: boolean;
+  revisionUnknown?: boolean;
 }
 
 export interface ReviewSnapshot {

@@ -1,4 +1,6 @@
-import { currentRun, RunReplayRefusal, type RunStep, type VerificationRetry } from './run.checkpoint';
+import { sliceLineRange } from '../tools/file-range';
+import { checkpointFailure, checkpointRead, currentRun, RunReplayRefusal, type RunStep, type VerificationRetry } from './run.checkpoint';
+import { resolvePath } from '../tools/path.util';
 import { randomUUID } from 'node:crypto';
 import type { Message, LLMProvider } from './llm.provider';
 import type { ToolRegistry } from '../tools/tool.registry';
@@ -12,6 +14,7 @@ import { TypedOutcome, typedFromError } from '../tools/outcome';
 import { fenceUntrusted, markToolTaint, getTaintTracker } from '../mind/taint';
 import { isReplayActive } from '../mind/episode.recorder';
 import { getTracer } from '../telemetry/trace';
+import { getContextManagerGraphStore } from '../memory/context.manager';
 import { type ScreenshotObservationContext, screenshotFromToolResult, buildScreenshotObservation, appendScreenshotObservation, pruneScreenshotObservations } from './multimodal';
 import { checkToolArgs, argsViolationMessage } from '../tools/args.validate';
 import { canonicalToolArgs, describeJsonError, type CanonicalToolArgsOptions } from './tool.args';
@@ -23,6 +26,7 @@ import { RunState, type RoundState } from './agent.run.state';
 import type { ToolProgress } from '../protocol/protocol';
 import { reviewGeneration } from '../review/review.generation';
 import { normalizePatchArguments } from '../tools/edit.arguments';
+import { hashFileText } from '../memory/file-state-cache';
 import type { EditEvidence } from '../tools/edit.evidence';
 import { latestHumanRequest } from '../context/history';
 
@@ -99,6 +103,41 @@ export function sanitizeToolArgs(raw: any, options?: CanonicalToolArgsOptions): 
   return canonicalToolArgs(raw, options)?.json || '{}';
 }
 
+// Reuse an observed full file through our own edits only while the original
+// read and every intervening diff are still in this request, byte for byte.
+function visibleEditEvidence(messages: Message[], state: RunState): EditEvidence[] {
+  const writes = new Map<string, string>();
+  const visible = new Map<string, Message>();
+  for (const m of messages) {
+    if (m.role === 'assistant') for (const call of m.tool_calls ?? []) {
+      if (call.function.name === 'WriteFileTool') writes.set(call.id, call.function.arguments);
+    }
+    if (m.role === 'tool' && m.tool_call_id && typeof m.content === 'string') visible.set(m.tool_call_id, m);
+  }
+  const digest = (id: string) => state.resultHash(visible.get(id)!)!;
+  const result: EditEvidence[] = [];
+  for (const [id, message] of visible) for (const item of state.editEvidence.get(id) ?? []) {
+    const content = message.content as string;
+    if (item.resultHash && digest(id) !== item.resultHash) continue;
+    if (item.writtenPath !== undefined) {
+      // A successful write plus the exact original arguments authorizes
+      // only that revision. Compaction of either side invalidates it.
+      const args = writes.get(id);
+      if (!args || !item.resultHash) continue;
+      try {
+        const original = JSON.parse(args);
+        if (original.path === item.writtenPath && original.content === item.text) result.push(item);
+      } catch { /* A partial call carries no evidence. */ }
+      continue;
+    }
+    if (item.visibleDiff && !content.includes(item.visibleDiff)) continue;
+    if (item.lineage?.some(link => !visible.has(link.id) || digest(link.id) !== link.hash)) continue;
+    const complete = item.lineage || (!item.visibleDiff && content.includes(item.text) && hashFileText(item.text) === item.hash);
+    result.push(complete ? { ...item, lineage: [...(item.lineage ?? []), { id, hash: digest(id) }] } : item);
+  }
+  return result;
+}
+
 /**
  * Run one tool call: parse and validate its arguments against the tool's own schema, execute it with the turn's
  * signal and context, and report the result — to the UI, the trace, and every observer that learns from it.
@@ -108,7 +147,7 @@ async function executeToolCall(
   host: ToolRoundHost, st: RunState, tc: { id: string, name: string, args: string, truncated?: boolean }, options: AgentLoopOptions | undefined,
   context: any, signal: AbortSignal | undefined, rootSpan: ReturnType<ReturnType<typeof getTracer>['startSpan']>,
   strike: string | null = null,
-): Promise<{ id: string; result: string; isError: boolean; rejected?: boolean; modelResult?: string; commandResult?: Message['commandResult'] }> {
+): Promise<{ id: string; result: string; isError: boolean; rejected?: boolean; readRevision?: string; preciseEdit?: boolean; modelResult?: string; redirected?: boolean; commandResult?: Message['commandResult'] }> {
   const tracer = getTracer();
   if (options?.requireTool && tc.name === options.requireTool) {
     st.requiredToolUsed = true;
@@ -239,9 +278,8 @@ async function executeToolCall(
     const excerpts: EditEvidence[] = [];
     let excerptChars = 0;
     const editEvidence = tc.name === 'EditFileTool' || tc.name === 'MultiEditTool'
-      ? host.messages.flatMap(message => message.role === 'tool' && message.tool_call_id
-        ? st.editEvidence.get(message.tool_call_id) ?? [] : [])
-      : undefined;
+      ? visibleEditEvidence(host.messages, st) : undefined;
+    if (editEvidence && st.components.carried) editEvidence.push(st.components.carried);
     const activityId = entry.activityId;
     const toolContext = {
       ...(context || { cwd: process.cwd() }), signal,
@@ -252,6 +290,7 @@ async function executeToolCall(
       learningTrace: isReplayActive() ? undefined : toolSpan.context,
       reportOutcome: (o: TypedOutcome) => { typed = o; },
       reportToolNotRun: () => { toolDidNotRun = true; },
+      compactReads: (options?.contextMode ?? 'smart') === 'smart',
       editEvidence,
       reportEditEvidence: (excerpt: EditEvidence) => {
         if (excerptChars + excerpt.text.length <= 128 * 1024 && excerpts.length < 64) {
@@ -277,33 +316,40 @@ async function executeToolCall(
     if (questionKey && st.answeredQuestions.has(questionKey)) {
       return finish('This exact question was already answered in this turn: ' + st.answeredQuestions.get(questionKey) + '. Continue using that answer. This is clarification only; it grants no action permission.', false);
     }
-    if (st.checkpointBlocked) return finish('The run checkpoint is unavailable. No further tools were started.', true);
+    if (st.checkpointError) return finish(st.checkpointError, true);
     const cwd = context?.cwd || process.cwd();
     const root = process.env.BIMAX_THREAD_ROOT || cwd;
     const request = latestHumanRequest(host.messages);
+    let generatedRead: Awaited<ReturnType<typeof st.components.forTrace>>;
     const humanText = request?.humanText ?? (typeof request?.content === 'string' ? request.content : '');
     if (!isReplayActive()) {
       const navigation = tool.name === 'ReadFileTool' && argsObj.relatedPaths !== undefined
         ? undefined : await st.generatedSource.inspect(tool.name, argsObj, cwd, root, humanText, signal);
       if (navigation) {
         const seen = host.messages.some(m => m.role === 'tool' && typeof m.content === 'string' && m.content.includes(navigation));
-        return finish(seen
-          ? 'This generated artifact was already traced to its source above. No bytes read. A range or a different tool will return the same redirect. Use the source interface or check the behavior with a test.'
-          : navigation, false, undefined, true);
+        const route = await st.components.forTrace(navigation, root);
+        if (tool.name === 'ReadFileTool' && !context?.workflowEvidence) {
+          generatedRead = route?.props.length ? route : st.generatedSource.previousRead(
+            resolvePath(argsObj.path, cwd), host.messages, navigation);
+        }
+        if (!generatedRead) {
+          const result = route?.hint ?? (seen ? 'Generated output already traced.' : navigation);
+          return { ...finish(result, false, undefined, true), redirected: true };
+        }
       }
       if (signal?.aborted) return finish('Tool call interrupted before it ran.', true, undefined, true);
     }
-    const check = tool.name === 'BashTool' && !argsObj.background && typeof argsObj.command === 'string'
+    const check = !isReplayActive() && tool.name === 'BashTool' && !argsObj.background && typeof argsObj.command === 'string'
       ? await st.failedChecks.inspect(argsObj.command, cwd, signal) : undefined;
     if (check?.refusal) {
       return finish(check.refusal.message, true, undefined, true);
     }
     signal?.throwIfAborted();
     phase = 'checkpoint';
-    step = checkpoint?.recordTool(tool.name, argsObj);
+    step = checkpoint?.recordTool(tool.name, argsObj, tool.workflowReadOnly || tool.sessionOnly);
     phase = 'tool';
     const result = await tool.execute(argsObj, {
-      ...toolContext, runCheckpointStep: step, verificationAttempt: check,
+      ...toolContext, runCheckpointStep: step, verificationAttempt: check, generatedRead,
       inspectRelatedRead: tool.name === 'ReadFileTool' && !isReplayActive()
         ? (file: string) => st.generatedSource.inspect(tool.name, { path: file }, cwd, root, humanText, signal)
         : undefined,
@@ -315,36 +361,86 @@ async function executeToolCall(
     const resultStr = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
     // A tool's own `invalid_args` refuses the arguments before doing anything, so it is a rejection like the two above.
     const isError = (!!typed && typed.status !== 'ok') || (typeof result === 'object' && result?.ok === false);
+    if (!isError && generatedRead?.props.length) {
+      const file = resolvePath(argsObj.path, cwd);
+      const cached = generatedRead.references.get(file);
+      if (cached?.text === resultStr) st.generatedSource.remember(file, tc.id, generatedRead.hint, resultStr, cached.stamp);
+    }
     let readResult: string | undefined;
     if (excerpts.length && !isError && !signal?.aborted) {
-      // Only elide an exact, still-visible repeat. A disk-cache hit can outlive compaction,
-      // a new thread, or a user's explicit release of context.
+      // A targeted read may already be present in a wider numbered range.
+      // Compare complete lines and the same revision, never the disk cache alone.
       let repeated = false;
+      let contained = false;
       if (!isReplayActive() && tool.name === 'ReadFileTool' && argsObj.relatedPaths === undefined && resultStr.length > 512) {
         const fenced = fenceUntrusted(tc.name, tc.args, resultStr, tool.outputSource);
         const [read] = excerpts;
-        repeated = host.messages.some(m => m.role === 'tool' && m.tool_call_id && m.content === fenced
-          && st.editEvidence.get(m.tool_call_id)?.some(e => e.file === read.file && e.hash === read.hash && e.text === read.text));
+        // A navigation note appended to an otherwise identical read is not a file change.
+        const body = fenced.replace(/\n<\/untrusted>$/, '');
+        const ranged = argsObj.startLine !== undefined || argsObj.endLine !== undefined;
+        for (const m of host.messages) {
+          if (m.role !== 'tool' || !m.tool_call_id || typeof m.content !== 'string') continue;
+          const prior = st.editEvidence.get(m.tool_call_id)?.find(e => e.file === read.file && e.hash === read.hash);
+          // A diff can authorize a follow-up edit, but it does not show
+          // the current file at the line offsets requested for inspection.
+          if (!prior?.resultHash || prior.visibleDiff || prior.resultHash !== st.resultHash(m)) continue;
+          repeated = prior.text === read.text && (m.content === fenced || m.content.startsWith(body + '\n\nSource navigation'));
+          contained = ranged && prior.text.includes(read.text) && m.content.includes('\n' + resultStr + '\n');
+          if (!contained && ranged && (prior.firstLine === 1 || hashFileText(prior.text) === read.hash) && m.content.includes(prior.text)) {
+            repeated = sliceLineRange(prior.text, argsObj.startLine, argsObj.endLine).text === resultStr;
+          }
+          if (repeated || contained) break;
+        }
       }
+      // A full reread of a file just written or patched can be answered from
+      // the visible postimage. Still execute the read to confirm its revision.
+      // Never hide fresh numbered ranges, navigation or a changed file.
+      if (!repeated && !contained && !isReplayActive() && tool.name === 'ReadFileTool' &&
+          !argsObj.relatedPaths && argsObj.startLine === undefined && argsObj.endLine === undefined &&
+          excerpts.length === 1 && resultStr === excerpts[0].text && resultStr.length > 512) {
+        const [read] = excerpts;
+        contained = visibleEditEvidence(host.messages, st).some(e =>
+          (e.writtenPath || e.visibleDiff) && e.file === read.file && e.hash === read.hash && e.text === read.text);
+        if (contained) readResult = 'File matches the visible edit exactly.';
+      }
+      if (st.discovery === 'reading' && (repeated || contained)) st.revisitedFiles.add(excerpts[0].file);
       if (repeated) {
         readResult = 'Unchanged since the identical read above. Its full result is still in context.';
+      } else if (contained) {
+        readResult ??= 'These lines are unchanged and visible in the earlier numbered excerpt.';
       } else {
         st.editEvidence.set(tc.id, excerpts);
         while (st.editEvidence.size > 64) st.editEvidence.delete(st.editEvidence.keys().next().value!);
         if (!isReplayActive() && (tool.name === 'ReadFileTool' || tool.name === 'GrepTool')) {
           const guide = await st.generatedSource.fromExcerpts(excerpts, root, humanText, signal);
-          if (guide) readResult = `${resultStr}\n\n${guide}`;
+          if (guide) {
+            const route = await st.components.forTrace(guide, root);
+            readResult = resultStr + '\n\n' + (route?.hint ?? guide);
+          }
         }
       }
     }
+    if (!readResult && !isError && !isReplayActive() && (tool.name === 'GrepTool' || tool.name === 'GlobTool')) {
+      const trace = await st.generatedSource.traceInResult(resultStr);
+      const route = trace && await st.components.forTrace(trace, root);
+      if (route) readResult = resultStr + '\n\n' + route.hint;
+    }
     check?.record(typed?.exitCode, typed?.verificationOutput ?? resultStr);
-    if (!isError && typed?.editedFiles) st.failedChecks.noteEdits(typed.editedFiles);
+    if (!isError && typed?.editedFiles) {
+      st.failedChecks.noteEdits(typed.editedFiles);
+      const files = typed.editedFiles.map(edit => edit.path);
+      st.components.invalidate(files);
+      await st.generatedSource.invalidate(files, root);
+    }
     const currentGeneration = typed?.workspaceRevision !== null &&
       (typed?.verificationGeneration === undefined || typed.verificationGeneration === reviewGeneration());
     const revisedPlan = step && typed?.editedFiles && !isError && !signal?.aborted
       ? await checkpoint!.observePlanEdits(step, typed.editedFiles, signal) : undefined;
     if (step) checkpoint!.finish(step, !isError && !signal?.aborted && currentGeneration, typed?.exitCode, typed?.verificationOutput ?? resultStr,
       !signal?.aborted && typed?.editValidationRejected === true, typed?.editedFiles, revisedPlan);
+    if (step?.kind === 'edit' && step.state === 'failed') st.editEvidence.delete(tc.id);
+    if (step?.kind === 'edit' && step.state === 'failed' && !isError && typed?.editedFiles && !checkpoint?.staged)
+      return finish('The edited files could not be confirmed on disk. Inspect the current diff before retrying.', true);
     if (step?.kind === 'edit' && step.state === 'failed' && !isError && typed?.editedFiles && checkpoint?.staged)
       return finish('Review this patch before continuing. Bimax could not confirm that only the approved files changed.', true, typed);
     // Send a concise receipt back to the model. The full runner output goes through finish()
@@ -361,18 +457,21 @@ async function executeToolCall(
         detail: 'The full runner output is available in the verification tool result.' })
       : readResult;
     return { ...finish(resultStr, isError, typed), modelResult,
+      readRevision: !isError && tool.name === 'ReadFileTool' && excerpts.length
+        ? hashFileText(JSON.stringify(excerpts.map(e => [e.file, e.hash]))) : undefined,
+      preciseEdit: !isError && !!typed?.editedFiles?.length,
       rejected: typed?.errorClass === 'invalid_args' || !!step?.rejectedEditFingerprint };
   } catch (e: any) {
     if (checkpoint && !(e instanceof RunReplayRefusal)) {
-      if (phase === 'tool' && (toolDidNotRun || step?.kind === 'read' || tool.workflowReadOnly)) {
+      if (checkpointRead(tool.name, tool.workflowReadOnly) || (phase === 'tool' && toolDidNotRun)) {
         try { if (step) checkpoint.finish(step, false); }
-        catch { st.checkpointBlocked = true; }
+        catch (failure) { st.checkpointError ??= checkpointFailure(failure, false); }
       } else if (phase !== 'preflight') {
-        // An effect may have happened, or its receipt could not be saved. Stop rather than replay it.
-        st.checkpointBlocked = true;
+        // Distinguish a failure before dispatch from a possibly completed effect.
+        st.checkpointError ??= checkpointFailure(e, phase === 'tool' || !!step, phase === 'tool');
       }
     }
-    const text = `Tool Error: ${e.message}`;
+    const text = 'Tool Error: ' + (st.checkpointError ?? e.message);
     return finish(text, true, typedFromError(e, text));
   }
 }
@@ -518,7 +617,7 @@ export async function runToolRound(
     return tool.isConcurrencySafe === true;
   });
 
-  const resultById = new Map<string, { result: string; isError: boolean; modelResult?: string; commandResult?: Message['commandResult'] }>();
+  const resultById = new Map<string, Omit<Awaited<ReturnType<typeof executeToolCall>>, 'id'>>();
   for (const call of progressCalls) {
     const text = publicProgress(call);
     resultById.set(call.id, { result: text ? 'Progress message acknowledged. Continue the task.' : 'Provide a short public message alongside the next real action.', isError: !text });
@@ -587,17 +686,26 @@ export async function runToolRound(
     // them changes the request hash and makes an unchanged harness appear to diverge.
     let visible = ran?.modelResult ?? result;
     if (ran && !isReplayActive()) {
+      if (ran.preciseEdit && st.discovery === 'reading') st.discovery = 'edited';
       if (tc.name === 'ReadFileTool' && !ran.isError) {
-        const hint = st.components.observe(tc.id, st.editEvidence.get(tc.id) ?? [], visible, host.messages);
+        const hint = st.components.observe(tc.id, st.editEvidence.get(tc.id) ?? [], visible, host.messages,
+          process.env.BIMAX_THREAD_ROOT || context?.cwd || process.cwd(),
+          options?.skipRepoMap || process.env.BIMAX_REPO_MAP === '0' ? null : getContextManagerGraphStore());
         if (hint) visible += '\n\n' + hint;
-      } else if (!host.tools.getTool(tc.name)?.workflowReadOnly) st.components.clear();
+      } else if (!ran.redirected && !ran.preciseEdit && !host.tools.getTool(tc.name)?.workflowReadOnly) st.components.clear();
       visible = fenceUntrusted(tc.name, tc.args || '{}', visible, host.tools.getTool(tc.name)?.outputSource);
     }
-    host.messages.push({ role: 'tool', tool_call_id: tc.id, commandResult: ran?.commandResult, content: visible });
+    const message: Message = { role: 'tool', tool_call_id: tc.id, commandResult: ran?.commandResult, content: visible };
+    const excerpts = ran && !isReplayActive() ? st.editEvidence.get(tc.id) : undefined;
+    if (excerpts?.length) {
+      const resultHash = st.resultHash(message);
+      for (const excerpt of excerpts) excerpt.resultHash = resultHash;
+    }
+    host.messages.push(message);
     if (ran) {
       let structuredFailure = false;
       try { structuredFailure = JSON.parse(result)?.ok === false; } catch { /* text result */ }
-      const sig = loopDetector.record(tc.name, tc.args, result, ran.isError || structuredFailure);
+      const sig = loopDetector.record(tc.name, tc.args, result, ran.isError || structuredFailure, ran.readRevision);
       if (sig) loopSignals.push(sig);
       if (!st.operationTerminalBlocker && ((options?.requireTool && tc.name === options.requireTool) || host.tools.getTool(tc.name)?.outputSource === 'screen')) {
         st.operationTerminalBlocker = terminalCapabilityBlocker(result);

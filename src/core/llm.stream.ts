@@ -313,14 +313,16 @@ export class ThinkTagFilter {
     return t;
   }
 
+  sawCloser = false;
+
   /** Returns visible text and thinking text extracted from this token. */
   process(token: string): { text: string; thinking: string } {
     this.pending += token;
-    // Normalize <thinking>/<\/thinking> (step-3.7, QwQ, etc.) to <think>/<\/think> INSIDE
-    // the pending buffer — so split tags that straddle two chunks are also normalized once
-    // the second chunk assembles the full tag in pending. Outer per-token normalization in
-    // chat() handles the common single-token case; this catches the rest.
-    this.pending = this.pending.replace(/<thinking>/g, '<think>').replace(/<\/thinking>/g, '</think>');
+    // Normalize after joining fragments. A closer can also straddle chunks.
+    if (this.pending.includes('<')) {
+      this.pending = this.pending.replace(/<thinking>/g, '<think>').replace(/<\/thinking>/g, '</think>');
+      if (this.pending.includes(ThinkTagFilter.CLOSE)) this.sawCloser = true;
+    }
     let text = '';
     let thinking = '';
 
@@ -388,8 +390,9 @@ export class ThinkTagFilter {
         break;
       }
 
-      // Visible streaming region: emit text, but a new <think> block may still open.
-      if (openIdx !== -1) {
+      // Consume the first delimiter, including a stray closer before a new opener.
+      const closeIdx = this.pending.indexOf(ThinkTagFilter.CLOSE);
+      if (openIdx !== -1 && (closeIdx === -1 || openIdx < closeIdx)) {
         text += this.pending.slice(0, openIdx);
         this.pending = this.pending.slice(openIdx + ThinkTagFilter.OPEN.length);
         this.inThink = true;
@@ -400,7 +403,6 @@ export class ThinkTagFilter {
       // minimax on NIM sometimes leaks a bare </think> or </thinking> in the content
       // channel alongside reasoning_content). Also prevents split-tag fragments like
       // `</thin` from being flushed as visible text before `king>` arrives.
-      const closeIdx = this.pending.indexOf(ThinkTagFilter.CLOSE);
       if (closeIdx !== -1) {
         text += this.pending.slice(0, closeIdx);
         this.pending = this.pending.slice(closeIdx + ThinkTagFilter.CLOSE.length);
@@ -434,11 +436,11 @@ export class ThinkTagFilter {
   }
 
   private partialTagSuffix(s: string, tag: string): number {
-    const max = Math.min(s.length, tag.length - 1);
-    for (let len = max; len > 0; len--) {
-      if (s.endsWith(tag.slice(0, len))) return len;
-    }
-    return 0;
+    // Every proper prefix of <think> is also a prefix of <thinking>.
+    const longTag = tag === ThinkTagFilter.OPEN ? '<thinking>' : '</thinking>';
+    const start = s.lastIndexOf('<');
+    return start >= 0 && s.length - start < longTag.length && longTag.startsWith(s.slice(start))
+      ? s.length - start : 0;
   }
 }
 

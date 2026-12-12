@@ -1,10 +1,13 @@
+import { RunState } from '../core/agent.run.state';
 import { readFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createEditFileTool } from '../tools/implementations/edit.tool';
+import { createMultiEditTool } from '../tools/implementations/multiedit.tool';
 import { RunRecorder } from '../core/run.checkpoint';
 import { floorChildEnv } from '../sandbox/exec.sandbox';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import type { IGovernor } from '../core/interfaces';
+import { directCheck, jsxReplacement } from '../core/tool.preparation';
 import { AgentLoop } from '../core/agent.loop';
 import type { LLMProvider, Message } from '../core/llm.provider';
 import { ToolRegistry } from '../tools/tool.registry';
@@ -15,7 +18,7 @@ import { fileStateCache, hashFileText } from '../memory/file-state-cache';
 import { isEvidenceCommand } from '../mind/epistemic.ledger';
 import { trackTurnEvidence } from '../protocol/turn.evidence';
 import { createBashTool } from '../tools/implementations/bash.tool';
-import { createReadFileTool } from '../tools/implementations/file.tool';
+import { createReadFileTool, createWriteFileTool } from '../tools/implementations/file.tool';
 import { createGrepTool, createGlobTool } from '../tools/implementations/search.tool';
 import { commandPreview } from '../utils/command.output';
 
@@ -115,7 +118,7 @@ test('a multi-megabyte line stays bounded, later ranges remain exact across chun
   }
   expect(reportEditEvidence).not.toHaveBeenCalled();
   expect(await read.execute({ path: file, startLine: 2, endLine: 3 }, { cwd, reportEditEvidence })).toBe('2: second\n3: third');
-  expect(reportEditEvidence).toHaveBeenCalledWith({ file, hash: hashFileText(huge), text: 'second\nthird' });
+  expect(reportEditEvidence).toHaveBeenCalledWith({ file, firstLine: 2, hash: hashFileText(huge), text: 'second\nthird' });
   expect(await read.execute({ path: file, startLine: 4 }, { cwd })).toBe('4: ');
   expect(await read.execute({ path: file, startLine: 5 }, { cwd })).toContain('cannot be greater');
 });
@@ -145,7 +148,29 @@ test('a pipeline alone cannot complete a checked edit, a direct rerun can', () =
   } finally { evidence.dispose(); }
 });
 
-test('the provider sees navigation on the first importer read and only resident repeats are condensed', async () => {
+test('smart schemas retain the full parameter contract and leave full mode intact', () => {
+  const tools = new ToolRegistry();
+  tools.register(createEditFileTool(governor));
+  const full = tools.getSchemas();
+  const compact = tools.getSchemas({ mode: 'smart' });
+  expect(compact[0].description.length).toBeLessThan(full[0].description.length);
+  expect(compact[0].description.length).toBeGreaterThan(0);
+  expect(compact[0].input_schema).toEqual(full[0].input_schema);
+  expect(tools.getSchemas()).toEqual(full);
+});
+
+test('compact previews bound unsolicited text but retain exact explicit ranges', async () => {
+  const text = Array.from({ length: 300 }, (_, i) => String(i) + 'y'.repeat(80)).join('\n');
+  put('medium.txt', text);
+  const context = { cwd, compactReads: true, reportEditEvidence: jest.fn() };
+  const result = await read.execute({ path: 'medium.txt' }, context);
+  expect(result).toContain('showing lines 1–100');
+  expect(context.reportEditEvidence.mock.calls[0][0].hash).toBe(hashFileText(text));
+  expect(await read.execute({ path: 'medium.txt', startLine: 300 }, context)).toBe('300: 299' + 'y'.repeat(80));
+  expect(await read.execute({ path: 'medium.txt' }, { cwd })).toBe(text);
+});
+
+test.each([false, true])('the provider sees navigation on the first importer read and only resident repeats are condensed (numbered: %s)', async numbered => {
   const source = 'import data from "./generated/build.json";';
   put('bridge.ts', source);
   put('screen.ts', 'import "./bridge";');
@@ -166,7 +191,7 @@ test('the provider sees navigation on the first importer read and only resident 
     if (round === 4) put('code.ts', text + 'const changed = true;');
     if (round < 5) {
       yield { type: 'tool_call', id: 'read-' + round, name: 'ReadFileTool',
-        args: JSON.stringify({ path: round ? 'code.ts' : 'bridge.ts' }) };
+        args: JSON.stringify({ path: round ? 'code.ts' : 'bridge.ts', ...(numbered && round > 1 ? { startLine: 2 } : {}) }) };
     } else yield { type: 'token', text: 'Done.' };
     round++;
     yield { type: 'done' };
@@ -179,7 +204,7 @@ test('the provider sees navigation on the first importer read and only resident 
   expect(seen[0]).toContain('bridge.ts → screen.ts');
   expect(seen[1]).toContain(text);
   expect(seen[2]).toContain('identical read');
-  expect(seen[3]).toContain(text);
+  expect(seen[3]).toContain(numbered ? '2: const x = 1;' : text);
   expect(seen[4]).toContain('const changed = true;');
 });
 
@@ -237,7 +262,7 @@ test('isolated npm commands cannot wait for a registry download or use a shared 
 
 test('unknown command effects end the turn without additional provider requests or replaying steps', async () => {
   const tools = new ToolRegistry();
-  tools.register({ ...createBashTool(governor), execute: async () => { throw new Error('Command timed out'); } });
+  tools.register({ ...createBashTool(governor), execute: async () => { throw Object.assign(new Error('Command timed out'), { errorClass: 'timeout' }); } });
   const readAfter = jest.fn();
   tools.register({ ...read, execute: readAfter });
   let requests = 0;
@@ -256,7 +281,9 @@ test('unknown command effects end the turn without additional provider requests 
     for await (const token of loop.execute([{ role: 'user', content: 'Verify' }], 'sys', { maxIterations: 3 }, { cwd })) reply += token;
   });
   expect(requests).toBe(1);
-  expect(reply).toContain('Open Review');
+  expect(reply).toContain('timed out');
+  expect(reply).toContain('may have changed files');
+  expect(reply).not.toContain('did not start');
   expect(readAfter).not.toHaveBeenCalled();
   expect(loop.messages.filter(m => m.role === 'tool').map(m => m.tool_call_id)).toEqual(['timeout', 'later']);
 });
@@ -299,7 +326,7 @@ test.each(['parallel', 'reverse', 'spread', 'evicted', 'edited', 'unrelated'])(
     put(caller, 'import { Card as Panel } from "../ui/' + (mode === 'unrelated' ? 'Other' : 'Card') + '";\n' +
       'export const Profile = () => <Panel name="Alice" ' + (mode === 'spread' ? '{...options}' : '') + ' />;');
     put(view, 'import type { Options } from "./Card.types";\n' +
-      'export function Card(p: Options) { return <div>{p.name}{p.subtitle}</div> }');
+      'const internal = "do not display"; export function Card(p: Options) { return <div>My account{p.name}{p.subtitle}</div> }');
     const tools = new ToolRegistry();
     tools.register(read);
     tools.register(createEditFileTool(governor));
@@ -328,6 +355,8 @@ test.each(['parallel', 'reverse', 'spread', 'evicted', 'edited', 'unrelated'])(
       expect(results).toContain('profile.tsx:2 renders <Panel> without subtitle');
       expect(results).toContain('Options in ./Card.types');
       expect(results).toContain('Options declares subtitle?: string');
+      expect(results).toContain('Nearby JSX text: ["My account"]');
+      expect(results).not.toContain('Nearby JSX text: ["do not display"');
     } else expect(results).not.toContain('Source navigation');
     if (mode === 'edited') expect(readFileSync(path.join(cwd, caller), 'utf8')).toContain('subtitle="Hi"');
   });
@@ -344,4 +373,606 @@ test('generated artifact searches keep all matches without unrelated source or h
   expect(await grep.execute({ ...query, contextLines: 1 }, { cwd })).toContain('unrelated');
   put('feature.ts', 'const name = "panel-bundle";\nconst important = true;');
   expect(await grep.execute(query, { cwd })).toContain('important');
+});
+
+test('a generated dependency detour returns the exact resident caller and optional input across tools', async () => {
+  const artifact = 'generated/widget.json';
+  const caller = 'pages/item.tsx';
+  const files = [caller, 'ui/Card.tsx', 'ui/Card.types.ts', 'ui/bridge.ts', artifact, artifact, artifact, artifact, '**/widget*'];
+  put(caller, 'import { Card } from "../ui/Card";\nexport const Item = () => <Card name="A" />;');
+  put('ui/Card.tsx', 'import { payload } from "./bridge";\nimport type { Options } from "./Card.types";\n' +
+    'export function Card(p: Options) { return <div>{payload}{p.name}{p.subtitle}</div> }');
+  put('ui/Card.types.ts', 'export interface Options { name: string; subtitle?: string }');
+  put('ui/bridge.ts', 'import widget from "../generated/widget.json"; export const payload = widget.body;');
+  put(artifact, JSON.stringify({ body: 'bundle'.repeat(16000) + ' '.repeat(100) + '(0,m.jsx)("div",{className:"subtitle",children:item.subtitle||"No title"})' + ' '.repeat(2_200_000) }));
+  execFileSync('git', ['init', '-q'], { cwd });
+  execFileSync('git', ['add', '.'], { cwd });
+  let step = 0;
+  const tools = new ToolRegistry();
+  tools.register(read);
+  tools.register(grep);
+  tools.register(glob);
+  tools.register(createBashTool(governor));
+  const llm = { userModel: 'fixture', applyConfig() {}, async *chat() {
+    const file = files.shift();
+    if (file) {
+      const search = step === 5;
+      const shell = step === 6 || step === 7;
+      const wildcard = step === 8;
+      yield { type: 'tool_call', id: String(++step), name: shell ? 'BashTool' : wildcard ? 'GlobTool' : search ? 'GrepTool' : 'ReadFileTool',
+        args: JSON.stringify(shell ? { command: 'cat ' + file + ' | head -' + step } : wildcard ? { pattern: file } : search ? { path: file, pattern: 'bundle' } : { path: file }) };
+    } else yield { type: 'token', text: 'Done.' };
+    yield { type: 'done' };
+  } } as unknown as LLMProvider;
+  const loop = new AgentLoop(llm, tools);
+  for await (const _ of loop.execute([{ role: 'user', content: 'Make the card friendlier' }], 'sys', { maxIterations: 10 }, { cwd })) { /* drain */ }
+  const results = loop.messages.filter(m => m.role === 'tool').map(m => m.content);
+  expect(results).toHaveLength(9);
+  expect(results[4]).toContain('item.subtitle||');
+  expect(results[4]).toContain('subtitle → <div> text child, fallback "No title"');
+  expect(results[4]?.length).toBeLessThan(1000);
+  expect(results[7]).toContain('Options declares subtitle?: string');
+  expect(results.at(-1)).toContain(artifact);
+  for (const result of results.slice(-6)) {
+    expect(result).toContain('pages/item.tsx:2');
+    expect(result).toContain('subtitle?: string');
+    expect(result).not.toContain('bundlebundle');
+  }
+});
+
+test('routine edits can finish on the diff and keep requested checks available without overstating a pipeline', async () => {
+  put('a.txt', 'old text');
+  put('verify.test.cjs', 'const assert = require("node:assert"); assert.equal(1, 1);');
+  const tools = new ToolRegistry();
+  tools.register(read);
+  tools.register(createEditFileTool(governor));
+  tools.register(createBashTool(governor));
+  const calls = [
+    ['ReadFileTool', { path: 'a.txt' }],
+    ['EditFileTool', { path: 'a.txt', oldString: 'old text', newString: 'new text' }],
+    ['BashTool', { command: 'node --test verify.test.cjs | head' }],
+    ['BashTool', { command: 'node --test verify.test.cjs' }],
+  ] as const;
+  let step = 0;
+  const llm = { userModel: 'fixture', applyConfig() {}, async *chat() {
+    const call = calls[step++];
+    if (call) yield { type: 'tool_call', id: String(step), name: call[0], args: JSON.stringify(call[1]) };
+    else yield { type: 'token', text: 'Finished' };
+    yield { type: 'done' };
+  } } as unknown as LLMProvider;
+  const loop = new AgentLoop(llm, tools);
+  for await (const _ of loop.execute([{ role: 'user', content: 'Update the text and run the check' }], 'sys', {}, { cwd })) { /* drain */ }
+  const results = loop.messages.filter(m => m.role === 'tool').map(m => m.content);
+  expect(results).toHaveLength(4);
+  expect(results[1]).toContain('new text');
+  expect(results[1]).not.toContain('finish with the limits');
+  expect(results[2]).not.toContain('finish here');
+  expect(results[3]).not.toContain('finish here');
+});
+
+test.each(['recover', 'external change', 'released'] as const)(
+  'a compacted caller is bounded, revision-bound and usable as exact evidence (%s)', async mode => {
+    const { ContextManager } = await import('../memory/context.manager');
+    const caller = 'routes/detail.tsx';
+    const original = '<Panel title="Title" />';
+    const location = put(caller, 'import { Panel } from "../ui/Panel";\n' +
+      '/* large-unrelated-section */\nexport const Detail = () => <><h1>{ready ? "Local title" : title}</h1>' + original + '</>;');
+    put('ui/Panel.tsx', 'import type { Options } from "./Options";\n' +
+      'export function Panel(input: Options) { return <div>Fallback message{input.title}{input.subtitle}</div> }');
+    put('ui/Options.ts', 'export interface Options { title: string; subtitle?: string }');
+    const tools = new ToolRegistry();
+    tools.register(read);
+    tools.register(createEditFileTool(governor));
+    const paths = [caller, 'ui/Panel.tsx', 'ui/Options.ts', caller, 'related.ts', 'another.ts', 'last.ts'];
+    for (const name of paths.slice(4)) put(name, 'export const label = 42;');
+    let step = 0;
+    let restored = '';
+    const llm = { userModel: 'fixture', applyConfig() {}, async *chat(messages: Message[]) {
+      if (step < paths.length) {
+        const file = paths[step];
+        const args = step === 3 ? { path: file, startLine: 1, endLine: 1 } : { path: file };
+        yield { type: 'tool_call', id: String(++step), name: 'ReadFileTool', args: JSON.stringify(args) };
+      } else if (step++ === paths.length) {
+        restored = String(messages.at(-1)?.content);
+        if (mode === 'recover') yield { type: 'tool_call', id: 'edit', name: 'EditFileTool',
+          args: JSON.stringify({ path: caller, oldString: original, newString: '<Panel title="Title" subtitle="Hi" />' }) };
+        else yield { type: 'token', text: 'Done.' };
+      } else yield { type: 'token', text: 'Done.' };
+      yield { type: 'done' };
+    } } as unknown as LLMProvider;
+    const manager = new ContextManager(llm, 32000);
+    const compact = manager.checkAndCompact.bind(manager);
+    jest.spyOn(manager, 'checkAndCompact').mockImplementation(async (messages, contextMode, signal) => {
+      if (step !== paths.length) return compact(messages, contextMode, signal);
+      if (mode === 'external change') writeFileSync(location, 'external');
+      if (mode === 'released') fileStateCache.markEvicted(location);
+      return manager.reactiveCompact(messages, new Error('maximum context length exceeded'));
+    });
+    const loop = new AgentLoop(llm, tools, undefined, 32000, manager);
+    for await (const _ of loop.execute([{ role: 'user', content: 'Show a friendly subtitle' }], 'sys', {}, { cwd })) { /* drain */ }
+    expect(restored).not.toContain('large-unrelated-section');
+    expect(loop.messages.some(m => m.tool_call_id === '1')).toBe(false);
+    if (mode === 'recover') {
+      expect(restored).toContain(original);
+      expect(restored).toContain('subtitle?: string');
+      expect(restored).toContain('Local title');
+      expect(restored).not.toContain('Fallback message');
+      expect(restored).toContain('<untrusted');
+      expect(readFileSync(location, 'utf8')).toContain('subtitle="Hi"');
+    } else {
+      expect(restored).not.toContain(original);
+      expect(readFileSync(location, 'utf8')).not.toContain('subtitle="Hi"');
+    }
+  });
+
+test('a compact call site needs request headroom and only restores the active turn', async () => {
+  const { ComponentNavigation } = await import('../core/component.navigation');
+  const nav = new ComponentNavigation();
+  const messages: Message[] = [];
+  const files = [
+    ['Post.tsx', 'import { Badge } from "./Badge"; export const Post = () => <Badge />;'],
+    ['Badge.tsx', 'import type { Props } from "./Types"; export function Badge(p: Props) {return <span>{p.label}</span>}'],
+    ['Types.ts', 'export interface Props { label?: string }'],
+  ];
+  for (const [name, text] of files) {
+    const file = put(name, text);
+    const response = await read.execute({ path: name }, { cwd });
+    const notes = nav.observe(name, [{ file, hash: hashFileText(text), text }], response, messages, cwd);
+    messages.push({ role: 'tool', tool_call_id: name, content: response + (notes ?? '') });
+  }
+  const tail: Message[] = [{ role: 'tool', tool_call_id: 'other', content: 'a useful result' }];
+  expect(await nav.restore(tail, () => false)).toBe(tail);
+  expect(nav.carried).toBeUndefined();
+  const view = await nav.restore(tail, () => true);
+  expect(view[0].content).toContain('<Badge />');
+  expect(tail[0].content).toBe('a useful result');
+  expect(nav.carried?.text).toBe('<Badge />');
+  nav.clear();
+  expect(await nav.restore(tail, () => true)).toBe(tail);
+  expect(nav.carried).toBeUndefined();
+});
+
+test('a broken JSX literal is corrected once before approval, history and the exact write', async () => {
+  const oldString = '<Panel title="Read" />';
+  const file = put('Card.tsx', 'export const Card = () => ' + oldString + ';\n');
+  const newString = '<Panel title="Try \\"quoted words\\"" />';
+  const fixed = '<Panel title="Try &quot;quoted words&quot;" />';
+  const approveTaskExecution = jest.fn(async () => {});
+  const tools = new ToolRegistry();
+  tools.register(read);
+  tools.register(createEditFileTool({ approveTaskExecution } as unknown as IGovernor));
+  const calls = [['ReadFileTool', { path: 'Card.tsx' }], ['EditFileTool', { path: 'Card.tsx', oldString, newString }]];
+  let step = 0;
+  const llm = { userModel: 'fixture', applyConfig() {}, async *chat() {
+    const call = calls[step++];
+    if (call) yield { type: 'tool_call', id: String(step), name: call[0], args: JSON.stringify(call[1]) };
+    else yield { type: 'token', text: 'Done.' };
+    yield { type: 'done' };
+  } } as unknown as LLMProvider;
+  const loop = new AgentLoop(llm, tools);
+  for await (const _ of loop.execute([{ role: 'user', content: 'Change the title' }], 'sys', {}, { cwd })) { /* drain */ }
+  expect(approveTaskExecution).toHaveBeenCalledTimes(1);
+  expect(approveTaskExecution).toHaveBeenCalledWith('FILE_WRITE', expect.objectContaining({ oldString, newString: fixed }));
+  expect(readFileSync(file, 'utf8')).toContain(fixed);
+  const edit = loop.messages.flatMap(m => m.tool_calls ?? []).find(c => c.function.name === 'EditFileTool');
+  expect(JSON.parse(edit!.function.arguments).newString).toBe(fixed);
+});
+
+test('JSX repair leaves partial evidence, valid code, ambiguous anchors and additional errors alone', () => {
+  const original = '<Item />';
+  const text = 'const x = ' + original + ';';
+  const args = { path: 'Item.tsx', oldString: original, newString: '<Item label="A \\"word\\"" />' };
+  const evidence = (source: string) => [[{ text: source, hash: hashFileText(source), file: path.join(cwd, args.path) }]];
+  expect(jsxReplacement(args, cwd, evidence(text))).toContain('&quot;word&quot;');
+  expect(jsxReplacement(args, cwd, [[{ ...evidence(text)[0][0], text: original }]])).toBeUndefined();
+  expect(jsxReplacement(args, cwd, evidence(text + text))).toBeUndefined();
+  expect(jsxReplacement({ ...args, newString: '<Item label={"A \\"word\\""} />' }, cwd, evidence(text))).toBeUndefined();
+  expect(jsxReplacement({ ...args, newString: args.newString + '}' }, cwd, evidence(text))).toBeUndefined();
+  expect(jsxReplacement({ ...args, replaceAll: true }, cwd, evidence(text))).toBeUndefined();
+});
+
+test('numeric preview filters on simple foreground checks never mask a failing test', async () => {
+  const cmd = 'node --test fail.test.cjs';
+  put('fail.test.cjs', 'throw new Error("intentional test failure");');
+  const tools = new ToolRegistry();
+  tools.register(createBashTool(governor));
+  let step = 0;
+  const llm = { userModel: 'fixture', applyConfig() {}, async *chat() {
+    if (!step++) yield { type: 'tool_call', id: 'check', name: 'BashTool',
+      args: JSON.stringify({ command: cmd + ' 2>&1 | head -50' }) };
+    else yield { type: 'token', text: 'Test failed.' };
+    yield { type: 'done' };
+  } } as unknown as LLMProvider;
+  const loop = new AgentLoop(llm, tools);
+  for await (const _ of loop.execute([{ role: 'user', content: 'Check the test' }], 'sys', {}, { cwd })) { /* drain */ }
+  const attempts = loop.messages.filter(m => m.role === 'tool');
+  expect(attempts).toHaveLength(1);
+  expect(attempts[0].commandResult?.exitCode).toBe(1);
+  expect(attempts[0].content).toContain('intentional test failure');
+  expect(attempts[0].content).not.toContain('finish here');
+});
+
+test('explicit pipes, chained commands, interactive tools and non-checks keep shell semantics', () => {
+  const cmd = 'cd /tmp/worktree && npx tsc --noEmit --project mobile/tsconfig.json';
+  expect(directCheck(cmd + ' 2>&1 | head -50', 'change this')).toBe(cmd);
+  expect(directCheck('npm run lint | tail -n 12', 'lint')).toBe('npm run lint');
+  for (const command of ['cat x | head -10', 'npm test | grep ok | head -10', 'tsc --watch | head -10',
+    'echo done && npm test | tail -5', 'node --test | head -5 && echo done', 'npm run deploy | head -4',
+    'cd $(pwd) && npm test | head -8', 'npm test | head -n 0', 'npx tsc | head -5 >file']) {
+    expect(directCheck(command, 'change this')).toBe(command);
+  }
+  const exact = cmd + ' | head -50';
+  expect(directCheck(exact, 'please run ' + exact)).toBe(exact);
+});
+
+test.each([
+  ['jsx("span",{children:row.heading})', true],
+  ['jsx(Formatted,{children:row.heading})', false],
+  ['jsx("div",{children:render(row.heading)})', false],
+  ['jsx("div",{dangerouslySetInnerHTML:{__html:row.heading}})', false],
+  ['jsx("div",{children:row.heading.toLowerCase()})', false],
+  ['jsx("div",{children:row.headingExtra})', false],
+] as const)('generated string rendering evidence is limited to direct DOM children: %s', async (code, plain) => {
+  const file = put('generated/view.json', JSON.stringify({ code }));
+  const generatedRead = { hint: 'Observed', props: ['heading'], references: new Map() };
+  const result = await read.execute({ path: file }, { cwd, generatedRead });
+  expect(result.includes('text child')).toBe(plain);
+});
+
+test.each([{}, { startLine: 1, endLine: 2 }])('NVIDIA keeps the original human request once across source reads and steering (%j)', async range => {
+  const { normalizeNvidiaMessages } = await import('../core/provider.quirks');
+  const tools = new ToolRegistry();
+  tools.register(read);
+  put('invoice.ts', 'export const price = 10;\nexport const tax = 1;\nexport const total = price + tax;');
+  const query = 'Give the receipt one short label.';
+  const map: Message = { role: 'system', content: '[RepoMap] indexed definitions' };
+  const rounds: Message[][] = [];
+  const llm = { userModel: 'fixture', applyConfig() {}, async *chat(messages: Message[]) {
+    rounds.push(normalizeNvidiaMessages(messages));
+    if (rounds.length === 1) {
+      yield { type: 'tool_call', name: 'ReadFileTool', id: 'read', args: JSON.stringify({ path: 'invoice.ts', ...range }) };
+    } else if (rounds.length === 2) {
+      messages.push(map, { role: 'user', origin: 'steering', content: 'Use the existing format.' });
+      yield { type: 'tool_call', name: 'ReadFileTool', id: 'absent', args: JSON.stringify({ path: 'missing.ts' }) };
+    } else yield { type: 'token', text: 'Done.' };
+    yield { type: 'done' };
+  } } as unknown as LLMProvider;
+  const loop = new AgentLoop(llm, tools);
+  for await (const _ of loop.execute([map, { role: 'user', origin: 'human', content: query }],
+    'sys', { contextMode: 'smart', maxIterations: 4 }, { cwd })) { /* drain */ }
+  expect(rounds).toHaveLength(3);
+  for (const messages of rounds) expect(messages.filter(m => m.role === 'user' && m.content === query)).toHaveLength(1);
+  expect(rounds[0][0].content).toContain('[RepoMap]');
+  expect(rounds[1].map(m => m.role)).toEqual(['user', 'assistant', 'tool']);
+  expect(rounds[1][2].content).toContain('export const price = 10;');
+  expect(rounds[2][0].content).toContain('[RepoMap]');
+  expect(rounds[2].filter(m => m.role === 'user').map(m => m.content)).toEqual([query, 'Use the existing format.']);
+});
+
+async function scriptedTurn(calls: [string, object][], before?: (step: number, messages: Message[]) => void) {
+  const tools = new ToolRegistry();
+  tools.register(read);
+  tools.register(createEditFileTool(governor));
+  tools.register(createMultiEditTool(governor));
+  tools.register(createWriteFileTool(governor));
+  let step = 0;
+  const llm = { userModel: 'fixture', applyConfig() {}, async *chat(messages: Message[]) {
+    before?.(step, messages);
+    const call = calls[step++];
+    if (call) yield { type: 'tool_call', id: String(step), name: call[0], args: JSON.stringify(call[1]) };
+    else yield { type: 'token', text: 'Changes applied.' };
+    yield { type: 'done' };
+  } } as unknown as LLMProvider;
+  const loop = new AgentLoop(llm, tools);
+  for await (const _ of loop.execute([{ role: 'user', content: 'Update the project' }], 'sys',
+    { maxIterations: calls.length + 2 }, { cwd })) { /* drain */ }
+  return loop.messages.filter(m => m.role === 'tool').map(m => String(m.content));
+}
+
+test.each(['current', 'external edit', 'compacted', 'ambiguous', 'clipped'])(
+  'follow-up uses only visible exact lines of the approved revision (%s)', async mode => {
+    const file = put('settings.ini', mode === 'ambiguous' ? 'port=10\nport=20\n' : 'port=10\n');
+    const prefix = mode === 'clipped' ? '# filler\n'.repeat(100) : '';
+    const results = await scriptedTurn([
+      ['ReadFileTool', { path: 'settings.ini' }],
+      ['EditFileTool', { path: 'settings.ini', oldString: 'port=10', newString: prefix + 'port=20' }],
+      ['EditFileTool', { path: 'settings.ini', oldString: 'port=20', newString: 'port=30' }],
+    ], (step, messages) => {
+      if (step !== 2) return;
+      if (mode === 'external edit') put('settings.ini', 'port=20\n# external\n');
+      if (mode === 'compacted') messages.find(m => m.tool_call_id === '2')!.content = '[compacted]';
+    });
+    if (mode !== 'compacted') expect(results[1]).toContain('Edited settings.ini');
+    const contents = readFileSync(file, 'utf8');
+    if (mode === 'current') expect(contents).toBe('port=30\n');
+    else {
+      expect(contents).toContain('port=20');
+      expect(contents).not.toContain('port=30');
+      if (mode === 'external edit') expect(contents).toContain('# external');
+    }
+  },
+);
+
+test('successive edits to a multi-file patch cannot borrow a hunk from a different file', async () => {
+  const left = put('red.txt', 'left\n');
+  const right = put('blue.txt', 'right\n' + 'gap\n'.repeat(12) + 'apple\n');
+  await scriptedTurn([
+    ['ReadFileTool', { path: 'red.txt' }],
+    ['ReadFileTool', { path: 'blue.txt', startLine: 1, endLine: 1 }],
+    ['MultiEditTool', { edits: [
+      { path: 'red.txt', oldString: 'left', newString: 'apple' },
+      { path: 'blue.txt', oldString: 'right', newString: 'berry' },
+    ] }],
+    ['EditFileTool', { path: 'blue.txt', oldString: 'apple', newString: 'hidden' }],
+    ['EditFileTool', { path: 'red.txt', oldString: 'apple', newString: 'plum' }],
+    ['EditFileTool', { path: 'blue.txt', oldString: 'berry', newString: 'orange' }],
+  ]);
+  expect(readFileSync(left, 'utf8')).toBe('plum\n');
+  expect(readFileSync(right, 'utf8')).toBe('orange\n' + 'gap\n'.repeat(12) + 'apple\n');
+});
+
+test.each(['caller', 'unrelated', 'rebuilt', 'released'])(
+  'generated observations survive only while their own evidence is current (%s)', async mode => {
+    const artifact = 'dist/report.json';
+    const caller = 'pages/metrics.tsx';
+    put(caller, 'import { Chart } from "../ui/Chart";\nexport const Metrics = () => <Chart />;');
+    put('ui/Chart.tsx', 'import data from "../dist/report.json";\nimport type { Props } from "./types";\n' +
+      'export function Chart(p: Props) { return <div>{data.body}{p.heading}</div> }');
+    put('ui/types.ts', 'export interface Props { heading?: string }');
+    put('other.txt', 'old');
+    put(artifact, JSON.stringify({ body: ' '.repeat(70000) + 'jsx("h1",{children:p.heading||"Stats"})' }));
+    execFileSync('git', ['init', '-q'], { cwd });
+    execFileSync('git', ['add', '.'], { cwd });
+    const results = await scriptedTurn([
+      ['ReadFileTool', { path: caller }],
+      ['ReadFileTool', { path: 'ui/Chart.tsx' }],
+      ['ReadFileTool', { path: 'ui/types.ts' }],
+      ['ReadFileTool', { path: artifact }],
+      ['ReadFileTool', { path: 'other.txt' }],
+      ['EditFileTool', mode === 'unrelated' ? { path: 'other.txt', oldString: 'old', newString: 'new' }
+        : { path: caller, oldString: '<Chart />', newString: '<Chart heading="Report" />' }],
+      ['ReadFileTool', { path: artifact, startLine: 1, endLine: 50 }],
+    ], (step, messages) => {
+      if (step !== 6) return;
+      if (mode === 'rebuilt') put(artifact, ' '.repeat(70000) + '{}');
+      if (mode === 'released') messages.find(m => m.tool_call_id === '4')!.content = '[released]';
+    });
+    if (mode !== 'released') expect(results[3]).toContain('heading → <h1> text child');
+    expect(results[5]).toContain('Edited ');
+    const last = results.at(-1)!;
+    if (mode === 'unrelated' || mode === 'caller') expect(last).toContain('heading → <h1> text child');
+    else expect(last).not.toContain('Stats');
+    if (mode !== 'unrelated') expect(last).not.toContain('omits it');
+    expect(last.length).toBeLessThan(1200);
+  },
+);
+
+test.each(['visible', 'partial', 'lost read', 'lost patch', 'external'])(
+  'a distant edit needs the entire visible chain of exact revisions (%s)', async mode => {
+    const path = 'example.ini';
+    const source = 'first=0\n' + '# filler\n'.repeat(28) + 'last=0\n';
+    const file = put(path, source);
+    const results = await scriptedTurn([
+      ['ReadFileTool', { path, ...(mode === 'partial' ? { startLine: 1, endLine: 1 } : {}) }],
+      ['EditFileTool', { path, oldString: 'first=0', newString: 'first=1' }],
+      ['EditFileTool', { path, oldString: 'first=1', newString: 'first=2' }],
+      ['EditFileTool', { path, oldString: 'last=0', newString: 'last=1' }],
+    ], (step, messages) => {
+      if (step !== 3) return;
+      if (mode === 'external') put(path, source.replace('first=0', 'first=2') + '# external\n');
+      if (mode.startsWith('lost')) messages.find(m => m.tool_call_id === (mode === 'lost read' ? '1' : '2'))!.content = '[released]';
+    });
+    expect(results[2]).toContain('Edited ');
+    const updated = source.replace('first=0', 'first=2');
+    expect(readFileSync(file, 'utf8')).toBe(mode === 'visible' ? updated.replace('last=0', 'last=1')
+      : updated + (mode === 'external' ? '# external\n' : ''));
+  },
+);
+
+test.each(['resident', 'changed', 'archived'])('nested source reads reuse only visible same-revision lines (%s)', async mode => {
+  const rows = Array.from({ length: 50 }, (_, index) => 'export const value' + index + ' = ' + index + ';');
+  const file = put('values.ts', rows.join('\n'));
+  const results = await scriptedTurn([
+    ['ReadFileTool', { path: 'values.ts', startLine: 1, endLine: 45 }],
+    ['ReadFileTool', { path: 'values.ts', startLine: 5, endLine: 36 }],
+    ['EditFileTool', { path: 'values.ts', oldString: rows[10], newString: 'export const value10 = 55;' }],
+  ], (step, messages) => {
+    if (step !== 1) return;
+    if (mode === 'changed') put('values.ts', rows.join('\n') + '\n// external edit');
+    if (mode === 'archived') messages.find(m => m.tool_call_id === '1')!.content = '[tool result cleared to save context]';
+  });
+  if (mode === 'resident') expect(results[1]).not.toContain(rows[10]);
+  else expect(results[1]).toContain(rows[10]);
+  expect(readFileSync(file, 'utf8')).toContain('value10 = 55');
+});
+
+test('a retained tool id alone cannot authorize an edit after the source body was cleared', async () => {
+  const file = put('values.ts', 'export const answer = 6;');
+  await scriptedTurn([
+    ['ReadFileTool', { path: 'values.ts' }],
+    ['EditFileTool', { path: 'values.ts', oldString: 'answer = 6', newString: 'answer = 7' }],
+  ], (step, messages) => {
+    if (step === 1) messages.find(m => m.tool_call_id === '1')!.content = '[tool result cleared to save context]';
+  });
+  expect(readFileSync(file, 'utf8')).toBe('export const answer = 6;');
+});
+
+test('long runs release compacted source buffers and edits whose underlying reads are gone', () => {
+  const run = new RunState({} as LLMProvider, 100);
+  const history: Message[] = Array.from({ length: 64 }, (_, i) => {
+    const id = String(i);
+    const text = id.padEnd(128 * 1024, 'x');
+    const hash = hashFileText(text);
+    run.editEvidence.set(id, [{ file: id, text, hash, resultHash: hash }]);
+    return { role: 'tool', tool_call_id: id, content: text };
+  });
+  const retained = () => Array.from(run.editEvidence.values()).flat().reduce((sum, e) => sum + e.text.length, 0);
+  run.pruneEditEvidence(history);
+  expect(retained()).toBe(8 * 1024 * 1024);
+  run.editEvidence.get('62')![0].lineage = [{ id: '0', hash: run.editEvidence.get('0')![0].hash }];
+  history[61].content = 'archived';
+  run.pruneEditEvidence(history.slice(-3));
+  expect([...run.editEvidence.keys()]).toEqual(['63']);
+  expect(retained()).toBe(128 * 1024);
+});
+
+test('120 replay-heavy tool rounds preserve the original request and newest read without auxiliary calls', async () => {
+  const tools = new ToolRegistry();
+  tools.register(read);
+  const question = 'Inspect the exported constants in this fixture.';
+  const count = 120;
+  for (let i = 0; i < count; i++) {
+    put('module' + i + '.ts', `export const number${i} = ${i};\nexport const entry${i} = "${'fixture '.repeat(200)}";\n`);
+  }
+  let rounds = 0, summaries = 0;
+  const missing: number[] = [];
+  const provider: LLMProvider & { maxTokens: number } = {
+    maxTokens: 500,
+    async *chat(messages, options) {
+      if (options.system === undefined) {
+        summaries++;
+        yield { type: 'token', text: 'Earlier modules read.' };
+        return;
+      }
+      const current = rounds++;
+      const last = current - 1;
+      const calls = messages.flatMap(m => m.tool_calls?.map(c => c.id) ?? []);
+      const results = messages.filter(m => m.role === 'tool');
+      if (!messages.some(m => m.role === 'user' && m.content === question) ||
+          calls.length !== results.length || results.some((m, i) => m.tool_call_id !== calls[i]) ||
+          (current && !String(results.at(-1)?.content).includes(`export const number${last} = ${last};`))) missing.push(current);
+      if (current < count) {
+        yield { type: 'thinking', replay: true, text: 'fixture '.repeat(400) };
+        yield { type: 'tool_call', id: 'read-' + current, name: 'ReadFileTool', args: JSON.stringify({ path: 'module' + current + '.ts' }) };
+      } else yield { type: 'token', text: 'Read all 120 numbered modules.' };
+      yield { type: 'done' };
+    },
+  };
+  const loop = new AgentLoop(provider, tools, undefined, 4000);
+  let answer = '';
+  for await (const part of loop.execute([{ role: 'user', origin: 'human', content: question }], 'sys',
+    { maxIterations: count + 2, skipRepoMap: true }, { cwd })) answer += part;
+  expect(answer).toContain('Read all 120 numbered modules.');
+  expect({ rounds, summaries, missing }).toEqual({ rounds: 121, summaries: 0, missing: [] });
+});
+
+test('a visible patch does not suppress inspection of the new line numbers', async () => {
+  const rows = Array.from({ length: 50 }, (_, i) => 'export const item' + i + ' = ' + i + ';');
+  put('items.ts', rows.join('\n'));
+  const results = await scriptedTurn([
+    ['ReadFileTool', { path: 'items.ts' }],
+    ['EditFileTool', { path: 'items.ts', oldString: rows[8], newString: 'export const item8 = 42;' }],
+    ['ReadFileTool', { path: 'items.ts', startLine: 5, endLine: 38 }],
+    ['ReadFileTool', { path: 'items.ts', startLine: 6, endLine: 36 }],
+  ]);
+  expect(results[2]).toContain('9: export const item8 = 42;');
+  expect(results[3]).toContain('visible in the earlier numbered excerpt');
+});
+
+test.each(['visible', 'arguments removed', 'receipt removed', 'external edit'])(
+  'a follow-up patch requires both halves of a confirmed write and its exact revision (%s)', async mode => {
+    const content = 'const value = 1;\n' + '// source\n'.repeat(500);
+    const file = path.join(cwd, 'created.ts');
+    const results = await scriptedTurn([
+      ['WriteFileTool', { path: 'created.ts', content }],
+      ['EditFileTool', { path: 'created.ts', oldString: 'value = 1', newString: 'value = 2' }],
+    ], (step, messages) => {
+      if (step !== 1) return;
+      expect(messages.find(m => m.tool_call_id === '1')?.content).toContain('Created');
+      if (mode === 'arguments removed') messages.find(m => m.tool_calls?.length)!.tool_calls![0].function.arguments = '{}';
+      if (mode === 'receipt removed') messages.find(m => m.tool_call_id === '1')!.content = '[cleared]';
+      if (mode === 'external edit') writeFileSync(file, content + '// external');
+    });
+    expect(results[1]).toContain(mode === 'visible' ? 'Edited' : mode === 'external edit' ? 'revision changed' : 'oldString needs an exact excerpt');
+    expect(readFileSync(file, 'utf8')).toBe(mode === 'visible' ? content.replace('value = 1', 'value = 2')
+      : mode === 'external edit' ? content + '// external' : content);
+  },
+);
+
+test('discovery can rank separated words without changing exact symbol resolution', async () => {
+  const { discoverNodes, resolveNodeId } = await import('../graph/node.search');
+  const nodes = new Map(['formatLine', 'formatInvoice', 'formatInvoiceLine'].map(name => [name, {
+    id: name, name, type: 'FUNCTION', filePath: name + '.ts',
+  }]));
+  const store = { getGraph: () => ({ nodes }), getNode: () => undefined } as unknown as import('../graph/models').IGraphStore;
+  expect(discoverNodes(store, 'invoice format line')[0].name).toBe('formatInvoiceLine');
+  expect(resolveNodeId(store, 'invoice format line')).toEqual({});
+  expect(discoverNodes(store, 'formatInvoiceLine')).toHaveLength(1);
+});
+
+test('implementation retires cold discovery reads once and preserves evidence and call pairing', async () => {
+  const { ContextManager } = await import('../memory/context.manager');
+  const context = new ContextManager({} as LLMProvider);
+  const state = new RunState({} as LLMProvider, 100);
+  const messages: Message[] = [{ role: 'user', content: 'Update invoice totals' }];
+  for (let i = 0; i < 12; i++) {
+    const id = String(i);
+    const content = (i === 1 ? 'invoice totals' : 'other') + ' text'.repeat(400);
+    messages.push({ role: 'assistant', tool_calls: [{ id, type: 'function',
+      function: { name: 'ReadFileTool', arguments: JSON.stringify({ path: id }) } }] });
+    const result: Message = { role: 'tool', tool_call_id: id, content };
+    messages.push(result);
+    state.editEvidence.set(id, [{ file: id, text: content, hash: hashFileText(content), resultHash: state.resultHash(result) }]);
+  }
+  state.editEvidence.set('edit', [{ file: '2', hash: '', text: '', visibleDiff: 'patch' }]);
+  const after = context.releaseDiscovery(messages, state.editEvidence, new Set(['3']));
+  expect(after.map(m => m.tool_call_id)).toEqual(messages.map(m => m.tool_call_id));
+  expect(after[2].content).toContain('tool result cleared');
+  state.pruneEditEvidence(after);
+  expect(state.editEvidence.has('0')).toBe(false);
+  for (const id of ['1', '2', '3', '11']) expect(state.editEvidence.has(id)).toBe(true);
+  expect(after[0]).toBe(messages[0]);
+});
+
+test('an unchanged full postimage need not be sent twice, but external edits must be visible', async () => {
+  const tools = new ToolRegistry();
+  tools.register(read);
+  tools.register(createEditFileTool(governor));
+  const file = 'colors.txt';
+  const body = 'color example\n'.repeat(100);
+  put(file, body + 'red');
+  const calls = [['ReadFileTool', { path: file }],
+    ['EditFileTool', { path: file, oldString: 'red', newString: 'blue' }],
+    ['ReadFileTool', { path: file }], ['ReadFileTool', { path: file }]];
+  let index = 0;
+  const llm = { userModel: 'fixture', applyConfig() {}, async *chat() {
+    if (index === 3) put(file, body + 'green');
+    const call = calls[index++];
+    if (call) yield { type: 'tool_call', id: String(index), name: call[0], args: JSON.stringify(call[1]) };
+    else yield { type: 'token', text: 'Finished' };
+    yield { type: 'done' };
+  } } as unknown as LLMProvider;
+  const loop = new AgentLoop(llm, tools);
+  for await (const token of loop.execute([{ role: 'user', content: 'Update the colors' }], 'sys', {}, { cwd })) { expect(typeof token).toBe('string'); }
+  const results = loop.messages.filter(m => m.role === 'tool').map(m => m.content);
+  expect(results[1]).toContain('+blue');
+  expect(results[2]).toContain('matches the visible edit');
+  expect(results[3]).toContain('green');
+});
+
+test('running out of continuations with work still open cannot yield a completed turn', async () => {
+  const { createTodoWriteTool, clearActiveTodos } = await import('../tools/implementations/todo.tool');
+  const tools = new ToolRegistry();
+  tools.register(createTodoWriteTool(governor));
+  let first = true;
+  const llm = { userModel: 'fixture', applyConfig() {}, async *chat() {
+    if (first) {
+      first = false;
+      yield { type: 'tool_call', id: 'plan', name: 'TodoWriteTool',
+        args: JSON.stringify({ todos: [{ content: 'Update styles', status: 'in_progress' }] }) };
+    } else yield { type: 'token', text: 'All styling is complete.' };
+    yield { type: 'done' };
+  } } as unknown as LLMProvider;
+  const loop = new AgentLoop(llm, tools);
+  const evidence = trackTurnEvidence(Date.now());
+  try {
+    for await (const token of loop.execute([{ role: 'user', content: 'Update styles' }], 'sys', { maxIterations: 10 }, { cwd })) {
+      expect(typeof token).toBe('string');
+    }
+    expect(evidence.failed).toBe(true);
+    expect(evidence.limited).toBe(false);
+  } finally {
+    evidence.dispose();
+    clearActiveTodos();
+  }
 });

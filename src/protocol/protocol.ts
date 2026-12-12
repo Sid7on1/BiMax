@@ -23,6 +23,8 @@ export const PROTOCOL_VERSION = 3;
 export { providerAccessMessage } from './provider.access';
 
 export const PROVIDER_LABEL: Readonly<Record<string, string>> = {
+  ollama: 'Ollama',
+  lmstudio: 'LM Studio',
   nvidia: 'NVIDIA NIM',
   openai: 'OpenAI',
   anthropic: 'Anthropic',
@@ -578,7 +580,7 @@ export function sanitizeArgs(args: any[]): JsonValue[] {
 // Whether changes are verified — the same verdict the engine's review lifecycle uses, for the window's end-of-run
 // summary (UI fix list item 41). The module imports nothing, as everything behind this door must
 // (app/src/__tests__/module.boundaries.test.ts).
-export { freshTestReport, requiresBuildVerification, verificationState, verificationCovers } from '../review/review.verdict';
+export { currentChecks, describesCurrentChanges, freshTestReport, requiresBuildVerification, verificationState, verificationCovers } from '../review/review.verdict';
 export type { VerificationState, VerdictChange, VerdictRun } from '../review/review.verdict';
 
 export { presentationParts, recoverTimelineEntries } from './presentation';

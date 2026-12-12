@@ -45,6 +45,17 @@ const MAX_TOTAL_CALLS = 2_000;
 const ERROR_SOFT_THRESHOLD = 3;
 const ERROR_HARD_THRESHOLD = 4;
 
+// Presentation differences in JSON are not evidence of a new operation.
+// Preserve array order and opaque arguments. Never rewrite the dispatched call.
+function canonicalArgs(raw: string): string {
+  try {
+    return JSON.stringify(JSON.parse(raw), (_, value) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+      return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+    });
+  } catch { return raw; }
+}
+
 function sha256Short(s: string): string {
   return crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
 }
@@ -78,9 +89,10 @@ export class LoopDetector {
    *   it, a light heuristic on the result text is used as a fallback so the error-thrashing detector
    *   still has a signal. Defaults to that heuristic when omitted, keeping older call sites working.
    */
-  record(toolName: string, argsJson: string, resultText: string, isError?: boolean): LoopSignal | null {
+  record(toolName: string, argsJson: string, resultText: string, isError?: boolean, readRevision?: string): LoopSignal | null {
     this.totalCalls++;
-    const argsHash = sha256Short(toolName + ':' + argsJson);
+    // Only trust revision evidence from the file tool, never a model-supplied field.
+    const argsHash = sha256Short(JSON.stringify([toolName, canonicalArgs(argsJson), readRevision]));
     const resultHash = sha256Short(resultText);
     const failed = isError ?? /^(tool error|error:|failed to|tool .* not found)/i.test((resultText || '').trimStart());
     // A host-provided visual tool can repeat the same action legitimately while successive frames

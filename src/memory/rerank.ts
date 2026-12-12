@@ -30,6 +30,7 @@
  * indistinguishable from one that worked, which is the failure mode this codebase keeps producing.
  */
 
+import { LOCAL_PLACEHOLDER_KEY } from '../engine/provider';
 import { meterRetrieval } from '../core/token.usage';
 import { GovernorVetoError } from '../core/errors';
 import { capabilityDeadline, capabilityEndpoint, reportCapability } from '../core/capability.status';
@@ -130,6 +131,10 @@ export class RemoteReranker implements Reranker {
     if (!credentials?.apiKey) {
       // Same reason as embeddings: /retrieval prints this line, so it names the missing thing.
       return this.fail('no API key for reranking — set one for the configured provider.', true);
+    }
+
+    if (credentials.apiKey === LOCAL_PLACEHOLDER_KEY && this.model === DEFAULT_RERANK_MODEL) {
+      return this.fail('No local reranking model configured for this chat runtime.', true);
     }
 
     const window = candidates.slice(0, this.maxCandidates);

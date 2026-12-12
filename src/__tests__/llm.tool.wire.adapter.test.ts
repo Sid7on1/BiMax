@@ -17,7 +17,7 @@ function adapterFor(provider: string, model: string, respond: (req: any) => any[
   const adapter = new LlmAdapter(manager);
   adapter.applyConfig({ model });
   const requests: any[] = [];
-  (adapter as any).createClient = () => ({
+  const client = {
     chat: {
       completions: {
         create: async (req: any) => {
@@ -28,8 +28,10 @@ function adapterFor(provider: string, model: string, respond: (req: any) => any[
         },
       },
     },
-  });
-  return { adapter, requests };
+  };
+  let activeClient = client;
+  (adapter as any).createClient = () => activeClient;
+  return { adapter, requests, rotateClient: () => { activeClient = { ...client }; } };
 }
 
 async function collect(gen: AsyncGenerator<ChatEvent>): Promise<ChatEvent[]> {
@@ -42,6 +44,54 @@ const toolCallChunk = (name: string, args: string, extra?: unknown) => ({
   choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_1', function: { name, arguments: args }, ...(extra ? { extra_content: extra } : {}) }] }, finish_reason: null }],
 });
 const stop = { choices: [{ delta: {}, finish_reason: 'tool_calls' }] };
+
+describe('Nemotron coding tool continuity', () => {
+  const model = 'nvidia/nemotron-3-ultra-550b-a55b';
+  const tools = [{ name: 'read', description: 'read', input_schema: { type: 'object' } }];
+  const user = { role: 'user', content: 'Keep the existing layout.' } as const;
+  const history = [user, {
+    role: 'assistant' as const,
+    tool_calls: [{ id: 'call_1', type: 'function' as const, function: { name: 'read', arguments: '{}' } }],
+  }, { role: 'tool' as const, tool_call_id: 'call_1', content: 'result' }];
+  const response = (state: string) => [
+    { choices: [{ delta: { reasoning_content: state } }] }, toolCallChunk('read', '{}'), stop,
+  ];
+
+  test('continues the exact tool round without appending instructions or mutating saved messages', async () => {
+    const { adapter, requests } = adapterFor('nvidia', model, () => response('state-fixture'));
+    const options = { tools, toolTurn: {} };
+    await collect(adapter.chat([user], options));
+    await collect(adapter.chat(history, options));
+    expect(requests[0].chat_template_kwargs).toEqual({ enable_thinking: true, force_nonempty_content: true });
+    expect(requests[1].messages).toEqual([user, { ...history[1], reasoning_content: 'state-fixture' }, history[2]]);
+    expect(JSON.stringify(history)).not.toContain('state-fixture');
+    expect(requests[1]).not.toHaveProperty('toolTurn');
+  });
+
+  test.each(['new run', 'different call', 'new user', 'different client', 'tight budget'])(
+    'omits optional state for %s', async kind => {
+      const { adapter, requests, rotateClient } = adapterFor('nvidia', model, () => response('state-fixture '.repeat(kind === 'tight budget' ? 1500 : 1)));
+      const options = { tools, toolTurn: {}, maxTokens: 100 };
+      await collect(adapter.chat([user], options));
+      const next = JSON.parse(JSON.stringify(history));
+      if (kind === 'new run') options.toolTurn = {};
+      if (kind === 'different call') next[1].tool_calls[0].id = 'other';
+      if (kind === 'new user') next.push(user);
+      if (kind === 'different client') rotateClient();
+      await collect(adapter.chat(next, { ...options, contextLimit: { window: 1024, margin: 32 } }));
+      expect(requests[1].messages[1]).toEqual(next[1]);
+      expect(JSON.stringify(requests[1])).not.toContain('state-fixture');
+    },
+  );
+
+  test('does not change tool-free requests, other models or other providers', async () => {
+    for (const [provider, id] of [['nvidia', model], ['nvidia', 'other'], ['openrouter', model]]) {
+      const { adapter, requests } = adapterFor(provider, id, () => [stop]);
+      await collect(adapter.chat([user], { tools: provider === 'nvidia' && id === model ? [] : tools }));
+      expect(requests[0]).not.toHaveProperty('chat_template_kwargs');
+    }
+  });
+});
 
 describe('the adapter sends provider-safe tools and reads the calls back', () => {
   test('an MCP tool with a dotted name is sent valid and the call comes back under its real name', async () => {

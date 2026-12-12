@@ -70,5 +70,5 @@ test('a cleared log keeps its summary in the stub; a short result does not grow'
   const stub = String(out.find((m: any) => m.tool_call_id === 'old')?.content);
   expect(stub).toMatch(/^\[tool result cleared to save context — archived as archive:[0-9a-f]{32}; read it back with ContextArchiveTool\]/);
   expect(stub).toContain('[log: 120 lines, 1 failure line; first of each kind: line 8 "ERROR upload chunk 7 failed: connection reset"]');
-  expect(String(out.find((m: any) => m.tool_call_id === 'tiny')?.content)).toBe('[tool result cleared to save context]');
+  expect(String(out.find((m: any) => m.tool_call_id === 'tiny')?.content)).toBe('ok');
 });

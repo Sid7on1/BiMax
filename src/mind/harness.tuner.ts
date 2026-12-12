@@ -84,6 +84,20 @@ function ruleFor(tool: string, errorClass: string, count: number): string {
 export class HarnessTuner {
   private patches: HarnessPatch[] = [];
   private loaded = false;
+  private backgroundActive = false;
+
+  beginBackgroundEvaluation(): boolean {
+    if (this.labBusy || this.backgroundActive || !labEnabled() || !this.all().some(p => p.status === 'staged')) return false;
+    this.backgroundActive = true;
+    return true;
+  }
+
+  endBackgroundEvaluation(): void {
+    this.backgroundActive = false;
+    // The worker owns the patch store until it exits. Read its verdict next turn.
+    this.loaded = false;
+  }
+
   private file: string;
   private rootDir: string;
   private lab: HarnessLabStore | null = null;
@@ -125,6 +139,7 @@ export class HarnessTuner {
    */
   mine(): { created: number; retired: number } {
     this.load();
+    if (this.backgroundActive) return { created: 0, retired: 0 };
     let created = 0, retired = 0;
     try {
       // Escape hatch (BIMAX_HARNESS_LAB=0): legacy immediate activation — any patch a prior
@@ -280,7 +295,7 @@ export class HarnessTuner {
     const staged = this.patches.filter(p => p.status === 'staged'
       && (!opts.only || p.id === opts.only || p.labExperimentId === opts.only));
     if (staged.length === 0) return out;
-    if (this.labBusy) { out.skipped = staged.length; return out; }
+    if (this.backgroundActive || this.labBusy) { out.skipped = staged.length; return out; }
     this.labBusy = true;
     const release = this.labStore().acquireEvalLock();
     if (!release) { this.labBusy = false; out.skipped = staged.length; return out; }

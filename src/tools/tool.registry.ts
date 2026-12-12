@@ -265,7 +265,15 @@ export class ToolRegistry {
     const mode = opts?.mode ?? 'full';
     return Array.from(this.tools.values())
       .filter(t => this.isSent(t.name, mode))
-      .map(toSchema);
+      .map(t => {
+        const schema = toSchema(t);
+        // The built-ins lead with a synopsis. Keep full argument contracts and
+        // on-demand tool descriptions without repeating tutorials every round.
+        if (mode === 'smart' && !this.isDeferred(t.name) && !t.scopeOnly) {
+          schema.description = schema.description.trim().split('\n', 1)[0];
+        }
+        return schema;
+      });
   }
 
   /** Back-compat: the full, unfiltered schema list. */

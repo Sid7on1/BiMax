@@ -11,6 +11,10 @@ const MAX_BYTES = 256 * 1024 * 1024;
 const IGNORED = new Set(['.git', '.breakglass', '.DS_Store', 'node_modules']);
 const BIMAX_RUNTIME_STATE = /^(?:undo|traces|execution|episodes|worktrees|journal|memory|habits|ledger\.db(?:-wal|-shm)?|(?:epistemic|usage|drives|workspace|habits|agent-tree|self-model|claims|subagent-capacity|ide-selection)\.json)$/;
 
+function runtimeRecord(file: string): boolean {
+  return /^\.bimax\/(?:user-model\.json|harness-patches\.json|harness-lab\/(?:\.eval\.lock|cx-[a-f0-9]{12}\.json(?:\.tmp-\d+-[a-f0-9]{6})?))$/.test(file);
+}
+
 function workspaceInput(file: string): boolean {
   const segments = file.split(path.sep);
   return !segments.some((segment, index) =>
@@ -31,7 +35,7 @@ async function inventory(root: string): Promise<{ head: string; files: string[] 
       for await (const entry of await fs.opendir(path.join(root, directory))) {
         if (++count > MAX_ENTRIES) throw new Error('Workspace inventory limit', { cause: error });
         const relative = path.join(directory, entry.name);
-        if (!workspaceInput(relative)) continue;
+        if (runtimeRecord(relative) || !workspaceInput(relative)) continue;
         if (entry.isDirectory()) pending.push(relative);
         else files.push(relative);
       }
@@ -46,6 +50,13 @@ async function inventory(root: string): Promise<{ head: string; files: string[] 
     git('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.'], opts),
   ]);
   const files = [...new Set(listing.stdout.split('\0').filter(Boolean))].filter(workspaceInput).sort();
+  // The app updates its own untracked state during a turn. A tracked file
+  // at that path is project input, as is a file in any nested project.
+  if (files.some(runtimeRecord)) {
+    const tracked = (await git('git', ['ls-files', '-z', '--cached', '--', '.bimax'], opts)).stdout;
+    const projectFiles = new Set(tracked.split('\0'));
+    return { head, files: files.filter(file => !runtimeRecord(file) || projectFiles.has(file)) };
+  }
   return { head, files };
 }
 

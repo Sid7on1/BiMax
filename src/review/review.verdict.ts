@@ -32,12 +32,12 @@ export function requiresBuildVerification(file?: string): boolean {
 }
 
 export interface VerdictChange { file: string; lastAt: number; generation?: number }
-export interface VerdictRun { reportedPasses?: number; ok: boolean; at: number; generation?: number; repoWide?: boolean; coveredFiles?: string[]; stale?: boolean }
+export interface VerdictRun { command?: string; commandHash?: string; reportedPasses?: number; ok: boolean; at: number; generation?: number; repoWide?: boolean; coveredFiles?: string[]; stale?: boolean }
 export type VerificationState = 'unverified' | 'verification_failed' | 'verified';
 
 function norm(file: string): string { return String(file || '').replace(/\\/g, '/').replace(/^\.\//, ''); }
 
-function describesCurrentChanges(changes: VerdictChange[], run: VerdictRun): boolean {
+export function describesCurrentChanges(changes: VerdictChange[], run: VerdictRun): boolean {
   return !run.stale && changes.every(change => change.generation !== undefined
     ? run.generation !== undefined && run.generation >= change.generation
     : run.at > change.lastAt);
@@ -56,19 +56,35 @@ export function verificationCovers(changes: VerdictChange[], runs: VerdictRun[])
   const greens = runs.filter(v => v.reportedPasses === undefined && v.ok && describesCurrentChanges(changes, v));
   if (greens.some(v => v.repoWide)) return true;
   const covered = new Set(greens.flatMap(v => v.coveredFiles || []).map(norm));
-  return required.every(file => [...covered].some(candidate => candidate === file || candidate.endsWith(`/${file}`) || file.endsWith(`/${candidate}`)));
+  const paths = new Set(required);
+  const matched = new Set<string>();
+  for (const candidate of covered) {
+    if (!candidate) continue;
+    if (paths.has(candidate)) matched.add(candidate);
+    else {
+      const possible = [...paths].filter(file => candidate.endsWith(`/${file}`) || file.endsWith(`/${candidate}`));
+      if (possible.length === 1) matched.add(possible[0]);
+    }
+  }
+  return matched.size === paths.size;
 }
 
-/**
- * The verdict on `changes` (at least one) given the verification runs, oldest first.
- *
- * A run only counts if it ran AFTER the newest change: a retry supersedes a failure, and an edit after a green run
- * makes the work unverified again. The newest run decides red; green also has to cover every change a build or test
- * can verify.
- */
+// Only a retry of the same command replaces its result. An unrelated green
+// command cannot resolve a failure. Wrapper reports do not supply coverage.
+export function currentChecks<T extends VerdictRun>(changes: VerdictChange[], runs: T[]): T[] {
+  const latest = new Map<string, T>();
+  for (const run of runs) {
+    if (run.reportedPasses !== undefined || !describesCurrentChanges(changes, run)) continue;
+    const key = run.commandHash ? 'hash:' + run.commandHash : 'text:' + (run.command?.trim() ?? '');
+    latest.delete(key);
+    latest.set(key, run);
+  }
+  return [...latest.values()];
+}
+
 export function verificationState(changes: VerdictChange[], runs: VerdictRun[]): VerificationState {
-  const last = [...runs].reverse().find(run => run.reportedPasses === undefined && describesCurrentChanges(changes, run));
-  if (!last) return 'unverified';
-  if (!last.ok) return 'verification_failed';
-  return verificationCovers(changes, runs) ? 'verified' : 'unverified';
+  const current = currentChecks(changes, runs);
+  if (!current.length) return 'unverified';
+  if (current.some(run => !run.ok)) return 'verification_failed';
+  return verificationCovers(changes, current) ? 'verified' : 'unverified';
 }

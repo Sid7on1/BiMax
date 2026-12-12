@@ -126,13 +126,19 @@ export function outputFilePaths(output: string): string[] {
  * `LH:` by a truncated tail counts as nothing, never as a hit.
  */
 export function coverageExecutedPaths(output: string, maxChars = EVIDENCE_OUTPUT_MAX_CHARS): string[] {
+  return executionCoverage(output, maxChars) ?? [];
+}
+
+/** Distinguish no report from a report that proves no hits. */
+export function executionCoverage(output: string, maxChars = EVIDENCE_OUTPUT_MAX_CHARS): string[] | undefined {
   const executed = new Set<string>();
+  let reported = false;
   const capped = (output || '').slice(0, maxChars);
   let file: string | null = null;
   let hits = 0;
   for (const raw of capped.split('\n')) {
     const line = raw.trim();
-    if (line.startsWith('SF:')) { file = line.slice(3).trim() || null; hits = 0; continue; }
+    if (line.startsWith('SF:')) { reported = true; file = line.slice(3).trim() || null; hits = 0; continue; }
     if (!file) continue;
     if (/^LH:\d+$/.test(line)) hits = Number(line.slice(3));
     if (line === 'end_of_record') {
@@ -141,7 +147,7 @@ export function coverageExecutedPaths(output: string, maxChars = EVIDENCE_OUTPUT
       if (executed.size >= 50) break;
     }
   }
-  return Array.from(executed);
+  return reported ? Array.from(executed) : undefined;
 }
 
 /**

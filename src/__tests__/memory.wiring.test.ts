@@ -7,7 +7,7 @@ import { ProjectMemory, globalProjectMemory } from '../memory/project.memory';
 import { AgentPersona } from '../engine/personas/base.persona';
 import { ToolRegistry } from '../tools/tool.registry';
 import { LlmAdapter } from '../core/llm.adapter';
-import { ChatEvent } from '../core/llm.provider';
+import { ChatEvent, type ChatOptions, type Message } from '../core/llm.provider';
 
 /**
  * Wiring, not retrieval quality — memory.retrieval/eval/recall tests grade the pipeline itself.
@@ -246,7 +246,7 @@ function fakeLoopLlm(): any {
   return { chat: async function* () {} };
 }
 
-test('explicit host scope reaches both the persona prompt and actual loop options', async () => {
+test('explicit host scope reaches the provider once, through the native tool schemas', async () => {
  const {loadConfig}=await import('../engine/config');await loadConfig();
  const registry=new ToolRegistry();
  for(const name of ['NativeHost','AskUserTool','BashTool']) registry.register({name,description:`${name}_SENTINEL`,schema:{type:'object'},isDestructive:false,isConcurrencySafe:false,execute:async()=> 'ok'});
@@ -254,7 +254,23 @@ test('explicit host scope reaches both the persona prompt and actual loop option
  await persona.execute('Use the selected app.',undefined,{toolNames:['NativeHost','AskUserTool'],requireTool:'NativeHost'});
  const args=(globalThis as any).__bimaxLoopExecuteArgs;
  expect(args[2]).toMatchObject({toolNames:['NativeHost','AskUserTool'],requireTool:'NativeHost'});
- expect(args[1]).toContain('NativeHost_SENTINEL');expect(args[1]).not.toContain('BashTool_SENTINEL');
+ expect(args[1]).not.toContain('NativeHost_SENTINEL');
+ expect(args[1]).not.toContain('BashTool_SENTINEL');
+
+ const { AgentLoop } = jest.requireActual('../core/agent.loop');
+ const requests: ChatOptions[] = [];
+ const loop = new AgentLoop({
+   userModel: 'fixture',
+   async *chat(_messages: Message[], options: ChatOptions): AsyncGenerator<ChatEvent> {
+     requests.push(options);
+     yield { type: 'done' };
+   },
+ }, registry);
+ for await (const event of loop.execute([{ role: 'user', content: 'Use the selected app.' }], args[1],
+   { ...args[2], maxIterations: 1 })) { void event; }
+ const descriptions = (requests[0].tools ?? []).map(tool => tool.description);
+ expect(descriptions.filter(d => d === 'NativeHost_SENTINEL')).toHaveLength(1);
+ expect(descriptions).not.toContain('BashTool_SENTINEL');
 });
 
 test('an unavailable scoped capability fails before the model or fallback tools run', async () => {

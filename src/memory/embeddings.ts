@@ -34,6 +34,7 @@
  *    two spaces produces similarity scores that look plausible and mean nothing.
  */
 
+import { LOCAL_PLACEHOLDER_KEY } from '../engine/provider';
 import { meterRetrieval } from '../core/token.usage';
 import { GovernorVetoError } from '../core/errors';
 import { capabilityDeadline, capabilityEndpoint, reportCapability } from '../core/capability.status';
@@ -178,6 +179,10 @@ export class RemoteEmbeddingBackend implements EmbeddingBackend {
       // Named, not hedged: this reason is printed by /retrieval when semantic search is off, and
       // "credentials are unavailable" does not tell anyone what to do about it.
       return this.fail('no API key for embeddings — set one for the configured provider.', true);
+    }
+
+    if (credentials.apiKey === LOCAL_PLACEHOLDER_KEY && this.model === DEFAULT_EMBEDDING_MODEL) {
+      return this.fail('No local embedding model configured for this chat runtime.', true);
     }
 
     const out: number[][] = [];

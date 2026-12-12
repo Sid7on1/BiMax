@@ -59,3 +59,61 @@ describe('StaticAnalyzer — symbol line ranges (G1)', () => {
     expect(method!.endLine).toBe(9);
   });
 });
+
+test('JSX navigation links the same export across callers without exposing sibling copy or authorizing edits', async () => {
+  const { ComponentNavigation } = await import('../core/component.navigation');
+  const { hashFileText } = await import('../memory/file-state-cache');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bimax-jsx-'));
+  try {
+    const save = (name: string, source: string) => fs.writeFileSync(path.join(dir, name), source);
+    save('tsconfig.json', JSON.stringify({ compilerOptions: { jsx: 'preserve', noLib: true }, include: ['*.tsx'] }));
+    save('View.tsx', 'interface Props { title: string; caption?: string } export function Card(p: Props) { return null } export default function Other() { return null }');
+    const page = 'import { Card as Tile } from "./View"; export const page = <Tile title="hello" />;';
+    save('Page.tsx', page);
+    save('Detail.tsx', 'import Other, { Card } from "./View"; export const detail = <><Other unrelated="no"/>' +
+      '<Card title="Hello" caption={busy ? "private copy" : "ready"} ref={fn} status={ok ? "on" : 0}/></>');
+    const store = new GraphStore(':memory:');
+    const analyzer = new StaticAnalyzer(dir, store);
+    analyzer.analyzeProject();
+    const peers = store.getEdgesTo('file:View.tsx').filter(edge => edge.type === 'IMPORTS');
+    expect(peers).toHaveLength(2);
+    expect(JSON.stringify(peers)).not.toContain('private copy');
+    const entry = { file: path.join(dir, 'Page.tsx'), hash: hashFileText(page), text: page };
+    function navigate(text = page) {
+      const nav = new ComponentNavigation();
+      const hint = nav.observe('a', [{ ...entry, hash: hashFileText(text), text }], text, [], dir, store);
+      expect(nav.carried).toBeUndefined();
+      return hint;
+    }
+    expect(navigate()).toContain('<Tile> line 1 omits caption?: string');
+    expect(navigate()).not.toMatch(/unrelated|title|ref|status|private copy/);
+    expect(navigate(page.replace('title=', '{...rest} title='))).toBeUndefined();
+    save('Detail.tsx', 'export const detail = null;');
+    analyzer.analyzeSingleFile(path.join(dir, 'Detail.tsx'));
+    expect(navigate()).toBeUndefined();
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('compiler-resolved JSON re-exports identify property access without reading values into navigation', async () => {
+  const { ComponentNavigation } = await import('../core/component.navigation');
+  const { hashFileText } = await import('../memory/file-state-cache');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bimax-data-'));
+  try {
+    const file = path.join(dir, 'View.tsx');
+    const text = 'import { copy as labels } from "./data"; export const View = () => <span>{labels.title}</span>';
+    fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: {
+      module: 'ESNext', moduleResolution: 'bundler', jsx: 'preserve', resolveJsonModule: true, noLib: true,
+    } }));
+    fs.writeFileSync(path.join(dir, 'en.json'), '{"title":"private copy"}');
+    fs.writeFileSync(path.join(dir, 'data.ts'), 'import copy from "./en.json"; export { copy };');
+    fs.writeFileSync(file, text);
+    const store = new GraphStore(':memory:');
+    new StaticAnalyzer(dir, store).analyzeProject();
+    const navigate = (source: string) => new ComponentNavigation().observe('id',
+      [{ file, hash: hashFileText(source), text: source }], source, [], dir, store);
+    expect(navigate(text)).toContain('labels.title → en.json');
+    expect(navigate(text)).not.toContain('private copy');
+    expect(navigate(text.replace('labels.title', 'other.title'))).toBeUndefined();
+    expect(JSON.stringify(store.getEdgesFrom('file:View.tsx'))).not.toContain('private copy');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

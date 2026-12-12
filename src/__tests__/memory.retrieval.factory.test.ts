@@ -4,7 +4,21 @@ import * as path from 'node:path';
 import * as http from 'node:http';
 import { Worker } from 'node:worker_threads';
 import { createMemoryRetrieval } from '../memory/retrieval.factory';
-import { ChainedReranker } from '../memory/rerank';
+import { ChainedReranker, RemoteReranker } from '../memory/rerank';
+import { RemoteEmbeddingBackend } from '../memory/embeddings';
+import { LOCAL_PLACEHOLDER_KEY } from '../engine/provider';
+
+test('keyless chat does not probe cloud retrieval defaults on the local model server', async () => {
+  const transport = jest.fn();
+  const resolve = async () => ({ apiKey: LOCAL_PLACEHOLDER_KEY, baseURL: 'http://127.0.0.1:11434/v1' });
+  const embeddings = new RemoteEmbeddingBackend({ resolve, transport });
+  const reranker = new RemoteReranker({ resolve, transport });
+  expect(await embeddings.embed(['hello'], 'query')).toBeNull();
+  expect(await reranker.rerank('hello', [{ id: '1', text: 'hello' }])).toBeNull();
+  expect(embeddings.unavailableReason()).toContain('local embedding');
+  expect(reranker.unavailableReason()).toContain('local reranking');
+  expect(transport).not.toHaveBeenCalled();
+});
 
 test.each([false, true])('real worker uses configured local embeddings; chat key available=%s', async chat => {
   const requests: { url: string; body: any }[] = [];

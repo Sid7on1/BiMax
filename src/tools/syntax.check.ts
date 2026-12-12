@@ -81,8 +81,10 @@ function formatDiagnostics(errors: ts.Diagnostic[], max = 3): string {
   return errors.slice(0, max).map(d => {
     const msg = ts.flattenDiagnosticMessageText(d.messageText, ' ');
     if (d.file && d.start != null) {
-      const { line } = d.file.getLineAndCharacterOfPosition(d.start);
-      return `  line ${line + 1}: ${msg}`;
+      const { line, character } = d.file.getLineAndCharacterOfPosition(d.start);
+      const start = Math.max(d.start - character, d.start - 60);
+      const excerpt = d.file.text.slice(start, d.start + 70).split(/[\r\n]/, 1)[0];
+      return `  line ${line + 1}: ${msg} (column ${character + 1})\n    ${excerpt}\n    ${' '.repeat(d.start - start)}^`;
     }
     return `  ${msg}`;
   }).join('\n');

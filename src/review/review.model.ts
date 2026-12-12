@@ -16,7 +16,8 @@
  */
 
 import type { ModuleExportChange } from './module.exports';
-import { freshTestReport, requiresBuildVerification, verificationState } from './review.verdict';
+import { createHash } from 'node:crypto';
+import { currentChecks, describesCurrentChanges, freshTestReport, requiresBuildVerification, verificationState } from './review.verdict';
 
 export type ReviewApprovalKind = 'permission' | 'diff' | 'question';
 
@@ -44,6 +45,8 @@ export interface ReviewChange {
 }
 
 export interface ReviewVerification {
+  /** Full command identity when the display label had to be shortened. */
+  commandHash?: string;
   reportedPasses?: number;
   reportedCoverageFiles?: string[];
   command: string;
@@ -86,7 +89,7 @@ export type ReviewStateName =
   | 'awaiting_approval'    // an unresolved approval request is blocking the engine
   | 'applying'             // a mutating tool is running right now
   | 'unverified'           // changes exist; no evidence run has covered them since the last edit
-  | 'verification_failed'  // the most recent evidence run since the last edit was red
+  | 'verification_failed'  // a current check failed without a successful retry
   | 'verified'             // evidence since the last edit was green — ready to checkpoint
   | 'checkpointed';        // verified AND a checkpoint was taken after the last edit
 
@@ -116,6 +119,28 @@ export function emptyFacts(sessionId: string): ReviewFacts {
   };
 }
 
+const VERIFICATION_CAP = 50;
+
+// Live and recovered commands must agree on retry identity, even when
+// their visible labels are truncated. Never persist the omitted text.
+export function appendVerification(facts: ReviewFacts, result: ReviewVerification): void {
+  const { changes, verifications } = facts;
+  const command = result.command.trim();
+  const run = { ...result, command: command.slice(0, 200),
+    ...(command.length > 200 && { commandHash: createHash('sha256').update(command).digest('hex') }) };
+  verifications.push(run);
+  if (verifications.length <= VERIFICATION_CAP) return;
+
+  // Evict history before evidence. A busy test loop must not hide the
+  // only failed check or a different command's contribution to coverage.
+  const sameRevision = verifications.filter(v => v.workspaceRevision === run.workspaceRevision);
+  const current = new Set(currentChecks(changes, sameRevision));
+  const history = verifications.findIndex(v => v !== run && (
+    !describesCurrentChanges(changes, v) || v.workspaceRevision !== run.workspaceRevision || !current.has(v)));
+  const index = history >= 0 ? history : verifications.findIndex(v => v !== run && v.ok);
+  verifications.splice(Math.max(0, index), 1);
+}
+
 export function pendingApprovals(facts: ReviewFacts): ReviewApproval[] {
   return facts.approvals.filter(a => !a.resolution);
 }
@@ -124,8 +149,8 @@ function lastChangeAt(facts: ReviewFacts): number {
   return facts.changes.reduce((m, c) => Math.max(m, c.lastAt), 0);
 }
 
-function lastVerification(facts: ReviewFacts): ReviewVerification | null {
-  return [...facts.verifications].reverse().find(run => run.reportedPasses === undefined) ?? null;
+function lastFailure(facts: ReviewFacts): ReviewVerification | null {
+  return currentChecks(facts.changes, facts.verifications).reverse().find(run => !run.ok) ?? null;
 }
 
 
@@ -184,15 +209,15 @@ export function nextActionFor(state: ReviewStateName, facts: ReviewFacts): strin
           : 'The command reported passing tests. Review has no coverage evidence for the changed files.';
       }
       if (!facts.changes.some(change => requiresBuildVerification(change.file))) {
-        return `${facts.changes.length} non-code file${facts.changes.length === 1 ? '' : 's'} changed — no build/test needed.`;
+        return `${facts.changes.length} non-code file${facts.changes.length === 1 ? '' : 's'} changed. No current build or test result.`;
       }
-      return `${facts.changes.length} file${facts.changes.length === 1 ? '' : 's'} changed, unverified — run a build or test to confirm.`;
+      return `${facts.changes.length} file${facts.changes.length === 1 ? '' : 's'} changed. No passing check covers all current edits.`;
     case 'verification_failed': {
-      const v = lastVerification(facts);
-      return `Verification failed (${(v?.command || '').slice(0, 60)}) — fix and re-run.`;
+      const v = lastFailure(facts);
+      return `Check failed (${(v?.command || '').slice(0, 60)}). Inspect the failure before relying on these changes.`;
     }
     case 'verified':
-      return 'All changes verified — good point to checkpoint.';
+      return 'Passing checks cover the recorded code changes.';
     case 'checkpointed':
       return 'Verified and checkpointed — safe to finish or continue.';
   }
@@ -214,7 +239,9 @@ export function toSnapshot(facts: ReviewFacts, live?: { applying?: boolean }): R
     approvals: facts.approvals.slice(-30),
     changes: facts.changes,
     ...(facts.moduleExports?.length ? { moduleExports: facts.moduleExports } : {}),
-    verifications: facts.verifications.slice(-10),
+    // The manager already bounds this history. The renderer needs the same
+    // evidence as the engine to recompute the verdict after an external edit.
+    verifications: facts.verifications.slice(),
     checkpoints: facts.checkpoints.slice(-10),
     lastCheckpoint: lastGoodCheckpoint(facts),
     todos: facts.todos,

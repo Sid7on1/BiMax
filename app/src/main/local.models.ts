@@ -57,7 +57,7 @@ const home = (): string => process.env.HOME || os.homedir();
 
 async function getJson(url: string, timeoutMs = 1500): Promise<unknown | null> {
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) return null;
     return await res.json();
   } catch {
@@ -100,8 +100,8 @@ function bytesOf(dir: string, depth = 0, seen = new Set<string>()): number {
 async function detectOllama(): Promise<LocalRuntime> {
   const dataDir = path.join(home(), '.ollama');
   const installed = onPath('ollama') || existsSync(dataDir);
-  const baseURL = 'http://localhost:11434/v1';
-  const tags = await getJson('http://localhost:11434/api/tags');
+  const baseURL = 'http://127.0.0.1:11434/v1';
+  const tags = await getJson('http://127.0.0.1:11434/api/tags');
   const running = tags !== null;
 
   const models: LocalModel[] = [];
@@ -127,8 +127,8 @@ async function detectOllama(): Promise<LocalRuntime> {
 async function detectLmStudio(): Promise<LocalRuntime> {
   const dataDir = path.join(home(), '.lmstudio');
   const installed = existsSync(dataDir) || existsSync('/Applications/LM Studio.app');
-  const baseURL = 'http://localhost:1234/v1';
-  const listed = await getJson('http://localhost:1234/v1/models');
+  const baseURL = 'http://127.0.0.1:1234/v1';
+  const listed = await getJson('http://127.0.0.1:1234/v1/models');
   const running = listed !== null;
 
   const models: LocalModel[] = [];

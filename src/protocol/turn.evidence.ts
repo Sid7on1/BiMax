@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { engineEvents, type ToolCallEntry } from '../engine/events';
 import { checkpointVerificationCommand, normalizeVerificationCommand } from '../core/run.verification';
 import { redactForLedger } from '../core/execution.ledger';
@@ -24,7 +25,7 @@ function namedVerification(clauses: string[]): string | undefined {
   const bare = tail.endsWith('...') ? tail : tail.replace(/[.!?]$/, '');
   const command = normalizeVerificationCommand(quoted?.[1] ?? bare);
   if (command.length > 400 || !checkpointVerificationCommand(command) || redactForLedger(command) !== command) return undefined;
-  if (quoted || isRepoWideEvidenceCommand(command) || /^node (?:\.\/)?[\w./-]+\.[cm]?js$/.test(command)) return command;
+  if (quoted || isRepoWideEvidenceCommand(command) || /^(?:npm|pnpm|yarn) run (?:lint|typecheck)$/.test(command) || /^node (?:\.\/)?[\w./-]+\.[cm]?js$/.test(command)) return command;
   return undefined;
 }
 
@@ -52,6 +53,7 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
   const unresolved = new Set<string>();
   let correctionOffered = false;
   let blocked = false;
+  let requestedBlocked = false;
   let sawTool = recoveredFiles.length > 0;
   let failure: string | undefined;
   let providerAccess: ProviderAccessStatus | undefined;
@@ -72,7 +74,12 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
     sawTool = true;
     if (call?.toolName !== 'BashTool' || (call.outcome !== 'rejected' && call.outcome !== 'blocked')) return;
     blocked = true;
-    try { onStart(JSON.parse(call.input)); } catch { /* No command to match. */ }
+    try {
+      const args = JSON.parse(call.input);
+      if (requested && typeof args.command === 'string' && normalizeVerificationCommand(args.command) === requested)
+        requestedBlocked = true;
+      onStart(args);
+    } catch { /* No command to match. */ }
   };
   const onFailure = ({ kind, accessStatus }: { kind?: string; accessStatus?: ProviderAccessStatus } = {}) => {
     failure = kind ?? 'unknown';
@@ -87,6 +94,7 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
   };
   const onEvidence = ({ command, ok }: Verification) => {
     const key = normalizeVerificationCommand(command);
+    checks.delete(key);
     checks.set(key, { command, ok });
     if (ok) unresolved.delete(key);
     else if (files.size) unresolved.add(key);
@@ -121,17 +129,18 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
     get limited() { return limited; },
     get hasSteering() { return steered; },
     verificationContinuation(): string | undefined {
-      if (steered || failure || limited || !files.size) return undefined;
+      if (steered || failure || limited || blocked) return undefined;
       if (!requested) {
-        if (blocked || correctionOffered || (!unresolved.size && (!maskedCheck || checks.size))) return undefined;
+        if (!files.size) return undefined;
+        if (correctionOffered || (!unresolved.size && (!maskedCheck || checks.size))) return undefined;
         correctionOffered = true;
         return unresolved.size
           ? 'A check failed after your edit. Use the recorded diagnostics to correct issues caused by your changes and rerun the failed check if allowed. If blocked or unrelated, report what remains. Do not change unrelated files.'
           : 'The verification pipeline can hide failures. Run the check directly if allowed, or report that verification is incomplete.';
       }
-      if (attempted || checks.has(requested)) return undefined;
-      attempted = true;
-      return `The edit is recorded, but no result was recorded for the requested check ${literal(requested)} after the latest change. If allowed, use BashTool to run only that check. Keep the existing edits. If blocked, state the blocker.`;
+      if (correctionOffered || attempted || checks.has(requested)) return undefined;
+      correctionOffered = true;
+      return `The user requested ${literal(requested)}. No current result was recorded. If permitted, complete that check without repeating finished work. Otherwise explain what prevented it.`;
     },
     dispose() {
       engineEvents.off('tool_call_result', onTool);
@@ -148,7 +157,10 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
       if (!requested && !files.size && !checks.size) return undefined;
       if (requested && !sawTool && !files.size && !checks.size)
         return { text: `No tools ran. The requested check ${literal(requested)} has no result.`, incomplete: true, pendingCheck: requested };
-      const changes = [...files].filter(Boolean);
+      const changes = [...files].filter(Boolean).map(file => {
+        const relative = path.relative(process.cwd(), file);
+        return relative && !relative.startsWith('..' + path.sep) ? relative : file;
+      });
       const summary: string[] = [];
       if (changes.length) {
         const shown = changes.slice(0, 5).map(literal).join(', ');
@@ -156,7 +168,11 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
       } else if (files.size) summary.push('A repository change was recorded.');
       for (const key of [...unresolved].filter(k => !checks.has(k)).slice(-3))
         summary.push(`${literal(key)} failed earlier and has not been verified after the latest change.`);
-      for (const check of [...checks.values()].slice(-5)) {
+      const recent = [...checks.values()].slice(-5);
+      const named = requested && checks.get(requested);
+      if (named && !recent.includes(named)) recent.unshift(named);
+      const omittedFailures = [...checks.values()].filter(check => !check.ok && !recent.includes(check));
+      for (const check of [...omittedFailures, ...recent]) {
         if (!check.ok) summary.push(`${literal(check.command)} failed.`);
         else if (check.passes === undefined) summary.push(`${literal(check.command)} finished with exit code 0.`);
         else {
@@ -167,7 +183,8 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
         }
       }
       const missing = requested ? !checks.has(requested) : !checks.size;
-      if (requested && missing) summary.push(`The requested check ${literal(requested)} has no result after the latest work. The task still needs verification.`);
+      if (requested && missing && requestedBlocked) summary.push('The requested check ' + literal(requested) + ' was blocked or declined. No result was recorded.');
+      else if (requested && missing) summary.push(`The requested check ${literal(requested)} has no result after the latest work. The task still needs verification.`);
       else if (!checks.size) summary.push('No verification result was recorded after the latest work.');
       const unverified = maskedCheck && !!files.size && !checks.size;
       if (unverified) summary.push('A shell pipeline can hide the check’s exit code. Run the check directly to verify the edit.');

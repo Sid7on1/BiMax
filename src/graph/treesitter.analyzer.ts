@@ -3,7 +3,7 @@ import * as path from 'path';
 import { minimatch } from 'minimatch';
 import Parser from 'web-tree-sitter';
 import { IGraphStore, GraphNode } from './models';
-import { Logger, treeSitterRuntimeAvailable } from '../utils';
+import { Logger, treeSitterOptions, treeSitterRuntimeAvailable } from '../utils';
 
 // M1 — tree-sitter multi-language backend. Indexes non-TS/JS languages (Python first) into
 // the SAME graph model (FILE/CLASS/FUNCTION nodes + CONTAINS/CALLS edges) with line ranges,
@@ -94,7 +94,7 @@ export class TreeSitterAnalyzer {
       Logger.warn('[TreeSitter] wasm runtime not present — non-TS indexing disabled.');
       return false;
     }
-    await Parser.init();
+    await Parser.init(treeSitterOptions());
     this.parser = new Parser();
     return true;
   }

@@ -768,6 +768,12 @@ export class LlmAdapter implements LLMProvider {
     enabled: process.env.BGW_LLM_BREAKER !== 'false',
   });
 
+  // Only the last completed tool round, scoped to an execution and the original
+  // SDK client (endpoint + credential). Never put this on persisted Messages.
+  private readonly continuations = new WeakMap<object, {
+    client: OpenAI; model: string; ids: string[]; state: string;
+  }>();
+
   async *chat(messages: Message[], options: ChatOptions): AsyncGenerator<ChatEvent> {
     options.signal?.throwIfAborted();
     // Shed BEFORE acquiring a key or hitting the wire: if the provider has been failing across keys,
@@ -792,8 +798,26 @@ export class LlmAdapter implements LLMProvider {
     let attemptedModel: string | undefined;
     const request = this.buildChatRequest(kr, messages, options, picked => { attemptedModel = picked; });
     const outputTokens = Number(request.requestOptions.max_tokens ?? request.requestOptions.max_completion_tokens ?? options.maxTokens ?? this.maxTokens);
-    if (options.contextLimit && !LlmAdapter.messagesHaveImages(request.requestOptions.messages) &&
-      countTokens(JSON.stringify(request.requestOptions)) + outputTokens + options.contextLimit.margin > options.contextLimit.window) {
+    const nativeTurn = request.requestOptions.chat_template_kwargs ? options.toolTurn : undefined;
+    const previous = nativeTurn && this.continuations.get(nativeTurn);
+    const wire: Message[] = request.requestOptions.messages;
+    const exceedsBudget = () => options.contextLimit && !LlmAdapter.messagesHaveImages(wire) &&
+      countTokens(JSON.stringify(request.requestOptions)) + outputTokens + options.contextLimit.margin > options.contextLimit.window;
+    let budgetChecked = false;
+    if (previous && previous.client === client && previous.model === request.model) {
+      const i = wire.length - previous.ids.length - 1;
+      const assistant = wire[i];
+      if (assistant?.role === 'assistant' && !assistant.reasoning_content &&
+        assistant.tool_calls?.length === previous.ids.length &&
+        previous.ids.every((id, j) => assistant.tool_calls![j].id === id &&
+          wire[i + j + 1].role === 'tool' && wire[i + j + 1].tool_call_id === id)) {
+        wire[i] = { ...assistant, reasoning_content: previous.state };
+        // Optional continuity must never evict the request or trigger compaction.
+        if (exceedsBudget()) wire[i] = assistant;
+        else budgetChecked = true;
+      }
+    }
+    if (!budgetChecked && exceedsBudget()) {
       try { options.requestObserver?.({ id: randomUUID(), phase: 'denied' }); } catch { /* observational */ }
       yield { type: 'error', kind: 'context', recoverable: true, message: 'The serialized provider request exceeded the model context budget before dispatch.' };
       return;
@@ -832,6 +856,7 @@ export class LlmAdapter implements LLMProvider {
         try { Promise.resolve(iterator.return?.()).catch(() => { /* best-effort iterator disposal */ }); }
         catch { /* a custom iterator may throw synchronously */ }
       };
+      let nativeState = '';
       let receivedFirstPayload = false;
       while (true) {
         // Guard against a silently stalled stream. The first chunk (time-to-first-token) gets a longer budget than later
@@ -871,6 +896,8 @@ export class LlmAdapter implements LLMProvider {
           receivedFirstPayload = true;
         }
 
+        const state = chunk.choices?.[0]?.delta?.reasoning_content;
+        if (nativeTurn && typeof state === 'string') nativeState += state;
         for (const event of reader.read(chunk)) {
           options.signal?.throwIfAborted();
           yield event;
@@ -889,9 +916,20 @@ export class LlmAdapter implements LLMProvider {
       }
 
       options.signal?.throwIfAborted();
+      const ids: string[] = [];
       for (const event of reader.finish()) {
         options.signal?.throwIfAborted();
+        if (nativeTurn && event.type === 'tool_call') {
+          if (event.truncated) nativeState = '';
+          ids.push(event.id);
+        }
         yield event;
+      }
+      if (nativeTurn) {
+        this.continuations.delete(nativeTurn);
+        if (nativeState && ids.length && kr === krAttempt) {
+          this.continuations.set(nativeTurn, { client, model, ids, state: nativeState });
+        }
       }
       admission.finish(reportedTokens);
       this.apiKeyManager.reportKeyResult(kr.idx!, 200);
@@ -1015,6 +1053,10 @@ export class LlmAdapter implements LLMProvider {
         Logger.warn(`[LlmAdapter] ${options.tools.length} tools exceed the ${wire.defs.length}-per-request limit; left out this turn: ${wire.dropped.slice(0, 8).join(', ')}${wire.dropped.length > 8 ? '…' : ''}`);
       }
       requestOptions.tools = wire.defs;
+      if (caps.nativeToolContinuation && kr.provider === 'nvidia' &&
+        (!kr.baseURL || kr.baseURL.replace(/\/$/, '') === 'https://integrate.api.nvidia.com/v1')) {
+        requestOptions.chat_template_kwargs = { enable_thinking: true, force_nonempty_content: true };
+      }
       requestOptions.messages = renameHistoryToolCalls(requestOptions.messages, wireNames);
       const forced = options.toolChoice?.function?.name;
       requestOptions.tool_choice = forced
@@ -1078,11 +1120,13 @@ export class LlmAdapter implements LLMProvider {
       // for a loopback endpoint — a local server loading a model holds headers too, and a second copy
       // would only double its load.
       const startedKey = kr;
+      // A continuation is private to the key that returned it.
+      const clientBound = requestOptions.chat_template_kwargs && requestOptions.messages.some((m: Message) => m.reasoning_content);
       const hedge = await hedgedRequest<KeyResult, any>({
         first: kr,
         signal: options.signal,
         budgetMs: headerBudgetMs,
-        hedgeAfterMs: activeRunBudget() || this.budgetVeto || options.requestObserver || process.env.BIMAX_TOKEN_LEDGER_PATH || isLoopbackEndpoint(kr.baseURL) ? 0 : this.hedgeAfterMs,
+        hedgeAfterMs: clientBound || activeRunBudget() || this.budgetVeto || options.requestObserver || process.env.BIMAX_TOKEN_LEDGER_PATH || isLoopbackEndpoint(kr.baseURL) ? 0 : this.hedgeAfterMs,
         start: (legKey, budgetMs) => {
           const leg = new AbortController();
           const signal = options.signal ? AbortSignal.any([options.signal as AbortSignal, leg.signal]) : leg.signal;

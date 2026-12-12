@@ -1,52 +1,64 @@
+import type {} from './global';
 import { useEffect, useMemo, useState } from 'react';
-import { verificationState, type ReviewSnapshot } from './protocol';
+import { onReceiptPoll, SingleFlightRefresh } from './refresh.controller';
+import { currentChecks, verificationState, type ReviewSnapshot } from './protocol';
 
 export function reviewAtRevision(review: ReviewSnapshot, revision: string | null): ReviewSnapshot {
-  const verifications = review.verifications.map(check => ({
-    ...check, stale: !revision || check.workspaceRevision !== revision,
-  }));
+  const verifications = review.verifications.map(check => {
+    if (revision && check.workspaceRevision === revision) return check;
+    return { ...check, stale: true, revisionUnknown: !revision || !check.workspaceRevision };
+  });
   if (!verifications.some(check => check.stale)) return review;
-  const canVerify = review.state === 'verified' || review.state === 'checkpointed' || review.state === 'verification_failed';
-  const state = canVerify ? verificationState(review.changes, verifications) : review.state;
-  return {
-    ...review, verifications, state,
-    nextAction: canVerify && state === 'unverified'
-      ? 'The saved check is out of date. Run a check on the current workspace.' : review.nextAction,
-  };
+  // Approval and work in progress take precedence. Otherwise both the label
+  // and the explanation must come from the evidence for this revision.
+  if (!['verified', 'checkpointed', 'verification_failed', 'unverified'].includes(review.state))
+    return { ...review, verifications };
+  const verdict = verificationState(review.changes, verifications);
+  const state = verdict === 'verified' && review.state === 'checkpointed' ? 'checkpointed' : verdict;
+  let nextAction = review.nextAction;
+  if (state === 'verification_failed') {
+    const failure = currentChecks(review.changes, verifications).findLast(run => !run.ok);
+    nextAction = `Check failed (${failure?.command.slice(0, 60)}). Inspect the failure before relying on these changes.`;
+  } else if (state === 'verified') {
+    nextAction = 'Passing checks cover the recorded code changes.';
+  } else if (state === 'unverified') {
+    const available = verifications.filter(check => !check.stale);
+    nextAction = available.length ? 'No passing check covers all current edits.'
+      : verifications.at(-1)?.revisionUnknown ? 'The saved checks could not be matched to the current workspace.'
+      : 'The saved checks are out of date for this workspace.';
+  }
+  return { ...review, verifications, state, nextAction };
 }
 
 export function useReviewRevision(threadId: string | undefined, review: ReviewSnapshot | null): ReviewSnapshot | null {
   const [observed, setObserved] = useState<{ threadId: string; receipt?: string; revision: string | null }>();
   const hasReceipts = !!review?.verifications.length;
-  const receipt = review?.verifications.at(-1)?.workspaceRevision;
+  const receipt = review?.verifications.findLast(check => !!check.workspaceRevision)?.workspaceRevision;
   const read = window.bimax.threads.workspaceRevision;
   useEffect(() => {
-    if (!threadId || !hasReceipts || !read) return;
-    let live = true;
-    let active = false;
-    let refreshAgain = false;
-    const refresh = async () => {
-      if (active) { refreshAgain = true; return; }
-      active = true;
-      try {
-        const revision = await read(threadId).catch(() => null);
-        if (live && !refreshAgain) setObserved({ threadId, receipt, revision });
-      } finally {
-        active = false;
-        if (live && refreshAgain) { refreshAgain = false; void refresh(); }
-      }
-    };
-    void refresh();
-    const stop = window.bimax.files.onChanged(() => {
-      setObserved(undefined);
-      void refresh();
+    if (!threadId || !receipt || !read) return;
+    const reader = new SingleFlightRefresh<string>({
+      expectedProject: threadId,
+      fetch: () => read(threadId),
+      stampOf: () => null,
+      onResult: revision => setObserved(previous =>
+        previous?.threadId === threadId && previous.receipt === receipt && previous.revision === revision
+          ? previous : { threadId, receipt, revision }),
     });
-    const poll = setInterval(() => void refresh(), 4000);
-    return () => { live = false; stop(); clearInterval(poll); };
-  }, [threadId, hasReceipts, receipt, read]);
+    const changed = () => {
+      // Invalidate immediately. No earlier read can reinstate this receipt.
+      reader.setGeneration(reader.generation + 1);
+      setObserved(undefined);
+      if (!document.hidden) reader.request();
+    };
+    const stop = window.bimax.files.onChanged(changed);
+    const offPoll = onReceiptPoll(() => reader.poll());
+    if (!document.hidden) reader.request();
+    return () => { reader.dispose(); stop(); offPoll(); };
+  }, [threadId, receipt, read]);
   return useMemo(() => {
-    if (!review || !hasReceipts || !read) return review;
-    const revision = observed && observed.threadId === threadId && observed.receipt === receipt ? observed.revision : null;
+    if (!review || !hasReceipts) return review;
+    const revision = receipt && observed && observed.threadId === threadId && observed.receipt === receipt ? observed.revision : null;
     return reviewAtRevision(review, revision);
   }, [threadId, review, observed, hasReceipts, receipt, read]);
 }

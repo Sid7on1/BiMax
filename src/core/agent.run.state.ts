@@ -1,5 +1,6 @@
 import { FailedVerificationCache } from './failed.verification';
-import type { LLMProvider } from './llm.provider';
+import { hashFileText } from '../memory/file-state-cache';
+import type { LLMProvider, Message } from './llm.provider';
 import { GeneratedSourceNavigator } from './generated.source';
 import { ComponentNavigation } from './component.navigation';
 import type { EditEvidence } from '../tools/edit.evidence';
@@ -13,9 +14,44 @@ import type { EditEvidence } from '../tools/edit.evidence';
  * memory budget (AGENTS.md).
  */
 export class RunState {
-  checkpointBlocked = false;
+  checkpointError?: string;
+  get checkpointBlocked(): boolean { return !!this.checkpointError; }
+  discovery: 'reading' | 'edited' | 'settled' = 'reading';
+  readonly revisitedFiles = new Set<string>();
   readonly failedChecks = new FailedVerificationCache();
   readonly editEvidence = new Map<string, EditEvidence[]>();
+  private readonly resultHashes = new WeakMap<Message, { content: string; hash: string }>();
+
+  resultHash(message: Message): string | undefined {
+    const content = message.content;
+    if (typeof content !== 'string') return undefined;
+    const cached = this.resultHashes.get(message);
+    if (cached?.content === content) return cached.hash;
+    const hash = hashFileText(content);
+    this.resultHashes.set(message, { content, hash });
+    return hash;
+  }
+
+  // Compaction can replace a result in place, or remove a read that a later
+  // patch depends on. Release those source buffers before preparing more edits.
+  pruneEditEvidence(messages: Message[]): void {
+    if (!this.editEvidence.size) return;
+    const visible = new Map<string, Message>();
+    for (const m of messages) {
+      if (m.role === 'tool' && m.tool_call_id && typeof m.content === 'string') visible.set(m.tool_call_id, m);
+    }
+    const digest = (id: string) => {
+      const m = visible.get(id);
+      return m && this.resultHash(m);
+    };
+    for (const [id, items] of this.editEvidence) {
+      const remaining = items.filter(item => item.resultHash && item.resultHash === digest(id) &&
+        !item.lineage?.some(link => digest(link.id) !== link.hash));
+      if (!remaining.length) this.editEvidence.delete(id);
+      else if (remaining.length !== items.length) this.editEvidence.set(id, remaining);
+    }
+  }
+
   readonly generatedSource = new GeneratedSourceNavigator();
   readonly components = new ComponentNavigation();
   // ── limits ───────────────────────────────────────────────────────────────────────────────────────────────────────

@@ -1,4 +1,4 @@
-import { GenerationFence, SingleFlightRefresh, ProjectStamp } from '../renderer/src/refresh.controller';
+import { onReceiptPoll, GenerationFence, SingleFlightRefresh, ProjectStamp } from '../renderer/src/refresh.controller';
 
 type Reply = { branch: string } & Partial<ProjectStamp>;
 
@@ -370,4 +370,65 @@ describe('watchProject — a closed watcher is silent', () => {
     expect(() => watch.close()).not.toThrow();
     expect(watch.closed).toBe(true);
   });
+});
+
+test('polling cannot invalidate a slow read, but actual edits invalidate and coalesce', async () => {
+  const reads = [deferred<string>(), deferred<string>(), deferred<string>()];
+  const deliver = jest.fn();
+  let i = 0;
+  const reader = new SingleFlightRefresh<string>({
+    expectedProject: 'thread', fetch: () => reads[i++].promise, stampOf: () => null, onResult: deliver,
+  });
+  reader.request();
+  for (let tick = 0; tick < 5; tick++) reader.poll();
+  reads[0].resolve('first');
+  await settle();
+  expect(deliver).toHaveBeenCalledWith('first');
+  expect(i).toBe(1);
+  reader.poll();
+  for (let edit = 0; edit < 100; edit++) {
+    reader.setGeneration(edit);
+    reader.request();
+  }
+  reads[1].resolve('outdated');
+  await settle();
+  expect(deliver).toHaveBeenCalledTimes(1);
+  expect(i).toBe(3);
+  reads[2].resolve('fresh');
+  await settle();
+  expect(deliver).toHaveBeenLastCalledWith('fresh');
+  reader.dispose();
+  reader.poll();
+  expect(i).toBe(3);
+});
+
+test('receipt readers share a timer, sleep while hidden and refresh when visible', () => {
+  jest.useFakeTimers();
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const doc = Object.assign(new EventTarget(), { hidden: false });
+  Object.defineProperty(globalThis, 'document', { value: doc, configurable: true });
+  const review = jest.fn(), timeline = jest.fn();
+  const offReview = onReceiptPoll(review);
+  const offTimeline = onReceiptPoll(timeline);
+  try {
+    expect(jest.getTimerCount()).toBe(1);
+    jest.advanceTimersByTime(4000);
+    doc.hidden = true;
+    jest.advanceTimersByTime(12000);
+    expect(review).toHaveBeenCalledTimes(1);
+    expect(timeline).toHaveBeenCalledTimes(1);
+    offReview();
+    doc.hidden = false;
+    doc.dispatchEvent(new Event('visibilitychange'));
+    expect(review).toHaveBeenCalledTimes(1);
+    expect(timeline).toHaveBeenCalledTimes(2);
+    offTimeline();
+    expect(jest.getTimerCount()).toBe(0);
+  } finally {
+    offReview();
+    offTimeline();
+    if (previous) Object.defineProperty(globalThis, 'document', previous);
+    else Reflect.deleteProperty(globalThis, 'document');
+    jest.useRealTimers();
+  }
 });

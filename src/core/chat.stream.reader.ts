@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { ChatEvent } from './llm.provider';
@@ -98,11 +99,8 @@ export class ChatStreamReader {
     // normalised to <think>/</think> so the filter handles both tag variants uniformly.
     const rawToken = chunk.choices?.[0]?.delta?.content;
     if (rawToken) {
-      const token = rawToken.replace(/<thinking>/g, '<think>').replace(/<\/thinking>/g, '</think>');
-      // A `</think>` in the content channel PROVES this model reasons inline — learn it so later turns lift the
-      // preamble cap (wait for the closer instead of capping → no reasoning leak).
-      if (token.includes('</think>')) reasoners.add(model);
-      const { text, thinking } = this.thinkFilter.process(token);
+      const { text, thinking } = this.thinkFilter.process(rawToken);
+      if (this.thinkFilter.sawCloser) reasoners.add(model);
       if (thinking) yield { type: 'thinking', text: thinking };
       if (text) yield { type: 'token', text };
     }
@@ -114,7 +112,13 @@ export class ChatStreamReader {
       // then jump straight to a tool call without a `</think>`. Idempotent: a no-op after it first fires.
       const stray = this.thinkFilter.drainPending();
       if (stray) yield { type: 'thinking', text: stray };
-      for (const tc of toolCalls) this.lastActiveIdx = applyToolCallDelta(this.toolAcc, tc);
+      for (const tc of toolCalls) {
+        this.lastActiveIdx = applyToolCallDelta(this.toolAcc, tc);
+        // Some providers supply only an index. Give each slot a stable fallback
+        // across chunks, even for parallel calls to the same tool in one tick.
+        const slot = this.toolAcc.get(this.lastActiveIdx)!;
+        slot.id ||= 'call_' + randomUUID().replaceAll('-', '');
+      }
       // C3 — live tool-arg streaming: the most recently updated call (name + args so far) as it forms, display-only;
       // the authoritative `tool_call`s fire once at the end. Never emitted when caps.partialJsonTools is false.
       if (caps.partialJsonTools && this.lastActiveIdx >= 0) {
@@ -122,7 +126,7 @@ export class ChatStreamReader {
         if (now - this.lastPartialAt >= ChatStreamReader.PARTIAL_EMIT_MS) {
           this.lastPartialAt = now;
           const slot = this.toolAcc.get(this.lastActiveIdx)!;
-          yield { type: 'tool_call_partial', id: slot.id || `idx-${this.lastActiveIdx}`, name: wireNames.fromWire(slot.name), args: slot.args };
+          yield { type: 'tool_call_partial', id: slot.id, name: wireNames.fromWire(slot.name), args: slot.args };
         }
       }
     }
@@ -143,7 +147,7 @@ export class ChatStreamReader {
     for (const slot of finalizeToolCalls(this.toolAcc, this.finishReason)) {
       yield {
         type: 'tool_call',
-        id: slot.id || `call-${Date.now()}-${slot.name}`,
+        id: slot.id,
         name: this.opts.wireNames.fromWire(slot.name),
         args: slot.args,
         ...(slot.truncated ? { truncated: true } : {}),

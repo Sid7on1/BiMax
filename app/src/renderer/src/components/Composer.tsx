@@ -44,10 +44,11 @@ type ApprovalChoice = typeof APPROVAL_OPTIONS[number]['id'];
 type RulesDraft = { mode: WorkStyle; autonomy: ApprovalChoice };
 
 export function Composer({
-  busy, mode, snapshot, streamedChars, completions, project, draftKey = project, branch, threadId,
+  busy, firstMessage, mode, snapshot, streamedChars, completions, project, draftKey = project, branch, threadId,
   onSubmit, onInterrupt, onControls, onCommand, onQuery, onIngest, onClearCompletions, onOpenModels, runtime,
 }: {
   busy: boolean;
+  firstMessage?: boolean;
   mode: string;
   /** Absolute path used to scope composer context and saved drafts. */
   project: string;
@@ -590,7 +591,7 @@ export function Composer({
             value={text}
             aria-label="Describe what you want Bimax to do"
             data-bimax-composer=""
-            placeholder={busy ? 'Write a follow-up…' : 'Message Bimax…'}
+            placeholder={busy ? 'Write a follow-up…' : firstMessage ? 'Describe what happens and what you expected…' : 'Message Bimax…'}
             readOnly={!!queued || sending}
             aria-describedby="composer-help"
             aria-controls={showDropdown ? 'composer-suggestions' : undefined}

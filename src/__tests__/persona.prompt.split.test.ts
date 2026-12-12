@@ -38,6 +38,14 @@ describe('Persona system prompt cache split', () => {
       .toContain('MemoryQueryTool');
   });
 
+  test('advertises native schemas once and keeps discovery separate', () => {
+    const p = persona();
+    const read = createReadFileTool(governor);
+    expect(p.getSystemPromptParts({ contextMode: 'smart' }).dynamicSuffix).not.toContain(read.description);
+    expect(p.getSystemPromptParts({ contextMode: 'full' }).dynamicSuffix).not.toContain(read.description);
+    expect(p.getSystemPromptParts({ toolNames: [read.name] }).dynamicSuffix).not.toContain(deferredTool.description);
+  });
+
   test('joins the three prompt segments exactly', () => {
     const p = persona();
     const parts = p.getSystemPromptParts({ memory: 'm' });

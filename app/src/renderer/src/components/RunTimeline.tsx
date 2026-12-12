@@ -1,8 +1,10 @@
+import type {} from '../global';
 import React, { useEffect, useRef, useState } from 'react';
 import type { RunTimeline as Timeline } from '../../../../../src/engine/api';
 import type { ThreadList } from '../../../shared/threads';
 import type { Outbound } from '../protocol';
 import { Button } from './ui/button';
+import { onReceiptPoll, SingleFlightRefresh } from '../refresh.controller';
 import { FinishAlert } from './FinishAlert';
 
 const STEP = { read: 'Read', edit: 'Edit', command: 'Command', other: 'Tool' };
@@ -12,6 +14,7 @@ const STATUS: Record<Timeline['status'], string> = {
   running: 'Run in progress', recovering: 'Recovering verification', completed: 'Run complete',
   failed: 'Run incomplete', interrupted: 'Run interrupted', 'needs-review': 'Review required',
 };
+type TimelineRead = { run: Timeline | null };
 type Action = 'resume' | 'stop' | 'retry';
 type Waiting = NonNullable<ThreadList['threads'][number]['waiting']> | 'turn';
 const testsPassed = (count: number) => `${count} ${count === 1 ? 'test' : 'tests'} passed`;
@@ -30,34 +33,39 @@ export function RunTimeline({ threadId, needsInput, onReview, onEvidence, compac
   threadId: string;
   needsInput: boolean;
   onReview: () => void;
-  onEvidence: (threadId: string, command: string | undefined, recordedCheck: boolean) => void;
+  onEvidence: (threadId: string, command: string | undefined, recordedCheck: boolean, interrupted: boolean) => void;
   compact?: boolean;
 }) {
+  const [expanded, setExpanded] = useState(false);
   const [run, setRun] = useState<Timeline | null>(null);
   const [pending, setPending] = useState<ReadonlySet<Action>>(() => new Set());
   const inFlight = useRef(new Set<Action>());
-  const requestRefresh = useRef<() => void>(() => {});
+  const reader = useRef<SingleFlightRefresh<TimelineRead> | null>(null);
   const [error, setError] = useState('');
+  const [readFailed, setReadFailed] = useState(false);
   const [queue, setQueue] = useState<{ waiting: Waiting; count: number }>();
   const active = run?.status === 'running' || run?.status === 'recovering';
 
   useEffect(() => {
     let live = true;
-    let read = Promise.resolve();
-    let queued = false;
+    const controller = new SingleFlightRefresh<TimelineRead>({
+      expectedProject: threadId,
+      fetch: async () => ({ run: await window.bimax.threads.runState(threadId) }),
+      stampOf: () => null,
+      onResult: result => {
+        // A missing checkpoint is a successful read. Only a failed IPC call
+        // needs a retry, and only that error clears on the next good read.
+        setRun(result?.run ?? null);
+        setReadFailed(result === null);
+      },
+    });
+    reader.current = controller;
     const refresh = () => {
-      if (!live || queued) return;
-      queued = true;
-      read = read.then(async () => {
-        queued = false;
-        if (!live) return;
-        try {
-          const state = await window.bimax.threads.runState(threadId);
-          if (live) setRun(state);
-        } catch { if (live) setError('The saved run timeline could not be opened.'); }
-      });
+      controller.setGeneration(controller.generation + 1);
+      controller.request();
     };
     let listed = false;
+    let haveList = false;
     let selected: ThreadList['threads'][number] | undefined;
     const updateQueue = (list: ThreadList) => {
       if (!live) return;
@@ -66,7 +74,8 @@ export function RunTimeline({ threadId, needsInput, onReview, onEvidence, compac
       const waiting = next?.waiting ?? (count ? 'turn' : undefined);
       setQueue(current => current?.waiting === waiting && current?.count === count ? current
         : waiting ? { waiting, count } : undefined);
-      if (selected?.status !== next?.status || selected?.lastInputId !== next?.lastInputId) refresh();
+      if (haveList && (selected?.status !== next?.status || selected?.lastInputId !== next?.lastInputId)) refresh();
+      haveList = true;
       selected = next;
     };
     const off = window.bimax.threads.onList((list: ThreadList) => {
@@ -77,26 +86,24 @@ export function RunTimeline({ threadId, needsInput, onReview, onEvidence, compac
       const msg = event as Outbound;
       if (owner === threadId && msg?.t === 'event' && msg.name === 'run_checkpoint_changed') refresh();
     });
-    const offFiles = window.bimax.files.onChanged(refresh);
+    const offFiles = window.bimax.files.onChanged(() => { if (!document.hidden) refresh(); });
     void window.bimax.threads.list().then((list: ThreadList) => { if (!listed) updateQueue(list); }).catch(() => {});
-    requestRefresh.current = refresh;
-    refresh();
-    return () => { live = false; off(); offCheckpoint(); offFiles(); };
+    controller.request();
+    return () => { live = false; reader.current = null; controller.dispose(); off(); offCheckpoint(); offFiles(); };
   }, [threadId]);
 
-  const watchReceipt = !!run?.verification || !!run?.verificationStale;
+  const watchReceipt = !!run?.verification || !!run?.verificationStale || readFailed;
   useEffect(() => {
-    if (!watchReceipt) return;
-    const poll = setInterval(() => requestRefresh.current(), 4000);
-    return () => clearInterval(poll);
+    if (!watchReceipt) return undefined;
+    return onReceiptPoll(() => reader.current?.poll());
   }, [watchReceipt]);
 
   const recordedCheck = run?.status === 'completed' && !!run.verification;
   useEffect(() => {
-    onEvidence(threadId, run?.pendingCheck, recordedCheck);
-  }, [onEvidence, threadId, run?.pendingCheck, recordedCheck]);
+    onEvidence(threadId, run?.pendingCheck, recordedCheck, run?.status === 'interrupted');
+  }, [onEvidence, threadId, run?.pendingCheck, recordedCheck, run?.status]);
 
-  if (!run && !error && !queue && !(needsInput && compact)) return null;
+  if (!run && !error && !readFailed && !queue && !(needsInput && compact)) return null;
   const act = async (action: Action) => {
     const actions = inFlight.current;
     const stopRecovery = action === 'stop' && run?.status === 'recovering' && run.canStop && actions.has('resume');
@@ -111,7 +118,7 @@ export function RunTimeline({ threadId, needsInput, onReview, onEvidence, compac
         const result = await window.bimax.threads.runAction(threadId, run.id, action);
         if (!result.ok) throw new Error(result.error || 'Bimax could not change this run.');
       }
-      requestRefresh.current();
+      reader.current?.request();
     } catch (error) { setError((error as Error).message); }
     finally {
       actions.delete(action);
@@ -127,14 +134,20 @@ export function RunTimeline({ threadId, needsInput, onReview, onEvidence, compac
     : passes ? `${testsPassed(passes)}${multipleChecks ? ` across ${stagedChecks.length} checks` : ''}` : 'Check passed';
   const current = active ? run?.steps.findLast(step => step.state === 'started') : undefined;
   const changed = new Set(run?.steps.filter(step => step.kind === 'edit' && step.state === 'finished').map(step => step.label)).size;
+  const staleLabel = run?.verificationUnknown ? 'Unconfirmed' : 'Out of date';
   const title = needsInput ? 'Waiting for you' : run?.status === 'recovering' ? STATUS.recovering
+    : run?.status === 'needs-review' && run.verificationStale ? `Saved check · ${staleLabel}`
     : current?.verifying ? 'Running verification' : current ? ACTIVE_STEP[current.kind] : run ? STATUS[run.status] : undefined;
+  const resume = run?.canResume && !needsInput && (
+    <Button variant="accent" size="sm" disabled={pending.size > 0}
+      onClick={() => void act('resume')}>{pending.has('resume') ? 'Resuming…' : 'Resume'}</Button>
+  );
   const declaredChecks = new Set([run?.pendingCheck, run?.verification?.command, ...(run?.approvedStages?.map(stage => stage.command) ?? [])]);
-  const checks = compact ? [] : run?.steps.filter(step => step.kind === 'command'
+  const checks = compact && !expanded ? [] : run?.steps.filter(step => step.kind === 'command'
     && (declaredChecks.has(step.label) || step.verifying || step.passedTests !== undefined || step.checkConfirmed)) ?? [];
   return (
     <section aria-label={run || needsInput ? 'Run timeline' : 'Message delivery'}
-      className={`my-2 min-w-0 rounded-xl border border-line bg-raise/50 px-3 py-2.5 text-xs text-ink ${compact ? 'mx-4' : ''}`}>
+      className={`my-2 min-w-0 rounded-xl border border-line bg-raise/50 px-3 py-2.5 text-xs text-ink ${compact ? 'mx-4 max-h-[40vh] overflow-y-auto' : ''}`}>
       {queue && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div role="status" className="min-w-0 [overflow-wrap:anywhere]">
@@ -147,11 +160,14 @@ export function RunTimeline({ threadId, needsInput, onReview, onEvidence, compac
       )}
       {compact && title && <div className={`flex flex-wrap items-center justify-between gap-2 ${queue ? 'mt-2 border-t border-line pt-2' : ''}`}>
         <strong role="status">{title}</strong>
-        <Button variant={needsInput || run?.canResume ? 'accent' : 'ghost'} size="sm" onClick={onReview}>
-          {needsInput ? 'Review approval' : 'Review run'}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant={needsInput ? 'accent' : 'ghost'} size="sm" onClick={needsInput ? onReview : () => setExpanded(value => !value)}>
+            {needsInput ? 'Review approval' : expanded ? 'Hide run' : 'Review run'}
+          </Button>
+          {!expanded && resume}
+        </div>
       </div>}
-      {!compact && run && <div className={queue ? 'mt-2 border-t border-line pt-2' : undefined}>
+      {(!compact || expanded) && run && <div className={queue ? 'mt-2 border-t border-line pt-2' : undefined}>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <div role="status" className="min-w-0 flex-1 basis-36 [overflow-wrap:anywhere]">
             <p className="flex items-center gap-2 text-[13px] font-semibold">
@@ -170,8 +186,7 @@ export function RunTimeline({ threadId, needsInput, onReview, onEvidence, compac
             {run.recovery && <p className="mt-0.5 text-dim">{run.recovery}</p>}
           </div>
           <div className="flex flex-wrap gap-2">
-            {run.canResume && <Button variant="accent" size="sm" disabled={pending.size > 0}
-              onClick={() => void act('resume')}>{pending.has('resume') ? 'Resuming…' : 'Resume'}</Button>}
+            {resume}
             {run.canStop && <Button variant="outline" size="sm"
               disabled={pending.has('stop') || (pending.size > 0 && !(run.status === 'recovering' && pending.has('resume')))}
               onClick={() => void act('stop')}>{pending.has('stop') ? 'Stopping…' : 'Stop'}</Button>}
@@ -183,7 +198,7 @@ export function RunTimeline({ threadId, needsInput, onReview, onEvidence, compac
             {checks.map(step => <li key={step.id} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 py-1.5">
               <code className="min-w-0 flex-1 basis-28 [overflow-wrap:anywhere]">{step.label}</code>
               <span className={step.exitCode === 0 && !run.verificationStale ? 'text-moss' : step.exitCode && step.exitCode !== 0 ? 'text-rust' : 'text-dim'}>
-                {run.verificationStale && step.exitCode === 0 ? 'Out of date · previously exited 0'
+                {run.verificationStale && step.exitCode === 0 ? `${staleLabel} · previously exited 0`
                   : step.exitCode === 0 && step.passedTests !== undefined ? testsPassed(step.passedTests)
                   : step.exitCode === 0 && step.checkConfirmed ? 'Confirmed · Exit 0'
                   : step.exitCode !== undefined ? `Exit ${step.exitCode}`
@@ -235,7 +250,7 @@ export function RunTimeline({ threadId, needsInput, onReview, onEvidence, compac
               <span className="min-w-0 flex-1 basis-40 [overflow-wrap:anywhere]">
                 <span className="text-dim">{step.retryOf ? 'Verification retry' : step.verifying ? 'Verification' : STEP[step.kind]} · </span>{step.label}
               </span>
-              <span className="text-dim">{run?.verificationStale && step.exitCode === 0 ? 'Out of date · previously exited 0'
+              <span className="text-dim">{run?.verificationStale && step.exitCode === 0 ? `${staleLabel} · previously exited 0`
                 : step.passedTests ? testsPassed(step.passedTests) : step.checkConfirmed ? 'Check passed' : step.exitCode !== undefined ? `Exit ${step.exitCode}`
                 : step.state === 'started' ? (active ? 'Started' : 'Outcome unknown')
                   : step.state === 'interrupted' ? 'Interrupted' : step.state === 'failed' ? 'Failed' : 'Finished'}</span>
@@ -243,6 +258,7 @@ export function RunTimeline({ threadId, needsInput, onReview, onEvidence, compac
           </ol>
         </details>}
       </div>}
+      {readFailed && <p role="status" className="mt-1.5 text-dim">Couldn’t load this run. Retrying…</p>}
       {error && <p role="alert" className="mt-1.5 [overflow-wrap:anywhere]">{error}</p>}
     </section>
   );

@@ -1,6 +1,14 @@
-import { buildModelEntries } from '../protocol/catalog.wire';
+import { buildModelEntries, buildCatalog } from '../protocol/catalog.wire';
 
 describe('provider catalog with multi-slot recommendations', () => {
+  it('does not ask for a hosted key when a local runtime returns no models', async () => {
+    const catalog = await buildCatalog({
+      activeProvider: () => ({ name: 'ollama', keyless: true }), getProviders: () => [], catalog: () => [],
+      listServed: async () => [], capabilities: () => ({}), readEnv: () => undefined,
+    }, 1);
+    expect(catalog.error).toContain('local models');
+  });
+
   it('keeps one model row while exposing it in every recommended slot', () => {
     const models = buildModelEntries(
       {

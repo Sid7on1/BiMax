@@ -1,20 +1,7 @@
 import type { ReviewSnapshot } from './protocol';
 import type { GitStatusResult } from './global';
 
-/**
- * The right panel's four lanes.
- *
- * This used to carry eight (Changes, Browser, Team, Runtime, Environment, Alchemist, Receipt,
- * Files). Six of them reported on the machine rather than on the work — runtime profiles, backend
- * readiness, agent rosters — so the panel spent most of its width telling you about itself, and
- * most lanes were unavailable most of the time. What a coding IDE's side panel is actually for is
- * the four things you reach for while working: the files, the diff, a shell, and the remote.
- *
- * `available: false` lanes are still returned with the reason they are empty. A lane that silently
- * disappears reads as a bug — but nothing may auto-open an unavailable lane.
- */
-
-export type InspectorTabId = 'files' | 'review' | 'terminal' | 'github' | 'outputs';
+export type InspectorTabId = 'files' | 'review' | 'terminal' | 'git' | 'outputs';
 
 export interface InspectorTab {
   id: InspectorTabId;
@@ -34,20 +21,11 @@ export interface InspectorInput {
   /** A project is open, so the file tree and a shell are meaningful. */
   hasProject: boolean;
   outputsEnabled?: boolean;
-  /** The folder is a git repository (the GitHub lane needs one). */
-  isRepo?: boolean;
-  /** Commits waiting to be pushed — the GitHub lane's badge. */
-  ahead?: number;
-  /** Commits waiting to be pulled; worth attention because local work may conflict. */
-  behind?: number;
 }
 
 export function inspectorTabs(input: InspectorInput): InspectorTab[] {
   const changed = input.gitStatus?.files.length ?? 0;
-  const reviewChanges = input.review?.changes.length ?? 0;
-  const reviewCount = Math.max(changed, reviewChanges);
-  const verificationFailed = input.review?.state === 'verification_failed';
-
+  const pending = input.review?.approvals.filter(a => !a.resolution).length ?? 0;
   const tabs: InspectorTab[] = [
     {
       id: 'files',
@@ -60,13 +38,10 @@ export function inspectorTabs(input: InspectorInput): InspectorTab[] {
     {
       id: 'review',
       label: 'Review',
-      // The whole diff, not only what this task touched: reviewing your own edits next to the
-      // agent's is the normal case, and a lane that hid yours was answering a narrower question
-      // than the one being asked.
       available: input.hasProject,
-      emptyReason: 'No uncommitted changes in this project.',
-      count: reviewCount || null,
-      attention: verificationFailed,
+      emptyReason: 'Open a project to review approvals and tools.',
+      count: pending || null,
+      attention: !!pending || input.review?.state === 'awaiting_approval',
     },
     {
       id: 'terminal',
@@ -76,15 +51,11 @@ export function inspectorTabs(input: InspectorInput): InspectorTab[] {
       count: null,
       attention: false,
     },
-    {
-      id: 'github',
-      label: 'GitHub',
-      available: input.isRepo === true,
-      emptyReason: 'This folder is not a git repository.',
-      count: input.ahead || null,
-      attention: (input.behind ?? 0) > 0,
-    },
   ];
+  if (input.hasProject && input.gitStatus) tabs.push({
+    id: 'git', label: 'Git', available: true, emptyReason: '',
+    count: changed || null, attention: input.gitStatus.behind > 0,
+  });
   if (input.outputsEnabled) tabs.push({ id: 'outputs', label: 'Artifacts', available: true, emptyReason: 'Saved artifacts appear here.', count: null, attention: false });
   return tabs;
 }

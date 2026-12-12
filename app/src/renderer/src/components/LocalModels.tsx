@@ -13,7 +13,7 @@ import type { LocalModelReport, LocalRuntimeEntry } from '../global';
  */
 export function LocalModels({ canUse, onUse }: {
   canUse: boolean;
-  onUse: (input: { baseURL: string; model: string }) => Promise<void>;
+  onUse: (input: { runtime: 'ollama' | 'lmstudio'; model: string }) => Promise<void>;
 }): React.ReactElement {
   const [report, setReport] = useState<LocalModelReport | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -29,9 +29,9 @@ export function LocalModels({ canUse, onUse }: {
   useEffect(() => { void scan(); }, [scan]);
 
   const use = useCallback(async (runtime: LocalRuntimeEntry, model: string) => {
-    if (!canUse || !runtime.baseURL) return;
+    if (!canUse || !runtime.baseURL || (runtime.id !== 'ollama' && runtime.id !== 'lmstudio')) return;
     setBusy(model);
-    try { await onUse({ baseURL: runtime.baseURL, model }); }
+    try { await onUse({ runtime: runtime.id, model }); }
     catch { /* The provider dialog shows the error. */ }
     finally { setBusy(''); }
   }, [canUse, onUse]);

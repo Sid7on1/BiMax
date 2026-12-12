@@ -6,10 +6,11 @@ import { engineEvents, ToolCallEntry } from '../engine/events';
 import { sessionDir } from '../engine/session';
 import { getSessionRecorder } from '../engine/session.recorder';
 import {
-  ReviewFacts, ReviewApprovalKind, emptyFacts, toSnapshot, readsAsApproved, pendingApprovals,
+  ReviewFacts, ReviewApprovalKind, appendVerification, emptyFacts, toSnapshot, readsAsApproved, pendingApprovals,
 } from './review.model';
 import { CLAIMING_TOOLS } from '../core/agent.loop';
 import { isRepoWideEvidenceCommand } from '../mind/epistemic.ledger';
+import { mindSingletonRoot } from '../mind/self.model';
 import { advanceReviewGeneration, restoreReviewGeneration, reviewGeneration } from './review.generation';
 
 /**
@@ -35,7 +36,6 @@ import { advanceReviewGeneration, restoreReviewGeneration, reviewGeneration } fr
  */
 
 const APPROVAL_CAP = 50;
-const VERIFICATION_CAP = 50;
 const CHECKPOINT_CAP = 20;
 
 function reviewPath(id: string): string {
@@ -148,13 +148,23 @@ export class ReviewManager {
     if (c.moduleExports?.length) this.saveNow();
   }
 
-  onEvidence(e: { command: string; ok: boolean; settled: number; coveredFiles?: string[]; repoWide?: boolean; generation?: number; workspaceRevision?: string }): void {
+  onEvidence(e: { command: string; ok: boolean; settled: number; coveredFiles?: string[]; checkedFiles?: string[];
+    repoWide?: boolean; generation?: number; workspaceRevision?: string }): void {
     if (!e || !e.command) return;
+    let coveredFiles = Array.isArray(e.coveredFiles) ? [...new Set(e.coveredFiles.map(String))] : [];
+    if (e.ok && e.checkedFiles) {
+      // Intersect canonical runner paths with recorded edits before saving.
+      // A different file with the same name is not evidence for this edit.
+      const root = mindSingletonRoot();
+      const checked = new Set(e.checkedFiles.map(file => path.resolve(root, file)));
+      coveredFiles = this.facts.changes.map(change => change.file).filter(file => checked.has(path.resolve(root, file)));
+    }
     this.addVerification({
-      command: String(e.command).slice(0, 200), ok: !!e.ok, settled: Number(e.settled) || 0, at: Date.now(),
+      command: String(e.command),
+      ok: !!e.ok, settled: Number(e.settled) || 0, at: Date.now(),
       generation: e.generation ?? reviewGeneration(),
       workspaceRevision: e.workspaceRevision,
-      coveredFiles: Array.isArray(e.coveredFiles) ? [...new Set(e.coveredFiles.map(String))] : [],
+      coveredFiles,
       repoWide: e.repoWide === true || (e.repoWide === undefined && !!e.ok && isRepoWideEvidenceCommand(e.command)),
     });
   }
@@ -162,7 +172,7 @@ export class ReviewManager {
   onReportedTests(report: { command: string; passes: number; reportedCoverageFiles?: string[]; generation?: number; workspaceRevision?: string }): void {
     if (!report?.command || !Number.isSafeInteger(report.passes) || report.passes < 1) return;
     this.addVerification({
-      command: report.command.slice(0, 200), ok: true, settled: 0, at: Date.now(),
+      command: report.command, ok: true, settled: 0, at: Date.now(),
       reportedPasses: report.passes, coveredFiles: [], repoWide: false,
       generation: report.generation ?? reviewGeneration(),
       workspaceRevision: report.workspaceRevision,
@@ -171,10 +181,7 @@ export class ReviewManager {
   }
 
   private addVerification(run: ReviewFacts['verifications'][number]): void {
-    this.facts.verifications.push(run);
-    if (this.facts.verifications.length > VERIFICATION_CAP) {
-      this.facts.verifications.splice(0, this.facts.verifications.length - VERIFICATION_CAP);
-    }
+    appendVerification(this.facts, run);
     this.touch();
     // Persist the completed result before the debounced Review update can display it.
     this.saveNow();

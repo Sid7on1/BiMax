@@ -149,3 +149,13 @@ test('asks for more than a related subject and preserves both facets when they h
   const twoFacts = await recallForTurn(store, 'What room and keypad PIN should guests use for the Bluebell showcase?');
   expect(twoFacts?.ids.slice().sort()).toEqual(['credential', 'room']);
 });
+
+test('a calendar qualifier does not hide dated decisions, while a person’s name still scopes recall', async () => {
+  const store = await storeWith({
+    old: '2025-01-02: upload quota is 50MB.',
+    new: '2025-11-02: upload quota is 80MB.',
+  });
+  const result = await recallForTurn(store, 'What was the upload quota before October 2025?');
+  expect(result?.text).toContain('50MB');
+  expect(await recallForTurn(store, 'What upload quota did April choose?')).toBeNull();
+});

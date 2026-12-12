@@ -19,7 +19,7 @@ import { PROVIDER_LABEL } from './protocol';
 export interface CatalogDeps {
   getProviders: () => Array<{ name: string; baseURL: string; apiKeyEnv: string; defaultModel: string }>;
   /** The provider currently in use. */
-  activeProvider: () => { name: string };
+  activeProvider: () => { name: string; keyless?: boolean };
   /** Curated recommendations. */
   catalog: () => Array<{
     label: string;
@@ -154,7 +154,9 @@ export async function buildCatalog(deps: CatalogDeps, id: number, refresh = fals
     servedIds = (await deps.listServed(refresh)) || [];
     if (servedIds.length === 0) {
       const hasKey = providers.find((p) => p.active)?.hasKey;
-      error = hasKey
+      error = deps.activeProvider().keyless
+        ? 'No local models were listed. Check that the runtime is running and has a model loaded.'
+        : hasKey
         ? 'This provider returned no model list. The curated models below are unverified against it.'
         : 'No API key is set for this provider, so its model list could not be read.';
     }

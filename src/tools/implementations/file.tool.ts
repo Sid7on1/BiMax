@@ -12,7 +12,7 @@ import { requestDiffApproval } from '../../engine/diffApproval';
 import { checkBlastRadius } from '../../engine/blastGate';
 import { sliceLineRange } from '../file-range';
 import { detectCorruptWrite } from '../write-guard';
-import { fileStateCache, statStamp, hashFileBytes } from '../../memory/file-state-cache';
+import { fileStateCache, statStamp, hashFileBytes, hashFileText } from '../../memory/file-state-cache';
 import { globalTransactionManager } from '../../core/transaction.manager';
 import { outcomeOk, outcomeError, outcomeRejected } from '../outcome';
 import { moveToBin, movedToBinText } from '../thread.bin';
@@ -66,7 +66,7 @@ async function readLargeExcerpt(file: string, start: number, end: number, number
   if (clipped) return text + '\n[Preview clipped. Use a narrower line range or GrepTool to locate specific text.]';
   if (!done) text += decoder.decode();
   if (numbered && !done && atLineStart) text += `${line}: `;
-  await reportEditExcerpt(context, file, hash?.digest('hex'), numbered ? text.replace(/^\d+: /gm, '') : text);
+  await reportEditExcerpt(context, file, hash?.digest('hex'), numbered ? text.replace(/^\d+: /gm, '') : text, start);
   return numbered ? text : `[Large file: showing lines 1–${line}. Use startLine/endLine to read more.]\n\n${text}`;
 }
 
@@ -83,6 +83,43 @@ export function countWords(content: string, excludeTitle = false): number {
   }
   const trimmed = counted.trim();
   return trimmed ? trimmed.split(/\s+/).length : 0;
+}
+
+// Keep this inside ReadFileTool's scope and approval checks. Generated data
+// is untrusted, never executed, cached as source or usable as an edit receipt.
+// Recognize a direct string child of a host element in a JSX runtime call.
+// No inference from the prop name alone, a custom component, a transform
+// (e.g. markdown(value)) or a renderer that passes dangerouslySetInnerHTML.
+function textChild(fragment: string, prop: string): string | undefined {
+  const decoded = fragment.replace(/\\"/g, '"');
+  const call = /\bjsxs?\)?\(\s*["']([a-z][a-z0-9]*)["']\s*,\s*\{\s*(?:className\s*:\s*["'][\w -]+["']\s*,\s*)?children\s*:\s*[\w$]+\.([\w$]+)\s*(?:(?:\|\||\?\?)\s*("[^"\\\r\n]*"|'[^'\\\r\n]*')\s*)?\}\s*\)/.exec(decoded);
+  if (!call || call[2] !== prop) return undefined;
+  return prop + ' → <' + call[1] + '> text child' + (call[3] ? ', fallback ' + call[3] : '') +
+    '. Strings render as literal text here, including any HTML tags or Markdown markers.';
+}
+
+async function generatedReferences(file: string, size: number, route: { hint: string; props: string[] }, signal?: AbortSignal) {
+  const limit = 2 * 1024 * 1024;
+  if (!size) return route.hint;
+  const parts: string[] = [];
+  for await (const chunk of createReadStream(file, { encoding: 'utf8', start: 0, end: limit - 1, signal })) parts.push(chunk);
+  const content = parts.join('');
+  const matches: string[] = [];
+  const rendering = new Set<string>();
+  for (const prop of route.props) {
+    if (!/^[a-zA-Z_]\w{0,63}$/.test(prop)) continue;
+    const access = new RegExp('[\\w$)\\]]\\.' + prop + '(?![\\w$])', 'g');
+    for (const match of content.matchAll(access)) {
+      const i = match.index!;
+      const snippet = content.slice(Math.max(0, i - 74), i + prop.length + 90).trim();
+      const detail = textChild(snippet, prop);
+      if (detail) rendering.add(detail);
+      if (!matches.includes(snippet)) matches.push(snippet);
+      if (matches.length === 3) break;
+    }
+    if (matches.length === 3) break;
+  }
+  return matches.length ? [route.hint, ...rendering, 'Generated property references (excerpts):', matches.join('\n…\n')].join('\n') : route.hint;
 }
 
 const singleFileReader = (governor: IGovernor) => buildTool({
@@ -131,6 +168,16 @@ const singleFileReader = (governor: IGovernor) => buildTool({
       // a rewrite that put the old mtime back is not served from the cache (record 47, A01).
       const fileStat = await fileStateCache.getStat(fullPath);
       if (fileStat === null) return outcomeError('not_found', `Error: File not found at ${args.path}`);
+      if (context?.generatedRead) {
+        const route = context.generatedRead;
+        const stamp = statStamp(fileStat);
+        const cached = route.references.get(fullPath);
+        if (cached?.stamp === stamp) return cached.text;
+        if (!route.props.length) return route.hint;
+        const text = await generatedReferences(fullPath, fileStat.size, route, context.signal);
+        if (route.references.size < 4) route.references.set(fullPath, { stamp, text });
+        return text;
+      }
       const mtime = fileStat.mtimeMs;
       const stamp = statStamp(fileStat);
 
@@ -138,7 +185,7 @@ const singleFileReader = (governor: IGovernor) => buildTool({
       // Cache keys reserve offset 0 for an unnumbered full read.
       const startLine = ranged ? Math.max(1, Math.floor(args.startLine || 1)) : undefined;
       const endLine = args.endLine ? Math.floor(args.endLine) : undefined;
-      if (fileStat.size > MAX_FILE_BYTES) {
+      if (fileStat.size > MAX_FILE_BYTES || (context?.compactReads && !ranged && fileStat.size > PREVIEW_CHARS)) {
         return await readLargeExcerpt(fullPath, startLine ?? 1, ranged ? endLine ?? Infinity : PREVIEW_LINES, ranged, context);
       }
 
@@ -169,6 +216,9 @@ const singleFileReader = (governor: IGovernor) => buildTool({
       await reportEditExcerpt(context, fullPath, fileHash, sliced.replace(/^\d+: /gm, ''));
       return sliced;
     } catch (e: any) {
+      if (e.code === 'EISDIR') {
+        return outcomeError('invalid_args', 'This path is a directory. List its contents to choose a file.');
+      }
       if (e.code === 'ENOENT') {
         return outcomeError('not_found', `Error: File not found at ${args.path}`);
       }
@@ -346,7 +396,10 @@ Use this tool to write new code, config files, or artifacts. It is significantly
     const wordCountNote = validatedWordCount === undefined
       ? ''
       : `\nWord count verified: ${validatedWordCount}${args.excludeTitleFromWordCount ? ' (title excluded)' : ''}.`;
-    return outcomeOk(`${exists ? 'Updated' : 'Created'} ${args.path}${diff ? `:\n${diff}` : ''}${wordCountNote}${syntaxWarn}`, { moduleExports });
+    const hash = hashFileText(args.content);
+    const file = await fs.realpath(fullPath).catch(() => fullPath);
+    context?.reportEditEvidence?.({ file, hash, text: args.content, writtenPath: args.path });
+    return outcomeOk(`${exists ? 'Updated' : 'Created'} ${args.path}${diff ? `:\n${diff}` : ''}${wordCountNote}${syntaxWarn}`, { moduleExports, editedFiles: [{ path: file, hash }] });
   }
 }, governor);
 

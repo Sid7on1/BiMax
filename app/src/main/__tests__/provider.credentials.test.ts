@@ -111,6 +111,19 @@ describe('provider key pools', () => {
     expect(() => store.removeProviderKey({ name: 'anthropic', index: 0 })).toThrow(/no longer saved/);
   });
 
+  test.each(['ollama', 'lmstudio'])('switching to %s persists without forwarding hosted credentials', name => {
+    store.configureProviderCredential({ name: 'openai', apiKey: 'sk-first-aaaaaaaa', baseURL: 'https://proxy.example.com/v1' });
+    for (const extra of [{ apiKey: 'sk-first-aaaaaaaa' }, { baseURL: 'https://proxy.example.com' }, { rpm: 2 }])
+      expect(() => store.configureProviderCredential({ name, ...extra })).toThrow();
+    store.configureProviderCredential({ name });
+    const fresh = reload();
+    expect(fresh.providerCredentialEnvironment()).toEqual({ BIMAX_DESKTOP_PROVIDER: name });
+    fresh.configureProviderCredential({ name: 'openai' });
+    expect(fresh.providerCredentialEnvironment()).toMatchObject({
+      OPENAI_API_KEY: 'sk-first-aaaaaaaa', BIMAX_DESKTOP_PROVIDER_BASE_URL: 'https://proxy.example.com/v1',
+    });
+  });
+
   test('adding a key keeps the custom endpoint; switching provider drops it', () => {
     store.configureProviderCredential({ name: 'openai', apiKey: 'sk-first-aaaaaaaa', baseURL: 'https://proxy.example.com/v1' });
     store.configureProviderCredential({ name: 'openai', apiKey: 'sk-second-bbbbbbbb' });

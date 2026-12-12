@@ -21,6 +21,27 @@ describe('SqliteGraphStore (v2 §3.9) — atomic persistence + per-file stalenes
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it('refreshes pre-tag JSX once, without reparsing unrelated modules', async () => {
+    const db = path.join(dir, '.breakglass/graph', 'graph.db');
+    for (const file of ['view.tsx', 'keys.ts']) {
+      fs.writeFileSync(path.join(dir, file), 'export const sample = 1;');
+      store.addNode(fileNode(file));
+    }
+    await store.saveToDisk();
+    store.recordFileHashes(dir);
+    store.close();
+    const legacy = new (require('node:sqlite').DatabaseSync)(db);
+    legacy.exec('PRAGMA user_version = 0');
+    legacy.close();
+    store = new SqliteGraphStore(db);
+    await store.loadFromDisk();
+    expect(store.staleFiles(dir)).toEqual({ changed: ['view.tsx'], deleted: [] });
+    store.recordFileHashes(dir);
+    store.close();
+    store = new SqliteGraphStore(db);
+    expect(store.staleFiles(dir)).toEqual({ changed: [], deleted: [] });
+  });
+
   it('round-trips nodes and edges through SQLite in one transaction', async () => {
     store.addNode(fileNode('src/a.ts'));
     store.addNode(fnNode('src/a.ts', 'doThing'));

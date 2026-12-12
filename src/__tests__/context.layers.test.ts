@@ -90,7 +90,7 @@ describe('ContextManager — layered passes (smart vs full)', () => {
     expect(toolMsg.content).toContain('chars elided');
   });
 
-  it('micro-compact under pressure clears OLD tool results but keeps the last 6 intact', async () => {
+  it('micro-compact keeps short results when a stub would cost more tokens', async () => {
     // The padded user turn puts the estimate in the [50%, 70%) band of the 420-token window:
     // over the micro-compact gate, under the summarize threshold.
     const cm = new ContextManager(noopLlm, 420);
@@ -100,9 +100,13 @@ describe('ContextManager — layered passes (smart vs full)', () => {
     ];
     const out = await cm.checkAndCompact(messages, 'smart');
     const tools = out.filter(m => m.role === 'tool');
+    // Even under pressure, no budget notification may impersonate a user
+    // or interrupt the tool exchange sent to a strict provider.
+    expect(out.filter(m => m.role === 'user')).toEqual([messages[0]]);
+    expect(out.at(-1)?.role).toBe('tool');
     expect(tools).toHaveLength(10); // none dropped — pairing preserved
-    // First 4 cleared, last 6 kept.
-    expect(tools.slice(0, 4).every(t => String(t.content).startsWith('[tool result cleared to save context'))).toBe(true);
+    // Even old results are cheaper than their eviction notices.
+    expect(tools.slice(0, 4).map(t => t.content)).toEqual(['result-0', 'result-1', 'result-2', 'result-3']);
     expect(tools.slice(-6).map(t => t.content)).toEqual(
       ['result-4', 'result-5', 'result-6', 'result-7', 'result-8', 'result-9'],
     );
@@ -117,7 +121,7 @@ describe('ContextManager — layered passes (smart vs full)', () => {
     // would also fire snip/summarize at the pressure needed to trigger eviction, and those drop
     // messages, so the assertion would be reading whatever survived rather than the stubs.
     const cm = new ContextManager(noopLlm);
-    const code = 'FILE src/auth.ts:\nexport function login() { return 1; }';
+    const code = 'FILE src/auth.ts:\n' + 'export function login() { return 1; }\n'.repeat(20);
     const messages: Message[] = [
       { role: 'user', content: 'go' },
       ...Array.from({ length: 10 }).flatMap((_, i) => toolExchange(`c${i}`, `${code} // ${i}`)),
@@ -163,6 +167,28 @@ describe('ContextManager — layered passes (smart vs full)', () => {
         expect(out[i - 1].tool_calls).toBeDefined();
       }
     });
+  });
+
+  it('does not summarize one newly eligible tool pair each round under high fixed overhead', async () => {
+    const llm = summarizerLlm('GROUPED');
+    const chat = jest.spyOn(llm, 'chat');
+    const cm = new ContextManager(llm, 32000);
+    let messages: Message[] = [{ role: 'user', content: 'keep the original task' }];
+    await cm.checkAndCompact(messages);
+    cm.updateTokens(24000);
+    cm.recordRequest({ window: 32000, system: 21000, tools: 3000, outputReserve: 1000, margin: 1000,
+      messageBudget: 6000, messages: 10, sent: true, steps: [], residentEvidenceIds: [], at: new Date().toISOString() });
+    for (let i = 0; i < 14; i++) {
+      messages = await cm.checkAndCompact([...messages, ...toolExchange('call' + i, 'short answer')]);
+    }
+    expect(chat).not.toHaveBeenCalled();
+    expect(messages.find(m => m.tool_call_id === 'call0')?.content).toBe('short answer');
+    expect(messages).toContainEqual({ role: 'user', content: 'keep the original task' });
+    messages = await cm.checkAndCompact([{ role: 'assistant', content: 'older '.repeat(2400) }, ...messages]);
+    expect(chat).toHaveBeenCalledTimes(1);
+    expect(messages.some(m => String(m.content).includes('GROUPED'))).toBe(true);
+    await cm.checkAndCompact([...messages, ...toolExchange('next', 'done')]);
+    expect(chat).toHaveBeenCalledTimes(1);
   });
 
   it('summarizes under token pressure after the cheap passes', async () => {

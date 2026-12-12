@@ -5,7 +5,7 @@ import { getSelfModel, domainOf, pathOf, labelOutcome, currentModelKey } from '.
 import { getEventLedger } from '../mind/event.ledger';
 import { markToolTaint } from '../mind/taint';
 import { getHabitMiner } from '../mind/habit.compiler';
-import { observeClaim, observeCommandOutcome, reportedNodeTests } from '../mind/outcome.sensor';
+import { failedTestReport, observeClaim, observeCommandOutcome, reportedNodeTests } from '../mind/outcome.sensor';
 import { isReplayActive } from '../mind/episode.recorder';
 import { requiresBuildVerification } from '../review/verification.scope';
 import { changesFiles, getCompletionChecks } from '../outcome/completion.check';
@@ -131,6 +131,10 @@ export function observeToolOutcome(o: ToolOutcome): string {
       const workspaceRevision = typed?.workspaceRevision;
       if (workspaceRevision === null || generation !== undefined && generation !== reviewGeneration()) return result;
       const evidenceOutput = typed?.verificationOutput ?? o.result;
+      // A redundant prefix changes neither the script nor its working directory.
+      // Match this receipt to a later direct rerun, without altering shell execution.
+      const prefix = 'cd ' + cwd + ' && ';
+      const script = /^\/[\w./-]+$/.test(cwd) && bashCmd.startsWith(prefix) ? bashCmd.slice(prefix.length) : bashCmd;
       const resolution = observeCommandOutcome(span, {
         command: bashCmd, result: evidenceOutput, exitCode: typed?.exitCode,
         background: o.background,
@@ -139,11 +143,13 @@ export function observeToolOutcome(o: ToolOutcome): string {
       if (resolution) {
         if (typeof typed?.exitCode === 'number') getCompletionChecks()?.noteVerification(bashCmd, cwd, typed.exitCode, evidenceOutput);
         engineEvents.emit('review_evidence', { command: bashCmd, ...resolution, generation, workspaceRevision });
+      } else if (!o.background && typed?.exitCode != null && typed.exitCode > 0 && failedTestReport(script, evidenceOutput)) {
+        engineEvents.emit('review_evidence', { command: script, ok: false, generation, workspaceRevision });
       } else if (!o.background && !isError && typed?.status === 'ok' && typed.exitCode === 0) {
-        const report = reportedNodeTests(bashCmd, evidenceOutput, cwd);
+        const report = reportedNodeTests(script, evidenceOutput, cwd);
         if (report) {
           getCompletionChecks()?.noteVerification(bashCmd, cwd, typed.exitCode, evidenceOutput);
-          engineEvents.emit('review_test_report', { command: bashCmd, ...report, generation, workspaceRevision });
+          engineEvents.emit('review_test_report', { command: script, ...report, generation, workspaceRevision });
         }
       }
     }

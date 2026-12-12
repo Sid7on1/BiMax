@@ -1,8 +1,9 @@
+import { realpath } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { asGitPathspec } from './security';
 
 /**
- * Electron-native git reader for the Review panel — status/diff/branches/log only, exactly like
+ * Electron-native git reader for the Git panel — status/diff/branches/log only, exactly like
  * competitor shells poll git from their main process. All WRITES (commit, checkout) go through
  * the engine's /git command instead, so the ledger and attribution pipeline see them.
  */
@@ -46,8 +47,10 @@ export async function stampedGitStatus(
 
 function run(cwd: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }, (err, stdout) => {
-      if (err && !stdout) reject(err);
+    const safeArgs = args[0] === 'diff' ? ['diff', '--no-ext-diff', '--no-textconv', ...args.slice(1)] : args;
+    execFile('git', ['-c', 'core.fsmonitor=false', ...safeArgs], { cwd,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_LITERAL_PATHSPECS: '1' }, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }, (err, stdout) => {
+      if (err && !(args.includes('--no-index') && err.code === 1 && stdout)) reject(err);
       else resolve(stdout);
     });
   });
@@ -73,7 +76,7 @@ async function numstat(cwd: string, staged: boolean): Promise<Map<string, { ins:
 export async function gitStatus(cwd: string): Promise<GitStatusResult | null> {
   let out: string;
   try {
-    out = await run(cwd, ['status', '--porcelain=v2', '--branch']);
+    out = await run(cwd, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all']);
   } catch {
     return null; // not a git repository
   }
@@ -86,19 +89,20 @@ export async function gitStatus(cwd: string): Promise<GitStatusResult | null> {
     return { insertions: (a?.ins ?? 0) + (b?.ins ?? 0), deletions: (a?.del ?? 0) + (b?.del ?? 0) };
   };
 
-  for (const line of out.split('\n')) {
+  const entries = out.split('\0');
+  for (let i = 0; i < entries.length; i++) {
+    const line = entries[i];
     if (line.startsWith('# branch.head ')) { res.branch = line.slice(14).trim(); continue; }
     if (line.startsWith('# branch.ab ')) {
       const m = line.match(/\+(\d+) -(\d+)/);
       if (m) { res.ahead = Number(m[1]); res.behind = Number(m[2]); }
       continue;
     }
-    // 1 = ordinary change, 2 = rename/copy ("newPath\toldPath"), ? = untracked
-    if (line.startsWith('1 ') || line.startsWith('2 ')) {
+    if (line.startsWith('1 ') || line.startsWith('2 ') || line.startsWith('u ')) {
       const parts = line.split(' ');
       const xy = parts[1]; // e.g. ".M", "M.", "MM", "R."
-      const pathField = parts.slice(line.startsWith('2 ') ? 9 : 8).join(' ');
-      const p = pathField.split('\t')[0];
+      const p = parts.slice(parts[0] === '2' ? 9 : parts[0] === 'u' ? 10 : 8).join(' ');
+      if (parts[0] === '2') i++; // original path is its own NUL-delimited entry
       const worktree = xy[1] !== '.' ? xy[1] : '';
       const index = xy[0] !== '.' ? xy[0] : '';
       res.files.push({
@@ -131,7 +135,7 @@ export async function gitDiff(cwd: string, file: unknown, untracked: boolean): P
     }
     return await run(cwd, ['diff', 'HEAD', '--', pathspec]);
   } catch {
-    try { return await run(cwd, ['diff', '--', pathspec]); } catch { return ''; }
+    try { return await run(cwd, ['diff', '--cached', '--', pathspec]); } catch { return ''; }
   }
 }
 
@@ -144,6 +148,70 @@ export async function gitBranches(cwd: string): Promise<{ current: string; all: 
     return { current: cur.trim(), all: list.split('\n').map((s) => s.trim()).filter(Boolean) };
   } catch {
     return { current: '', all: [] };
+  }
+}
+
+export interface GitBrowseRequest {
+  project: string;
+  worktree?: string;
+  branch?: string;
+  commit?: string;
+  file?: string;
+}
+
+export interface GitBrowser {
+  worktrees: { path: string; branch: string }[];
+  status: GitStatusResult;
+  branches: string[];
+  log: { hash: string; subject: string; when: string }[];
+  patch?: string;
+}
+
+// A renderer selection is a lookup key, never permission to run Git in an arbitrary folder.
+export async function gitBrowse(cwd: string, input: unknown): Promise<GitBrowser | null> {
+  if (!cwd || !input || typeof input !== 'object') return null;
+  const { project, worktree, branch, commit, file } = input as GitBrowseRequest;
+  if (project !== cwd || [worktree, branch, commit, file].some(v => v !== undefined && (typeof v !== 'string' || !v))) return null;
+  try {
+    const raw = await run(cwd, ['worktree', 'list', '--porcelain', '-z']);
+    const worktrees = raw.split('\0\0').flatMap(record => {
+      const [name, ...fields] = record.split('\0');
+      if (!name.startsWith('worktree ') || fields.some(f => /^(bare|prunable)( |$)/.test(f))) return [];
+      return [{ path: name.slice(9), branch: fields.find(f => f.startsWith('branch refs/heads/'))?.slice(18) ?? '(detached)' }];
+    });
+    const root = async (dir: string, flag: string) =>
+      realpath((await run(dir, ['rev-parse', '--path-format=absolute', flag])).replace(/\n$/, ''));
+    const active = await root(cwd, '--show-toplevel');
+    const dir = worktree ?? cwd;
+    if (worktree) {
+      if (!worktrees.some(w => w.path === dir) || active !== await realpath(cwd)
+        || await root(dir, '--show-toplevel') !== dir
+        || await root(dir, '--git-common-dir') !== await root(cwd, '--git-common-dir')) return null;
+    }
+    const status = await gitStatus(dir);
+    if (!status) return null;
+    const branches = (await run(dir, ['for-each-ref', '--format=%(refname:strip=2)', 'refs/heads/'])).split('\n').filter(Boolean);
+    if (branch && !branches.includes(branch)) return null;
+    const ref = branch ? 'refs/heads/' + branch : 'HEAD';
+    const history = !branch && !branches.includes(status.branch) && status.branch !== '(detached)' ? ''
+      : await run(dir, ['log', '-50', '--format=%H%x09%cr%x09%s', ref, '--']);
+    const log = history.split('\n').filter(Boolean).map(line => {
+      const [hash, when, ...subject] = line.split('\t');
+      return { hash, when, subject: subject.join('\t') };
+    });
+    let patch: string | undefined;
+    if (commit) {
+      if (file || !log.some(c => c.hash === commit)) return null;
+      patch = await run(dir, ['show', '--format=', '--no-ext-diff', '--no-textconv', '--diff-merges=first-parent', '--patch', commit, '--']);
+    } else if (file) {
+      const entry = status.files.find(f => f.path === file);
+      if (!entry) return null;
+      patch = await gitDiff(dir, file, entry.status === '?');
+    }
+    const others = active === await realpath(cwd) ? worktrees.filter(w => w.path !== active) : [];
+    return { worktrees: others, status, branches, log, patch };
+  } catch {
+    return null;
   }
 }
 
