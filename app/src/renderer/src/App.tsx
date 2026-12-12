@@ -34,6 +34,7 @@ import { Appearance, applyAppearance, savedAppearance } from './appearance';
 import { inspectorTabs, resolveWorkbenchTab, type InspectorTabId, type WorkbenchTab } from './inspector.model';
 import { buildFinalReceipt } from './final.receipt.model';
 import { runSummary } from './run.summary.model';
+import { useReviewRevision } from './useReviewRevision';
 import { usePhase9 } from './usePhase9';
 import type { AccountState, AccountUser } from '../../shared/account';
 
@@ -242,6 +243,25 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
   const threadList = useWorkspaceThreadList();
   const chats = useMemo(() => projectChats(threadList?.threads ?? [], state.project), [threadList?.threads, state.project]);
   const [chatOpenError, setChatOpenError] = useState('');
+  const [isolated, setIsolated] = useState<{ root: string; source: string | null }>();
+  const [openingIsolated, setOpeningIsolated] = useState(false);
+  const isIsolated = isolated?.root === state.project && isolated.source;
+  useEffect(() => {
+    let live = true;
+    if (state.project) void window.bimax.isolatedProject?.(state.project).then(found => {
+      if (live) setIsolated({ root: state.project, source: found?.source ?? null });
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [state.project]);
+  async function openIsolated(): Promise<void> {
+    setOpeningIsolated(true);
+    setChatOpenError('');
+    try {
+      const result = await window.bimax.openIsolatedProject(state.project);
+      if (!result.ok) setChatOpenError(result.error ?? 'Bimax could not open the isolated copy.');
+    } catch { setChatOpenError('Bimax could not open the isolated copy.'); }
+    finally { setOpeningIsolated(false); }
+  }
   const welcomeScroll = useRef(0);
   const [reviewTarget, setReviewTarget] = useState<string | null>(null);
   const [runActionError, setRunActionError] = useState<{ threadId: string; message: string } | null>(null);
@@ -319,10 +339,11 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
 
   // --- Evidence lanes, derived from the protocol the task already produced --------------------
 
-  const receipt = useMemo(() => buildFinalReceipt({ review: state.review }), [state.review]);
-  // What the latest run did, once it has finished — the line the conversation ends on (UI fix list item 41).
-  const runEnd = useMemo(() => runSummary(state.items, state.review, busy, state.history?.lastUser, pendingCheck),
-    [state.items, state.review, busy, state.history, pendingCheck]);
+  const freshReview = useReviewRevision(state.threadId, state.review);
+  const receipt = useMemo(() => buildFinalReceipt({ review: freshReview }), [freshReview]);
+  // Observed changes stay visible while the current run works and when its verdict settles.
+  const runEnd = useMemo(() => runSummary(state.items, freshReview, busy, state.history?.lastUser, pendingCheck),
+    [state.items, freshReview, busy, state.history, pendingCheck]);
 
   const hasProject = state.project.length > 0;
   // Remote position drives the GitHub lane's badge (ahead) and attention dot (behind). Read on
@@ -826,6 +847,9 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
                   from y=0 and the controls float in its first 44pt. See TitleBar.tsx's header. */}
               <CanvasChrome
                 project={state.project}
+                isolatedSource={isIsolated || undefined}
+                onIsolate={typeof window.bimax.openIsolatedProject === 'function' && isolated?.root === state.project && !isIsolated && gitStatus && !wide ? openIsolated : undefined}
+                openingIsolated={openingIsolated}
                 showProject={view === 'chat' && !showHome && !openingChat}
                 protocolMismatch={state.protocolMismatch}
                 inspectorToggleVisible={inspectorToggleVisible}
@@ -850,7 +874,7 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
                   onBack={() => setView('chat')} />
               ) : !hasProject ? (
                 <ProjectWelcome list={threadList} onOpenRun={openWorkspaceRun} onOpenWorkspace={showWorkspace}
-                  onOpenSettings={() => setSettingsOpen(true)} scrollPosition={welcomeScroll} />
+                  onOpenSettings={() => setSettingsOpen(true)} onOpenProviders={() => setModelsOpen('providers')} scrollPosition={welcomeScroll} />
               ) : view === 'gallery' ? (
                 <React.Suspense fallback={<div role="status" className="p-4 text-dim">Loading chats…</div>}>
                   <GalleryView key={state.project} project={state.project} chats={chats} undoBin={threadList?.undoBin}
@@ -933,12 +957,13 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
                   <React.Suspense fallback={null}>
                     <Inspector
                       threadId={state.threadId}
+                      isolated={!!isIsolated}
                       outputSelection={outputSelection?.owner===state.threadId ? outputSelection : null}
                       tabs={tabs}
                       active={activeTab}
                       onTab={selectTab}
                       onArtifacts={wide ? openArtifacts : undefined}
-                      review={state.review}
+                      review={freshReview}
                       pendingCheck={pendingCheck}
                       recordedCheck={!!currentRunEvidence?.recordedCheck}
                       reviewActivity={reviewVisible && <>
@@ -1015,7 +1040,7 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
 
       {modelsVisited && <React.Suspense fallback={null}>
         <ModelDialog open={!!modelsOpen} openProviders={modelsOpen === 'providers'} onClose={closeModels}
-          configGet={configGet} configSet={configSet} catalogGet={catalogGet} engineReady={engineReady} />
+          configGet={configGet} configSet={configSet} catalogGet={catalogGet} engineReady={hasProject && engineReady} />
       </React.Suspense>}
 
       {healthVisited && <React.Suspense fallback={null}>

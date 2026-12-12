@@ -119,3 +119,48 @@ test('real SDK header deadline closes the held request and reports a stall inste
     expect(f.manager.getStates()[0].hangs).toBe(1);
   } finally { await f.close(); }
 });
+
+test.each([
+  ['nvidia', 'nvidia/nemotron-3-ultra-550b-a55b'],
+  ['openai', 'gpt-4o'],
+  ['openrouter', 'meta-llama/llama-3.3-70b-instruct'],
+])('%s adapter reconstructs identical fragmented multi-file arguments over loopback', async (provider, model) => {
+  const requests: string[] = [];
+  const server = http.createServer((req, res) => {
+    let payload = '';
+    req.setEncoding('utf8');
+    req.on('data', chunk => { payload += chunk; });
+    req.on('end', () => {
+      requests.push(JSON.parse(payload).model);
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const delta = (value: object, finish: string | null = null) =>
+        res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: value, finish_reason: finish }] }) + '\n\n');
+      delta({ tool_calls: [{ index: 0, id: 'r1', type: 'function', function: {
+        name: 'ReadFileTool', arguments: '{"path":"main.ts","rel' } }] });
+      delta({ tool_calls: [{ index: 0, function: { arguments: 'atedPaths":["a.ts","b.ts"]}' } }] });
+      delta({}, 'tool_calls');
+      res.end('data: [DONE]\n\n');
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const baseURL = 'http://127.0.0.1:' + (server.address() as import('node:net').AddressInfo).port + '/v1';
+    const manager = new ApiKeyManager([{ keyStr: 'local-fixture-key', provider, baseURL, model }], { store: new MemoryKeyUsageStore() });
+    const adapter = new LlmAdapter(manager);
+    adapter.applyConfig({ model });
+    const calls = [];
+    for await (const event of adapter.chat([{ role: 'user', content: 'Inspect the three files.' }], {
+      signal: AbortSignal.timeout(5000),
+      tools: [{ type: 'function', function: { name: 'ReadFileTool', parameters: { type: 'object', properties: {
+        path: { type: 'string' }, relatedPaths: { type: 'array', items: { type: 'string' } },
+      } } } }],
+    })) {
+      if (event.type === 'tool_call') calls.push([event.name, JSON.parse(event.args)]);
+    }
+    expect(requests).toEqual([model]);
+    expect(calls).toEqual([['ReadFileTool', { path: 'main.ts', relatedPaths: ['a.ts', 'b.ts'] }]]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+}, 10000);

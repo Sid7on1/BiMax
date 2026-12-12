@@ -117,6 +117,8 @@ export interface RollbackResult {
 
 interface EditRecord {
   absPath: string;
+  /** Physical target of an exact patch. The receipt keeps the caller's path. */
+  targetPath: string;
   baseline: Baseline;
   /** Every state this transaction declared it would leave: `sha256:<hex>` tokens and/or ABSENT. */
   expected: Set<string>;
@@ -234,11 +236,12 @@ export class TransactionManager {
    * baseline nor something we declared came from somebody else. Omitting it does not break
    * tracking, but changed content is kept as a conflict and the receipt says so.
    */
-  async trackEdit(absPath: string, intent?: MutationIntent): Promise<TrackResult> {
+  async trackEdit(absPath: string, intent?: MutationIntent, targetPath = absPath): Promise<TrackResult> {
     if (this.rollingBack) throw new Error('A restoration is in progress; file edits cannot be tracked yet.');
     if (!this.openTx) return { tracked: false, baseline: 'absent', protectedByTx: false };
     const tx = this.openTx;
     const key = path.resolve(absPath);
+    const target = path.resolve(targetPath);
     // `undefined` means the caller did not say; `null` means "this path will be gone".
     const intentGiven = intent !== undefined;
 
@@ -246,8 +249,8 @@ export class TransactionManager {
     let snapshot = tx.snapshots.get(key);
     if (!snapshot) {
       tx.pending++;
-      snapshot = this.capture(key, true).then(baseline => {
-        const record: EditRecord = { absPath: key, baseline, expected: new Set(), intentDeclared: false };
+      snapshot = this.capture(target, true).then(baseline => {
+        const record: EditRecord = { absPath: key, targetPath: target, baseline, expected: new Set(), intentDeclared: false };
         tx.edits.push(record);
         return record;
       }).finally(() => { tx.pending--; });
@@ -258,6 +261,12 @@ export class TransactionManager {
     let record: EditRecord;
     try {
       record = await snapshot;
+      if (target !== key && record.targetPath !== target) {
+        if (record.targetPath !== key || await fs.realpath(key) !== target) {
+          throw new Error(`Transaction path ${key} refers to a different file.`);
+        }
+        record.targetPath = target;
+      }
       if (intentGiven) {
         record.intentDeclared = true;
         record.expected.add(intent === null ? ABSENT : contentToken(toBuffer(intent)));
@@ -459,7 +468,7 @@ export class TransactionManager {
   }
 
   private async restoreOne(record: EditRecord, force: boolean): Promise<RestoreEntry> {
-    const { absPath, baseline, expected, intentDeclared } = record;
+    const { absPath, targetPath, baseline, expected, intentDeclared } = record;
     const verified = intentDeclared;
 
     if (baseline.kind === 'unreadable') {
@@ -471,7 +480,7 @@ export class TransactionManager {
       };
     }
 
-    const current = await this.capture(absPath);
+    const current = await this.capture(targetPath);
     if (current.kind === 'unreadable' && !force) {
       // We cannot see what is there now, so we cannot prove it is ours to overwrite.
       return {
@@ -509,13 +518,13 @@ export class TransactionManager {
 
     try {
       if (baseline.kind === 'absent') {
-        await fs.rm(absPath, { force: true });
-        const after = await this.capture(absPath);
+        await fs.rm(targetPath, { force: true });
+        const after = await this.capture(targetPath);
         if (after.kind !== 'absent') throw new Error('file still present after removal');
         return { absPath, status: 'removed', verified, detail: force && !producedByUs ? 'forced' : undefined };
       }
-      await this.writeBack(absPath, baseline);
-      const after = await this.capture(absPath);
+      await this.writeBack(targetPath, baseline);
+      const after = await this.capture(targetPath);
       if (after.kind !== 'file' || after.sha256 !== baseline.sha256 || after.mode !== baseline.mode) {
         throw new Error(`read-back mismatch after restoring ${absPath}`);
       }
@@ -582,6 +591,7 @@ export class TransactionManager {
         }
         manifest.push({
           absPath: record.absPath,
+          ...(record.targetPath !== record.absPath ? { targetPath: record.targetPath } : {}),
           baseline: record.baseline.kind,
           sha256: record.baseline.sha256 ?? null,
           mode: record.baseline.mode ?? null,

@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowRight, Check, Folder, FolderOpen, LayoutGrid, Settings2 } from 'lucide-react';
+import { ArrowRight, Check, Folder, FolderOpen, GitFork, KeyRound, LayoutGrid, Settings2 } from 'lucide-react';
 import { BrandMark } from './BrandMark';
 import { workspaceRuns, type WorkspaceRun } from '../workspace.activity';
 import type { ThreadList } from '../../../shared/threads';
@@ -13,11 +13,12 @@ function parentPath(project: string): string {
   return project.slice(0, project.lastIndexOf('/')) || '/';
 }
 
-export function ProjectWelcome({ list, onOpenRun, onOpenWorkspace, onOpenSettings, scrollPosition }: {
+export function ProjectWelcome({ list, onOpenRun, onOpenWorkspace, onOpenSettings, onOpenProviders, scrollPosition }: {
   list: ThreadList | null | undefined;
   onOpenRun: (entry: WorkspaceRun) => Promise<void>;
   onOpenWorkspace: () => void;
   onOpenSettings: () => void;
+  onOpenProviders: () => void;
   scrollPosition: React.MutableRefObject<number>;
 }): React.ReactElement {
   const [recents, setRecents] = useState<string[] | null>();
@@ -34,12 +35,13 @@ export function ProjectWelcome({ list, onOpenRun, onOpenWorkspace, onOpenSetting
   const recent = recents?.[0];
   const continuing = runs.find(run => run.action === 'approval')
     ?? runs.find(run => run.action === 'resume')
+    ?? runs.find(run => run.action === 'review' && run.group === 'attention')
     ?? runs.find(run => run.group === 'active')
     ?? runs.find(run => run.group === 'attention');
   const primaryLabel = continuing?.action === 'approval' ? 'Review approval'
     : continuing?.action === 'resume' ? 'Resume mission'
       : continuing?.group === 'active' ? 'View run'
-        : continuing?.group === 'attention' ? 'Open Review'
+        : continuing?.group === 'attention' ? continuing.action === 'review' ? 'Open Review' : 'Open chat'
           : recent ? 'Continue project' : 'Open project';
 
   useEffect(() => {
@@ -80,7 +82,7 @@ export function ProjectWelcome({ list, onOpenRun, onOpenWorkspace, onOpenSetting
   }
 
   async function openRecent(project: string): Promise<void> {
-    if (await window.bimax.openProject(project)) return;
+    if (await window.bimax.openProject(project, true)) return;
     setRecents(items => items?.filter(item => item !== project));
     setError(`Bimax could not find ${project}. Choose Open project to locate the folder.`);
   }
@@ -97,6 +99,7 @@ export function ProjectWelcome({ list, onOpenRun, onOpenWorkspace, onOpenSetting
 
   const project = continuing?.thread.root ?? recent;
   const otherProjects = recents?.filter(folder => folder !== project);
+  const recentName = project ? projectName(project) : undefined;
   return (
     <main ref={canvas} className="project-welcome home-canvas min-h-0 flex-1 overflow-y-auto" aria-labelledby="welcome-heading"
       onScroll={event => { if (scrollRestored.current) scrollPosition.current = event.currentTarget.scrollTop; }}>
@@ -115,8 +118,9 @@ export function ProjectWelcome({ list, onOpenRun, onOpenWorkspace, onOpenSetting
 
         <section className="welcome-hero" data-empty={!project || undefined} aria-labelledby="welcome-heading">
           <div className="min-w-0">
-            <h1 id="welcome-heading" ref={heading} tabIndex={-1}>{project ? projectName(project) : "Welcome to Bimax"}</h1>
+            <h1 id="welcome-heading" ref={heading} tabIndex={-1}>{recentName ?? 'Welcome to Bimax'}</h1>
             {continuing && <p className="welcome-intro">{continuing.status} · {continuing.thread.title}</p>}
+            {project && !continuing && <p className="welcome-intro" title={project}>{parentPath(project)}</p>}
             {!project && <p className="welcome-intro">Open a project folder to start a chat.</p>}
           </div>
           <div className="welcome-actions">
@@ -126,10 +130,19 @@ export function ProjectWelcome({ list, onOpenRun, onOpenWorkspace, onOpenSetting
               {project ? <ArrowRight size={16} aria-hidden /> : <FolderOpen size={17} aria-hidden />}
               {opening === "primary" ? "Opening…" : primaryLabel}
             </Button>
-            {project && <Button variant="ghost" onClick={event => void open("picker", chooseProject,
-              "Bimax could not open the project picker. Try again.", event.currentTarget)} disabled={opening !== null}>Open project</Button>}
+            {project ? <Button variant="ghost" onClick={event => void open("picker", chooseProject,
+              "Bimax could not open the project picker. Try again.", event.currentTarget)} disabled={opening !== null}>Open project</Button>
+              : <Button variant="ghost" onClick={onOpenProviders} disabled={opening !== null}><KeyRound size={15} aria-hidden /> Set up a model</Button>}
           </div>
         </section>
+
+        {project && project === recent && !continuing && <div className="welcome-isolation">
+          <div><strong>Work in an isolated copy</strong><p>Start from the last commit in a separate Git checkout.</p></div>
+          <Button variant="outline" size="sm" disabled={opening !== null} onClick={event => void open('isolated', async () => {
+            const result = await window.bimax.openIsolatedProject(project);
+            if (!result.ok) setError(result.error ?? 'Bimax could not open the isolated copy.');
+          }, 'Bimax could not open the isolated copy.', event.currentTarget)}><GitFork size={15} aria-hidden />Open isolated copy</Button>
+        </div>}
 
         {error && <p role="alert" className="mt-4 text-sm text-rust [overflow-wrap:anywhere]">{error}</p>}
 
@@ -152,7 +165,8 @@ export function ProjectWelcome({ list, onOpenRun, onOpenWorkspace, onOpenSetting
               ))}
             </ul>
           </section>
-        ) : recents === null ? <p className="welcome-recent-status" role="status">Recent projects could not be loaded.</p> : null}
+        ) : recents === null ? <p className="welcome-recent-status" role="status">Recent projects could not be loaded.</p>
+          : recents === undefined ? <p className="welcome-recent-status" role="status">Loading recent projects…</p> : null}
       </div>
     </main>
   );

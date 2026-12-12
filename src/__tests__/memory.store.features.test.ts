@@ -112,6 +112,19 @@ describe('tag scoping', () => {
 });
 
 describe('recency persistence', () => {
+  test('a delayed recency write does not recreate a removed project directory', async () => {
+    const env = jest.replaceProperty(process, 'env', { ...process.env, BIMAX_RECENCY_FLUSH_MS: '50' });
+    try {
+      const project = path.join(tmp, 'removed');
+      const store = new VectorStore(null, undefined, { storePath: path.join(project, 'memory.json') });
+      await store.storeDocument('first', 'RECENCY_REMOVAL_SENTINEL', []);
+      expect(await store.semanticSearch('RECENCY_REMOVAL_SENTINEL', 1, 0)).toHaveLength(1);
+      fs.rmSync(project, { recursive: true });
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect(fs.existsSync(project)).toBe(false);
+    } finally { env.restore(); }
+  });
+
   test('a coalesced flush survives retrieval-only sessions, and never blocks the read', async () => {
     // Short real window via the env knob rather than fake timers: the flush rides the store's
     // async mutex, and faking the clock wedges that chain for no insight.

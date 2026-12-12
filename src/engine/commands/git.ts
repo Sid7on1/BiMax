@@ -9,6 +9,9 @@ globalCommandRegistry.register({
   category: 'Source Control',
   execute: async (args, context) => {
     const sub = (args[0] || '').toLowerCase();
+    if (process.env.BIMAX_ISOLATED_PROJECT === '1' && ['commit', 'checkout', 'switch'].includes(sub)) {
+      return { type: 'message', level: 'error', content: 'Git commits and branch switches are unavailable in an isolated checkout.' };
+    }
 
     // Writes route through here (not raw git in the UI shells) so the ledger and attribution
     // pipeline observe them like any other engine action.

@@ -3,15 +3,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  briefing, budgetNote, MAX_CONTINUATIONS, NIGHT_DONE, nightBranch, nightBudget, nightContinue, nightDeadline, nightNext, nightWords, spentBy, worktreeCommand,
+  briefing, budgetNote, MAX_CONTINUATIONS, nightBranch, nightBudget, nightContinue, nightDeadline, nightNext, nightWords, spentBy, worktreeCommand,
 } from '../main/night.shift';
 
 /** Backlog FL5: "Work on this migration tonight, at most $12, a reviewable branch by morning." */
 
 const at = (h: number, m = 0): number => new Date(2026, 8, 22, h, m).getTime();
 
-test('the branch is named for the minute it started', () => {
-  expect(nightBranch(new Date(2026, 8, 22, 23, 5))).toBe('bimax/night-2026-09-22-2305');
+test('the branch is unique even for two shifts started in the same minute', () => {
+  const now = new Date(2026, 8, 22, 23, 5);
+  expect(nightBranch(now, 'first')).toBe('bimax/night-2026-09-22-2305-first');
+  expect(nightBranch(now, 'second')).not.toBe(nightBranch(now, 'first'));
 });
 
 test('the morning time is the next one, at most 16 hours away', () => {
@@ -36,19 +38,20 @@ test('a budget is $1–$100, and a bigger one than the daily cap is said out lou
 test('the task is told how to work unattended', () => {
   const words = nightWords('Migrate to Vitest.', 'bimax/night-x', 12, at(7));
   expect(words.startsWith('Migrate to Vitest.')).toBe(true);
-  for (const part of ['unattended', 'bimax/night-x', 'at most $12', 'milestone', 'Never push', 'NIGHT-QUESTIONS.md', NIGHT_DONE]) expect(words).toContain(part);
+  for (const part of ['unattended', 'bimax/night-x', 'at most $12', 'milestone', 'Never push', 'NIGHT-QUESTIONS.md', 'OutcomeTool']) expect(words).toContain(part);
 });
 
 test('after each turn: continue until done, the budget, an error, the morning, or a stop', () => {
   const base = { now: at(1), until: at(7), spent: 2, budget: 12, answer: 'Milestone 1 done.', outcome: 'completed', continuations: 0 };
   expect(nightNext(base)).toBe('continue');
-  expect(nightNext({ ...base, answer: `All migrated.\n${NIGHT_DONE}` })).toBe('finished');
+  expect(nightNext({ ...base, verified: true })).toBe('finished');
+  expect(nightNext({ ...base, verified: true, outcome: 'failed' })).toBe('failed');
   expect(nightNext({ ...base, spent: 12, outcome: 'failed' })).toBe('budget'); // the cap is why it failed
   expect(nightNext({ ...base, outcome: 'failed' })).toBe('failed');
   expect(nightNext({ ...base, now: at(6, 56) })).toBe('morning');
   expect(nightNext({ ...base, now: at(6, 56), outcome: 'interrupted' })).toBe('morning');
   expect(nightNext({ ...base, outcome: 'interrupted' })).toBe('stopped');
-  expect(nightNext({ ...base, continuations: MAX_CONTINUATIONS })).toBe('finished');
+  expect(nightNext({ ...base, continuations: MAX_CONTINUATIONS })).toBe('limit');
   expect(nightContinue(90.4, 9.5)).toContain('About 90 minutes and $9.50 are left');
 });
 

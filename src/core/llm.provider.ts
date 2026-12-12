@@ -3,6 +3,10 @@ import type { StallPhase } from './llm.errors';
 
 export interface Message {
   role: 'system' | 'user' | 'assistant' | 'tool';
+  /** Engine metadata. The provider receives only the wire fields. */
+  origin?: 'human' | 'steering' | 'engine';
+  humanText?: string;
+  commandResult?: { exitCode?: number; running?: boolean; failedToStart?: boolean };
   // String for text turns (the overwhelming common case); an OpenAI content-part array only for a
   // user turn that carries image attachments (see core/multimodal.ts). All text-path transforms
   // guard on `typeof content === 'string'`, so the array form is inert outside the vision flow.
@@ -25,11 +29,21 @@ export interface ChatOptions {
   maxTokens?: number;
   reasoningEffort?: string; // 'low' | 'medium' | 'high' — when set, sent as reasoning_effort
   signal?: AbortSignal;
+  requestObserver?: (event: RequestObservation) => void;
+  contextLimit?: { window: number; margin: number };
   lite?: boolean; // route this call to the configured LITE model (cheap aux work), if one is set
   /** Require one specific native function call for this round. Used only while an operation is
    * still unresolved; final answer rounds return to automatic tool selection. */
   toolChoice?: { type: 'function'; function: { name: string } };
 }
+
+export type RequestObservation = {
+  phase: 'admitted' | 'dispatched' | 'answered' | 'denied' | 'incomplete';
+  id: string;
+  bytes?: number;
+  inputEstimate?: number;
+  status?: number;
+};
 
 export type ChatEvent =
   | { type: 'token'; text: string }

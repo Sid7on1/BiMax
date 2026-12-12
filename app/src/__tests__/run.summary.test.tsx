@@ -29,9 +29,12 @@ const check = (command: string, ok: boolean, at: number, coveredFiles: string[] 
 const run = [user('u1', T0), reply('a1', T0 + 9000)];
 
 describe('the end of a run (item 41)', () => {
-  test('nothing while the run is still going, before any run, or when it changed nothing', () => {
+  test('known changes stay visible while the run is still going', () => {
     const r = review({ changes: [change('src/a.ts', T0 + 1000)] });
-    expect(runSummary(run, r, true)).toBeNull();
+    expect(runSummary(run, r, true)).toMatchObject({
+      key: 'run-u1', verdict: 'in-progress', headline: 'Changed a.ts · work in progress',
+    });
+    expect(runSummary(run, r, false)?.key).toBe('run-u1');
     expect(runSummary([], r, false)).toBeNull();
     expect(runSummary(run, null, false)).toBeNull();
     expect(runSummary(run, review(), false)).toBeNull();
@@ -78,6 +81,7 @@ describe('the end of a run (item 41)', () => {
     expect(summary.headline).toBe('Changed a.ts · passing tests reported');
     expect(summary.next).toContain('coverage evidence');
     const html = renderToStaticMarkup(<ReviewPanel
+      project="/fixtures/project"
       status={{ branch: 'main', files: [], ahead: 0, behind: 0 }}
       review={r} refresh={() => {}} onCommand={() => {}}
     />);
@@ -94,12 +98,26 @@ describe('the end of a run (item 41)', () => {
         reportedCoverageFiles: ['src/a.ts', 'src/nested/b.ts'],
       }],
     });
-    const html = renderToStaticMarkup(<ReviewPanel status={{ branch: 'main', files: [], ahead: 0, behind: 0 }}
+    const html = renderToStaticMarkup(<ReviewPanel project="/fixtures/project" status={{ branch: 'main', files: [], ahead: 0, behind: 0 }}
       review={r} refresh={() => {}} onCommand={() => {}} />);
     expect(html).toContain('3 passed · 2 reported files');
     expect(html).toContain('>src/a.ts</li>');
     expect(html).toContain('>src/nested/b.ts</li>');
     expect(runSummary(run, r, false)).toMatchObject({ verdict: 'unchecked', next: expect.stringContaining('files the wrapper reported executing') });
+  });
+
+  test('attributes a canonical edit to this checkout without including changes from a sibling checkout', () => {
+    const project = '/fixtures/project';
+    const file = (name: string) => ({ path: name, status: 'M', staged: false, insertions: 1, deletions: 1 });
+    const html = renderToStaticMarkup(<ReviewPanel project={project}
+      status={{ branch: '', files: [file('src/a.ts'), file('README.md')], ahead: 0, behind: 0 }}
+      review={review({ changes: [change(`${project}/src/a.ts`, T0), change(`${project}-other/README.md`, T0)] })}
+      refresh={() => {}} onCommand={() => {}} isolated />);
+    expect(html).toContain('Task changes · 1');
+    expect(html).toContain('title="src/a.ts"');
+    expect(html).toContain('Other workspace changes · 1');
+    expect(html).not.toContain('title="README.md"');
+    expect(html).not.toContain('Commit changes');
   });
 
   test('red: the newest check after the edits failed, and a fix is the next move', () => {
@@ -141,8 +159,21 @@ describe('the end of a run (item 41)', () => {
     expect(s.headline).toBe('Stopped · changed a.ts so far');
   });
 
-  test('a question waiting on the person is not an ending', () => {
-    expect(runSummary(run, review({ state: 'awaiting_approval', changes: [change('src/a.ts', T0 + 1000)] }), false)).toBeNull();
+  test('a decision waiting on the person keeps the work already done visible', () => {
+    expect(runSummary(run, review({ state: 'awaiting_approval', changes: [change('src/a.ts', T0 + 1000)] }), false))
+      .toMatchObject({ key: 'run-u1', verdict: 'in-progress' });
+  });
+
+  test('reports a README deletion during work and keeps the same summary after it settles', () => {
+    const r = review({ changes: [{ ...change('README.md', T0 + 1000), tools: ['DeleteTool'] }] });
+    expect(runSummary(run, r, true)).toMatchObject({ key: 'run-u1', headline: 'Deleted README.md · work in progress' });
+    expect(runSummary(run, r, false)).toMatchObject({ key: 'run-u1', headline: 'Deleted README.md' });
+    const panel = (pendingCheck?: string) => renderToStaticMarkup(<ReviewPanel
+      project="/fixtures/project" status={null} review={r} pendingCheck={pendingCheck}
+      refresh={() => {}} onCommand={() => {}}
+    />);
+    expect(panel()).toContain('No build or test needed');
+    expect(panel('npm test')).toContain('Needs verification');
   });
 
   test('the line says it in words beside the icon, and opens Review', () => {
@@ -159,7 +190,7 @@ describe('the end of a run (item 41)', () => {
 
   test('the app ends the conversation on it', () => {
     const app = fs.readFileSync(path.join(__dirname, '../renderer/src/App.tsx'), 'utf8');
-    expect(app).toContain('const runEnd = useMemo(() => runSummary(state.items, state.review, busy, state.history?.lastUser, pendingCheck)');
+    expect(app).toContain('const runEnd = useMemo(() => runSummary(state.items, freshReview, busy, state.history?.lastUser, pendingCheck)');
     expect(app).toMatch(/summary=\{runEnd\}\s*onReview=\{\(\) => openInspector\('review'\)\}/);
   });
 });

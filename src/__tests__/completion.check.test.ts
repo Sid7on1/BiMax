@@ -9,6 +9,7 @@ import {
   ASK_FOR_CHECK, CompletionChecks, __setCompletionChecks, changesFiles, isTestFile, type CommandRunner,
 } from '../outcome/completion.check';
 import { createCompletionCheckTool } from '../tools/implementations/completion.check.tool';
+import { createDeleteTool } from '../tools/implementations/file.tool';
 
 /**
  * Backlog F3: "done" means a stated check passed. A task ended "completed" whenever a turn finished without an error,
@@ -272,11 +273,56 @@ describe('through the agent loop', () => {
     return { tools, shell };
   }
 
-  async function run(loop: AgentLoop): Promise<string> {
+  async function run(loop: AgentLoop, cwd?: string, prompt = 'Fix the rounding in billing/charge.ts.'): Promise<string> {
     let out = '';
-    for await (const chunk of loop.execute([{ role: 'user', content: 'Fix the rounding in billing/charge.ts.' }] as any, 'system', {})) out += chunk;
+    for await (const chunk of loop.execute([{ role: 'user', content: prompt }] as any, 'system', {}, cwd ? { cwd } : undefined)) out += chunk;
     return out;
   }
+
+  test('an approved standalone deletion settles from the exact path with no shell or planning round', async () => {
+    const file = path.join(dir, 'README.md');
+    fs.writeFileSync(file, '# Disposable fixture');
+    const checks = checksFor();
+    __setCompletionChecks(checks);
+    checks.beginTurn();
+    const { tools, shell } = registry([]);
+    const approveTaskExecution = jest.fn().mockResolvedValue(undefined);
+    tools.register(createDeleteTool({ approveTaskExecution } as any));
+    const { llm, seen } = scripted([
+      { tool: 'DeleteTool', args: { path: 'README.md' } },
+      'Deleted README.md.',
+    ]);
+    const out = await run(new AgentLoop(llm, tools), dir, 'Delete README.md.');
+    expect(fs.existsSync(file)).toBe(false);
+    expect(approveTaskExecution).toHaveBeenCalledTimes(1);
+    expect(seen).toHaveLength(2);
+    expect(shell).toEqual([]);
+    expect(out).toContain('Completion check passed: README.md is absent');
+    expect(checks.snapshot()).toMatchObject({ state: 'passed', checks: [], results: [{ check: { kind: 'absent', path: 'README.md' }, ok: true }] });
+  });
+
+  test('a replacement at the deleted path fails the automatic check, even if it is a dangling symlink', async () => {
+    const checks = checksFor();
+    checks.beginTurn();
+    const file = path.join(dir, 'README.md');
+    checks.noteChange('README.md', file);
+    fs.symlinkSync('does-not-exist', file);
+    expect(await checks.settle(runner([]), dir)).toEqual({ end: expect.stringContaining('Could not confirm that README.md is absent') });
+    expect(checks.snapshot().state).toBe('failed');
+  });
+
+  test('a removal does not replace a separately configured check or grade a mixed edit', async () => {
+    const checks = checksFor();
+    checks.beginTurn();
+    const file = path.join(dir, 'README.md');
+    checks.noteChange('README.md', file);
+    checks.noteChange('src/main.ts');
+    const shell = runner([0]);
+    expect(await checks.settle(shell, dir)).toEqual({ continue: ASK_FOR_CHECK });
+    checks.set([{ kind: 'command', command: 'npm test' }]);
+    await checks.settle(shell, dir);
+    expect(shell.calls).toEqual(['npm test']);
+  });
 
   test('a task that edits is asked for a check, fails it, fixes the cause and ends only when the engine sees it pass', async () => {
     const checks = checksFor();

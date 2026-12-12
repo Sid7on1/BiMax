@@ -6,10 +6,11 @@ import {
 } from 'lucide-react';
 import { cn } from '../lib/cn';
 import { DiffView } from './DiffView';
+import { IsolatedHandoff } from './IsolatedHandoff';
 import { SeedMenu, SeedMenuItem } from './ui/morph/SeedMenu';
 import { SingleFlightRefresh } from '../refresh.controller';
 import type { GitStatusResult, GitCommitEntry } from '../global';
-import { freshTestReport, type ReviewSnapshot, type ReviewStateName, type UiSnapshotCheckpoint } from '../protocol';
+import { freshTestReport, requiresBuildVerification, type ReviewSnapshot, type ReviewStateName, type UiSnapshotCheckpoint } from '../protocol';
 
 function relTs(ts: number): string {
   const s = Math.round((Date.now() - ts) / 1000);
@@ -52,14 +53,17 @@ function TaskReviewSummary({ review, pendingCheck, recordedCheck, openDiff }: {
   const completedTodos = review.todos.filter((t) => t.status === 'completed').length;
   const state = pendingCheck && !pending.length ? 'unverified' : review.state;
   const scopedCheck = state === 'unverified' && !pendingCheck && recordedCheck;
+  const noBuildNeeded = state === 'unverified' && !pendingCheck && !scopedCheck && !reported && review.changes.length > 0
+    && review.changes.every(change => !requiresBuildVerification(change.file));
 
   return (
     <section className="mb-3 shrink-0 rounded-lg border border-line bg-raise/70 p-2.5">
       <div className="flex items-start gap-2">
-        <span className="mt-0.5"><ReviewStateIcon state={state} /></span>
+        <span className="mt-0.5">{noBuildNeeded ? <Check size={14} className="text-dim" /> : <ReviewStateIcon state={state} />}</span>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span className="font-medium text-ink">{scopedCheck ? 'Working-tree coverage unconfirmed'
+              : noBuildNeeded ? 'No build or test needed'
               : !pendingCheck && reported ? 'Passing tests reported' : STATE_LABEL[state]}</span>
             {pending.length > 0 && <span className="rounded-full bg-amber/12 px-1.5 py-0.5 text-[9.5px] font-medium text-amber">{pending.length} pending</span>}
           </div>
@@ -70,6 +74,11 @@ function TaskReviewSummary({ review, pendingCheck, recordedCheck, openDiff }: {
         </div>
       </div>
 
+      {review.persistence && <p role={review.persistence === 'pending' ? 'status' : 'alert'} className="mt-2 text-[11px] text-amber">
+        {review.persistence === 'pending' ? 'Saving Review…'
+          : review.persistence === 'unreadable' ? 'Saved Review could not be read. Bimax kept the original record.'
+            : 'Review could not be saved. This session may contain newer results than the saved record.'}
+      </p>}
       {review.interrupted && (
         <div className="mt-2 flex items-start gap-1.5 rounded-md border border-amber/25 bg-amber/8 px-2 py-1.5 text-[10.5px] leading-relaxed text-amber">
           <AlertTriangle size={11} className="mt-0.5 shrink-0" />
@@ -118,6 +127,8 @@ function TaskReviewSummary({ review, pendingCheck, recordedCheck, openDiff }: {
                   : <CircleX size={10} className="mt-0.5 shrink-0 text-rust" />}
               <span className="min-w-0 flex-1 truncate text-dim" title={approval.question}>{approval.question}</span>
               <span className="shrink-0 capitalize text-faint">{approval.kind}</span>
+              <span className="shrink-0 text-dim">{!approval.resolution ? 'Pending' : approval.resolution.interrupted ? 'Interrupted'
+                : approval.kind === 'question' ? 'Answered' : approval.resolution.approved ? 'Approved' : 'Declined'}</span>
             </div>
           ))}
         </div>
@@ -132,11 +143,12 @@ function TaskReviewSummary({ review, pendingCheck, recordedCheck, openDiff }: {
             return (
               <div key={`${verification.at}-${verification.command}`} className="py-0.5 text-[10.5px]">
                 <div className="flex flex-wrap items-start gap-x-1.5 gap-y-0.5">
-                  {verification.ok ? <CircleCheck size={10} className="mt-0.5 shrink-0 text-moss" /> : <CircleX size={10} className="mt-0.5 shrink-0 text-rust" />}
+                  {!verification.stale && (verification.ok ? <CircleCheck size={10} className="mt-0.5 shrink-0 text-moss" /> : <CircleX size={10} className="mt-0.5 shrink-0 text-rust" />)}
                   <code className="min-w-0 flex-1 basis-32 text-dim [overflow-wrap:anywhere]">{verification.command}</code>
                   <span className="shrink-0 text-faint">
-                    {verification.reportedPasses !== undefined ? `${verification.reportedPasses} passed · ${scope}`
-                      : verification.repoWide ? 'repo-wide' : `${verification.coveredFiles.length} file${verification.coveredFiles.length === 1 ? '' : 's'}`}
+                    {verification.stale ? `Out of date · previously ${verification.ok ? 'passed' : 'failed'}`
+                      : verification.reportedPasses !== undefined ? `${verification.reportedPasses} passed · ${scope}`
+                      : `${verification.ok ? 'Passed' : 'Failed'} · ${verification.repoWide ? 'repo-wide' : `${verification.coveredFiles.length} file${verification.coveredFiles.length === 1 ? '' : 's'}`}`}
                   </span>
                   <span className="shrink-0 text-faint">{relTs(verification.at)}</span>
                 </div>
@@ -166,8 +178,10 @@ function TaskReviewSummary({ review, pendingCheck, recordedCheck, openDiff }: {
  * attribution pipeline observe them. Narrow-pane layout: file list ⇄ full-pane diff.
  */
 export function ReviewPanel({
-  status, review, pendingCheck, recordedCheck, refresh, onCommand, checkpoints, activity,
+  project, status, review, pendingCheck, recordedCheck, refresh, onCommand, checkpoints, activity, isolated, threadId,
 }: {
+  project: string;
+  threadId?: string | null;
   status: GitStatusResult | null;
   review: ReviewSnapshot | null;
   pendingCheck?: string;
@@ -176,6 +190,7 @@ export function ReviewPanel({
   onCommand: (cmd: string) => void;
   checkpoints?: UiSnapshotCheckpoint[];
   activity?: React.ReactNode;
+  isolated?: boolean;
 }): React.ReactElement {
   const [selected, setSelected] = useState<string | null>(null);
   const [diff, setDiff] = useState<{ path: string; text: string | null }>();
@@ -259,7 +274,13 @@ export function ReviewPanel({
   }
 
   const dirty = status.files.length;
-  const attributedPaths = new Set((review?.changes ?? []).map((change) => change.file).filter((file) => file && file !== '(unattributed)'));
+  const prefix = `${project}/`;
+  const attributedPaths = new Set((review?.changes ?? []).flatMap(({ file }) => {
+    if (!file || file === '(unattributed)') return [];
+    // Exact edits can record canonical absolute paths while Git reports project-relative paths.
+    if (file.startsWith(prefix)) return [file.slice(prefix.length)];
+    return file.startsWith('/') ? [] : [file.replace(/^\.\//, '')];
+  }));
   const taskFiles = review ? status.files.filter((file) => attributedPaths.has(file.path)) : status.files;
   const otherFiles = review ? status.files.filter((file) => !attributedPaths.has(file.path)) : [];
   const canCheckpoint = review?.state === 'verified' && !pendingCheck;
@@ -297,7 +318,7 @@ export function ReviewPanel({
             from a `transform-origin` corner and had no idea where on screen it was; the v2 surface
             measures the seed and flips itself, which is the same reason this one is correct when
             the inspector is dragged short enough that "down" no longer fits. */}
-        <SeedMenu
+        {isolated ? <span className="flex items-center gap-1.5 text-xs text-dim"><GitBranch size={12} aria-hidden />Isolated checkout</span> : <SeedMenu
           label="Switch branch"
           trigger={() => (
             <span
@@ -331,7 +352,7 @@ export function ReviewPanel({
               />
             </>
           )}
-        </SeedMenu>
+        </SeedMenu>}
         {(status.ahead > 0 || status.behind > 0) && (
           <span className="flex items-center gap-0.5 text-[10.5px] text-faint tabular-nums">
             {status.ahead > 0 && <><ArrowUp size={10} />{status.ahead}</>}
@@ -347,7 +368,7 @@ export function ReviewPanel({
         </button>
       </div>
 
-      {newBranch !== null && (
+      {!isolated && newBranch !== null && (
         <form
           className="mb-3 flex shrink-0 items-center gap-1.5"
           onSubmit={(e) => {
@@ -481,7 +502,10 @@ export function ReviewPanel({
         )}
       </div>
 
-      <details className="mt-2 shrink-0 border-t border-line pt-2">
+      {isolated && threadId && dirty > 0 && (
+        <div className="flex shrink-0 justify-end border-t border-line pt-2"><IsolatedHandoff threadId={threadId} /></div>
+      )}
+      {!isolated && <details className="mt-2 shrink-0 border-t border-line pt-2">
         <summary className="w-fit cursor-pointer rounded-sm pb-1 text-xs text-dim focus-visible:outline-2 focus-visible:outline-ember">
           Commit changes
         </summary>
@@ -521,7 +545,7 @@ export function ReviewPanel({
           {otherFiles.length > 0 ? 'Commit entire working tree' : `Commit ${dirty > 0 ? `${dirty} file${dirty === 1 ? '' : 's'}` : ''}`}
         </button>
       </form>
-      </details>
+      </details>}
     </div>
   );
 }

@@ -9,7 +9,7 @@ import { Logger } from '../utils/logger';
 
 let enabled = false;
 export function setGitAutoCommitEnabled(v: boolean): void { enabled = v; }
-export function isGitAutoCommitEnabled(): boolean { return enabled; }
+export function isGitAutoCommitEnabled(): boolean { return enabled && process.env.BIMAX_ISOLATED_PROJECT !== '1'; }
 
 const EDIT_TOOLS = ['EditFileTool', 'WriteFileTool', 'MultiEditTool'];
 export const GIT_AUTOCOMMIT_TOOLS = EDIT_TOOLS;
@@ -26,7 +26,7 @@ function editedPaths(args: any): string[] {
 
 /** PostToolUse handler: commit the just-made edit when auto-commit is enabled. */
 export async function gitAutoCommitHook(toolName: string, args: any, result: any, context: any): Promise<void> {
-  if (!enabled) return;
+  if (!isGitAutoCommitEnabled()) return;
   // Skip when the edit didn't actually apply (rejected/cancelled/error result strings).
   if (typeof result === 'string' && /\b(rejected|cancelled|Error|blocked)\b/i.test(result)) return;
 

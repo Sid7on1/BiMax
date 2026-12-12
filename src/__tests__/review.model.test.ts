@@ -1,4 +1,6 @@
 import path from 'node:path';
+import os from 'node:os';
+import fs from 'node:fs';
 import { compareModuleExports } from '../review/module.exports';
 import {
   ReviewFacts, deriveReviewState, emptyFacts, readsAsApproved, toSnapshot,
@@ -6,6 +8,48 @@ import {
 import { ReviewManager } from '../review/review.manager';
 import { ToolCallEntry } from '../engine/events';
 import { requiresBuildVerification } from '../review/verification.scope';
+import * as session from '../engine/session';
+import * as recorder from '../engine/session.recorder';
+
+test('failed Review writes keep the last saved record and expose an unsaved state until retry', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bimax-review-persistence-'));
+  const file = path.join(dir, 'review-test.review.json');
+  const sessionDir = jest.spyOn(session, 'sessionDir').mockReturnValue(dir);
+  const current = jest.spyOn(recorder, 'getSessionRecorder')
+    .mockReturnValue({ currentId: () => 'review-test' } as NonNullable<ReturnType<typeof recorder.getSessionRecorder>>);
+  const first = new ReviewManager();
+  const reopened = new ReviewManager();
+  const unreadable = new ReviewManager();
+  try {
+    first.syncSession();
+    first.onChange({ tool: 'EditFileTool', file: 'src/a.ts' });
+    first.saveNow();
+    const saved = fs.readFileSync(file, 'utf8');
+    expect(first.snapshot().persistence).toBeUndefined();
+    first.onChange({ tool: 'EditFileTool', file: 'src/b.ts' });
+    expect(first.snapshot().persistence).toBe('pending');
+    const failedWrite = jest.spyOn(require('fs'), 'renameSync').mockImplementationOnce(() => {
+      throw new Error('simulated interrupted atomic rename');
+    });
+    try { first.saveNow(); } finally { failedWrite.mockRestore(); }
+    expect(first.snapshot().persistence).toBe('unsaved');
+    expect(fs.readFileSync(file, 'utf8')).toBe(saved);
+    first.saveNow();
+    expect(first.snapshot().persistence).toBeUndefined();
+    reopened.syncSession();
+    expect(reopened.snapshot().changes.map(change => change.file)).toEqual(['src/a.ts', 'src/b.ts']);
+    reopened.shutdown();
+    fs.writeFileSync(file, '{incomplete');
+    unreadable.syncSession();
+    expect(unreadable.snapshot().persistence).toBe('unreadable');
+    unreadable.saveNow();
+    expect(fs.readFileSync(file, 'utf8')).toBe('{incomplete');
+  } finally {
+    sessionDir.mockRestore();
+    current.mockRestore();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 function facts(): ReviewFacts {
   return emptyFacts('thread-1');

@@ -368,6 +368,8 @@ function onEvent(state: EngineUiState, name: string, args: any[]): EngineUiState
               input: String(e.input ?? ''),
               output: String(e.output ?? ''),
               status: e.status === 'error' ? 'error' : 'success',
+              ...(Number.isInteger(e.exitCode) ? { exitCode: e.exitCode } : {}),
+              ...(e.commandRunning === true ? { commandRunning: true as const } : {}),
               startTime: String(e.startTime ?? e.timestamp ?? ''),
               endTime: e.endTime ? String(e.endTime) : undefined,
               parentId: e.parentId ? String(e.parentId) : undefined,

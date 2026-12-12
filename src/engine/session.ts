@@ -36,7 +36,9 @@ export function foldEntries(entries: MessageEntry[]): Array<{ message: Message; 
   (entries as any[]).forEach((e, index) => {
     if (e?.role === 'tool') {
       if (!toolNotes.length) notesFrom = index;
-      toolNotes.push(`[used ${e.toolName ?? 'tool'}(${String(e.input ?? '').slice(0, 200)}) → ${String(e.output ?? '').slice(0, 800)}]`);
+      const command = e.toolName === 'BashTool' ? e.commandRunning ? 'background launch, exit unknown. '
+        : Number.isInteger(e.exitCode) ? `exit ${e.exitCode}. ` : 'exit unknown. ' : '';
+      toolNotes.push(`[used ${e.toolName ?? 'tool'}(${String(e.input ?? '').slice(0, 200)}) → ${command}${String(e.output ?? '').slice(0, 800)}]`);
       return;
     }
     if (e?.role !== 'user' && e?.role !== 'assistant') return; // drop system/UI dividers
@@ -59,7 +61,7 @@ export function foldEntries(entries: MessageEntry[]): Array<{ message: Message; 
       out.push({ message: { role: 'assistant', content: drainNotes() }, from: notesStart });
     }
     if (!text.trim()) return; // skip empty turns the model can't use
-    out.push({ message: { role: e.role, content: text }, from });
+    out.push({ message: { role: e.role, content: text, ...(e.role === 'user' ? { origin: e.origin === 'steering' ? 'steering' : 'human' } : {}) }, from });
   });
   if (toolNotes.length > 0) {
     const notesStart = notesFrom;

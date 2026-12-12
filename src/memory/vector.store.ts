@@ -818,10 +818,12 @@ export class VectorStore {
     this.recencyTimer = setTimeout(() => {
       this.recencyTimer = null;
       if (!this.recencyDirty) return;
-      this.mutateStore(async () => {
-        await this.saveStore();
+      // A project can disappear while this timer is pending. Do not create a new
+      // transaction directory or an empty memory store just to persist a read hint.
+      fs.access(this.STORE_PATH).then(() => this.mutateStore(async () => {
+        if (this.diskIdentity !== null && this.store.length) await this.saveStore();
         this.recencyDirty = false;
-      }).catch(() => {
+      })).catch(() => {
         // Keep the dirty bit: the next retrieval or write gets another chance to persist it.
         this.recencyDirty = true;
       });

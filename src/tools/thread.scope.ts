@@ -31,7 +31,7 @@ export async function enforceThreadScope(args: any, cwd: string): Promise<void> 
   };
   await check(cwd);
   for (const key of ['path','file','filePath','directory','cwd','source','destination','targetPath']) await check(args?.[key]);
-  for (const edit of args?.edits ?? []) await check(edit.path);
+  if (Array.isArray(args?.edits)) for (const edit of args.edits) await check(edit?.path);
   for (const block of args?.spec?.blocks ?? []) if (block.kind === 'image') await check(block.path);
   for (const slide of args?.spec?.slides ?? []) if (slide.image) await check(slide.image.path);
 }

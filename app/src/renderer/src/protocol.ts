@@ -33,6 +33,7 @@ export interface EngineCatalog {
 
 /** The engine settings the wire exposes (allowlist lives in headless.entry.ts). */
 export interface EngineConfig {
+  settingSources?: Record<string, 'default' | 'global' | 'project' | 'env'>;
   model?: string;
   liteModel?: string;
   fallbackModel?: string;
@@ -71,6 +72,8 @@ export interface EngineConfig {
 // --- Event payloads --------------------------------------------------------------------------
 
 export interface ToolCallEntry {
+  exitCode?: number;
+  commandRunning?: true;
   parts?: import('../../../../src/protocol/protocol').PresentationPart[];
   id: string;
   activityId?: string;
@@ -168,6 +171,7 @@ export interface ReviewChange {
   edits: number;
   lastCallId?: string;
   lastAt: number;
+  generation?: number;
 }
 
 export interface ReviewVerification {
@@ -179,9 +183,13 @@ export interface ReviewVerification {
   coveredFiles: string[];
   repoWide: boolean;
   at: number;
+  generation?: number;
+  workspaceRevision?: string;
+  stale?: boolean;
 }
 
 export interface ReviewSnapshot {
+  persistence?: 'pending' | 'unsaved' | 'unreadable';
   sessionId: string;
   state: ReviewStateName;
   nextAction: string;

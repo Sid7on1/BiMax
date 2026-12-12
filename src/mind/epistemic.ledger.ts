@@ -1,4 +1,5 @@
 import { stateDir } from '../utils/state.dir';
+import { hasUncertainPipelineExit } from '../tools/shell.readonly';
 import * as fs from 'fs';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
@@ -74,6 +75,8 @@ export function isPythonUnittestCommand(command: string): boolean {
 }
 
 export function isEvidenceCommand(command: string): boolean {
+  if (!command || hasUncertainPipelineExit(command)) return false;
+  if (/^(?:(?:npm|pnpm|yarn) run (?:lint|typecheck)|(?:\.\/)?node_modules\/\.bin\/eslint|eslint)(?: +[\w./@+=:-]+)*$/.test(command.trim())) return true;
   const c = (command || '').toLowerCase();
   if (isPythonUnittestCommand(command) || /\b(node\s+--test|bun\s+test)\b/.test(c)) return true;
   return /\b(npm (run )?(test|build)|npx? (tsc|jest|vitest|eslint)|yarn (test|build)|pnpm (test|build)|go (build|test|vet)|cargo (build|test|check)|pytest|tsc\b|jest\b|vitest\b|make (test|build|check))\b/.test(c);

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { GeneratedSourceNavigator } from '../core/generated.source';
@@ -37,6 +37,20 @@ test('generated artifact inspection follows tracked imports to the Expo source a
     expect(navigator.inspect('ReadFileTool', { path: artifact }, root, root, `Inspect ${artifact}`)).toBeUndefined();
     expect(navigator.inspect('ReadFileTool', { path: 'mobile/app/chat/[id].tsx' }, root, root, prompt)).toBeUndefined();
     expect(navigator.inspect('BashTool', { command: 'npm run build' }, root, root, prompt)).toBeUndefined();
+    expect(navigator.inspect('BashTool', { command: `cat ${artifact} && touch side-effect` }, root, root, prompt)).toBeUndefined();
     expect(execFileSync('git', ['diff', '--exit-code'], { cwd: root, encoding: 'utf8' })).toBe('');
+    unlinkSync(path.join(root, artifact));
+    const fresh = new GeneratedSourceNavigator();
+    const missingGuide = await fresh.inspect('GlobTool', { pattern: artifact }, root, root, prompt);
+    expect(missingGuide).toContain('absent from the checkout');
+    expect(missingGuide).toContain('mobile/app/chat/[id].tsx');
+    const navigation = new GeneratedSourceNavigator();
+    const read = [{ file: path.join(root, 'mobile/lib/bridge.ts'), hash: 'fixture',
+      text: 'import renderer from "../generated/transcript.json";' }];
+    expect(await navigation.fromExcerpts(read, root, `Inspect ${artifact}`)).toBeUndefined();
+    expect(await navigation.fromExcerpts(read, root, prompt)).toEqual(missingGuide);
+    expect(await navigation.fromExcerpts(read, root, prompt)).toBeUndefined();
+    expect(await navigation.inspect('ReadFileTool', { path: artifact }, root, root, prompt)).toEqual(missingGuide);
+    expect(fresh.inspect('ReadFileTool', { path: artifact }, root, root, `Inspect ${artifact}`)).toBeUndefined();
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

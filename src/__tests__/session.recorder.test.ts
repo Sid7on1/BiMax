@@ -186,7 +186,7 @@ describe('messageEntriesToLLM with persisted tool lines', () => {
     ];
     const out = messageEntriesToLLM(entries);
     expect(out).toHaveLength(2);
-    expect(out[0]).toEqual({ role: 'user', content: 'what does foo do?' });
+    expect(out[0]).toEqual({ role: 'user', origin: 'human', content: 'what does foo do?' });
     expect(out[1].role).toBe('assistant');
     expect(out[1].content).toContain('[used read_file(foo.ts) → export function foo() {}]');
     expect(out[1].content).toContain('[used grep(foo() → 3 matches]');

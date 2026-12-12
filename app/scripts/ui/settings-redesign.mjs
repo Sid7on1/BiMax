@@ -4,24 +4,32 @@ import { openRenderer, serveRenderer, WINDOW_SIZES } from './harness.mjs';
 import { baseFixture } from './fixtures.mjs';
 
 const pages = [
+  ['General', 'Interface and notifications'],
+  ['Keyboard shortcuts', 'Show quick task bar'],
   ['Providers', 'Saved provider keys'],
   ['Chat model', 'Reasoning and context'],
   ['Usage & limits', 'Today on this Mac'],
-  ['General', 'Interface and notifications'],
-  ['Account', 'tester@example.com'],
-  ['Phone connection', 'Local pairing'],
-  ['Voice', 'Spoken behavior'],
-  ['Keyboard shortcuts', 'Show quick task bar'],
   ['Agent behavior', 'Git automation'],
   ['Agent safety', 'Shell boundary'],
   ['MCP Servers', 'Official MCP Registry'],
   ['Skills', 'Discover skills'],
   ['Installed', 'Catalog check fixture'],
-  ['Updates', 'Available updates'],
+  ['Extension updates', 'Available updates'],
+  ['Account', 'tester@example.com'],
+  ['Phone connection', 'Local pairing'],
+  ['Voice', 'Spoken behavior'],
   ['Environment', 'Tools on this Mac'],
   ['ML Alchemist', 'Experiment steps'],
   ['Support', 'Hardware resources'],
 ];
+const sections = {
+  General: ['General', 'Keyboard shortcuts'],
+  'Models & usage': ['Chat model', 'Providers', 'Usage & limits'],
+  'Agent defaults': ['Agent safety', 'Agent behavior'],
+  Extensions: ['MCP Servers', 'Skills', 'Installed', 'Extension updates'],
+  'Account & devices': ['Account', 'Phone connection', 'Voice'],
+  Support: ['Support', 'Environment', 'ML Alchemist'],
+};
 
 async function clickLabel(page, selector, label) {
   const handle = await page.waitForFunction((query, text) => [...document.querySelectorAll(query)]
@@ -34,6 +42,7 @@ async function prepareFixture(page) {
   await page.evaluate(() => {
     const harness = window.__bimaxHarness;
     const bridge = window.bimax;
+    harness.fixture.config.settingSources = { reasoningEffort: 'env' };
     const record = (name, payload) => harness.calls.push({ name, payload });
     const project = harness.fixture.project;
     const skill = { name: 'catalog-check', folder: 'catalog-check', scope: 'project', enabled: true, active: true,
@@ -140,18 +149,53 @@ async function prepareFixture(page) {
 const { base, server } = await serveRenderer();
 try {
   for (const size of WINDOW_SIZES.slice(0, 2)) {
-    const fixture = baseFixture({ account: { user: { id: 'fixture-private-id', email: 'tester@example.com', displayName: 'Test Account' } } });
+    const fixture = baseFixture({
+      recentProjects: [],
+      account: { user: { id: 'fixture-private-id', email: 'tester@example.com', displayName: 'Test Account' } },
+    });
+    Object.assign(fixture.catalog.providers[0], { hasKey: false, keyCount: 0, keyHint: '' });
     const { browser, page, pageErrors } = await openRenderer({ base, fixture, size });
-    const openPage = label => clickLabel(page, '.settings-nav-item', label);
+    const openPage = async label => {
+      const section = Object.keys(sections).find(key => sections[key].includes(label));
+      await clickLabel(page, '.settings-nav-item', section);
+      await clickLabel(page, '.settings-subnav-item', label);
+    };
     try {
       await page.waitForSelector('.project-welcome');
+      await page.evaluate(() => {
+        const bridge = window.bimax;
+        bridge.getProject = async () => '';
+        bridge.providers.localModels = async () => {
+          const model = { id: 'local-fixture', label: 'Local fixture', servable: true };
+          return { servable: [model], runtimes: [{ id: 'fixture', label: 'Local runtime', running: true,
+            installed: true, baseURL: 'http://127.0.0.1:11434/v1', models: [model] }] };
+        };
+      });
+      await clickLabel(page, '.welcome-actions button', 'Set up a model');
+      await page.waitForFunction(() => [...document.querySelectorAll('[role="dialog"] button')].some(button =>
+        button.textContent.trim() === 'Use' && button.disabled));
+      await clickLabel(page, '[aria-label="NVIDIA NIM keys"]', 'Add key');
+      await page.type('textarea[placeholder="NVIDIA_API_KEY"]', 'fixture-key');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => [...document.querySelectorAll('[role="dialog"] [role="status"]')].some(status =>
+        status.textContent.includes('Provider saved. Open a project to choose a model.')));
+      assert.equal(await page.evaluate(() => window.__bimaxHarness.calls.filter(call => call.name === 'providers.configure').length), 1);
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('[role="dialog"]', { hidden: true });
+      await page.waitForSelector('.project-welcome');
+      await page.evaluate(() => { window.bimax.getProject = async () => window.__bimaxHarness.fixture.project; });
       await prepareFixture(page);
       await page.waitForSelector('#sidebar-profile');
       await page.click('#sidebar-profile');
       await clickLabel(page, '[role="menu"][aria-label="Profile"] button', 'Settings');
       await page.waitForSelector('.settings-shell');
+      assert.equal(await page.$eval('.settings-heading h2', node => node.textContent), 'General');
+      assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Search settings');
+      await page.type('[aria-label="Search settings"]', 'sandbox');
+      await page.waitForFunction(() => document.querySelector('.settings-search-results')?.textContent.includes('Agent safety'));
+      await page.click('[aria-label="Clear search"]');
       const routes = await page.$$eval('.settings-nav-item', nodes => nodes.map(node => node.textContent.trim()));
-      assert.deepEqual(routes, pages.map(([label]) => label));
+      assert.deepEqual(routes, Object.keys(sections));
       for (const [label, expected] of pages) {
         await openPage(label);
         await page.waitForFunction((heading, copy) =>
@@ -169,6 +213,14 @@ try {
           await page.screenshot({ path: join(process.env.BIMAX_SETTINGS_SHOTS, `${size.name}-${label.split(' ')[0]}.png`) });
         }
       }
+
+      await openPage('Agent safety');
+      assert.equal(await page.$eval('.settings-page-scope', node => node.textContent), 'Default for projects');
+      await page.waitForSelector('[aria-label="Sandboxed shell"]:disabled[aria-checked="true"]');
+      await openPage('Chat model');
+      await page.waitForFunction(() => [...document.querySelectorAll('.settings-row')].some(row =>
+        row.textContent.includes('Set at launch') && row.querySelector('select:disabled')));
+      await openPage('Support');
 
       await clickLabel(page, '.settings-page button', 'Engine log');
       await page.waitForFunction(() => document.querySelector('.settings-page pre')?.textContent === 'Fixture diagnostic entry.');
@@ -292,7 +344,7 @@ try {
       await page.waitForFunction(() => [...document.querySelectorAll('form[aria-label="Token limits"] input')]
         .map(node => node.value).join(',') === '1680,420');
       assert.deepEqual(pageErrors, []);
-      console.log(`PASS ${size.name}: 17 Settings pages, extension discovery, Skills import, MCP approval and disconnect`);
+      console.log(`PASS ${size.name}: first-run model setup, six Settings sections, all 17 pages, extension discovery and approvals`);
     } catch (error) {
       console.error(size.name, pageErrors, (await page.evaluate(() => document.body.innerText)).slice(0, 420));
       throw error;

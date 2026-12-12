@@ -134,6 +134,14 @@ describe('config scopes — the contamination class', () => {
 });
 
 describe('config scopes — file integrity', () => {
+  it('a durable settings write rejects corrupt contents and preserves the original bytes', async () => {
+    const { saveConfig } = freshConfigModule();
+    const corrupt = '{"theme":"dark","model":';
+    await fs.writeFile(cfgPath, corrupt);
+    await expect(saveConfig({ theme: 'light' }, { requirePersistence: true })).rejects.toThrow();
+    expect(await fs.readFile(cfgPath, 'utf8')).toBe(corrupt);
+  });
+
   it('MALFORMED EXISTING CONFIG is preserved (not silently destroyed) and defaults apply', async () => {
     await fs.writeFile(cfgPath, '{"model": "user/persisted-mo…TRUNCATED');
     const { loadConfig, DEFAULTS } = freshConfigModule();

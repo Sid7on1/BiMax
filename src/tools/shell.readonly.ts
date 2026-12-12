@@ -88,6 +88,11 @@ function splitPipeline(command: string, inspectList = false): string[] | null {
   return segments;
 }
 
+/** A pipeline (or || fallback) can report success even if the check itself failed. */
+export function hasUncertainPipelineExit(command: string): boolean {
+  return command.includes('|') && splitPipeline(command)?.length !== 1;
+}
+
 /** Naive whitespace tokenization, with surrounding quotes stripped from each token. */
 function tokenize(segment: string): string[] {
   const tokens = segment.trim().match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];

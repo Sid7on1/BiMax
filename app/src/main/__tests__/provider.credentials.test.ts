@@ -39,7 +39,7 @@ describe('provider credential startup', () => {
   });
 
   test('offers NVIDIA for Kimi K3 and omits the retired StepFun route', () => {
-    (existsSync as jest.Mock).mockReturnValue(false);
+    (readFileSync as jest.Mock).mockImplementation(() => { throw Object.assign(new Error('Missing file'), { code: 'ENOENT' }); });
     let isolated!: typeof import('../provider.credentials');
     jest.isolateModules(() => { isolated = require('../provider.credentials'); });
 
@@ -117,6 +117,29 @@ describe('provider key pools', () => {
     expect(store.providerCredentialEnvironment().BIMAX_DESKTOP_PROVIDER_BASE_URL).toBe('https://proxy.example.com/v1');
     store.configureProviderCredential({ name: 'anthropic', apiKey: 'sk-ant-cccccccc' });
     expect(store.providerCredentialEnvironment().BIMAX_DESKTOP_PROVIDER_BASE_URL).toBeUndefined();
+    store.configureProviderCredential({ name: 'openai' });
+    expect(store.providerCredentialEnvironment().BIMAX_DESKTOP_PROVIDER_BASE_URL).toBe('https://proxy.example.com/v1');
+    store.configureProviderCredential({ name: 'openai', baseURL: '' });
+    expect(reload().providerCredentialEnvironment().BIMAX_DESKTOP_PROVIDER_BASE_URL).toBeUndefined();
+  });
+
+  test('a failed save keeps the previous bytes, in-memory pool and active provider', () => {
+    store.configureProviderCredential({ name: 'nvidia', apiKey: 'nvapi-first-key-0001' });
+    const before = disk();
+    encryptString.mockImplementationOnce(() => { throw new Error('Simulated Keychain write failure'); });
+    expect(() => store.configureProviderCredential({ name: 'openai', apiKey: 'sk-second-bbbbbbbb' })).toThrow();
+    expect(disk()).toBe(before);
+    expect(store.providerCredentialEnvironment()).toMatchObject({ BIMAX_DESKTOP_PROVIDER: 'nvidia', NVIDIA_API_KEY: 'nvapi-first-key-0001' });
+    expect(store.providerCredentialEnvironment().OPENAI_API_KEY).toBeUndefined();
+  });
+
+  test('an unavailable encrypted store cannot be replaced as though it were empty', () => {
+    store.configureProviderCredential({ name: 'nvidia', apiKey: 'nvapi-first-key-0001' });
+    const before = disk();
+    const fresh = reload();
+    isEncryptionAvailable.mockReturnValueOnce(false);
+    expect(() => fresh.configureProviderCredential({ name: 'openai', apiKey: 'sk-second-bbbbbbbb' })).toThrow(/unavailable/i);
+    expect(disk()).toBe(before);
   });
 
   test('removes exactly the key it was asked to remove', () => {

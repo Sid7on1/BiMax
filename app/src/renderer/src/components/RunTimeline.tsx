@@ -77,11 +77,19 @@ export function RunTimeline({ threadId, needsInput, onReview, onEvidence, compac
       const msg = event as Outbound;
       if (owner === threadId && msg?.t === 'event' && msg.name === 'run_checkpoint_changed') refresh();
     });
+    const offFiles = window.bimax.files.onChanged(refresh);
     void window.bimax.threads.list().then((list: ThreadList) => { if (!listed) updateQueue(list); }).catch(() => {});
     requestRefresh.current = refresh;
     refresh();
-    return () => { live = false; off(); offCheckpoint(); };
+    return () => { live = false; off(); offCheckpoint(); offFiles(); };
   }, [threadId]);
+
+  const watchReceipt = !!run?.verification || !!run?.verificationStale;
+  useEffect(() => {
+    if (!watchReceipt) return;
+    const poll = setInterval(() => requestRefresh.current(), 4000);
+    return () => clearInterval(poll);
+  }, [watchReceipt]);
 
   const recordedCheck = run?.status === 'completed' && !!run.verification;
   useEffect(() => {
@@ -174,8 +182,9 @@ export function RunTimeline({ threadId, needsInput, onReview, onEvidence, compac
           <ul className="mt-1 divide-y divide-line">
             {checks.map(step => <li key={step.id} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 py-1.5">
               <code className="min-w-0 flex-1 basis-28 [overflow-wrap:anywhere]">{step.label}</code>
-              <span className={step.exitCode === 0 ? 'text-moss' : step.exitCode !== undefined ? 'text-rust' : 'text-dim'}>
-                {step.exitCode === 0 && step.passedTests !== undefined ? testsPassed(step.passedTests)
+              <span className={step.exitCode === 0 && !run.verificationStale ? 'text-moss' : step.exitCode && step.exitCode !== 0 ? 'text-rust' : 'text-dim'}>
+                {run.verificationStale && step.exitCode === 0 ? 'Out of date · previously exited 0'
+                  : step.exitCode === 0 && step.passedTests !== undefined ? testsPassed(step.passedTests)
                   : step.exitCode === 0 && step.checkConfirmed ? 'Confirmed · Exit 0'
                   : step.exitCode !== undefined ? `Exit ${step.exitCode}`
                     : step.state === 'started' ? active ? 'Running' : 'Result pending' : 'Result unavailable'}
@@ -226,7 +235,8 @@ export function RunTimeline({ threadId, needsInput, onReview, onEvidence, compac
               <span className="min-w-0 flex-1 basis-40 [overflow-wrap:anywhere]">
                 <span className="text-dim">{step.retryOf ? 'Verification retry' : step.verifying ? 'Verification' : STEP[step.kind]} · </span>{step.label}
               </span>
-              <span className="text-dim">{step.passedTests ? testsPassed(step.passedTests) : step.checkConfirmed ? 'Check passed' : step.exitCode !== undefined ? `Exit ${step.exitCode}`
+              <span className="text-dim">{run?.verificationStale && step.exitCode === 0 ? 'Out of date · previously exited 0'
+                : step.passedTests ? testsPassed(step.passedTests) : step.checkConfirmed ? 'Check passed' : step.exitCode !== undefined ? `Exit ${step.exitCode}`
                 : step.state === 'started' ? (active ? 'Started' : 'Outcome unknown')
                   : step.state === 'interrupted' ? 'Interrupted' : step.state === 'failed' ? 'Failed' : 'Finished'}</span>
             </li>)}

@@ -8,7 +8,7 @@ import { saveApiKeyToEnv } from '../engine/env.loader';
 import { MODEL_CATALOG } from '../engine/models';
 import { capabilitiesFor } from '../core/capabilities';
 import { completeInput } from './completions';
-import { getConfig, saveConfig } from '../engine/config';
+import { configSource, getConfig, saveConfig } from '../engine/config';
 import { globalSkillService } from '../skills/skill.service';
 import { DesktopMcpSettings } from '../mcp/desktop.settings';
 import { McpSignInRequired } from '../mcp/oauth';
@@ -31,7 +31,8 @@ export function buildHostHandlers(deps: { session: HeadlessSession; graphStore: 
   // why a read-back of the config FILE is not proof that anything took effect.
   const configWire = createConfigWire({
     getConfig: () => getConfig() as any,
-    saveConfig: (updates) => saveConfig(updates as any),
+    source: configSource,
+    saveConfig: (updates) => saveConfig(updates as any, { requirePersistence: true }),
     llmAdapter,
     // The agent gates Settings switches take effect now, not never (engine/gate.flags.ts).
     applyLive: (patch) => { require('../engine/gate.flags').applyGateFlags(patch); },

@@ -2,9 +2,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { readRunCheckpoint, reconcileRun, recoverVerification, RunRecorder, type RunCheckpoint } from '../core/run.checkpoint';
-import { cancelVerification, runCheckpointVerification } from '../core/run.verification';
+import { approvedRepairTestPasses, cancelVerification, javascriptRepairCommand, runCheckpointVerification } from '../core/run.verification';
 import { validRepairStages } from '../core/run.stages';
 import { setTimeout as delay } from 'node:timers/promises';
+import { captureWorkspaceRevision } from '../review/workspace.revision';
+import { createBashTool } from '../tools/implementations/bash.tool';
+import type { IGovernor } from '../core/interfaces';
+import type { TypedOutcome } from '../tools/outcome';
 
 let root: string, file: string;
 beforeEach(() => {
@@ -54,6 +58,21 @@ test('recovery verifies saved effects without rewriting the edited file or check
   expect(fs.readFileSync(file)).toEqual(checkpointBytes);
 });
 
+test('a saved check cannot verify an unchanged edit when another test input changes', async () => {
+  const { checkpoint } = verifiedRun();
+  const dependency = path.join(root, 'dependency.ts');
+  fs.writeFileSync(dependency, 'old input');
+  const step = checkpoint.steps.at(-1)!;
+  step.workspaceRevision = await captureWorkspaceRevision(root);
+  expect(typeof step.workspaceRevision).toBe('string');
+  await expect(reconcileRun(checkpoint)).resolves.toMatchObject({ complete: true });
+  fs.writeFileSync(dependency, 'new input');
+  await expect(reconcileRun(checkpoint)).resolves.toMatchObject({
+    complete: false, note: expect.stringContaining('workspace revision changed'),
+  });
+  expect(step.exitCode).toBe(0);
+});
+
 test('reopening requires the requested verification receipt and leaves other confirmed work alone', async () => {
   const { checkpoint } = verifiedRun();
   const editPath = path.join(root, 'fixture.ts');
@@ -83,16 +102,6 @@ test('unknown command outcomes and overwritten edits prevent a completed recover
   const uncertain = readRunCheckpoint(file, root)!;
   expect(uncertain.verification).toBeUndefined();
   await expect(reconcileRun(uncertain)).resolves.toMatchObject({ complete: false, note: expect.stringContaining('may have had an effect') });
-});
-
-test('focused completion requires fresh disk hashes and coverage of all named edits', async () => {
-  const { checkpoint } = verifiedRun();
-  const named = { ...checkpoint, verificationCommand: 'npm test' };
-  const run = new RunRecorder(file, named);
-  await expect(run.confirmFocusedRepair(['fixture.ts'])).resolves.toBe(true);
-  await expect(run.confirmFocusedRepair(['fixture.ts', 'second.ts'])).resolves.toBe(false);
-  fs.writeFileSync(path.join(root, 'fixture.ts'), 'subsequent user edit');
-  await expect(run.confirmFocusedRepair(['fixture.ts'])).resolves.toBe(false);
 });
 
 test('Resume advances an explicit staged repair and refuses to repeat saved effects', async () => {
@@ -299,6 +308,36 @@ test.each(['SIGKILL', 'SIGTERM'] as const)('the detached supervisor preserves a 
   await expect(recoverVerification(file, checkpoint, NEW_BOOT)).resolves.toBe('interrupted');
   expect(checkpoint.steps.at(-1)?.state).toBe('interrupted');
   expect((await reconcileRun(checkpoint)).retry).toEqual({ stepId: step.id, ...args });
+});
+
+test('the detached runner retains the terminal TAP receipt after noisy output', async () => {
+  const { run, job, step, args } = pendingVerification();
+  run.publishVerificationLaunch(step);
+  const script = `process.stdout.write('TAP version 13\\n' + '# detail\\n'.repeat(9000) + 'ok 1 - spec\\n1..1\\n# tests 1\\n# suites 0\\n# pass 1\\n# fail 0\\n# cancelled 0\\n# skipped 0\\n# todo 0\\n# duration_ms 3\\n');`;
+  const receipt = await runCheckpointVerification(file, job, process.execPath, ['-e', script], { cwd: root, env: process.env, timeout: args.timeout });
+  expect(receipt?.code).toBe(0);
+  expect(receipt?.stdout).toContain('middle omitted');
+  expect(approvedRepairTestPasses(javascriptRepairCommand('node', 'fixture.test.cjs'), receipt!, root)).toBe(1);
+});
+
+test('the Bash display cap does not remove the final receipt from verification', async () => {
+  fs.writeFileSync(path.join(root, 'fixture.test.cjs'), `
+    const { test } = require('node:test');
+    test('verbose fixture', () => console.log('verbose output '.repeat(8000)));
+  `);
+  const command = javascriptRepairCommand('node', 'fixture.test.cjs');
+  const tool = createBashTool({ approveTaskExecution: async () => {} } as unknown as IGovernor);
+  let outcome: TypedOutcome | undefined;
+  const display = JSON.parse(await tool.execute({ command }, {
+    cwd: root,
+    reportOutcome(value: TypedOutcome) { outcome = value; },
+  }));
+  expect(display.stdout).toContain('truncated');
+  expect(display.stdout).toContain('TAP version');
+  expect(display.stdout).toMatch(/# pass 1/);
+  expect(display.stdout.length).toBeLessThanOrEqual(50_000);
+  expect(outcome?.exitCode).toBe(0);
+  expect(approvedRepairTestPasses(command, JSON.parse(outcome!.verificationOutput!), root)).toBe(1);
 });
 
 test('a previous-boot prepared check is safe to retry because launch is gated by the persisted transition', async () => {

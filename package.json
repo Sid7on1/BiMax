@@ -29,7 +29,7 @@
     "verify:desktop-package": "node scripts/verify-desktop-package.mjs",
     "phase8:check": "bash scripts/phase8-local-gate.sh",
     "phase9:check": "bash scripts/phase9-local-gate.sh",
-    "test:scripts": "node --test app/scripts/release-artifact.test.mjs"
+    "test:scripts": "node --test app/scripts/release-artifact.test.mjs app/scripts/mac-build.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "2.5.0",

@@ -1,12 +1,14 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { resolvePath } from '../path.util';
-import { minimatch } from 'minimatch';
+import { Minimatch } from 'minimatch';
 import { IGovernor } from '../../core/interfaces';
 import { buildTool } from '../tool.factory';
 import { walkFiles } from '../../utils/fsWalk';
 import { outcomeError } from '../outcome';
 import { WorkflowEvidence } from '../../core/workflow.evidence';
+import { hashFileText } from '../../memory/file-state-cache';
+import { reportEditExcerpt } from '../edit.evidence';
 
 /**
  * Human-readable label for where a search actually ran, relative to cwd. Surfacing this in the
@@ -27,6 +29,36 @@ function looksBinary(sample: string): boolean {
 }
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024; // skip files larger than 5MB
+const MAX_MATCH_LINE_CHARS = 480;
+const MAX_CONTENT_CHARS = 16_000;
+
+// Avoid searching the agent's previous answers and backup copies as if they were live source.
+// A direct path to a history folder or a glob naming it is still available for inspection.
+const HISTORY_DIRS = new Set(['episodes', 'traces', 'undo', 'worktrees']);
+
+async function* searchFiles(root: string, pattern?: string, signal?: AbortSignal, evidence?: WorkflowEvidence) {
+  const matcher = pattern === undefined ? undefined : new Minimatch(pattern, { dot: true });
+  for await (const file of walkFiles(root, {
+    signal,
+    onDirectory: evidence && ((dir, entries) => evidence.directory(dir, entries)),
+    onIncomplete: reason => evidence?.incomplete(reason),
+    shouldDescend: dir => {
+      if (HISTORY_DIRS.has(path.basename(dir)) && path.basename(path.dirname(dir)) === '.bimax'
+        && !pattern?.includes('.bimax/') && path.basename(root) !== '.bimax') return false;
+      // A negated pattern that excludes a directory can still include its children.
+      return !matcher || matcher.negate || matcher.match(path.relative(root, dir), true);
+    },
+  })) {
+    if (!matcher || matcher.match(path.relative(root, file))) yield file;
+  }
+}
+
+function matchPreview(line: string, offset = 0): string {
+  if (line.length <= MAX_MATCH_LINE_CHARS) return line;
+  const start = Math.min(line.length - MAX_MATCH_LINE_CHARS, Math.max(0, offset - 120));
+  const end = start + MAX_MATCH_LINE_CHARS;
+  return `${start ? '…' : ''}${line.slice(start, end)}${end < line.length ? '…' : ''}`;
+}
 
 interface GrepArgs {
   pattern: string;
@@ -46,7 +78,7 @@ export const createGrepTool = (governor: IGovernor) => buildTool({
 - **pattern** is a JavaScript regular expression (e.g. \`function\\s+\\w+\`, \`TODO|FIXME\`). Escape special characters you mean literally.
 - Use **glob** to restrict the file set (e.g. \`**/*.ts\`, \`src/**/*.tsx\`).
 - **outputMode**: \`content\` returns matching lines with line numbers (default), \`files\` returns just the file paths that contain a match, \`count\` returns the number of matches per file.
-- High-traffic directories (node_modules, .git, dist, build, coverage) are skipped automatically.`,
+- High-traffic directories (node_modules, .git, dist, build, coverage) are skipped automatically. Long lines and large result sets are shown as previews.`,
   isDestructive: false,
   workflowReadOnly: true,
   isConcurrencySafe: true,
@@ -80,38 +112,51 @@ export const createGrepTool = (governor: IGovernor) => buildTool({
       return outcomeError('invalid_args', `Error: invalid regular expression: ${e.message}`);
     }
 
-    // Build the candidate file list (a single file path is allowed too).
+    // Read as we walk so a limited search can stop without listing the rest of the project.
     const rootStat = await fs.stat(root).catch(() => null);
     if (!rootStat) return outcomeError('not_found', `Error: path not found: ${args.path || '.'}`);
 
-    const files: string[] = [];
-    if (rootStat.isFile()) {
-      files.push(root);
-    } else {
-      for await (const f of walkFiles(root, {
-        signal, onDirectory: (p, entries) => evidence?.directory(p, entries),
-        onIncomplete: reason => evidence?.incomplete(reason),
-      })) {
-        if (args.glob) {
-          const rel = path.relative(root, f);
-          if (!minimatch(rel, args.glob, { dot: true })) continue;
-        }
-        files.push(f);
-      }
-    }
+    const files = rootStat.isFile() ? [root] : searchFiles(root, args.glob || undefined, signal, evidence);
 
     const contentLines: string[] = [];
     const matchedFiles: string[] = [];
     const counts: { file: string; n: number }[] = [];
     let total = 0;
+    let contentChars = 0;
+    let clipped = false;
+    function addExcerpt(rel: string, lines: string[], match: number, offset: number, from: number, to: number): boolean {
+      // Reserve space for the matching line even when a wide context window was requested.
+      const matched = `${rel}:${match + 1}:${matchPreview(lines[match], offset)}`;
+      if (contentChars + matched.length + 1 > MAX_CONTENT_CHARS) { clipped = true; return false; }
+      const rows = [matched];
+      let chars = matched.length + 1;
+      let before = match - 1;
+      let after = match + 1;
+      let exact = lines[match].length <= MAX_MATCH_LINE_CHARS;
+      while (before >= from || after <= to) {
+        const isBefore = before >= from && (after > to || match - before <= after - match);
+        const index = isBefore ? before-- : after++;
+        const row = `${rel}-${index + 1}-${matchPreview(lines[index])}`;
+        if (contentChars + chars + row.length + 1 > MAX_CONTENT_CHARS) { exact = false; break; }
+        if (isBefore) rows.unshift(row);
+        else rows.push(row);
+        chars += row.length + 1;
+        exact &&= lines[index].length <= MAX_MATCH_LINE_CHARS;
+      }
+      contentLines.push(...rows);
+      contentChars += chars;
+      clipped ||= !exact;
+      return exact;
+    }
 
     // Grep→Read fusion: when ≤5 matches found in content mode with no explicit contextLines,
     // we auto-expand each to ±20 lines so the model sees real context without a separate ReadFile call.
     // Collect raw match records during the walk; decide rendering at the end once total is known.
-    const fusionRecords: { rel: string; allLines: string[]; matchIdx: number }[] = [];
+    const windows: { rel: string; file: string; hash?: string; lines: string[]; from: number; to: number; hits: Map<number, number> }[] = [];
+    const excerpts: Array<{ file: string; hash: string; text: string }> = [];
     const collectFusion = outputMode === 'content' && args.contextLines === undefined;
 
-    outer: for (const file of files) {
+    outer: for await (const file of files) {
       signal?.throwIfAborted();
       const stat = await fs.stat(file).catch(() => null);
       if (!stat || stat.size > MAX_FILE_BYTES) { evidence?.incomplete('Unreadable or oversized file skipped'); continue; }
@@ -127,26 +172,38 @@ export const createGrepTool = (governor: IGovernor) => buildTool({
 
       const lines = text.split('\n');
       let fileMatches = 0;
+      let hash: string | undefined;
       for (let i = 0; i < lines.length; i++) {
         // Reset lastIndex defensively in case a global flag is ever added.
         regex.lastIndex = 0;
-        if (!regex.test(lines[i])) continue;
+        const match = regex.exec(lines[i]);
+        if (!match) continue;
         fileMatches++;
         total++;
 
         if (outputMode === 'content') {
           const rel = path.relative(cwd, file) || path.basename(file);
-          if (collectFusion) {
-            // Store enough to re-render with ±20 lines later; allLines is the already-read content
-            fusionRecords.push({ rel, allLines: lines, matchIdx: i });
+          if (context?.reportEditEvidence && excerpts.length < 64) hash ??= hashFileText(text);
+          if (collectFusion && total <= 5) {
+            const from = Math.max(0, i - 20);
+            const to = Math.min(lines.length - 1, i + 20);
+            const last = windows.at(-1);
+            if (last?.file === file && from <= last.to + 1) {
+              last.to = to;
+              last.hits.set(i, match.index);
+            } else {
+              windows.push({ rel, file, hash, lines, from, to, hits: new Map([[i, match.index]]) });
+            }
+          } else if (total === 6) {
+            windows.length = 0;
           }
           const from = Math.max(0, i - ctx);
           const to = Math.min(lines.length - 1, i + ctx);
-          for (let j = from; j <= to; j++) {
-            const marker = j === i ? ':' : '-';
-            contentLines.push(`${rel}${marker}${j + 1}${marker}${lines[j]}`);
+          const previousChars = contentChars;
+          if (addExcerpt(rel, lines, i, match.index, from, to) && hash && excerpts.length < 64) {
+            excerpts.push({ file, hash, text: lines.slice(from, to + 1).join('\n') });
           }
-          if (ctx > 0) contentLines.push('--');
+          if (contentChars === previousChars) { evidence?.incomplete('Content size limit reached'); break outer; }
           if (contentLines.length >= maxResults) { evidence?.incomplete('Result limit reached'); break outer; }
         } else if (outputMode === 'files') {
           break; // one match is enough to include the file
@@ -176,23 +233,42 @@ export const createGrepTool = (governor: IGovernor) => buildTool({
     if (contentLines.length === 0) return `No matches for /${args.pattern}/ in ${where}.`;
 
     // Grep→Read fusion: ≤5 matches and user didn't specify contextLines → auto-expand to ±20
-    if (collectFusion && total <= 5 && fusionRecords.length === total) {
-      const fusedLines: string[] = [];
-      for (const m of fusionRecords) {
-        const from = Math.max(0, m.matchIdx - 20);
-        const to = Math.min(m.allLines.length - 1, m.matchIdx + 20);
-        fusedLines.push(`\n--- ${m.rel}:${m.matchIdx + 1} [±20 lines] ---`);
-        for (let j = from; j <= to; j++) {
-          const marker = j === m.matchIdx ? ':' : '-';
-          fusedLines.push(`${m.rel}${marker}${j + 1}${marker}${m.allLines[j]}`);
+    const suffix = () => clipped ? '\n[Search output clipped. Narrow the search or read specific source lines for exact text.]' : '';
+    // Artifact lookups often match just a few import lines in different modules.
+    // Keep each hit and its exact evidence, without pulling unrelated code from all
+    // those modules. A mixed search or an explicit context window works as usual.
+    const artifactOnly = windows.length > 0 && windows.every(({ lines, hits }) =>
+      [...hits.keys()].every(i => {
+        if (lines[i].length > MAX_MATCH_LINE_CHARS) return false;
+        const file = /["']\.{1,2}\/(?:[\w.-]+\/)*(?:generated|dist|build)\/([\w./-]+\.(?:json|m?js|css|html))["']/.exec(lines[i])?.[1];
+        return file && (args.pattern === path.basename(file) || args.pattern === path.parse(file).name);
+      }));
+    if (windows.length && !artifactOnly) {
+      const rows: string[] = [];
+      const expanded: typeof excerpts = [];
+      for (const { rel, file, hash, lines, from, to, hits } of windows) {
+        rows.push(`--- ${rel}:${from + 1}-${to + 1} ---`);
+        let exact = true;
+        for (let i = from; i <= to; i++) {
+          const offset = hits.get(i);
+          rows.push(offset === undefined ? `${i + 1}: ${matchPreview(lines[i])}` : `${rel}:${i + 1}:${matchPreview(lines[i], offset)}`);
+          exact &&= lines[i].length <= MAX_MATCH_LINE_CHARS;
         }
-        fusedLines.push('--');
+        if (exact && hash) expanded.push({ file, hash, text: lines.slice(from, to + 1).join('\n') });
+        clipped ||= !exact;
       }
-      return `Found ${total} match(es) in ${where} [auto-expanded ±20 lines]:\n${fusedLines.join('\n')}`;
+      // Never sacrifice a later match for earlier context or authorize edits to unseen lines.
+      const body = rows.join('\n');
+      if (body.length <= MAX_CONTENT_CHARS) {
+        await Promise.all(expanded.map(e => reportEditExcerpt(context, e.file, e.hash, e.text)));
+        return `Found ${total} match(es) in ${where} [auto-expanded ±20 lines]:\n${body}${suffix()}`;
+      }
+      clipped = true;
     }
 
     const header = `Found ${total} match(es) in ${where}${total > maxResults ? ` (showing first ${maxResults})` : ''}:`;
-    return `${header}\n${contentLines.join('\n')}`;
+    await Promise.all(excerpts.map(excerpt => reportEditExcerpt(context, excerpt.file, excerpt.hash, excerpt.text)));
+    return `${header}\n${contentLines.join('\n')}${suffix()}`;
   },
 }, governor);
 
@@ -230,12 +306,7 @@ export const createGlobTool = (governor: IGovernor) => buildTool({
     const maxResults = args.maxResults ?? 500;
 
     const matches: { file: string; mtime: number }[] = [];
-    for await (const f of walkFiles(root, {
-      signal, onDirectory: (p, entries) => evidence?.directory(p, entries),
-      onIncomplete: reason => evidence?.incomplete(reason),
-    })) {
-      const rel = path.relative(root, f);
-      if (!minimatch(rel, args.pattern, { dot: true })) continue;
+    for await (const f of searchFiles(root, args.pattern, signal, evidence)) {
       const stat = await fs.stat(f).catch(() => null);
       if (stat) evidence?.stat(f, stat);
       else evidence?.incomplete('File metadata unavailable');

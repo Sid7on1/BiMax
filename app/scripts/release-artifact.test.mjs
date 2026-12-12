@@ -39,3 +39,30 @@ for (const script of ['check-app-actions.mjs', 'verify-release.mjs']) {
     assert.doesNotMatch(result.stdout, /Checking |Verifying |Releasable|action\(s\) present/);
   });
 }
+
+test('the pre-notary gate reads successful codesign diagnostics from stderr', t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'bimax-release-signature-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const app = path.join(root, 'Bimax.app');
+  const toolDir = path.join(root, 'bin');
+  mkdirSync(path.join(app, 'Contents', 'Extensions', 'BimaxIntents.appex'), { recursive: true });
+  mkdirSync(toolDir);
+  writeFileSync(path.join(app, 'Contents', 'Info.plist'), 'fixture');
+  writeFileSync(path.join(toolDir, 'codesign'), `#!/bin/sh
+if [ "$1" = "-dv" ]; then
+  printf '%s\\n' 'Authority=Developer ID Application: Fixture' 'TeamIdentifier=FIXTURE001' 'flags=0x10000(runtime)' >&2
+fi
+`, { mode: 0o700 });
+  writeFileSync(path.join(toolDir, 'xcrun'), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+  writeFileSync(path.join(toolDir, 'spctl'), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+  const run = options => spawnSync(process.execPath,
+    [path.join(import.meta.dirname, 'verify-release.mjs'), '--app', app, ...options],
+    { encoding: 'utf8', env: { ...process.env, PATH: toolDir + path.delimiter + process.env.PATH } });
+  const eligible = run(['--before-notarization']);
+  assert.equal(eligible.status, 0, eligible.stdout + eligible.stderr);
+  assert.match(eligible.stdout, /Signature checks passed for notarization submission/);
+  assert.doesNotMatch(eligible.stdout, /Releasable/);
+  const release = run([]);
+  assert.equal(release.status, 1);
+  assert.match(release.stderr, /No stapled notarization ticket/);
+});

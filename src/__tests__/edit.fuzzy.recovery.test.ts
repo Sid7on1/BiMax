@@ -7,11 +7,7 @@ import { IGovernor } from '../core/interfaces';
 
 const governor = { approveTaskExecution: jest.fn().mockResolvedValue(undefined) } as unknown as IGovernor;
 
-// MiniMax (and similar) struggle to reproduce deeply-indented multi-line blocks verbatim — the #1
-// cause of the failed-edit loop. MultiEdit used to be exact-match-only, so one wrong space aborted
-// the whole batch. It now shares EditFileTool's fuzzy chain, and a true miss reports the closest
-// region so the model can self-correct instead of re-sending the same near-miss.
-describe('edit fuzzy recovery + actionable miss hint', () => {
+describe('exact edits and actionable near-miss hints', () => {
   let dir: string;
   beforeEach(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bimax-fuzzy-')); });
   afterEach(async () => { await fs.rm(dir, { recursive: true, force: true }); });
@@ -28,10 +24,9 @@ describe('edit fuzzy recovery + actionable miss hint', () => {
     '',
   ].join('\n');
 
-  it('MultiEdit recovers an edit whose indentation drifted (was exact-only → aborted the batch)', async () => {
+  it('MultiEdit refuses an indentation near-miss and shows the actual lines', async () => {
     const file = path.join(dir, 'rule.ts');
     await fs.writeFile(file, indented, 'utf8');
-    // Model emits the block with collapsed indentation — must still match via IndentationFlexible.
     const res = await createMultiEditTool(governor).execute(
       {
         edits: [{
@@ -42,8 +37,9 @@ describe('edit fuzzy recovery + actionable miss hint', () => {
       } as any,
       { cwd: dir },
     );
-    expect(String(res)).not.toMatch(/not found/i);
-    expect(await fs.readFile(file, 'utf8')).toContain('severityFromEvidenceCount(count)');
+    expect(String(res)).toMatch(/not found.*closest region/is);
+    expect(String(res)).toContain('                                  evidence: count,');
+    expect(await fs.readFile(file, 'utf8')).toBe(indented);
   });
 
   it('a genuine miss returns the closest region (line-numbered) instead of a bare "not found"', async () => {
@@ -96,7 +92,7 @@ describe('edit fuzzy recovery + actionable miss hint', () => {
     expect(res).toMatch(/Copy oldString VERBATIM/);
   });
 
-  it('explains the approximate region when Edit Shield rejects a fuzzy block match', async () => {
+  it('rejects an unobserved block shape before syntax or permission checks', async () => {
     const file = path.join(dir, 'ledger.mjs');
     const content = [
       'export function buildBalances(transactions) {',
@@ -133,11 +129,8 @@ describe('edit fuzzy recovery + actionable miss hint', () => {
       { cwd: dir },
     ));
 
-    expect(res).toContain('Edit Shield');
-    expect(res).toContain('oldString was not an exact match');
-    expect(res).toContain('via BlockAnchor');
-    expect(res).toContain('wrong or incomplete region');
-    expect(res).toContain('do not switch write mechanisms');
+    expect(res).toMatch(/not found.*closest region/is);
+    expect(res).toContain('Copy oldString VERBATIM');
     expect(await fs.readFile(file, 'utf8')).toBe(content);
   });
 

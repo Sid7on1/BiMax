@@ -14,6 +14,8 @@ export interface WalkOptions {
   signal?: AbortSignal;
   onDirectory?: (path: string, entries: import('fs').Dirent[]) => void;
   onIncomplete?: (reason: string) => void;
+  /** Prune directories that cannot contain a candidate before reading their entries. */
+  shouldDescend?: (dir: string) => boolean;
   /** Directory names to skip entirely. Defaults to DEFAULT_IGNORE_DIRS. */
   ignoreDirs?: Set<string>;
   /** Hard cap on the number of files yielded, to bound runaway walks. */
@@ -47,7 +49,7 @@ export async function* walkFiles(root: string, opts: WalkOptions = {}): AsyncGen
       opts.signal?.throwIfAborted();
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (ignore.has(entry.name)) continue;
+        if (ignore.has(entry.name) || opts.shouldDescend?.(full) === false) continue;
         stack.push(full);
       } else if (entry.isFile()) {
         yield full;

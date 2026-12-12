@@ -53,8 +53,8 @@ export function buildFinalReceipt(input: FinalReceiptInput): FinalReceipt {
 
   if (review && review.changes.length > 0) {
     const verifications = review.verifications;
-    const passing = verifications.filter(check => check.ok);
-    const failing = verifications.filter(check => !check.ok);
+    const passing = verifications.filter(check => check.ok && !check.stale);
+    const failing = verifications.filter(check => !check.ok && !check.stale);
     claims.push({
       id: 'code-changes',
       claim: `Changed ${review.changes.length} file${review.changes.length === 1 ? '' : 's'}`,
@@ -73,8 +73,8 @@ export function buildFinalReceipt(input: FinalReceiptInput): FinalReceipt {
         ...verifications.map((check): ReceiptEvidence => ({
           lane: 'code',
           label: check.command,
-          detail: check.ok ? 'passed' : 'failed',
-          ok: check.ok,
+          detail: check.stale ? 'out of date' : check.ok ? 'passed' : 'failed',
+          ok: check.stale ? null : check.ok,
         })),
       ],
       gap: failing.length > 0

@@ -101,5 +101,4 @@ echo "  no Endpoint Security or Network Extension entitlement present"
 
 echo
 echo "phase8 local gate: PASS"
-echo "S28-D/E, S29-D/E/F, the labeled false-positive corpus and the fresh-Mac matrix remain"
-echo "TARGET — see docs/product-reset/19_PHASE8_CONTEXTUAL_INTELLIGENCE_RECORD.md"
+echo "S28-D/E, S29-D/E/F, the labeled false-positive corpus and the fresh-Mac matrix remain unverified by this gate."

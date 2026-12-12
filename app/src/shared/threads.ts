@@ -19,6 +19,20 @@ export interface ThreadWake {
   question?: string;
 }
 
+export interface NightShiftRecord {
+  repo: string;
+  worktree: string;
+  branch: string;
+  base: string;
+  goal: string;
+  budgetUsd: number;
+  startedAt: number;
+  until: number;
+  continuations: number;
+  inputId: string;
+  state: 'running' | 'paused' | 'finished' | 'morning' | 'budget' | 'failed' | 'stopped' | 'limit';
+}
+
 export interface ThreadSummary {
   id: string;
   title: string;
@@ -37,6 +51,7 @@ export interface ThreadSummary {
   lastInputId?: string;
   /** How the last turn ended (backlog N12). Cleared when the next turn starts. */
   outcome?: 'completed' | 'failed' | 'interrupted' | 'time-limit';
+  nightShift?: NightShiftRecord;
   /**
    * Where the task's completion check stands (backlog F3): the engine ran it and it passed or failed, or the task
    * changed files with no check. `tests-edited`: it passed after the task changed test files, so the pass may rest on

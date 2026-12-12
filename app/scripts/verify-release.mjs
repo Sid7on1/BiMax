@@ -17,12 +17,17 @@
 // off is the failure this file exists to prevent.
 
 import { existsSync, readdirSync, statSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { resolveReleaseArtifact } from './release-artifact.mjs';
 
 const argv = process.argv.slice(2);
 const allowUnsigned = argv.includes('--allow-unsigned');
+const beforeNotarization = argv.includes('--before-notarization');
+if (allowUnsigned && beforeNotarization) {
+  console.error('--before-notarization requires a Developer ID signed bundle.');
+  process.exit(1);
+}
 const appRoot = path.resolve(import.meta.dirname, '..');
 let app;
 try { app = resolveReleaseArtifact({ argv, appRoot }); }
@@ -33,11 +38,8 @@ const warnings = [];
 const passed = [];
 
 const run = (cmd, args) => {
-  try {
-    return { ok: true, out: execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) };
-  } catch (e) {
-    return { ok: false, out: `${e.stdout ?? ''}${e.stderr ?? ''}` };
-  }
+  const result = spawnSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  return { ok: !result.error && result.status === 0, out: `${result.stdout ?? ''}${result.stderr ?? ''}` };
 };
 
 // ── 1. Every Mach-O is signed, with one Team ID ───────────────────────────────────────────────
@@ -121,6 +123,9 @@ if (teams.size > 1) {
 // Required for notarization. Also the thing that, with a SELF-SIGNED cert, ships an app dyld will
 // not load — so this is reported as a fact rather than assumed good either way.
 const appSig = run('codesign', ['-dv', '--verbose=2', app]).out;
+if (!/^Authority=Developer ID Application:/m.test(appSig)) {
+  (allowUnsigned ? warnings : failures).push('The app is missing a Developer ID Application signature.');
+}
 const hardened = /flags=.*runtime/.test(appSig);
 if (hardened) passed.push('hardened runtime enabled');
 else (allowUnsigned ? warnings : failures).push(
@@ -135,33 +140,32 @@ else failures.push(`codesign --verify --deep --strict failed:\n    ${verify.out.
 // ── 4. Notarization ticket, STAPLED ───────────────────────────────────────────────────────────
 // Stapling is what makes the app open on a Mac that is offline the first time it runs. Without it
 // the app works on the build machine and fails on someone else's, which is the worst shape.
-const staple = run('xcrun', ['stapler', 'validate', app]);
-if (staple.ok) passed.push('notarization ticket stapled');
-else if (allowUnsigned) warnings.push('No stapled notarization ticket (expected for a local build).');
-else failures.push([
-  'No stapled notarization ticket.',
-  'The app will open on this Mac and fail on one that is offline at first launch.',
-  `stapler said: ${staple.out.trim().split('\n').pop()}`,
-].join('\n    '));
+if (!beforeNotarization) {
+  const staple = run('xcrun', ['stapler', 'validate', app]);
+  if (staple.ok) passed.push('notarization ticket stapled');
+  else if (allowUnsigned) warnings.push('No stapled notarization ticket (expected for a local build).');
+  else failures.push([
+    'No stapled notarization ticket.',
+    'The app will open on this Mac and fail on one that is offline at first launch.',
+    `stapler said: ${staple.out.trim().split('\n').pop()}`,
+  ].join('\n    '));
 
-// ── 5. Gatekeeper's own verdict ───────────────────────────────────────────────────────────────
-// The system's answer, not ours. Note bimax-dmg-second-mac: spctl rejects a downloaded artifact
-// purely for the quarantine xattr, so a rejection here is read, not assumed fatal.
-const spctl = run('spctl', ['--assess', '--type', 'execute', '--verbose=2', app]);
-if (spctl.ok) passed.push('Gatekeeper accepts it');
-else if (allowUnsigned) warnings.push('Gatekeeper rejects it (expected for a local build).');
-else failures.push([
-  'Gatekeeper rejects this app.',
-  `spctl said: ${spctl.out.trim().split('\n').slice(0, 2).join(' / ')}`,
-  'If this is a copy that was downloaded, strip the quarantine attribute first:',
-  '  xattr -d com.apple.quarantine /path/to/Bimax.app',
-].join('\n    '));
+  // ── 5. Gatekeeper's own verdict ───────────────────────────────────────────────────────────────
+  // Assess the exact app whose staple was just checked.
+  const spctl = run('spctl', ['--assess', '--type', 'execute', '--verbose=2', app]);
+  if (spctl.ok) passed.push('Gatekeeper accepts it');
+  else if (allowUnsigned) warnings.push('Gatekeeper rejects it (expected for a local build).');
+  else failures.push([
+    'Gatekeeper rejects this app.',
+    `spctl said: ${spctl.out.trim().split('\n').slice(0, 2).join(' / ')}`,
+  ].join('\n    '));
+}
 
 // ── 6. The App Intents extension is present and signed as a unit ──────────────────────────────
 const extensions = path.join(app, 'Contents', 'Extensions');
 const appex = existsSync(extensions) ? readdirSync(extensions).filter((e) => e.endsWith('.appex')) : [];
 if (!appex.length) {
-  warnings.push('No App Intents extension in Contents/Extensions — Siri and Shortcuts will show nothing.');
+  failures.push('No App Intents extension in Contents/Extensions.');
 } else {
   for (const ext of appex) {
     const sig = run('codesign', ['-dv', '--verbose=2', path.join(extensions, ext)]).out;
@@ -187,7 +191,9 @@ if (failures.length) {
   for (const f of failures) console.error(`  - ${f}\n`);
   process.exit(1);
 }
-if (allowUnsigned && warnings.length) {
+if (beforeNotarization) {
+  console.log('\n✓ Signature checks passed for notarization submission.');
+} else if (allowUnsigned && warnings.length) {
   console.log(`\n! Structurally sound, but NOT releasable: --allow-unsigned downgraded ${warnings.length} check(s).`);
   console.log('  This build cannot be notarized and its App Intents will not register.');
 } else {

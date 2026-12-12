@@ -25,14 +25,13 @@ export function CommandPalette({ open, onClose, onCommand, available }: {
   const [selected, setSelected] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const executing = useRef(false);
+  const previousFocus = useRef<HTMLElement | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const filtered = useMemo(() => paletteEntries(query, available), [query, available.busy, available.editor, available.files]);
 
   useEffect(() => { setSelected(firstPaletteSelection(filtered)); }, [filtered]);
   useEffect(() => {
     if (!open) return;
-    executing.current = false;
     setQuery('');
   }, [open]);
   useEffect(() => {
@@ -41,7 +40,6 @@ export function CommandPalette({ open, onClose, onCommand, available }: {
 
   const execute = (action: PaletteEntry | undefined): void => {
     if (!action || action.disabled) return;
-    executing.current = true;
     onClose();
     onCommand(action.id);
   };
@@ -64,8 +62,20 @@ export function CommandPalette({ open, onClose, onCommand, available }: {
       */}
       <DialogContent
         aria-describedby={undefined}
-        onOpenAutoFocus={(event) => { event.preventDefault(); inputRef.current?.focus(); }}
-        onCloseAutoFocus={(event) => { if (executing.current) event.preventDefault(); }}
+        onOpenAutoFocus={(event) => {
+          const active = document.activeElement;
+          previousFocus.current = active instanceof HTMLElement ? active : null;
+          event.preventDefault();
+          inputRef.current?.focus();
+        }}
+        onCloseAutoFocus={(event) => {
+          // This controlled dialog has no Radix trigger. Keep focus set by a command, or return it
+          // to the control the user was working in if closing the palette left focus on the body.
+          event.preventDefault();
+          if (document.activeElement === document.body && previousFocus.current?.isConnected) {
+            previousFocus.current.focus({ preventScroll: true });
+          }
+        }}
         motion="materialize"
         kind="palette"
         className="max-h-[64vh] w-[min(560px,calc(100vw-min(64px,40vw)))] p-0"
@@ -85,6 +95,7 @@ export function CommandPalette({ open, onClose, onCommand, available }: {
             placeholder="Search BiMAX…"
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               if (event.key === 'ArrowDown') { event.preventDefault(); setSelected((value) => movePaletteSelection(filtered, value, 1)); }
               if (event.key === 'ArrowUp') { event.preventDefault(); setSelected((value) => movePaletteSelection(filtered, value, -1)); }
               if (event.key === 'Enter') { event.preventDefault(); execute(filtered[selected]); }

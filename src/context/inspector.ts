@@ -43,7 +43,14 @@ export function describeContext(manager: ContextManager | null): string {
   if (!request) {
     lines.push('No request has been sent in this session yet.');
   } else {
-    lines.push(request.sent ? 'Last request: sent.' : "Last request: not sent, because it did not fit the model's context window.");
+    if (request.phase === 'prepared') lines.push('Last request: prepared, awaiting admission.');
+    else if (request.phase === 'admitted') lines.push('Last request: admitted, awaiting dispatch.');
+    else if (request.phase === 'denied') lines.push('Last request: stopped before dispatch.');
+    else if (request.phase === 'dispatched') lines.push('Last request: dispatched.');
+    else if (request.phase === 'answered') lines.push(`Last request: provider responded${request.responseStatus ? ` (HTTP ${request.responseStatus})` : ''}.`);
+    else if (request.phase === 'incomplete') lines.push('Last request: dispatched, then interrupted.');
+    else lines.push(request.sent ? 'Last request: sent.' : "Last request: not sent, because it did not fit the model's context window.");
+    if (request.wireBytes !== undefined) lines.push(`- Serialized request size ${fmt(request.wireBytes)} bytes. Admission estimate ${fmt(request.inputEstimate ?? 0)} input tokens.`);
     lines.push(`- Window of ${fmt(request.window)} tokens: instructions ${fmt(request.system)}, tool definitions ${fmt(request.tools)}, reply reserve ${fmt(request.outputReserve)}, safety margin ${fmt(request.margin)}, and the conversation ${fmt(request.messages)} of the ${fmt(Math.max(0, request.messageBudget))} left for it.`);
     lines.push(request.steps.length ? `- To fit, Bimax ${request.steps.join('; then ')}.` : '- Nothing had to give way.');
     const resident = request.residentEvidenceIds.map((id) => manager.evidence.get(id)).filter((span): span is EvidenceSpan => !!span);

@@ -29,7 +29,7 @@ import { getOutcomeManager } from '../outcome/outcome.manager';
 import { getConfig } from '../engine/config';
 import { autoSelectCandidates } from '../engine/models';
 import { CLAIMING_TOOLS } from './tool.outcome.observers';
-import { drainSteer, hasSteer, steerMessage } from './steering';
+import { drainSteerInputs, hasSteer, steerMessage } from './steering';
 import { LoopDetector } from './loop-detector';
 import { RunState, RoundState } from './agent.run.state';
 import { PUBLIC_PROGRESS_TOOL, publicProgress, runToolRound, type ToolRoundHost } from './agent.tool.round';
@@ -88,7 +88,7 @@ export interface AgentLoopOptions {
 
 const REPAIR_REQUEST_TOOL = {
   name: 'PlanProjectRepair',
-  description: 'Request a reviewable repair when the user wants repository behavior changed, even when they described only a symptom. Supply the exact source paths you identified. Prefer a small set of source files to generated output. The planner verifies scope before asking for approval.',
+  description: 'Request a staged repair plan when the user asks to review a plan before implementation or when a coordinated change needs broader review. Use ordinary edit tools for routine changes. Supply the exact source paths you identified. The planner verifies scope before asking for approval.',
   parameters: { type: 'object', properties: { files: { type: 'array', items: { type: 'string' } } } },
 };
 
@@ -226,7 +226,7 @@ export class AgentLoop {
     const last = latestHumanRequest(owner);
     if (!last) return;
 
-    const query = recallQuery(last.role, last.content, this.recalled);
+    const query = recallQuery(last.role, last.humanText ?? last.content, this.recalled);
     if (!query) return;
     this.recalled.add(recallKey(query));
 
@@ -289,9 +289,9 @@ export class AgentLoop {
 
   private takeSteering(): void {
     if (isReplayActive()) return;
-    for (const text of drainSteer()) {
-      this.messages.push({ role: 'user', content: steerMessage(text) });
-      engineEvents.emit('steered', { text });
+    for (const { text, inputId, displayText } of drainSteerInputs()) {
+      this.messages.push({ role: 'user', origin: 'steering', humanText: displayText ?? text, content: steerMessage(text) });
+      engineEvents.emit('steered', { text: displayText ?? text, inputId });
     }
   }
 
@@ -302,8 +302,8 @@ export class AgentLoop {
   private async runCheckCommand(st: RunState, command: string, context: any, signal: AbortSignal | undefined, sessionId?: string): Promise<{ exitCode: number | null; output: string }> {
     const tool = this.tools.getTool('BashTool');
     if (!tool) return { exitCode: null, output: 'No shell tool is available to run the check.' };
-    const check = await st.failedChecks.inspect(command, context?.cwd || process.cwd());
-    if (check?.failure) return { exitCode: check.failure.exitCode, output: check.failure.output };
+    const check = await st.failedChecks.inspect(command, context?.cwd || process.cwd(), signal);
+    if (check?.refusal) return { exitCode: check.refusal.exitCode, output: check.refusal.message };
     const args = { command, timeout: CHECK_TIMEOUT_MS };
     const entry: ToolCallEntry = {
       id: `check-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -318,17 +318,20 @@ export class AgentLoop {
     let step: RunStep | undefined;
     try {
       step = checkpoint?.begin('BashTool', args);
-      const result = await tool.execute(args, { ...(context || { cwd: process.cwd() }), signal, sessionId, runCheckpointStep: step, reportOutcome: (o: TypedOutcome) => { typed = o; } });
+      const result = await tool.execute(args, { ...(context || { cwd: process.cwd() }), signal, sessionId, runCheckpointStep: step,
+        verificationAttempt: check, reportOutcome: (o: TypedOutcome) => { typed = o; } });
       output = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
-      if (step) checkpoint!.finish(step, !signal?.aborted && typed?.status === 'ok', typed?.exitCode, output);
+      if (step) checkpoint!.finish(step, !signal?.aborted && typed?.status === 'ok' && typed.workspaceRevision !== null,
+        typed?.exitCode, typed?.verificationOutput ?? output);
     } catch (e: any) {
       output = `Tool Error: ${e?.message ?? e}`;
       failed = true;
     }
     engineEvents.emit('tool_call_result', { ...entry, output,
+      ...(typed?.exitCode !== undefined ? { exitCode: typed.exitCode } : {}),
       status: failed || signal?.aborted || typed?.status !== 'ok' ? 'error' : 'success', endTime: new Date() } as ToolCallEntry);
-    st.failedChecks.record(check, typed?.exitCode, output);
-    return { exitCode: failed ? null : typed?.exitCode ?? null, output };
+    check?.record(typed?.exitCode, typed?.verificationOutput ?? output);
+    return { exitCode: failed || signal?.aborted || typed?.workspaceRevision === null ? null : typed?.exitCode ?? null, output };
   }
 
   /**
@@ -654,6 +657,7 @@ export class AgentLoop {
         // invites weak models to inspect the repository instead of the live screen.
         this.messages = this.messages.filter(message => !(
           (message.role === 'system' || message.role === 'user')
+          && message.origin !== 'human' && message.origin !== 'steering'
           && typeof message.content === 'string'
           && message.content.startsWith('[RepoMap]')
         ));
@@ -676,7 +680,7 @@ export class AgentLoop {
     signal?.throwIfAborted();
     const sendable = plan.messageBudget > 0 && messageTokens <= plan.messageBudget;
     this.contextManager.recordRequest({
-      ...plan, messages: messageTokens, sent: sendable, steps: fitted.steps,
+      ...plan, messages: messageTokens, sent: false, phase: sendable ? 'prepared' : 'overflow', steps: fitted.steps,
       residentEvidenceIds: this.contextManager.residentEvidence(this.messages), at: new Date().toISOString(),
     });
     if (!sendable) return { overflow: overflowMessage(plan, messageTokens) };
@@ -721,7 +725,7 @@ export class AgentLoop {
           ...(round.replayableReasoning ? { reasoning_content: round.replayableReasoning } : {}),
         });
         this.messages.push({
-          role: 'user',
+          role: 'user', origin: 'engine',
           content:
             'Your previous response was cut off by the output-token limit before it finished. ' +
             'Continue from exactly where it stopped — do not repeat anything already written and ' +
@@ -796,7 +800,7 @@ export class AgentLoop {
         st.requiredToolNudges++;
         round.currentContent = '';
         this.messages.push({
-          role: 'user',
+          role: 'user', origin: 'engine',
           content:
             `[OPERATION ACTIVATION GATE] This request requires ${options.requireTool}, which is ` +
             `available in this session, but your last turn did not call it. Do not answer with ` +
@@ -832,7 +836,7 @@ export class AgentLoop {
         st.completionNudges++;
         round.currentContent = '';
         this.messages.push({
-          role: 'user',
+          role: 'user', origin: 'engine',
           content:
             `[OPERATION COMPLETION GATE] So far this turn has only acquired or inspected a target ` +
             `with ${options.requireTool}; nothing the user asked for has been changed yet. Do not ` +
@@ -913,7 +917,7 @@ export class AgentLoop {
     if (sanitized.wasPureFiller && !st.pureFillerRetried) {
       st.pureFillerRetried = true;
       this.messages.push({
-        role: 'user',
+        role: 'user', origin: 'engine',
         content:
           'Your previous reply contained no answer — only a remark about tool usage. ' +
           'Respond now with the actual answer to the request. If no tool is needed, ' +
@@ -932,7 +936,7 @@ export class AgentLoop {
     if (incomplete.length > 0 && st.persistenceNudges < st.MAX_PERSISTENCE_NUDGES) {
       st.persistenceNudges++;
       this.messages.push({
-        role: 'user',
+        role: 'user', origin: 'engine',
         content:
           `You stopped, but the task isn't finished — these items on your own todo list are still open:\n` +
           incomplete.map(t => `- ${t.content} (${t.status})`).join('\n') +
@@ -947,7 +951,7 @@ export class AgentLoop {
     // returns an empty nudge, so the agent can hand control back honestly.
     if (st.documentDraftPending && st.persistenceNudges < st.MAX_PERSISTENCE_NUDGES) {
       st.persistenceNudges++;
-      this.messages.push({ role: 'user', content: 'The DocumentTool draft has NOT been written to an output file. Continue the retained draft with new paragraphs or replace a block to meet the requested word count, then call finalize. Do not claim that the PDF exists while it is only a draft.' });
+      this.messages.push({ role: 'user', origin: 'engine', content: 'The DocumentTool draft has NOT been written to an output file. Continue the retained draft with new paragraphs or replace a block to meet the requested word count, then call finalize. Do not claim that the PDF exists while it is only a draft.' });
       return 'continue';
     }
     let outcomeNudge = '';
@@ -956,7 +960,7 @@ export class AgentLoop {
     } catch { /* root outcome runtime is optional in workers/tests */ }
     if (outcomeNudge && st.persistenceNudges < st.MAX_PERSISTENCE_NUDGES) {
       st.persistenceNudges++;
-      this.messages.push({ role: 'user', content: outcomeNudge });
+      this.messages.push({ role: 'user', origin: 'engine', content: outcomeNudge });
       return 'continue';
     }
     // A turn that produced nothing the user can see — no streamed text this turn, no
@@ -969,7 +973,7 @@ export class AgentLoop {
     if (!round.currentContent && !st.emptyTurnRetried) {
       st.emptyTurnRetried = true;
       this.messages.push({
-        role: 'user',
+        role: 'user', origin: 'engine',
         content:
           'You returned an empty response. Reply now with your actual answer to the ' +
           'request in plain text. If you already have everything you need (including any ' +
@@ -987,18 +991,18 @@ export class AgentLoop {
           return this.runCheckCommand(st, command, context, signal, options?.sessionId);
         },
         context?.cwd || process.cwd(),
-        { askForCheck: options?.askForCompletionCheck !== false && !options?.verificationContinuation },
+        { askForCheck: options?.askForCompletionCheck ?? !options?.verificationContinuation },
       );
       if ('continue' in verdict) {
-        this.messages.push({ role: 'user', content: verdict.continue });
+        this.messages.push({ role: 'user', origin: 'engine', content: verdict.continue });
         return 'continue';
       }
       if (verdict.end) { yield verdict.end; st.anyTextYielded = true; }
     }
     const missingVerification = !signal?.aborted && options?.verificationContinuation?.();
     if (missingVerification) {
-      this.messages.push({ role: 'user', content: missingVerification });
-      engineEvents.emit('status', 'Checking the requested verification…');
+      this.messages.push({ role: 'user', origin: 'engine', content: missingVerification });
+      engineEvents.emit('status', 'Checking verification results…');
       return 'continue';
     }
     // A fallback notice can be shown without a usable reply.
@@ -1053,7 +1057,8 @@ export class AgentLoop {
     if (!isReplayActive()) taskMetrics.begin(options?.metricsLabel);
     try {
 
-    const notesQuestion = !options?.requireTool && savedNotesQuestion(latestHumanRequest(initialMessages)?.content);
+    const humanRequest = latestHumanRequest(initialMessages);
+    const notesQuestion = !options?.requireTool && savedNotesQuestion(humanRequest?.humanText ?? humanRequest?.content);
     if (notesQuestion) {
       let answer: string;
       try {
@@ -1124,6 +1129,7 @@ export class AgentLoop {
         return;
       }
       const { schemas, forceRequiredTool, callOutputTokenBudget } = prepared;
+      const requestRecord = this.contextManager.lastRequest;
       const generator = recordedLlm.chat(this.messages, {
         system: roundPrompt,
         tools: schemas as any,
@@ -1139,6 +1145,16 @@ export class AgentLoop {
         // cold-starting model (no chunks) couldn't be stopped until the 60–180s timeout ("no stop
         // button"). Now an abort cancels the in-flight request at once.
         signal,
+        contextLimit: requestRecord ? { window: requestRecord.window, margin: requestRecord.margin } : undefined,
+        requestObserver: event => {
+          if (!requestRecord || this.contextManager.lastRequest !== requestRecord) return;
+          requestRecord.requestId = event.id;
+          requestRecord.phase = event.phase;
+          if (event.phase === 'dispatched') requestRecord.sent = true;
+          if (event.bytes !== undefined) requestRecord.wireBytes = event.bytes;
+          if (event.inputEstimate !== undefined) requestRecord.inputEstimate = event.inputEstimate;
+          if (event.status !== undefined) requestRecord.responseStatus = event.status;
+        },
       });
       // The escalation applies to this retry only. A later pure-reasoning overflow may schedule
       // another bounded override after observing the budget this call consumed.
@@ -1190,7 +1206,7 @@ export class AgentLoop {
           st.strayFragmentRetried = true;
           Logger.warn(`[AgentLoop] Reply was only the fragment ${JSON.stringify(fragment)}; asking the model once more.`);
           this.messages.push({
-            role: 'user',
+            role: 'user', origin: 'engine',
             content: `[INCOMPLETE REPLY] Your last reply was only "${fragment}", which does not answer the request. ` +
               `Answer my last message fully, or call the tool you need.`,
           });
@@ -1239,25 +1255,11 @@ export class AgentLoop {
       }
 
       if (options?.requestProjectRepair && !signal?.aborted) {
-        const paths = new Set<string>();
-        let requested = false;
-        for (const call of round.toolCalls) {
-          if (call.name !== REPAIR_REQUEST_TOOL.name && !CLAIMING_TOOLS.has(call.name)) continue;
-          const args = canonicalToolArgs(call.args, { closeBrackets: false })?.value;
-          const target = args?.path ?? args?.file_path ?? args?.filePath;
-          // A new standalone file still uses its ordinary approval. Rewriting an existing file
-          // must reach the same repair review as a surgical edit.
+        const plan = round.toolCalls.find(call => call.name === REPAIR_REQUEST_TOOL.name);
+        const args = plan && canonicalToolArgs(plan.args, { closeBrackets: false })?.value;
+        if (Array.isArray(args?.files) && args.files.length && args.files.every(file => typeof file === 'string')) {
           const cwd = context?.cwd ?? process.cwd();
-          if (call.name === 'WriteFileTool' && (typeof target !== 'string'
-            || !await lstat(path.resolve(cwd, target)).then(stat => stat.isFile() || stat.isSymbolicLink(), () => false))) continue;
-          requested = true;
-          const candidates = call.name === REPAIR_REQUEST_TOOL.name && Array.isArray(args?.files) ? args.files : [target];
-          for (const candidate of candidates) {
-            if (typeof candidate === 'string') paths.add(path.relative(process.cwd(), path.resolve(cwd, candidate)));
-          }
-        }
-        if (requested) {
-          options.requestProjectRepair([...paths]);
+          options.requestProjectRepair([...new Set(args.files.map(file => path.relative(process.cwd(), path.resolve(cwd, file))))]);
           return;
         }
       }
@@ -1272,8 +1274,13 @@ export class AgentLoop {
       this.prepareToolCalls(round);
 
       if (round.toolCalls.length > 0) {
-        if (await runToolRound(this.toolRoundHost(), st, round, options, context, signal, loopDetector, rootSpan) === 'stop'
-          || currentRun()?.verificationInterrupted || currentRun()?.generalCheckNeedsReview) return;
+        const disposition = await runToolRound(this.toolRoundHost(), st, round, options, context, signal, loopDetector, rootSpan);
+        if (st.checkpointBlocked && !signal?.aborted) {
+          engineEvents.emit('turn_failure', { kind: 'incomplete' });
+          yield 'The last operation could not be confirmed. Further tools stopped to avoid repeating it. Open Review to inspect saved changes before retrying.';
+          return;
+        }
+        if (disposition === 'stop' || currentRun()?.verificationInterrupted || currentRun()?.generalCheckNeedsReview) return;
         if (options?.finishVerifiedRepair && !signal?.aborted
           && !isReplayActive() && !hasSteer() && !st.checkpointBlocked && !st.documentDraftPending
           && !todosTouchedThisTurn() && !getOutcomeManager().wasTouchedThisTurn()

@@ -134,4 +134,21 @@ describe('config wire — a write reaches the live adapter', () => {
       expect(CONFIG_WIRE_KEYS).not.toContain(forbidden);
     }
   });
+
+  it('reports allowlisted sources and rejects mixed writes with a launch-locked key', async () => {
+    const saveConfig = jest.fn(async () => undefined);
+    const adapter = stubAdapter({ model: 'launch/model' });
+    const wire = createConfigWire({
+      getConfig: () => ({ model: 'saved/model', theme: 'auto', apiKey: 'hidden' }),
+      saveConfig,
+      llmAdapter: adapter,
+      source: key => key === 'model' ? 'env' : key === 'theme' ? 'global' : 'default',
+    });
+
+    expect(wire.read()).toMatchObject({ model: 'launch/model', settingSources: { model: 'env', theme: 'global' } });
+    expect(wire.read().settingSources).not.toHaveProperty('apiKey');
+    await expect(wire.write({ model: 'new/model', theme: 'light' })).rejects.toThrow('launch override');
+    expect(saveConfig).not.toHaveBeenCalled();
+    expect(adapter.applied).toEqual([]);
+  });
 });

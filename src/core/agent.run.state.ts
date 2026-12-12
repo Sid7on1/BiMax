@@ -1,6 +1,8 @@
 import { FailedVerificationCache } from './failed.verification';
 import type { LLMProvider } from './llm.provider';
 import { GeneratedSourceNavigator } from './generated.source';
+import { ComponentNavigation } from './component.navigation';
+import type { EditEvidence } from '../tools/edit.evidence';
 
 /**
  * The bookkeeping of one AgentLoop run: its limits, and the counters and flags that bound every retry and nudge so no
@@ -13,8 +15,9 @@ import { GeneratedSourceNavigator } from './generated.source';
 export class RunState {
   checkpointBlocked = false;
   readonly failedChecks = new FailedVerificationCache();
-  readonly readPaths = new Map<string, string>();
+  readonly editEvidence = new Map<string, EditEvidence[]>();
   readonly generatedSource = new GeneratedSourceNavigator();
+  readonly components = new ComponentNavigation();
   // ── limits ───────────────────────────────────────────────────────────────────────────────────────────────────────
   /**
    * Rounds per run. An env override for headless/benchmark runs: a hard task can legitimately need hundreds of rounds,

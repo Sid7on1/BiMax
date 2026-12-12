@@ -20,9 +20,10 @@ globalCommandRegistry.register({
 
     // --- Plan mode toggle ---
     if (sub === 'off' || sub === 'exit') {
-      governor.mode = context.options.dangerouslySkipPermissions ? 'bypass' : 'interactive';
-      engineEvents.emit('mode_change', '');
-      return { type: 'message', level: 'success', content: 'Plan mode OFF — agent can make changes again. Ask it to execute the plan.' };
+      if (governor.mode !== 'plan') return { type: 'message', level: 'info', content: 'Plan mode is already off.' };
+      governor.leavePlan();
+      engineEvents.emit('mode_change', governor.mode === 'interactive' ? '' : governor.mode.toUpperCase());
+      return { type: 'message', level: 'success', content: `Plan mode off. Restored ${governor.mode} permissions.` };
     }
 
     if (sub === '' || sub === 'on') {

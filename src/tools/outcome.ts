@@ -42,7 +42,17 @@ export interface TypedOutcome {
    * but the exit code is ground truth for the epistemic ledger's green/red evidence flag.
    */
   exitCode?: number;
+  commandRunning?: true;
+  verificationGeneration?: number;
+  /** Null means the foreground check ran without a stable workspace identity. */
+  workspaceRevision?: string | null;
+  /** Captured command output for receipt parsers. Never put this on the tool event. */
+  verificationOutput?: string;
   moduleExports?: ModuleExportChange[];
+  /** Exact output identities for checkpointing successful patches. */
+  editedFiles?: Array<{ path: string; hash: string }>;
+  /** Exact path the delete tool confirmed absent after removing it. */
+  removedPath?: string;
   /** The edit proposal was rejected by validation before any write or transaction rollback. */
   editValidationRejected?: true;
 }
@@ -51,7 +61,7 @@ export function isTypedOutcome(v: any): v is TypedOutcome {
   return !!v && typeof v === 'object' && v.__typedOutcome === true && typeof v.text === 'string';
 }
 
-export function outcomeOk(text: string, opts?: Pick<TypedOutcome, 'exitCode' | 'moduleExports'>): TypedOutcome {
+export function outcomeOk(text: string, opts?: Pick<TypedOutcome, 'exitCode' | 'moduleExports' | 'commandRunning' | 'verificationGeneration' | 'verificationOutput' | 'workspaceRevision' | 'editedFiles' | 'removedPath'>): TypedOutcome {
   return { __typedOutcome: true, status: 'ok', text, confidence: 'high', ...opts };
 }
 

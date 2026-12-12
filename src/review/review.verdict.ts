@@ -31,24 +31,29 @@ export function requiresBuildVerification(file?: string): boolean {
   return ext === '' || !NON_BUILD_ARTIFACTS.has(ext);
 }
 
-export interface VerdictChange { file: string; lastAt: number }
-export interface VerdictRun { reportedPasses?: number; ok: boolean; at: number; repoWide?: boolean; coveredFiles?: string[] }
+export interface VerdictChange { file: string; lastAt: number; generation?: number }
+export interface VerdictRun { reportedPasses?: number; ok: boolean; at: number; generation?: number; repoWide?: boolean; coveredFiles?: string[]; stale?: boolean }
 export type VerificationState = 'unverified' | 'verification_failed' | 'verified';
 
 function norm(file: string): string { return String(file || '').replace(/\\/g, '/').replace(/^\.\//, ''); }
 
-/** Show a passing report only while it is newer than the change it describes. */
+function describesCurrentChanges(changes: VerdictChange[], run: VerdictRun): boolean {
+  return !run.stale && changes.every(change => change.generation !== undefined
+    ? run.generation !== undefined && run.generation >= change.generation
+    : run.at > change.lastAt);
+}
+
+/** Legacy records require a strict timestamp order. Current records use observed mutation generations. */
 export function freshTestReport(changes: VerdictChange[], runs: VerdictRun[]): number | undefined {
-  const changedAt = changes.reduce((latest, change) => Math.max(latest, change.lastAt), 0);
   const report = runs[runs.length - 1];
-  return report?.ok && report.at >= changedAt ? report.reportedPasses : undefined;
+  return report?.ok && describesCurrentChanges(changes, report) ? report.reportedPasses : undefined;
 }
 
 /** Every change a build or test can verify is covered by a green run since `changedAt`. */
-export function verificationCovers(changes: VerdictChange[], runs: VerdictRun[], changedAt: number): boolean {
+export function verificationCovers(changes: VerdictChange[], runs: VerdictRun[]): boolean {
   const required = changes.filter(change => requiresBuildVerification(change.file)).map(change => norm(change.file));
   if (required.length === 0) return true;
-  const greens = runs.filter(v => v.reportedPasses === undefined && v.ok && v.at >= changedAt);
+  const greens = runs.filter(v => v.reportedPasses === undefined && v.ok && describesCurrentChanges(changes, v));
   if (greens.some(v => v.repoWide)) return true;
   const covered = new Set(greens.flatMap(v => v.coveredFiles || []).map(norm));
   return required.every(file => [...covered].some(candidate => candidate === file || candidate.endsWith(`/${file}`) || file.endsWith(`/${candidate}`)));
@@ -62,9 +67,8 @@ export function verificationCovers(changes: VerdictChange[], runs: VerdictRun[],
  * can verify.
  */
 export function verificationState(changes: VerdictChange[], runs: VerdictRun[]): VerificationState {
-  const changedAt = changes.reduce((m, c) => Math.max(m, c.lastAt), 0);
-  const last = [...runs].reverse().find(run => run.reportedPasses === undefined);
-  if (!last || last.at < changedAt) return 'unverified';
+  const last = [...runs].reverse().find(run => run.reportedPasses === undefined && describesCurrentChanges(changes, run));
+  if (!last) return 'unverified';
   if (!last.ok) return 'verification_failed';
-  return verificationCovers(changes, runs, changedAt) ? 'verified' : 'unverified';
+  return verificationCovers(changes, runs) ? 'verified' : 'unverified';
 }

@@ -60,6 +60,7 @@ export interface ConfigWireAdapter {
 
 export interface ConfigWireDeps {
   getConfig: () => Record<string, any>;
+  source?: (key: typeof CONFIG_WIRE_KEYS[number]) => 'default' | 'global' | 'project' | 'env';
   saveConfig: (updates: Record<string, any>) => Promise<unknown>;
   llmAdapter?: ConfigWireAdapter | null;
   /**
@@ -84,6 +85,7 @@ export function createConfigWire(deps: ConfigWireDeps): ConfigWire {
     try {
       const file = deps.getConfig() ?? {};
       for (const key of CONFIG_WIRE_KEYS) if (file[key] !== undefined) out[key] = file[key];
+      if (deps.source) out.settingSources = Object.fromEntries(CONFIG_WIRE_KEYS.map(key => [key, deps.source!(key)]));
     } catch { /* config not loaded yet — the adapter below may still have answers */ }
     // The adapter wins for its own keys: it is what the next request will actually use.
     try {
@@ -97,6 +99,9 @@ export function createConfigWire(deps: ConfigWireDeps): ConfigWire {
     const safe: Record<string, any> = {};
     for (const key of CONFIG_WIRE_KEYS) if (patch?.[key] !== undefined) safe[key] = patch[key];
     if (Object.keys(safe).length === 0) return read();
+    if (CONFIG_WIRE_KEYS.some(key => key in safe && deps.source?.(key) === 'env')) {
+      throw new Error('A launch override controls this setting.');
+    }
 
     await deps.saveConfig(safe);
 

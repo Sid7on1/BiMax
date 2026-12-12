@@ -1,3 +1,5 @@
+import { mkdirSync } from 'node:fs';
+import { hashFileText } from '../memory/file-state-cache';
 import { engineEvents } from '../engine/events';
 import { HeadlessSession } from '../protocol/headless.session';
 import '../engine/commands/meta';
@@ -388,7 +390,7 @@ test('a host-scoped hello uses the full persona with exactly that scope and sepa
  expect(messages.find(m=>m.role==='user')).toMatchObject({id:'input-queued-one',content:'@CU hello · Fixture'});
 });
 
-test('repository turns use this turn’s tool evidence while normal chat can finish without tools', async () => {
+test('repository reports use this turn’s evidence and prose alone does not create a repair report', async () => {
   const execute = jest.fn(async (prompt: string, onToken: (text: string) => void) => {
     if (prompt.includes('path.util.ts')) {
       engineEvents.emit('review_change', { tool: 'EditFileTool', file: 'src/tools/path.util.ts' });
@@ -398,7 +400,7 @@ test('repository turns use this turn’s tool evidence while normal chat can fin
       engineEvents.emit('tool_call_result', { id: 'check', toolName: 'BashTool', status: 'success' });
       onToken('I will run the tests again.');
     } else {
-      onToken(prompt.includes('books') ? 'A bookshelf holds books.' : 'Everything is fixed.');
+      onToken(prompt.includes('books') ? 'A bookshelf holds books.' : 'Which test is failing?');
     }
   });
   const session = new HeadlessSession({
@@ -424,20 +426,22 @@ test('repository turns use this turn’s tool evidence while normal chat can fin
   }
   expect(messages).toEqual([
     'Changed `src/tools/path.util.ts`.\n\n`node verify.cjs` reported 3 passing tests. The runner reported coverage for `src/tools/path.util.ts`.',
-    'No tools ran. The repository task is still open.',
+    'Which test is failing?',
     'A bookshelf holds books.',
   ]);
-  expect(failures).toEqual([{ kind: 'incomplete' }]);
+  expect(failures).toEqual([]);
 });
 
-test.each(['PlanProjectRepair', 'EditFileTool', 'WriteFileTool'])('Desktop opens plan review from %s for an unlabelled symptom', async (selectedTool) => {
+test('Desktop still opens plan review when the model explicitly requests it', async () => {
   const cwd = process.cwd();
   const existing = process.env.BIMAX_DESKTOP_RUN_CHECKPOINT;
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'bimax-project-dispatch-')));
-  const file = path.join(root, 'run.json');
+  const scratch = realpathSync(mkdtempSync(path.join(tmpdir(), 'bimax-project-dispatch-')));
+  const root = path.join(scratch, 'project');
+  mkdirSync(root);
+  const file = path.join(scratch, 'run.json');
   process.chdir(root);
   process.env.BIMAX_DESKTOP_RUN_CHECKPOINT = file;
-  const prompt = 'Invoices lose the last cent.';
+  const prompt = 'Invoices lose the last cent. Show me a staged plan before making changes.';
   const edit = jest.fn();
   const registry = new ToolRegistry();
   for (const name of ['EditFileTool', 'WriteFileTool']) {
@@ -448,8 +452,7 @@ test.each(['PlanProjectRepair', 'EditFileTool', 'WriteFileTool'])('Desktop opens
     const names = options.tools?.map(tool => tool.name);
     if (names?.includes('PlanProjectRepair')) {
       if (messages.some(message => message.content === prompt)) {
-        yield { type: 'tool_call', id: 'choose-repair', name: selectedTool,
-          args: selectedTool === 'PlanProjectRepair' ? '{"files":["money.src"]}' : '{"path":"money.src"}' };
+        yield { type: 'tool_call', id: 'choose-repair', name: 'PlanProjectRepair', args: '{"files":["money.src"]}' };
       } else yield { type: 'token', text: 'Invoices can be printed.' };
     } else if (!messages.some(message => message.role === 'tool')) {
       expect(names).toEqual(['FindProjectFiles', 'ReadProjectFiles']);
@@ -463,11 +466,14 @@ test.each(['PlanProjectRepair', 'EditFileTool', 'WriteFileTool'])('Desktop opens
   const provider = { chat: jest.fn(chat), userModel: 'test-model', liteModel: 'test-model' };
   const execute = jest.fn(async (query: string, onToken: (text: string) => void, options: any) => {
     const run = currentRun();
-    if (run) {
+    if (run?.staged) {
       expect(readRunCheckpoint(file, root)?.planApproval).toBe('approved');
       const step = run.begin('EditFileTool', { path: 'money.src' });
       writeFileSync('money.src', 'rounded arithmetic');
-      run.finish(step, true);
+      const proofs = [{ path: path.join(root, 'money.src'), hash: hashFileText('rounded arithmetic') }];
+      const revision = await run.observePlanEdits(step, proofs);
+      expect(revision).toBeDefined();
+      run.finish(step, true, undefined, undefined, false, proofs, revision);
       run.finish(run.begin('BashTool', { command: 'node audit.cjs' }), true, 0, '{"stdout":"Invoice checked"}');
       return;
     }
@@ -501,7 +507,7 @@ test.each(['PlanProjectRepair', 'EditFileTool', 'WriteFileTool'])('Desktop opens
     process.chdir(cwd);
     if (existing === undefined) delete process.env.BIMAX_DESKTOP_RUN_CHECKPOINT;
     else process.env.BIMAX_DESKTOP_RUN_CHECKPOINT = existing;
-    rmSync(root, { recursive: true, force: true });
+    rmSync(scratch, { recursive: true, force: true });
   }
 });
 

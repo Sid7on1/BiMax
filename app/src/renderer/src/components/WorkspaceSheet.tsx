@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { Map as MapIcon, BrainCircuit, Hammer, Sparkles, Search } from 'lucide-react';
 import { cn } from '../lib/cn';
 import { Dialog, DialogContent, DialogTitle } from './ui/dialog';
@@ -18,6 +18,7 @@ import type { UiSnapshot } from '../protocol';
  */
 
 export type WorkspaceSheetTab = 'map' | 'memory';
+const TABS = ['map', 'memory'] as const;
 
 export function WorkspaceSheet({
   open, tab, onTab, onClose, snapshot, onCommand,
@@ -30,33 +31,51 @@ export function WorkspaceSheet({
   onCommand: (cmd: string) => void;
 }): React.ReactElement {
   const [impact, setImpact] = useState('');
+  const id = useId();
   const graph = snapshot?.graph;
   const mind = snapshot?.mind;
 
   return (
     <Dialog open={open} onOpenChange={(value) => { if (!value) onClose(); }}>
       <DialogContent aria-describedby={undefined} className="w-[min(640px,calc(100vw-min(64px,40vw)))] p-0">
-        <header className="flex items-center gap-1 border-b border-line px-4 py-3">
-          <DialogTitle className="sr-only">Workspace knowledge</DialogTitle>
-          {(['map', 'memory'] as const).map((id) => (
+        <DialogTitle className="sr-only">Workspace knowledge</DialogTitle>
+        <div
+          className="flex items-center gap-1 border-b border-line px-4 py-3"
+          role="tablist"
+          aria-label="Workspace knowledge"
+          onKeyDown={(event) => {
+            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+            event.preventDefault();
+            const next = event.key === 'Home' ? TABS[0] : event.key === 'End' ? TABS[1] : TABS[1 - TABS.indexOf(tab)];
+            onTab(next);
+            event.currentTarget.querySelector<HTMLButtonElement>(`[data-knowledge-tab="${next}"]`)?.focus();
+          }}
+        >
+          {TABS.map((name) => (
             <button
-              key={id}
-              onClick={() => onTab(id)}
-              aria-selected={tab === id}
+              key={name}
+              id={`${id}-tab-${name}`}
+              type="button"
+              data-knowledge-tab={name}
+              onClick={() => onTab(name)}
+              aria-selected={tab === name}
+              aria-controls={`${id}-panel-${name}`}
+              tabIndex={tab === name ? 0 : -1}
               role="tab"
               className={cn(
                 'flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12.5px] focus-visible:outline-2 focus-visible:outline-ember',
-                tab === id ? 'bg-selected text-ink' : 'text-dim hover:bg-hover hover:text-ink',
+                tab === name ? 'bg-selected text-ink' : 'text-dim hover:bg-hover hover:text-ink',
               )}
             >
-              {id === 'map' ? <MapIcon size={13} /> : <BrainCircuit size={13} />}
-              {id === 'map' ? 'Code map' : 'Memory'}
+              {name === 'map' ? <MapIcon size={13} aria-hidden /> : <BrainCircuit size={13} aria-hidden />}
+              {name === 'map' ? 'Code map' : 'Memory'}
             </button>
           ))}
-        </header>
+        </div>
 
-        <div className="max-h-[60vh] overflow-y-auto px-4 py-4">
-          {tab === 'map' ? (
+        <div id={`${id}-panel-map`} role="tabpanel" aria-labelledby={`${id}-tab-map`}
+          tabIndex={0} hidden={tab !== 'map'} className="max-h-[60vh] overflow-y-auto px-4 py-4">
+          {tab === 'map' && (
             !graph || graph.engine === 'none' || graph.nodeCount === 0 ? (
               <Empty
                 title="No map yet"
@@ -113,7 +132,11 @@ export function WorkspaceSheet({
                 )}
               </>
             )
-          ) : !mind ? (
+          )}
+        </div>
+        <div id={`${id}-panel-memory`} role="tabpanel" aria-labelledby={`${id}-tab-memory`}
+          tabIndex={0} hidden={tab !== 'memory'} className="max-h-[60vh] overflow-y-auto px-4 py-4">
+          {tab === 'memory' && (!mind ? (
             <Empty title="Nothing learned yet" detail="Bimax records what it learns from completed, verified work." />
           ) : (
             <>
@@ -154,7 +177,7 @@ export function WorkspaceSheet({
                 These signals come from completed work and verification, not guesses.
               </p>
             </>
-          )}
+          ))}
         </div>
       </DialogContent>
     </Dialog>

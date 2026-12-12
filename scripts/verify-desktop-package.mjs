@@ -19,41 +19,47 @@ import { runInNewContext } from 'node:vm';
 const require = createRequire(import.meta.url);
 const asar = require('../app/node_modules/@electron/asar');
 const bundleArgument = process.argv[2];
-const expectedArchitecture = process.argv[3] || process.arch;
+const requestedArchitecture = process.argv[3] || process.arch;
+const expectedArchitecture = requestedArchitecture === 'x64' ? 'x86_64' : requestedArchitecture;
+const expectedVersion = process.argv[4];
 
 function fail(message) {
   console.error(`desktop package gate: FAIL: ${message}`);
   process.exit(1);
 }
 
-if (!bundleArgument) fail('usage: node scripts/verify-desktop-package.mjs /path/to/Bimax.app [arm64|x86_64]');
+if (!bundleArgument || !['arm64', 'x86_64'].includes(expectedArchitecture))
+  fail('usage: node scripts/verify-desktop-package.mjs /path/to/Bimax.app [arm64|x64] [version]');
 const bundle = path.resolve(bundleArgument);
 if (!bundle.endsWith('.app') || !existsSync(bundle)) fail(`not an app bundle: ${bundle}`);
 
 const contents = path.join(bundle, 'Contents');
-const localNetworkPurpose = execFileSync('/usr/bin/plutil', ['-extract', 'NSLocalNetworkUsageDescription', 'raw', path.join(contents, 'Info.plist')], { encoding: 'utf8' }).trim();
+const plist = key => execFileSync('/usr/bin/plutil', ['-extract', key, 'raw', path.join(contents, 'Info.plist')], { encoding: 'utf8' }).trim();
+const localNetworkPurpose = plist('NSLocalNetworkUsageDescription');
 if (!localNetworkPurpose.includes('phone') || !localNetworkPurpose.includes('enable')) fail('missing explicit phone/local-network usage description');
+if (expectedVersion && plist('CFBundleShortVersionString') !== expectedVersion) fail(`app version does not match ${expectedVersion}`);
 const files = {
   appExecutable: path.join(contents, 'MacOS', 'Bimax'),
   engine: path.join(contents, 'Resources', 'engine', 'index.js'),
   asar: path.join(contents, 'Resources', 'app.asar'),
   projectFiles: path.join(contents, 'Resources', 'project-files', 'bimax-project-files'),
+  voice: path.join(contents, 'Resources', 'voice', 'bimax-voice'),
+  intents: path.join(contents, 'Extensions', 'BimaxIntents.appex', 'Contents', 'MacOS', 'BimaxIntents'),
 };
 
 for (const [name, file] of Object.entries(files)) {
-  if (!existsSync(file)) fail(`missing ${name}: ${file}`);
+  if (!statSync(file, { throwIfNoEntry: false })?.isFile()) fail(`missing ${name}: ${file}`);
 }
 
-// The app executable is a Mach-O binary and must match the target architecture.
-if ((statSync(files.appExecutable).mode & 0o111) === 0) fail(`appExecutable is not executable: ${files.appExecutable}`);
-const appDescription = execFileSync('file', [files.appExecutable], { encoding: 'utf8' }).trim();
-if (!appDescription.includes(expectedArchitecture)) {
-  fail(`appExecutable is not ${expectedArchitecture}: ${appDescription}`);
+// Inspect the file contents. An architecture in the enclosing directory name proves nothing.
+for (const name of ['appExecutable', 'projectFiles', 'voice', 'intents']) {
+  const file = files[name];
+  if ((statSync(file).mode & 0o111) === 0) fail(`${name} is not executable: ${file}`);
+  const description = execFileSync('file', ['-b', file], { encoding: 'utf8' }).trim();
+  if (!description.includes('Mach-O') || !new RegExp(`\\b${expectedArchitecture}\\b`).test(description)) {
+    fail(`${name} is not ${expectedArchitecture}: ${description}`);
+  }
 }
-
-// Project I/O must ship the descriptor-relative helper; no JavaScript path fallback is allowed.
-if ((statSync(files.projectFiles).mode & 0o111) === 0) fail('project-files helper is not executable');
-if (!execFileSync('file', [files.projectFiles], { encoding: 'utf8' }).includes(expectedArchitecture)) fail('project-files helper architecture mismatch');
 
 // The engine is JAVASCRIPT now, not a per-chip Mach-O binary — Electron's own Node runs it as a
 // worker thread, so there is no architecture to check and one artifact serves arm64 and x64. An
@@ -152,6 +158,6 @@ if (!/new\s+(?:[\w$]+\.)*Worker\s*\(/.test(packagedMain)) {
 }
 
 console.log(`desktop package gate: PASS ${bundle}`);
-console.log(`desktop package gate: PASS ${expectedArchitecture} app executable and bundled engine`);
+console.log(`desktop package gate: PASS ${expectedArchitecture} app and native helpers, with the bundled JavaScript engine`);
 console.log('desktop package gate: PASS retired Computer Use payload and IPC are absent');
 console.log('desktop package gate: PASS packaged run resolves the engine from the bundle, as a worker thread, with no override');

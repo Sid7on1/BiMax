@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { randomUUID } from 'node:crypto';
 import { engineEvents, MessageEntry, ToolCallEntry, getSessionTokenEstimate } from './events';
 import { sessionDir, newSessionId } from './session';
 import { redactSecretsDeep } from '../security/secret.scan';
@@ -65,6 +66,8 @@ export class SessionRecorder {
       input: call.input,
       output: String(call.output ?? '').slice(0, TOOL_OUTPUT_CAP),
       status: call.status,
+      exitCode: call.exitCode,
+      commandRunning: call.commandRunning,
       startTime: call.startTime,
       endTime: call.endTime,
       parentId: call.parentId,
@@ -127,6 +130,9 @@ export function startSessionRecorder(): SessionRecorder {
   if (recorder) return recorder;
   recorder = new SessionRecorder();
   engineEvents.on('message', (m: MessageEntry) => recorder?.onMessage(m));
+  engineEvents.on('steered', ({ text, inputId }: { text: string; inputId?: string }) => {
+    recorder?.onMessage({ id: `input-${inputId ?? randomUUID()}`, role: 'user', origin: 'steering', content: text, timestamp: new Date() });
+  });
   engineEvents.on('tool_call', (c: ToolCallEntry) => { if (c.activityId) recorder?.onToolResult(c); });
   engineEvents.on('tool_call_result', (c: ToolCallEntry) => recorder?.onToolResult(c));
   engineEvents.on('clear', () => recorder?.rotate());

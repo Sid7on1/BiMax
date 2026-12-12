@@ -1,6 +1,6 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import * as os from 'os';
+import { createReadStream } from 'node:fs';
 import { resolvePath, workspaceWriteBlock } from '../path.util';
 import * as crypto from 'crypto';
 import { IGovernor } from '../../core/interfaces';
@@ -16,13 +16,59 @@ import { fileStateCache, statStamp, hashFileBytes } from '../../memory/file-stat
 import { globalTransactionManager } from '../../core/transaction.manager';
 import { outcomeOk, outcomeError, outcomeRejected } from '../outcome';
 import { moveToBin, movedToBinText } from '../thread.bin';
+import { pathIsAbsent } from '../../outcome/completion.check';
 import { recordTrash } from '../thread.journal';
+import { reportEditExcerpt, type EditEvidenceSink } from '../edit.evidence';
 
-// Files larger than this get truncated with a note. The full file content is written to
-// a temp path for reference when the file is very large (>1MB).
-const MAX_FILE_BYTES = 100 * 1024;        // 100 KB — read in full
-const OFFLOAD_FILE_BYTES = 1024 * 1024;   // 1 MB — also write to /tmp for reference
+const MAX_FILE_BYTES = 100 * 1024;
 const PREVIEW_LINES = 100;
+const PREVIEW_CHARS = 16_000;
+
+// Bound the working set even for single-line bundles. Keep hashing the original bytes
+// when an exact excerpt needs edit evidence, without retaining the rest or copying it to disk.
+async function readLargeExcerpt(file: string, start: number, end: number, numbered: boolean,
+  context?: EditEvidenceSink & { signal?: AbortSignal }) {
+  const hash = context?.reportEditEvidence ? crypto.createHash('sha256') : undefined;
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+  let line = 1;
+  let text = '';
+  let clipped = false;
+  let done = false;
+  let atLineStart = true;
+  for await (const chunk of createReadStream(file, { signal: context?.signal })) {
+    hash?.update(chunk);
+    if (done) continue;
+    const part = decoder.decode(chunk, { stream: true });
+    let cursor = 0;
+    while (cursor < part.length) {
+      const newline = part.indexOf('\n', cursor);
+      const stop = newline === -1 ? part.length : newline;
+      if (line >= start) {
+        const prefix = numbered && atLineStart ? `${line}: ` : '';
+        const row = prefix + part.slice(cursor, stop);
+        if (text.length + row.length > PREVIEW_CHARS) {
+          text += row.slice(0, PREVIEW_CHARS - text.length);
+          clipped = true;
+          break;
+        }
+        text += row;
+      }
+      atLineStart = newline !== -1;
+      if (!atLineStart) break;
+      if (line === end) { done = true; break; }
+      if (line >= start) text += '\n';
+      line++;
+      cursor = newline + 1;
+    }
+    if (clipped || (done && !hash)) break;
+  }
+  if (start > Math.min(end, line)) return outcomeError('invalid_args', `Error: startLine (${start}) cannot be greater than endLine (${Math.min(end, line)}).`);
+  if (clipped) return text + '\n[Preview clipped. Use a narrower line range or GrepTool to locate specific text.]';
+  if (!done) text += decoder.decode();
+  if (numbered && !done && atLineStart) text += `${line}: `;
+  await reportEditExcerpt(context, file, hash?.digest('hex'), numbered ? text.replace(/^\d+: /gm, '') : text);
+  return numbered ? text : `[Large file: showing lines 1–${line}. Use startLine/endLine to read more.]\n\n${text}`;
+}
 
 /** Whitespace-delimited count, matching the familiar `wc -w` behavior. */
 export function countWords(content: string, excludeTitle = false): number {
@@ -39,17 +85,9 @@ export function countWords(content: string, excludeTitle = false): number {
   return trimmed ? trimmed.split(/\s+/).length : 0;
 }
 
-export const createReadFileTool = (governor: IGovernor) => buildTool({
+const singleFileReader = (governor: IGovernor) => buildTool({
   name: 'ReadFileTool',
-  description: `Reads the contents of a file from the local file system.
-
-Use this tool to inspect source code, configuration files, or logs. It natively handles truncation for massive files and is significantly more token-efficient than using \`cat\` in the BashTool.
-
-# Instructions
-- **Paths:** Absolute, or relative to the current working directory — both resolve. Prefer the path exactly as the user or a prior tool result gave it.
-- **Line Ranges:** If you are working with a massive file (>1000 lines), do NOT attempt to read the entire file at once. Use the \`startLine\` and \`endLine\` parameters to read localized chunks.
-- **Context Gathering:** When investigating a bug, do not read files blindly. First, use the \`GraphQueryTool\` to find the exact file paths and class names relevant to the feature.
-- **No Directories:** This tool only works on files. If you need to see the contents of a directory, use the \`BashTool\` with \`ls -la\`.`,
+  description: 'Read an absolute or project-relative file. Use startLine and endLine for targeted excerpts. For small related files, include up to three relatedPaths in one call. Prefer the source that owns the behavior over generated output.',
   isDestructive: false, // Read-only
   workflowReadOnly: true,
   isConcurrencySafe: true,
@@ -59,6 +97,10 @@ Use this tool to inspect source code, configuration files, or logs. It natively 
       path: {
         type: 'string',
         description: 'Path to the file (absolute, or relative to the current working directory).'
+      },
+      relatedPaths: {
+        type: 'array', items: { type: 'string', minLength: 1 }, maxItems: 3,
+        description: 'Additional small files to inspect together. Omit line ranges when using this.'
       },
       startLine: {
         type: 'number',
@@ -92,63 +134,40 @@ Use this tool to inspect source code, configuration files, or logs. It natively 
       const mtime = fileStat.mtimeMs;
       const stamp = statStamp(fileStat);
 
-      // When a line range is requested, check the cache first
-      if (args.startLine !== undefined || args.endLine !== undefined) {
-        const cached = fileStateCache.get(fullPath, mtime, args.startLine, args.endLine, stamp);
-        if (cached !== null) return cached;
-
-        const rawBytes = await fs.readFile(fullPath);
-        const rawContent = rawBytes.toString('utf8');
-        const { text, error } = sliceLineRange(rawContent, args.startLine, args.endLine);
-        if (error) return outcomeError('invalid_args', `Error: ${error}`);
-        const slicedText = text ?? '';
-        fileStateCache.set(fullPath, mtime, slicedText, args.startLine, args.endLine, { stamp, fileHash: hashFileBytes(rawBytes) });
-        return slicedText;
+      const ranged = args.startLine !== undefined || args.endLine !== undefined;
+      // Cache keys reserve offset 0 for an unnumbered full read.
+      const startLine = ranged ? Math.max(1, Math.floor(args.startLine || 1)) : undefined;
+      const endLine = args.endLine ? Math.floor(args.endLine) : undefined;
+      if (fileStat.size > MAX_FILE_BYTES) {
+        return await readLargeExcerpt(fullPath, startLine ?? 1, ranged ? endLine ?? Infinity : PREVIEW_LINES, ranged, context);
       }
 
-      // Full-file read — check cache first
-      const cached = fileStateCache.get(fullPath, mtime, undefined, undefined, stamp);
-      if (cached !== null) return cached;
-
-      // Size check before reading large files
-      const stat = await fs.stat(fullPath);
-
-      if (stat.size > MAX_FILE_BYTES) {
-        const rawContent = await fs.readFile(fullPath, 'utf8');
-        const allLines = rawContent.split('\n');
-        const preview = allLines.slice(0, PREVIEW_LINES).join('\n');
-        const sizeKB = Math.round(stat.size / 1024);
-        const remaining = allLines.length - PREVIEW_LINES;
-
-        let result: string;
-
-        if (stat.size > OFFLOAD_FILE_BYTES) {
-          // Very large file — write to /tmp so model can reference it
-          const hash = crypto.createHash('sha256').update(fullPath).digest('hex').slice(0, 8);
-          const tmpPath = path.join(os.tmpdir(), `bimax-file-${hash}.txt`);
-          await fs.writeFile(tmpPath, rawContent, 'utf8');
-          result =
-            `[File too large: ${sizeKB}KB — full content offloaded to ${tmpPath}]\n` +
-            `[Showing first ${PREVIEW_LINES} of ${allLines.length} lines. Use startLine/endLine to read specific sections.]\n\n` +
-            preview +
-            (remaining > 0 ? `\n\n[... ${remaining} more lines — read via startLine/endLine or open ${tmpPath}]` : '');
-        } else {
-          result =
-            `[Large file: ${sizeKB}KB — showing first ${PREVIEW_LINES} of ${allLines.length} lines. Use startLine/endLine to read more.]\n\n` +
-            preview +
-            (remaining > 0 ? `\n\n[... ${remaining} more lines truncated]` : '');
+      // Derive new ranges from the same stamped snapshot. Never slice a preview or
+      // treat the number of cache hits as proof that an earlier read is still in context.
+      if (ranged) {
+        const cached = fileStateCache.snapshot(fullPath, mtime, stamp, startLine, endLine);
+        if (cached) {
+          await reportEditExcerpt(context, fullPath, cached.fileHash, cached.content.replace(/^\d+: /gm, ''));
+          return cached.content;
         }
-
-        // Cache the truncated result (the model only got the preview). No file hash: a preview is not
-        // the file, so post-compact restoration can never verify it and never restores it as the file.
-        fileStateCache.set(fullPath, mtime, result, undefined, undefined, { stamp });
-        return result;
       }
-
-      const bytes = await fs.readFile(fullPath);
-      const content = bytes.toString('utf8');
-      fileStateCache.set(fullPath, mtime, content, undefined, undefined, { stamp, fileHash: hashFileBytes(bytes) });
-      return content;
+      let snapshot = fileStateCache.snapshot(fullPath, mtime, stamp);
+      if (!snapshot) {
+        const bytes = await fs.readFile(fullPath, { signal: context?.signal });
+        snapshot = { content: bytes.toString('utf8'), fileHash: hashFileBytes(bytes) };
+        if (!ranged) fileStateCache.set(fullPath, mtime, snapshot.content, undefined, undefined, { stamp, fileHash: snapshot.fileHash });
+      }
+      const { content, fileHash } = snapshot;
+      if (!ranged) {
+        await reportEditExcerpt(context, fullPath, fileHash, content);
+        return content;
+      }
+      const { text, error } = sliceLineRange(content, startLine, endLine);
+      if (error) return outcomeError('invalid_args', `Error: ${error}`);
+      const sliced = text ?? '';
+      fileStateCache.set(fullPath, mtime, sliced, startLine, endLine, { stamp, fileHash });
+      await reportEditExcerpt(context, fullPath, fileHash, sliced.replace(/^\d+: /gm, ''));
+      return sliced;
     } catch (e: any) {
       if (e.code === 'ENOENT') {
         return outcomeError('not_found', `Error: File not found at ${args.path}`);
@@ -157,6 +176,48 @@ Use this tool to inspect source code, configuration files, or logs. It natively 
     }
   }
 }, governor);
+
+// A provider may emit only one call per round. Run each member through the
+// regular tool (including scope, governor, and hooks) within one scheduler slot.
+export function createReadFileTool(governor: IGovernor) {
+  const single = singleFileReader(governor);
+  return {
+    ...single,
+    async execute(args: any, context?: any) {
+      if (args?.relatedPaths === undefined) return single.execute(args, context);
+      const reject = (message: string) => {
+        const outcome = outcomeError('invalid_args', message);
+        context?.reportOutcome?.(outcome);
+        return outcome.text;
+      };
+      if (!Array.isArray(args.relatedPaths) || args.relatedPaths.length > 3 ||
+          args.startLine !== undefined || args.endLine !== undefined || context?.workflowEvidence || context?.workflowReuse)
+        return reject('Read up to four small files together. Use individual calls for ranges and workflow reads.');
+      const files = [args.path, ...args.relatedPaths];
+      if (files.some(f => typeof f !== 'string' || !f.trim() || f.length > 1024 || /[\r\n\0]/.test(f)) ||
+          new Set(files.map(f => resolvePath(f, context?.cwd || process.cwd()))).size !== files.length)
+        return reject('Supply distinct file paths.');
+      const blocks: string[] = [];
+      for (const file of files) {
+        context?.signal?.throwIfAborted();
+        const guide = await context?.inspectRelatedRead?.(file);
+        const excerpts: import('../edit.evidence').EditEvidence[] = [];
+        const value = guide ?? await single.execute({ path: file }, {
+          ...context, reportEditEvidence: (excerpt: import('../edit.evidence').EditEvidence) => excerpts.push(excerpt),
+        });
+        const content = String(value);
+        const limited = content.length > 6000;
+        const shown = limited ? content.slice(0, 6000) : content;
+        blocks.push('--- ' + file + ' ---\n' + shown + (limited ? '\n[Preview only. Use a line range for more.]' : ''));
+        for (const excerpt of excerpts) {
+          if (shown.includes(excerpt.text)) context?.reportEditEvidence?.(excerpt);
+          else if (limited && excerpt.text === content) context?.reportEditEvidence?.({ ...excerpt, text: shown });
+        }
+      }
+      return blocks.join('\n\n');
+    },
+  };
+}
 
 export const createWriteFileTool = (governor: IGovernor) => buildTool({
   name: 'WriteFileTool',
@@ -294,6 +355,7 @@ export const createDeleteTool = (governor: IGovernor) => buildTool({
   description: `Deletes files or directories from the local file system.
 
 Use this tool whenever the user explicitly asks you to delete, remove, or trash a file or folder. Do NOT use the BashTool for this.
+Bimax checks the path after a standalone deletion. Only request a separate check if the task also needs other verification.
 
 # Instructions
 - **Supports \`~/\` paths** — home directory is automatically resolved.
@@ -325,8 +387,9 @@ Use this tool whenever the user explicitly asks you to delete, remove, or trash 
       try {
         const { moved, error } = await moveToBin([fullPath], context?.signal);
         await recordTrash(`Move ${kind} “${path.basename(fullPath)}” to the Bin`, 'DeleteTool', moved);
-        if (error || !moved.length) return outcomeError('io', `Could not move ${args.path} to the Bin: ${error || 'nothing was moved'}. Nothing was deleted.`);
-        return outcomeOk(movedToBinText(moved.map((m) => m.path)));
+        if (error || !moved.length) return outcomeError('io', `Could not confirm the move of ${args.path} to the Bin: ${error || 'nothing was moved'}.`);
+        if (!pathIsAbsent(fullPath)) return outcomeError('io', `Moved the item to the Bin, but could not confirm that ${args.path} is absent.`);
+        return outcomeOk(movedToBinText(moved.map((m) => m.path)), { removedPath: fullPath });
       } catch (e: any) {
         return outcomeError('io', `Could not move ${args.path} to the Bin: ${e.message}. Nothing was deleted.`);
       }
@@ -342,7 +405,8 @@ Use this tool whenever the user explicitly asks you to delete, remove, or trash 
     } catch { /* best-effort */ }
     try {
       await fs.rm(fullPath, { recursive: true, force: true });
-      return outcomeOk(`Successfully deleted ${fullPath}`);
+      if (!pathIsAbsent(fullPath)) return outcomeError('io', `Could not confirm that ${args.path} is absent after deletion.`);
+      return outcomeOk(`Successfully deleted ${fullPath}`, { removedPath: fullPath });
     } catch (e: any) {
       return outcomeError('io', `Failed to delete ${args.path}: ${e.message}`);
     }

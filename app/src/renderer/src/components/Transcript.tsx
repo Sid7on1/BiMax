@@ -28,12 +28,12 @@ import { prefersReducedMotion } from './ui/motion';
  */
 
 type ActivityKind = 'edit' | 'explore' | 'command' | 'mixed';
-type ActivityRun = { kindOf: ActivityKind; parent: string; calls: ToolCallEntry[] };
+type ActivityRun = { kindOf: ActivityKind; parent: string; first: ToolCallEntry; entries: TranscriptItem[] };
 
 type Row =
   | { kind: 'msg'; key: string; item: Extract<TranscriptItem, { kind: 'msg' }> }
   | { kind: 'tool'; key: string; call: ToolCallEntry }
-  | { kind: 'group'; key: string; kindOf: ActivityKind; calls: ToolCallEntry[] }
+  | { kind: 'group'; key: string; kindOf: ActivityKind; entries: TranscriptItem[] }
   | { kind: 'summary'; key: string; summary: RunSummary };
 
 const MUTATING = /edit|write|patch/i;
@@ -53,12 +53,12 @@ export function buildRows(items: TranscriptItem[]): Row[] {
 
   const flush = (run: ActivityRun | null): void => {
     if (!run) return;
-    const first = run.calls[0];
+    const first = run.first;
     const key = `t-${first.activityId ?? first.id}`;
-    if (run.calls.length >= 2) {
-      rows.push({ kind: 'group', key, kindOf: run.kindOf, calls: run.calls });
+    if (run.entries.length >= 2) {
+      rows.push({ kind: 'group', key, kindOf: run.kindOf, entries: run.entries });
     } else {
-      rows.push({ kind: 'tool', key, call: run.calls[0] });
+      rows.push({ kind: 'tool', key, call: first });
     }
   };
 
@@ -74,17 +74,24 @@ export function buildRows(items: TranscriptItem[]): Row[] {
       const parent = it.call.parentId || '';
       if (run && run.parent === parent) {
         if (run.kindOf !== kindOf) run.kindOf = 'mixed';
-        run.calls.push(it.call);
+        run.entries.push(it);
         continue;
       }
       flush(run);
-      run = { kindOf, parent, calls: [it.call] };
+      run = { kindOf, parent, first: it.call, entries: [it] };
     } else {
       // "Conversation cleared", "checkpoint created" and friends are confirmations, and
       // DESIGN_LANGUAGE.md is explicit that those do not belong in scrollback: "The best status
       // message is none… Only turn-relevant content enters the transcript." Warnings and errors are
       // turn-relevant, so those stay.
       if (!isVisibleTranscriptItem(it)) continue;
+      // A completed approval belongs with the action. Keep pending approvals and decisions
+      // that blocked the run visible alongside commentary and other actionable messages.
+      if (run && !run.parent && it.msg.uiComponent === 'approval-activity'
+          && it.msg.payload?.state === 'approved') {
+        run.entries.push(it);
+        continue;
+      }
       flush(run);
       run = null;
       rows.push({ kind: 'msg', key: it.msg.id, item: it });
@@ -271,7 +278,7 @@ export function Transcript({
   history?: ThreadHistoryView;
   store: EngineStore;
   onMenuSelect: (id: string, value: string) => void;
-  /** What the latest run did, once it has finished (run.summary.model.ts); the conversation ends on it. */
+  /** What the latest run has done, with its final verdict once the run settles. */
   summary?: RunSummary | null;
   /** Open the right panel on Review. */
   onReview?: () => void;
@@ -480,10 +487,19 @@ function RowView({ row, onMenuSelect, onReview, onProviders, onModels }: {
       data-assistant-segment={row.kind === 'msg' ? row.item.msg.segment : undefined} className="chat-row">
       {row.kind === 'msg' && <Message item={row.item} onMenuSelect={onMenuSelect} onProviders={onProviders} onModels={onModels} />}
       {row.kind === 'tool' && <ToolCard call={row.call} />}
-      {row.kind === 'group' && <ActivityGroup kindOf={row.kindOf} calls={row.calls} />}
+      {row.kind === 'group' && <ActivityGroup kindOf={row.kindOf} entries={row.entries} />}
       {row.kind === 'summary' && <RunSummaryRow summary={row.summary} onReview={onReview} />}
     </div>
   );
+}
+
+function ApprovalActivity({ msg }: { msg: MessageEntry }): React.ReactElement {
+  const labels = { waiting: 'Waiting for approval', approved: 'Approved', declined: 'Declined', answered: 'Decision recorded', interrupted: 'Approval interrupted' };
+  const state = msg.payload?.state as keyof typeof labels;
+  return <div className="reading-column mx-auto flex items-start gap-2 text-sm text-dim" data-message-id={msg.id}>
+    <ShieldCheck size={15} aria-hidden className="mt-0.5 shrink-0" />
+    <span>{labels[state] ?? 'Approval'} · {msg.content}</span>
+  </div>;
 }
 
 function Message({
@@ -496,14 +512,7 @@ function Message({
 }): React.ReactElement {
   const { msg, menuChosen, thought } = item;
   const threadId = useContext(TranscriptEngine)?.getState().threadId;
-  if (msg.uiComponent === 'approval-activity') {
-    const labels = { waiting: 'Waiting for approval', approved: 'Approved', declined: 'Declined', answered: 'Decision recorded', interrupted: 'Approval interrupted' };
-    const state = msg.payload?.state as keyof typeof labels;
-    return <div className="reading-column mx-auto flex items-start gap-2 text-sm text-dim" data-message-id={msg.id}>
-      <ShieldCheck size={15} aria-hidden className="mt-0.5 shrink-0" />
-      <span>{labels[state] ?? 'Approval'} · {msg.content}</span>
-    </div>;
-  }
+  if (msg.uiComponent === 'approval-activity') return <ApprovalActivity msg={msg} />;
   const problem = providerProblem(msg);
   if (problem) return <div className="reading-column mx-auto chat-provider-card" data-message-id={msg.id}>
     <CircleAlert size={17} aria-hidden />
@@ -681,6 +690,7 @@ export function finishTracker(initiallyActive: boolean): (active: boolean) => bo
 }
 
 const VERDICT_ICON: Record<RunSummary['verdict'], React.ReactElement> = {
+  'in-progress': <Loader size={13} className="animate-spin text-amber" />,
   verified: <CircleCheck size={13} className="text-moss" />,
   failed: <CircleX size={13} className="text-rust" />,
   unchecked: <CircleAlert size={13} className="text-amber" />,
@@ -740,9 +750,10 @@ export function RunSummaryRow({ summary, onReview }: { summary: RunSummary; onRe
   );
 }
 
-function ActivityGroup({ kindOf, calls }: { kindOf: ActivityKind; calls: ToolCallEntry[] }): React.ReactElement {
+function ActivityGroup({ kindOf, entries }: { kindOf: ActivityKind; entries: TranscriptItem[] }): React.ReactElement {
   const [open, setOpen] = useState(false);
   const detailsId = useId();
+  const calls = entries.flatMap(item => item.kind === 'tool' ? [item.call] : []);
   const runningCount = calls.filter((c) => c.status === 'running').length;
   const running = runningCount > 0;
   const failed = calls.filter((c) => c.status === 'error').length;
@@ -756,6 +767,7 @@ function ActivityGroup({ kindOf, calls }: { kindOf: ActivityKind; calls: ToolCal
   if (kindOf === 'command') label = allSucceeded ? `Ran ${calls.length} commands` : `${calls.length} commands`;
   if (allSucceeded && kindOf === 'edit') label = `Edited ${locations} file${locations === 1 ? '' : 's'} · ${calls.length} edits`;
   if (allSucceeded && kindOf === 'explore') label = `Explored ${locations} ${files.size ? 'file' : 'location'}${locations === 1 ? '' : 's'}`;
+  if (allSucceeded && calls.length === 1) label = `${toolVerb(calls[0].toolName)} ${toolSubject(calls[0])}`.trim();
 
   return (
     <div data-tool-activity className={cn('reading-column mx-auto', nested && 'pl-[22px]')}>
@@ -780,7 +792,9 @@ function ActivityGroup({ kindOf, calls }: { kindOf: ActivityKind; calls: ToolCal
         {open ? <ChevronDown size={12} className="shrink-0 text-faint" /> : <ChevronRight size={12} className="shrink-0 text-faint" />}
       </button>
       <div id={detailsId} hidden={!open} className="mt-1 border-l border-line/70 pl-3">
-        {open && calls.map((c) => <ToolCard key={c.activityId ?? c.id} call={c} inGroup />)}
+        {open && entries.map(item => item.kind === 'tool'
+          ? <ToolCard key={transcriptItemKey(item)} call={item.call} inGroup />
+          : <ApprovalActivity key={transcriptItemKey(item)} msg={item.msg} />)}
       </div>
     </div>
   );

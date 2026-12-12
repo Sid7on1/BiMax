@@ -42,6 +42,7 @@ export class Governor implements IGovernor {
   public budget: BudgetVeto;
   public fs: FileSystemVeto;
   private _mode: SessionPermissionMode = 'interactive';
+  private modeBeforePlan: Exclude<SessionPermissionMode, 'plan'> = 'interactive';
   private bashAnalyzer = new BashStaticAnalyzer();
   private readonly analyzerWarmup: Promise<void>;
 
@@ -50,8 +51,12 @@ export class Governor implements IGovernor {
   // adapter holds directly — otherwise "/governor off" left the daily cap blocking every response.
   public get mode(): SessionPermissionMode { return this._mode; }
   public set mode(m: SessionPermissionMode) {
+    if (m === 'plan' && this._mode !== 'plan') this.modeBeforePlan = this._mode;
     this._mode = m;
     if (this.budget) this.budget.enabled = m !== 'bypass';
+  }
+  public leavePlan(): void {
+    if (this._mode === 'plan') this.mode = this.modeBeforePlan;
   }
   public rules: ToolPermissionRule[] = [];
   constructor(private eventBus: IEventBus, private yolo?: YoloClassifier) {

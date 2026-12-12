@@ -11,7 +11,8 @@ import type { LocalModelReport, LocalRuntimeEntry } from '../global';
  * models sends the user to an entry where every request fails, so the servable ones are the only
  * ones that get a button, and everything else states what it is and what would change that.
  */
-export function LocalModels({ onUse }: {
+export function LocalModels({ canUse, onUse }: {
+  canUse: boolean;
   onUse: (input: { baseURL: string; model: string }) => Promise<void>;
 }): React.ReactElement {
   const [report, setReport] = useState<LocalModelReport | null>(null);
@@ -28,11 +29,12 @@ export function LocalModels({ onUse }: {
   useEffect(() => { void scan(); }, [scan]);
 
   const use = useCallback(async (runtime: LocalRuntimeEntry, model: string) => {
-    if (!runtime.baseURL) return;
+    if (!canUse || !runtime.baseURL) return;
     setBusy(model);
     try { await onUse({ baseURL: runtime.baseURL, model }); }
+    catch { /* The provider dialog shows the error. */ }
     finally { setBusy(''); }
-  }, [onUse]);
+  }, [canUse, onUse]);
 
   const servable = report?.servable.length ?? 0;
 
@@ -40,7 +42,7 @@ export function LocalModels({ onUse }: {
     <section className="rounded-xl border border-line bg-raise/50 p-3">
       <div className="flex items-center gap-2">
         <HardDrive size={14} className="shrink-0 text-dim" />
-        <span className="text-[12.5px] font-semibold text-ink">On this machine</span>
+        <h3 className="text-[12.5px] font-semibold text-ink">Use a local model</h3>
         <span className="text-[10.5px] text-faint">
           {report ? (servable > 0 ? `${servable} ready to use` : 'nothing ready to use yet') : 'scanning…'}
         </span>
@@ -80,7 +82,7 @@ export function LocalModels({ onUse }: {
                     {model.servable ? (
                       <button
                         onClick={() => void use(runtime, model.id)}
-                        disabled={!!busy}
+                        disabled={!canUse || !!busy}
                         className="shrink-0 cursor-pointer rounded-md border border-line bg-raise px-1.5 py-0.5 text-[10px] text-dim hover:bg-hover hover:text-ink disabled:opacity-40"
                       >
                         {busy === model.id ? 'Setting…' : 'Use'}
@@ -102,7 +104,7 @@ export function LocalModels({ onUse }: {
       {servable > 0 && (
         <p className="mt-2 flex items-start gap-1.5 text-[10px] text-faint">
           <CircleCheck size={11} className="mt-px shrink-0 text-moss" />
-          Choosing one points Bimax at that local server. Nothing leaves this machine.
+          {canUse ? 'Model requests go to the selected local server.' : 'Open a project and wait for its engine to choose a local model.'}
         </p>
       )}
     </section>

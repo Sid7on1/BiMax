@@ -10,6 +10,7 @@ import { isReplayActive } from '../mind/episode.recorder';
 import { requiresBuildVerification } from '../review/verification.scope';
 import { changesFiles, getCompletionChecks } from '../outcome/completion.check';
 import type { TypedOutcome } from '../tools/outcome';
+import { reviewGeneration } from '../review/review.generation';
 
 /** The mutating tools whose success opens a correctness claim and a Review entry. */
 export const CLAIMING_TOOLS = new Set(['EditFileTool', 'WriteFileTool', 'MultiEditTool', 'SymbolEditTool']);
@@ -45,9 +46,13 @@ export function observeToolOutcome(o: ToolOutcome): string {
   // Safety marking precedes every optional observer; a telemetry/store failure cannot waive it.
   markToolTaint(call.name, args, result);
 
+  const removedPath = !isError && call.name === 'DeleteTool' ? typed?.removedPath : undefined;
   // Completion checks (F3): a call that changed files makes this a task that needs a check, and makes a check that
   // passed before it stale.
-  if (!isError && changesFiles(call.name, args, result)) getCompletionChecks()?.noteChange(pathOf(args) || undefined);
+  if (!isError && changesFiles(call.name, args, result)) {
+    for (const file of typed?.editedFiles?.map(edit => edit.path) ?? [pathOf(args)])
+      getCompletionChecks()?.noteChange(file || undefined, removedPath);
+  }
   globalTelemetry.recordToolCall(call.name, durationMs);
 
   // ONE label for every observer below — see labelOutcome in mind/self.model.ts for why a low-confidence outcome
@@ -109,30 +114,36 @@ export function observeToolOutcome(o: ToolOutcome): string {
     // Epistemic ledger: a successful mutation opens a correctness claim (confidence grounded in the self-model, scoped
     // to the mutated FILE); a build/test/typecheck run is evidence that resolves only the claims it covers — red
     // output must name the claim's file, green repo-wide runs cover everything in the window.
-    if (outcome === 'ok' && CLAIMING_TOOLS.has(call.name)) {
-      const claimFile = pathOf(args);
-      // Review records every successful mutation, including prose/media artifacts.
-      engineEvents.emit('review_change', { tool: call.name, file: claimFile, callId: call.id, moduleExports: typed?.moduleExports });
-      // Build/test verification is meaningful only for code/config-like artifacts. A story.txt or image still appears
-      // in Review, but must not open a claim that ends the turn with the nonsensical instruction to run a build/test.
-      if (requiresBuildVerification(claimFile)) {
-        const conf = getSelfModel().confidenceFor(call.name, domain);
-        observeClaim(span, call.name, domain, conf, claimFile, cwd);
+    if (removedPath) {
+      engineEvents.emit('review_change', { tool: call.name, file: removedPath, callId: call.id });
+    } else if (outcome === 'ok' && CLAIMING_TOOLS.has(call.name)) {
+      const claimFiles = typed?.editedFiles?.map(edit => edit.path) ?? [pathOf(args)];
+      for (const [index, claimFile] of claimFiles.entries()) {
+        engineEvents.emit('review_change', { tool: call.name, file: claimFile, callId: call.id,
+          moduleExports: index === 0 ? typed?.moduleExports : undefined });
+        if (requiresBuildVerification(claimFile)) {
+          const conf = getSelfModel().confidenceFor(call.name, domain);
+          observeClaim(span, call.name, domain, conf, claimFile, cwd);
+        }
       }
     } else if (call.name === 'BashTool' && bashCmd) {
+      const generation = typed?.verificationGeneration;
+      const workspaceRevision = typed?.workspaceRevision;
+      if (workspaceRevision === null || generation !== undefined && generation !== reviewGeneration()) return result;
+      const evidenceOutput = typed?.verificationOutput ?? o.result;
       const resolution = observeCommandOutcome(span, {
-        command: bashCmd, result, exitCode: typed?.exitCode,
+        command: bashCmd, result: evidenceOutput, exitCode: typed?.exitCode,
         background: o.background,
         cwd,
       });
       if (resolution) {
-        if (typeof typed?.exitCode === 'number') getCompletionChecks()?.noteVerification(bashCmd, cwd, typed.exitCode, o.result);
-        engineEvents.emit('review_evidence', { command: bashCmd, ...resolution });
+        if (typeof typed?.exitCode === 'number') getCompletionChecks()?.noteVerification(bashCmd, cwd, typed.exitCode, evidenceOutput);
+        engineEvents.emit('review_evidence', { command: bashCmd, ...resolution, generation, workspaceRevision });
       } else if (!o.background && !isError && typed?.status === 'ok' && typed.exitCode === 0) {
-        const report = reportedNodeTests(bashCmd, o.result, cwd);
+        const report = reportedNodeTests(bashCmd, evidenceOutput, cwd);
         if (report) {
-          getCompletionChecks()?.noteVerification(bashCmd, cwd, typed.exitCode, o.result);
-          engineEvents.emit('review_test_report', { command: bashCmd, ...report });
+          getCompletionChecks()?.noteVerification(bashCmd, cwd, typed.exitCode, evidenceOutput);
+          engineEvents.emit('review_test_report', { command: bashCmd, ...report, generation, workspaceRevision });
         }
       }
     }

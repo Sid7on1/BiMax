@@ -6,15 +6,15 @@
  * They are the user's own words, so the message does not start with an engine tag: the continuation state keeps them
  * quoted as something the user said (context/continuation.ts), not as engine chatter.
  */
-const inbox: { text: string; inputId?: string }[] = [];
+const inbox: { text: string; inputId?: string; displayText?: string }[] = [];
 
-export function pushSteer(text: string, inputId?: string): void {
+export function pushSteer(text: string, inputId?: string, displayText?: string): void {
   const trimmed = text.trim();
-  if (trimmed) inbox.push({ text: trimmed, inputId });
+  if (trimmed) inbox.push({ text: trimmed, inputId, displayText });
 }
 
 /** Everything waiting, oldest first; the inbox is empty afterwards. */
-export function drainSteerInputs(): { text: string; inputId?: string }[] {
+export function drainSteerInputs(): typeof inbox {
   return inbox.splice(0, inbox.length);
 }
 

@@ -247,9 +247,13 @@ export class ProtocolHost {
       }
       case 'configSet': {
         const { id, patch } = msg;
-        Promise.resolve(this.handlers.onConfigSet?.(patch ?? {}) ?? {})
+        Promise.resolve().then(() => this.handlers.onConfigSet?.(patch ?? {}) ?? {})
           .then(config => this.write({ t: 'configResult', id, config }))
-          .catch(() => this.write({ t: 'configResult', id, config: {} }));
+          .catch(() => {
+            let config = {};
+            try { config = this.handlers.onConfigGet?.() ?? {}; } catch { /* The write error still needs a reply. */ }
+            this.write({ t: 'configResult', id, config, error: 'Could not save the setting.' });
+          });
         return;
       }
       case 'catalogGet': {

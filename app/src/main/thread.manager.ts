@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { engineReducer, initialEngineState, interruptTranscript, isVisibleTranscriptItem, type EngineUiState } from '../renderer/src/engine.state';
-import type { ThreadSummary, ThreadSelection, ThreadApproval, ThreadWake, ThreadMemoryBudget } from '../shared/threads';
+import type { NightShiftRecord, ThreadSummary, ThreadSelection, ThreadApproval, ThreadWake, ThreadMemoryBudget } from '../shared/threads';
 import { isMessageInputId } from '../shared/threads';
 import type { Inbound, Outbound } from '../renderer/src/protocol';
 import { ENGINE_BUDGET_BYTES, RESERVE_BYTES, MAX_LIVE_ENGINES, maxLiveEngines, IDLE_ENGINE_TTL_MS, IDLE_ENGINE_SWEEP_MS, priorityRank, reclaimableEngines } from './thread.budget';
@@ -78,6 +78,7 @@ interface LiveThread extends SavedThread {
   turnError?: boolean;
   /** The engine stopped this turn at the task's time limit (F5). */
   turnLimited?: boolean;
+  nightVerified?: boolean;
 }
 
 /** At most this many wakes wait on one thread (F4); a request past it is refused in the thread. */
@@ -208,8 +209,31 @@ export class ThreadManager {
     // Bimax closed with messages still open: say what happened to each, before anything else can happen to them.
     if (inputs.some((input) => input.state === 'sent')) r.summary.outcome = 'interrupted';
     if (inputs.length) this.recoverInputs(r, 'Bimax closed', false);
+    const shift = r.summary.nightShift;
+    if (shift?.state === 'running') {
+      r.summary.nightShift = { ...shift, state: 'paused' };
+      r.inputs = r.inputs.filter(input => input.id !== shift.inputId);
+      this.parkPendingLaunch(r);
+      this.appendNote(r, 'Night shift paused when Bimax reopened. Review the isolated checkout before sending new work.', 'warning', false);
+      this.persist(r, true);
+    }
     return true;
   }
+
+  recordNightShift(id: string, shift: NightShiftRecord): boolean {
+    const r = this.records.get(id);
+    if (!r || r.summary.root !== shift.worktree) return false;
+    const previous = r.summary.nightShift;
+    const inputs = r.inputs;
+    r.summary.nightShift = shift;
+    if (shift.state !== 'running') r.inputs = inputs.filter(input => input.id !== shift.inputId || input.state !== 'queued');
+    if (this.persist(r, true, true)) return true;
+    r.summary.nightShift = previous;
+    r.inputs = inputs;
+    return false;
+  }
+
+  nightShiftVerified(id: string): boolean { return this.records.get(id)?.nightVerified === true; }
   list(): ThreadSummary[] { return [...this.records.values()].map(r => this.summaryOf(r)).sort((a,b) => b.updatedAt-a.updatedAt); }
   /** Every thread's wakes, for the app's wake scheduler (F4). */
   wakeEntries(): Array<{ threadId: string; wakes: ThreadWake[] }> {
@@ -589,6 +613,7 @@ export class ThreadManager {
     r.interruptAsked = false;
     r.turnError = false;
     r.turnLimited = false;
+    r.nightVerified = false;
     r.turnStartedAt = Date.now();
     // Recorded as sent before it is sent: after a crash in between, the message is reported as possibly run, never repeated.
     if (!this.persist(r, true)) {
@@ -713,6 +738,7 @@ export class ThreadManager {
     if (msg.t === 'event' && msg.name === 'message' && (msg.args[0] as { level?: unknown } | undefined)?.level === 'error') r.turnError = true;
     if (msg.t === 'event' && msg.name === 'turn_failure') r.turnError = true;
     if (msg.t === 'event' && msg.name === 'turn_limit') r.turnLimited = true;
+    if (msg.name === 'night_shift_verified' && r.summary.nightShift?.state === 'running' && r.summary.status === 'working') r.nightVerified = true;
     // Steering the turn never took (F7): it goes back to the front of the queue and is sent when this turn ends. The
     // transcript already shows it, so it is not shown again.
     if (msg.t === 'event' && msg.name === 'steer_unused') {
@@ -971,6 +997,19 @@ export class ThreadManager {
     return true;
   }
 
+  /** Revocation stops resident engines, preserves queued input, and never replays sent input. */
+  revokeProviderCredentials(): void {
+    const residents = [...this.records.values()].filter(r => r.engine);
+    for (const r of residents) {
+      this.stop(r.summary.id, { keepInputs: true, reason: 'Stopped because a provider key was removed.' }, false);
+      r.startPending = r.summary.id === this.activeId;
+      r.quietResume = true;
+    }
+    this.resumeWaiting();
+    if (residents.some(r => r.summary.id === this.activeId)) this.deps.restarted?.(this.activeId!);
+    this.deps.changed();
+  }
+
   /**
    * Talk mode in a conversation that is not a talk task (a project in the main window): while the user is talking, its
    * engine answers in spoken style with the talk model, and afterwards goes back to its own. Kept in memory and never
@@ -1031,14 +1070,15 @@ export class ThreadManager {
   }
 
   /** A line in the thread from the app itself (not the engine), shown in the bar and the main window. */
-  addNote(id: string, content: string): void {
+  addNote(id: string, content: string, uiComponent?: 'isolated-handoff'): void {
     const r = this.records.get(id)!;
-    this.appendNote(r, content, 'info', true);
+    this.appendNote(r, content, 'info', true, uiComponent);
     this.persist(r);
   }
 
-  private appendNote(r: LiveThread, content: string, level: 'info' | 'warning', show: boolean): void {
-    const msg = { t: 'event', name: 'message', args: [{ id: randomUUID(), role: 'system', level, content, payload: { threadNote: true }, timestamp: new Date().toISOString() }] } as Outbound;
+  private appendNote(r: LiveThread, content: string, level: 'info' | 'warning', show: boolean, uiComponent?: 'isolated-handoff'): void {
+    const msg = { t: 'event', name: 'message', args: [{ id: randomUUID(), role: 'system', level, content,
+      uiComponent, payload: { threadNote: true }, timestamp: new Date().toISOString() }] } as Outbound;
     r.state = engineReducer(r.state, { type: 'outbound', msg });
     if (show) this.deps.message(r.summary.id, msg);
   }

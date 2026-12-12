@@ -1,4 +1,5 @@
 import { execFileSync } from 'child_process';
+import path from 'node:path';
 import { isSovereign } from '../security/sovereign';
 
 // B3 — optional OS isolation for BashTool. We wrap commands in the platform's OS sandbox with a
@@ -22,7 +23,9 @@ export function setSandboxEnabled(v: boolean): void { enabled = v; }
  * thing standing between the model and that command is the kernel's network namespace. A sovereign
  * claim with the sandbox switched off is not a sovereign claim.
  */
-export function isSandboxEnabled(): boolean { return enabled || isSovereign() || Boolean(process.env.BIMAX_THREAD_ROOT); }
+export function isSandboxEnabled(): boolean {
+  return enabled || isSovereign() || Boolean(process.env.BIMAX_THREAD_ROOT) || process.env.BIMAX_ISOLATED_PROJECT === '1';
+}
 
 let availableCache: boolean | null = null;
 /** The usable OS sandbox backend for this platform, or null. Cached after the first real probe. */
@@ -114,6 +117,17 @@ export function buildOfflineProfile(cwd: string): string {
   ].join('\n');
 }
 
+function isolatedProjectProfile(cwd: string): string {
+  return [
+    '(version 1)',
+    '(allow default)',
+    '(deny network*)',
+    '(deny file-write*)',
+    `(allow file-write* (subpath ${JSON.stringify(cwd)}) (subpath ${JSON.stringify(path.join(path.dirname(cwd), 'scratch'))})`,
+    '  (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty"))',
+  ].join('\n');
+}
+
 /**
  * If sandboxing is enabled and available, return the argv (excluding the binary — use sandboxBin())
  * to run `command` sandboxed via execFile, so no shell-quoting hazard. Returns null when sandboxing
@@ -131,6 +145,10 @@ export function sandboxArgv(command: string, cwd: string): string[] | null {
   // an npm install or a git fetch is normal work — but under sovereign mode that permission is the
   // one hole the in-process perimeter cannot see through.
   const denyNetwork = isSovereign();
+  if (process.env.BIMAX_ISOLATED_PROJECT === '1') {
+    if (backend !== 'seatbelt') throw new Error('The isolated project requires the macOS shell sandbox.');
+    return ['-p', isolatedProjectProfile(cwd), '/bin/sh', '-c', command];
+  }
   if (backend === 'seatbelt') {
     return ['-p', denyNetwork ? buildOfflineProfile(cwd) : buildProfile(cwd), '/bin/sh', '-c', command];
   }
@@ -198,6 +216,13 @@ export function floorChildEnv(): NodeJS.ProcessEnv {
   for (const k of FLOOR_ENV_ALLOWLIST) {
     if (process.env[k] !== undefined) out[k] = process.env[k];
   }
+  if (process.env.BIMAX_ISOLATED_PROJECT === '1' && process.env.BIMAX_THREAD_ROOT) {
+    out.TMPDIR = path.join(path.dirname(process.env.BIMAX_THREAD_ROOT), 'scratch');
+    // The sandbox already denies network access. Fail fast instead of waiting
+    // for registry retries, and keep npm's cache writes inside the checkout owner.
+    out.npm_config_offline = 'true';
+    out.npm_config_cache = path.join(out.TMPDIR, 'npm-cache');
+  }
   return out;
 }
 
@@ -223,6 +248,7 @@ export function floorBlockedReason(): string | null {
  * lower it, and it denies network (seatbelt `deny network*` / bwrap `--unshare-net`).
  */
 export function floorArgv(command: string): string[] | null {
+  if (process.env.BIMAX_ISOLATED_PROJECT === '1') return null;
   const root = floorRoot();
   if (!root) return null;
   const backend = sandboxBackend();

@@ -1,4 +1,5 @@
 import { encode } from 'gpt-tokenizer';
+import type { RequestObservation } from '../core/llm.provider';
 
 /**
  * The request boundary: one budget for everything a model request carries (record 47 §3.4, record 50 step 6c).
@@ -31,6 +32,11 @@ export interface RequestRecord extends RequestPlan {
   /** Tokens the messages took, as sent or as they stood when the request was refused. */
   messages: number;
   sent: boolean;
+  phase?: 'prepared' | 'overflow' | RequestObservation['phase'];
+  requestId?: string;
+  wireBytes?: number;
+  inputEstimate?: number;
+  responseStatus?: number;
   /** What gave way to fit, in the order it happened. Empty when the request fitted as it was. */
   steps: string[];
   /** Evidence spans whose text was in the request (the residency ledger, record 47 §3.5). */

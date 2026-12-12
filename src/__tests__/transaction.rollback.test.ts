@@ -411,6 +411,21 @@ describe('mutation tools declare what they write, so rollback can verify it', ()
     expect(await fs.readFile(file, 'utf8')).toBe('');
   });
 
+  it('keeps the original baseline when a tracked write is followed by an exact patch', async () => {
+    const file = path.join(dir, 'notes.md');
+    await fs.writeFile(file, 'original\n');
+    globalTransactionManager.begin('TX-WRITE-THEN-PATCH');
+    await createWriteFileTool(governor).execute({ path: file, content: 'draft\n' }, { cwd: dir });
+    await createEditFileTool(governor).execute(
+      { path: file, oldString: 'draft', newString: 'revised' }, { cwd: dir },
+    );
+    expect(await fs.readFile(file, 'utf8')).toBe('revised\n');
+    expect((await globalTransactionManager.rollbackDetailed()).entries).toEqual([
+      expect.objectContaining({ absPath: file, status: 'restored', verified: true }),
+    ]);
+    expect(await fs.readFile(file, 'utf8')).toBe('original\n');
+  });
+
   it('DeleteTool: a deleted file comes back on rollback', async () => {
     const file = path.join(dir, 'doomed.txt');
     await fs.writeFile(file, 'keep me');

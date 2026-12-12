@@ -1,19 +1,87 @@
-import { focusedRepairChecks, focusedRepairFiles } from '../core/focused.repair';
+import { focusedRepairChecks } from '../core/focused.repair';
 
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { AgentLoop } from '../core/agent.loop';
 import { ToolRegistry } from '../tools/tool.registry';
 import type { ChatEvent, LLMProvider } from '../core/llm.provider';
 import { FailedVerificationCache } from '../core/failed.verification';
+import { createBashTool } from '../tools/implementations/bash.tool';
+import type { IGovernor } from '../core/interfaces';
+import { hashFileText } from '../memory/file-state-cache';
+import { GovernorVetoError } from '../core/errors';
+import { readRunCheckpoint, RunRecorder } from '../core/run.checkpoint';
+import { createReadFileTool } from '../tools/implementations/file.tool';
+import { createGlobTool } from '../tools/implementations/search.tool';
+import { createEditFileTool } from '../tools/implementations/edit.tool';
+
+test('scope refusals and a denied command leave an ordinary project run able to read and edit', async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'bimax-refused-search-')));
+  const oldRoot = process.env.BIMAX_THREAD_ROOT;
+  process.env.BIMAX_THREAD_ROOT = root;
+  const file = path.join(root, 'source.txt');
+  const checkpoint = path.join(root, 'run.json');
+  try {
+    writeFileSync(file, 'a unique line\n');
+    const governor: IGovernor = { approveTaskExecution: async (type: string) => {
+      if (type === 'OS_COMMAND') throw new GovernorVetoError('Action declined.');
+    } } as IGovernor;
+    const tools = new ToolRegistry();
+    for (const tool of [createGlobTool(governor), createReadFileTool(governor), createEditFileTool(governor), createBashTool(governor)]) {
+      tools.register(tool);
+    }
+    const call = (id: string, name: string, args: object): ChatEvent => ({ type: 'tool_call', id, name, args: JSON.stringify(args) });
+    const rounds: ChatEvent[] = [
+      call('outside-before', 'GlobTool', { path: '..', pattern: '*.txt' }),
+      call('read', 'ReadFileTool', { path: 'source.txt' }),
+      call('edit', 'EditFileTool', { path: 'source.txt', oldString: 'a unique line', newString: 'a better line' }),
+      call('outside-after', 'GlobTool', { path: '..', pattern: '*.txt' }),
+      call('deny', 'BashTool', { command: 'touch denied.txt' }),
+      call('verify', 'ReadFileTool', { path: 'source.txt' }),
+    ];
+    let round = 0;
+    const llm = { userModel: 'scripted', applyConfig() {}, async *chat() {
+      yield rounds[round++] ?? { type: 'token', text: 'Done.' }; yield { type: 'done' };
+    } } as unknown as LLMProvider;
+    const loop = new AgentLoop(llm, tools, null as any);
+    const run = new RunRecorder(checkpoint, {
+      version: 1, id: 'ordinary-edit', title: 'Make this better', root, status: 'running', repair: false, verify: false, steps: [],
+    }, false, undefined, undefined, true);
+    await run.within(async () => {
+      for await (const _ of loop.execute([{ role: 'user', content: 'Make this better' }], 'sys', { maxIterations: 8 }, { cwd: root })) { /* Drain. */ }
+    });
+    const results = new Map(loop.messages.filter(m => m.role === 'tool').map(m => [m.tool_call_id, m.content]));
+    expect(results.get('outside-before')).toContain('outside it');
+    expect(results.get('outside-after')).toContain('outside it');
+    expect(results.get('deny')).toContain('Action declined.');
+    expect(results.get('verify')).toContain('a better line');
+    expect(readFileSync(file, 'utf8')).toBe('a better line\n');
+    expect(() => readFileSync(path.join(root, 'denied.txt'))).toThrow(/ENOENT/);
+    const saved = readRunCheckpoint(checkpoint, root);
+    expect(saved?.planApproval).toBeUndefined();
+    expect(saved?.steps.map(step => [step.tool, step.state])).toEqual([
+      ['EditFileTool', 'finished'], ['GlobTool', 'failed'], ['BashTool', 'failed'], ['ReadFileTool', 'finished'],
+    ]);
+  } finally {
+    if (oldRoot === undefined) delete process.env.BIMAX_THREAD_ROOT;
+    else process.env.BIMAX_THREAD_ROOT = oldRoot;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('an edit requires text returned by a successful read in an earlier model response', async () => {
   const tools = new ToolRegistry();
   const edit = jest.fn(async () => 'Changed file');
-  tools.register({ name: 'ReadFileTool', description: '', schema: {}, isDestructive: false, isConcurrencySafe: true, execute: async () => 'actual line' });
-  tools.register({ name: 'EditFileTool', description: '', schema: {}, isDestructive: true, isConcurrencySafe: false, execute: edit });
+  tools.register({ name: 'ReadFileTool', description: '', schema: {}, isDestructive: false, isConcurrencySafe: true,
+    execute: async (_args, context) => {
+      context.reportEditEvidence({ file: 'index.js', text: 'actual line', hash: hashFileText('actual line') });
+      return 'actual line';
+    } });
+  tools.register({ name: 'EditFileTool', description: '', schema: {}, isDestructive: true, isConcurrencySafe: false,
+    execute: async (args, context) => context.editEvidence.some((entry: { text: string }) => entry.text.includes(args.oldString))
+      ? edit() : 'Edit deferred' });
   const call = (id: string, name: string, args: object): ChatEvent => ({ type: 'tool_call', id, name, args: JSON.stringify(args) });
   const replace = (id: string, oldString: string) => call(id, 'EditFileTool', { path: './index.js', oldString, newString: 'fixed' });
   const rounds: ChatEvent[][] = [
@@ -33,41 +101,98 @@ test('an edit requires text returned by a successful read in an earlier model re
   expect(receipts.filter(m => String(m.content).includes('Edit deferred')).map(m => m.tool_call_id)).toEqual(['premature', 'unseen']);
 });
 
-test('failed verification is reusable until tracked or untracked project inputs change', async () => {
-  const cwd = mkdtempSync(path.join(tmpdir(), 'bimax-failed-check-'));
-  try {
-    execFileSync('git', ['init', '-q', cwd]);
-    const tracked = path.join(cwd, 'tracked.ts');
-    const local = path.join(cwd, 'fixture.ts');
-    writeFileSync(tracked, 'A');
-    execFileSync('git', ['-C', cwd, 'add', 'tracked.ts']);
-    writeFileSync(local, 'A');
-    const checks = new FailedVerificationCache();
-    const inspect = () => checks.inspect('node verify.cjs', cwd);
-    for (const file of [local, tracked]) {
-      const prior = await inspect();
-      expect(prior?.failure).toBeUndefined();
-      checks.record(prior, 1, 'one assertion failed');
-      expect((await inspect())?.failure?.exitCode).toBe(1);
-      writeFileSync(file, 'B');
-    }
-    expect((await inspect())?.failure).toBeUndefined();
-    expect(await checks.inspect('echo hi', cwd)).toBeUndefined();
-  } finally { rmSync(cwd, { recursive: true, force: true }); }
-});
+describe('failed check retry', () => {
+  const command = 'node --test check.test.mjs';
+  let cwd: string;
+  let dependency: string;
+  beforeEach(() => {
+    cwd = realpathSync(mkdtempSync(path.join(tmpdir(), 'bimax-failed-check-')));
+    dependency = path.join(cwd, 'value.mjs');
+    writeFileSync(path.join(cwd, 'check.test.mjs'), [
+      "import assert from 'node:assert/strict';",
+      "import { value } from './helper.mjs';",
+      'assert.equal(value, 1);',
+    ].join('\n'));
+    writeFileSync(path.join(cwd, 'helper.mjs'), "export { value } from './value.mjs';");
+    writeFileSync(dependency, 'export const value = 0;');
+  });
+  afterEach(() => { rmSync(cwd, { recursive: true, force: true }); });
 
-test('focused repair requires an explicit source path in the project and a verification request', () => {
-  const cwd = mkdtempSync(path.join(tmpdir(), 'bimax-focused-repair-'));
-  try {
-    writeFileSync(path.join(cwd, 'index.js'), '');
-    writeFileSync(path.join(cwd, 'verify.cjs'), '');
-    expect(focusedRepairFiles('Fix the regression in index.js and ./index.js. Run node verify.cjs after the edit.', cwd)).toEqual(['index.js']);
-    expect(focusedRepairFiles('Fix the regression in index.js.', cwd)).toEqual([]);
-    expect(focusedRepairFiles('Fix a regression. Run node verify.cjs.', cwd)).toEqual([]);
-    expect(focusedRepairFiles('Fix a regression in ../index.js. Run node verify.cjs.', cwd)).toEqual([]);
-    expect(focusedRepairFiles('Fix a regression without changing index.js. Run node verify.cjs.', cwd)).toEqual([]);
-    expect(focusedRepairFiles('Fix index.js. Do not read index.js. Run node verify.cjs.', cwd)).toEqual([]);
-  } finally { rmSync(cwd, { recursive: true, force: true }); }
+  async function fail(checks: FailedVerificationCache, invocation = command) {
+    const attempt = (await checks.inspect(invocation, cwd))!;
+    expect(attempt.refusal).toBeUndefined();
+    expect(await attempt.beforeLaunch()).toBeUndefined();
+    attempt.record(1, 'one assertion failed');
+  }
+
+  test('allows one retry after an unrelated edit and then holds the repeated failure', async () => {
+    const checks = new FailedVerificationCache();
+    await fail(checks);
+    writeFileSync(path.join(cwd, 'README.md'), 'unrelated');
+    await fail(checks, 'node  --test ./check.test.mjs');
+    expect((await checks.inspect(command, cwd))?.refusal?.message).toMatch(/already used its retry/);
+  });
+
+  test('refuses a transitive input change before admission', async () => {
+    const checks = new FailedVerificationCache();
+    await fail(checks);
+    writeFileSync(dependency, 'export const value = 1;');
+    expect((await checks.inspect(command, cwd))?.refusal?.message).toMatch(/Check inputs changed/);
+    expect((await new FailedVerificationCache().inspect(command, cwd))?.refusal).toBeUndefined();
+  });
+
+  test('checks again after shell approval and prevents the now passing command from launching', async () => {
+    const checks = new FailedVerificationCache();
+    await fail(checks);
+    const retry = await checks.inspect(command, cwd);
+    expect(retry?.refusal).toBeUndefined();
+    const governor = { approveTaskExecution: async () => writeFileSync(dependency, 'export const value = 1;') } as unknown as IGovernor;
+    const outcomes: Array<{ exitCode?: number }> = [];
+    const result = await createBashTool(governor).execute({ command }, { cwd, verificationAttempt: retry,
+      reportOutcome: (result: { exitCode?: number }) => outcomes.push(result) });
+    expect(String(result)).toMatch(/Check inputs changed/);
+    expect(outcomes.every(outcome => outcome.exitCode === undefined)).toBe(true);
+  });
+
+  test('a new check can verify a recorded exact repair of its input', async () => {
+    const checks = new FailedVerificationCache();
+    await fail(checks);
+    const replacement = 'export const value = 1;';
+    writeFileSync(dependency, replacement);
+    checks.noteEdits([{ path: dependency, hash: createHash('sha256').update(replacement).digest('hex') }]);
+    const fresh = (await checks.inspect(command, cwd))!;
+    expect(fresh.refusal).toBeUndefined();
+    expect(await fresh.beforeLaunch()).toBeUndefined();
+    fresh.record(0, 'pass');
+    expect((await checks.inspect(command, cwd))?.refusal).toBeUndefined();
+  });
+
+  test('plain project lint can verify an exact correction but cannot reuse approval after an external edit', async () => {
+    writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ scripts: { lint: 'eslint .' } }));
+    const checks = new FailedVerificationCache();
+    await fail(checks, 'npm run lint');
+    const corrected = 'export const value = 1;';
+    writeFileSync(dependency, corrected);
+    checks.noteEdits([{ path: dependency, hash: hashFileText(corrected) }]);
+    const retry = (await checks.inspect('npm run lint', cwd))!;
+    expect(retry.refusal).toBeUndefined();
+    writeFileSync(dependency, 'external');
+    expect((await retry.beforeLaunch())?.message).toMatch(/changed/);
+    writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ scripts: { lint: 'eslint .', prelint: 'generate' } }));
+    const opaque = new FailedVerificationCache();
+    await fail(opaque, 'npm run lint');
+    expect((await opaque.inspect('npm run lint', cwd))?.refusal?.message).toMatch(/could not confirm/);
+  });
+
+  test('opaque runners and scripts with dynamic inputs require a fresh request', async () => {
+    const checks = new FailedVerificationCache();
+    await fail(checks, 'npm test');
+    expect((await checks.inspect('npm test', cwd))?.refusal?.message).toMatch(/could not confirm/);
+    writeFileSync(path.join(cwd, 'verify.cjs'), "require('node:fs').readFileSync(process.argv[2]);");
+    await fail(checks, 'node verify.cjs');
+    expect((await checks.inspect('node verify.cjs', cwd))?.refusal?.message).toMatch(/could not confirm/);
+    expect(await checks.inspect('echo hi', cwd)).toBeUndefined();
+  });
 });
 
 test('prefetches the named check and its literal test inputs without running it', async () => {

@@ -24,6 +24,7 @@ export function ModelDialog({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const request = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -52,6 +53,7 @@ export function ModelDialog({
     setCatalog(null);
     setCurrent('');
     setError('');
+    setNotice('');
   }, [open, openProviders]);
 
   useEffect(() => {
@@ -60,14 +62,18 @@ export function ModelDialog({
     return () => { request.current++; };
   }, [open, engineReady, refresh]);
 
-  async function afterProviderChange(action: Promise<{ ok: boolean; error?: string }>) {
+  async function afterProviderChange(action: Promise<{ ok: boolean; error?: string }>, success: string) {
     setError('');
+    setNotice('');
     const result = await action.catch(() => ({ ok: false, error: 'Could not update the provider.' }));
     if (!result.ok) {
       setError(result.error || 'Could not update the provider.');
       throw new Error(result.error);
     }
-    if (!await window.bimax.getProject()) return;
+    if (!await window.bimax.getProject()) {
+      setNotice(success);
+      return;
+    }
     setCatalog(null);
     const deadline = Date.now() + 45_000;
     while (Date.now() < deadline) {
@@ -126,8 +132,9 @@ export function ModelDialog({
         <div className="min-h-0 flex-1 overflow-y-auto" aria-busy={loading}>
           {providers ? <ProviderPane
             catalog={catalog}
-            onApply={(input) => afterProviderChange(window.bimax.providers.configure(input))}
-            onRemoveKey={(input) => afterProviderChange(window.bimax.providers.removeKey(input))}
+            engineReady={engineReady}
+            onApply={(input) => afterProviderChange(window.bimax.providers.configure(input), 'Provider saved. Open a project to choose a model.')}
+            onRemoveKey={(input) => afterProviderChange(window.bimax.providers.removeKey(input), 'API key removed.')}
             onPickModel={apply}
           /> : <div className="px-3 py-2">
             {models.map(model => (
@@ -148,7 +155,7 @@ export function ModelDialog({
         </div>
         <footer className="flex items-center gap-3 border-t border-line px-5 py-3">
           <div className="min-w-0 flex-1 text-[11px] text-dim" role="status">
-            {error || (catalog?.error ? 'Check the provider connection and refresh.' : loading ? 'Refreshing from the provider…' : saving ? 'Applying model…' : missing ? 'The provider no longer lists the current model.' : !providers && catalog ? `${available.length} chat models` : '')}
+            {error || (catalog?.error ? 'Check the provider connection and refresh.' : loading ? 'Refreshing from the provider…' : saving ? 'Applying model…' : missing ? 'The provider no longer lists the current model.' : !providers && catalog ? `${available.length} chat models` : notice)}
           </div>
           <button onClick={onClose} className="pressable rounded-lg bg-ember px-3.5 py-1.5 text-xs font-semibold text-bg hover:bg-ember-bright">Done</button>
         </footer>
@@ -160,12 +167,13 @@ export function ModelDialog({
 type CredentialStatus = Awaited<ReturnType<typeof window.bimax.providers.credentialStatus>>[number];
 
 function ProviderPane({
-  catalog,
+  catalog, engineReady,
   onApply,
   onRemoveKey,
   onPickModel,
 }: {
   catalog: EngineCatalog | null;
+  engineReady: boolean;
   onApply: (input: { name: string; baseURL?: string; apiKey?: string; rpm?: number }) => Promise<void>;
   onRemoveKey: (input: { name: string; index: number }) => Promise<void>;
   onPickModel: (id: string) => Promise<void>;
@@ -240,15 +248,9 @@ function ProviderPane({
 
   return (
     <div className="px-5 py-4">
-      <p className="mb-3 text-[11.5px] leading-relaxed text-dim">
-        Connect a provider with your own API keys. Bimax rotates keys within that provider and protects saved keys
-        with macOS Keychain.
-      </p>
-
-      {/* Local runtimes come FIRST: an on-machine model needs no key and sends nothing outward,
-          which makes it the better default whenever one is actually ready. */}
       <div className="mb-3">
         <LocalModels
+          canUse={engineReady}
           onUse={async ({ baseURL, model }: { baseURL: string; model: string }) => {
             // A local OpenAI-compatible server is just a provider with a base URL. Reuse the same
             // path a hosted provider takes so there is one code path, not a parallel "local mode".
@@ -258,6 +260,10 @@ function ProviderPane({
         />
       </div>
 
+      <h3 className="mb-1 text-xs font-semibold">Use a provider API key</h3>
+      <p className="mb-2 text-[11.5px] leading-relaxed text-dim">
+        Add a key or use one you already saved. Saved keys are protected by macOS Keychain.
+      </p>
       <div className="flex flex-col gap-1.5">
         {rows.map((provider) => (
           <ProviderRow
@@ -275,7 +281,7 @@ function ProviderPane({
             onExpand={() => {
               setKeyFor(keyFor === provider.name ? null : provider.name);
               setKeyValue('');
-              setBaseURL(provider.baseURL || '');
+              setBaseURL(provider.secure?.baseURL ?? '');
               setRpm(provider.secure?.rpm !== undefined ? String(provider.secure.rpm) : '');
             }}
             onUse={() => void run({ name: provider.name })}
@@ -285,7 +291,7 @@ function ProviderPane({
                 {
                   name: provider.name,
                   ...(keyValue.trim() ? { apiKey: keyValue } : {}),
-                  ...(baseURL.trim() && baseURL.trim() !== provider.baseURL ? { baseURL: baseURL.trim() } : {}),
+                  ...(baseURL.trim() !== (provider.secure?.baseURL ?? '') ? { baseURL: baseURL.trim() } : {}),
                   ...(limit !== undefined && Number.isInteger(limit) && limit >= 0 ? { rpm: limit } : {}),
                 },
                 true,
@@ -335,8 +341,8 @@ function ProviderRow({
   const saved = secure?.keyHints ?? [];
   const fromEnvFile = Math.max(0, provider.keyCount - saved.length);
   const rpmValid = rpm.trim() === '' || (/^\d+$/.test(rpm.trim()) && Number(rpm) <= 100_000);
-  const canSave = !busy && rpmValid && (keyValue.trim() !== '' || rpm.trim() !== '' || baseURL.trim() !== (provider.baseURL || ''));
-  const summary = provider.hasKey
+  const canSave = !busy && rpmValid && (keyValue.trim() !== '' || rpm.trim() !== '' || baseURL.trim() !== (secure?.baseURL ?? ''));
+  const summary = secure?.storage === 'unavailable' ? 'Saved credentials unavailable' : provider.hasKey
     ? `Key pool · ${provider.keyCount} key${provider.keyCount === 1 ? '' : 's'}${
         secure?.rpm ? ` · ${secure.rpm}/min each` : ''
       }`

@@ -2,6 +2,7 @@ import { outcomeError } from '../outcome';
 import { ToolDef, buildTool, BuiltTool } from '../tool.factory';
 import { IGovernor } from '../../core/interfaces';
 import type { CodeIndex } from '../../memory/code.index';
+import { reportEditExcerpt, type EditEvidenceSink } from '../edit.evidence';
 
 export type CodeIndexResolver = (cwd: string) => Promise<CodeIndex>;
 
@@ -18,7 +19,7 @@ Prefer GrepTool when you know the exact token (error code, identifier, string li
 
 # Instructions
 - **Query in plain intent language.** The retriever ranks path, symbol name, and body together.
-- **Read before editing:** results give you file + line ranges + symbol. Read that range, not the whole file.
+- **Edit from exact excerpts:** copy text from the displayed source excerpt. Read a specific line range if you need additional context.
 - **Scope when useful:** \`pathPrefix\` (e.g. "src/memory") restricts to a subtree.`,
     schema: {
       type: 'object',
@@ -31,7 +32,7 @@ Prefer GrepTool when you know the exact token (error code, identifier, string li
     },
     isDestructive: false,
     isConcurrencySafe: true,
-    execute: async (args: { query: string; limit?: number; pathPrefix?: string }, context?: { cwd?: string }) => {
+    execute: async (args: { query: string; limit?: number; pathPrefix?: string }, context?: { cwd?: string } & EditEvidenceSink) => {
       const activeIndex = await resolveIndex(context?.cwd || process.cwd());
       let hits;
       try { hits = await activeIndex.search(args.query, args.limit || 5, args.pathPrefix); }
@@ -72,14 +73,18 @@ Prefer GrepTool when you know the exact token (error code, identifier, string li
       const connectedText = connected.length
         ? `\nConnected by imports (index relationships, including matched files; read connected files before changing the results above):\n${[...relations].join('\n')}`
         : '';
-      return hits
-        .map((h) => {
+      const rendered = await Promise.all(hits.map(async (h) => {
           const related = h.related?.length
             ? `\nRelated by graph: ${h.related.join(' · ')}`
             : '';
-          return `${h.path}:${h.startLine}-${h.endLine} · ${h.symbol}${related}\n\`\`\`\n${h.text.split('\n').slice(0, 12).join('\n')}\n\`\`\``;
-        })
-        .join('\n---\n') + connectedText + (droppedNote ? `\n${droppedNote}` : '')
+          const source = h.evidence;
+          const excerpt = (source?.text ?? h.text).split('\n').slice(0, 12).join('\n');
+          if (source?.locator.kind === 'file' && /^sha256:[a-f0-9]{64}$/.test(source.sourceVersion)) {
+            await reportEditExcerpt(context, source.locator.path, source.sourceVersion.slice(7), excerpt);
+          }
+          return `${h.path}:${h.startLine}-${h.endLine} · ${h.symbol}${related}\n\`\`\`\n${excerpt}\n\`\`\``;
+      }));
+      return rendered.join('\n---\n') + connectedText + (droppedNote ? `\n${droppedNote}` : '')
         + (partial ? `\nThis project is large: the index covers the ${partial.indexed} most recently changed of ${partial.total} source files, so a missing result is not proof — use GrepTool for exact tokens.` : '')
         + `\n(${pipeline}${incomplete ? '; index incomplete' : ''})`;
     },

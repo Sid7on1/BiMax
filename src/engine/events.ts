@@ -89,6 +89,9 @@ export interface LogEntry {
 }
 
 export interface ToolCallEntry {
+  outcome?: import('../tools/outcome').OutcomeStatus;
+  exitCode?: number;
+  commandRunning?: true;
   parts?: import('../protocol/presentation').PresentationPart[];
   id: string;
   activityId?: string;
@@ -107,6 +110,7 @@ export interface ToolCallEntry {
 
 export interface MessageEntry {
   id: string;
+  origin?: 'steering';
   turnId?: string;
   sequence?: number;
   segment?: import('../protocol/protocol').AssistantSegmentKind;

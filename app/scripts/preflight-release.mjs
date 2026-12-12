@@ -14,6 +14,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 
 const appRoot = path.resolve(import.meta.dirname, '..');
+const env = process.env;
 const ok = [];
 const blockers = [];
 const notes = [];
@@ -31,7 +32,9 @@ const identities = run('security', ['find-identity', '-v', '-p', 'codesigning'])
 const developerIds = [...identities.matchAll(/"(Developer ID Application: [^"]+)"/g)].map((m) => m[1]);
 const teamIds = [...new Set(developerIds.map((n) => n.match(/\(([A-Z0-9]{10})\)$/)?.[1]).filter(Boolean))];
 
-if (!developerIds.length) {
+if (env.CSC_LINK) {
+  ok.push('Signing certificate supplied for electron-builder to import');
+} else if (!developerIds.length) {
   const selfSigned = /Bimax Local Code Signing/.test(identities);
   blockers.push([
     'No "Developer ID Application" certificate in the keychain.',
@@ -42,7 +45,7 @@ if (!developerIds.length) {
       ? 'runnable local app and CANNOT notarize — and macOS will not register the App Intents'
       : 'certificate is required to notarize, and macOS will not register the App Intents',
     'extension without a Team ID, so Siri and Shortcuts stay dark with no error shown.',
-    'See docs/DEVELOPER_ID_RELEASE.md, steps 1 and 2.',
+    'Import a Developer ID Application certificate and private key, or set CSC_LINK for electron-builder.',
   ].join('\n    '));
 } else if (teamIds.length > 1) {
   blockers.push(`Several Developer ID certificates with different Team IDs: ${teamIds.join(', ')}.\n    `
@@ -52,16 +55,18 @@ if (!developerIds.length) {
 }
 
 // ── 2. Notarization credentials — presence and SHAPE only ─────────────────────────────────────
-const env = process.env;
-const apiKeyRoute = env.APPLE_API_KEY && env.APPLE_API_KEY_ID && env.APPLE_API_ISSUER;
+const keyFile = env.APPLE_API_KEY || env.APPLE_NOTARY_KEY_PATH;
+const keyId = env.APPLE_API_KEY_ID || env.APPLE_NOTARY_KEY_ID;
+const issuer = env.APPLE_API_ISSUER || env.APPLE_NOTARY_ISSUER_ID;
+const apiKeyRoute = keyFile && keyId && issuer;
 const appleIdRoute = env.APPLE_ID && env.APPLE_APP_SPECIFIC_PASSWORD && env.APPLE_TEAM_ID;
-const keychainRoute = env.APPLE_KEYCHAIN && env.APPLE_KEYCHAIN_PROFILE;
+const keychainRoute = env.APPLE_KEYCHAIN_PROFILE;
 
 if (apiKeyRoute) {
   // APPLE_API_KEY is a PATH. Pointing it at a missing file fails after the upload starts.
-  const keyPath = env.APPLE_API_KEY.replace(/^~(?=\/|$)/, env.HOME ?? '~');
+  const keyPath = keyFile.replace(/^~(?=\/|$)/, env.HOME ?? '~');
   if (!existsSync(keyPath)) {
-    blockers.push(`APPLE_API_KEY points at a file that does not exist: ${keyPath}\n    `
+    blockers.push('The Apple notary API key file does not exist.\n    '
       + 'It is a path to the .p8, not the key itself.');
   } else {
     const mode = statSync(keyPath).mode & 0o777;
@@ -69,7 +74,7 @@ if (apiKeyRoute) {
     if (mode & 0o077) {
       notes.push(`The API key is readable by others (mode ${mode.toString(8)}). chmod 600 it.`);
     }
-    if (!/^[A-Z0-9]{10}$/.test(env.APPLE_API_KEY_ID)) {
+    if (!/^[A-Z0-9]{10}$/.test(keyId)) {
       notes.push('APPLE_API_KEY_ID does not look like a 10-character key id.');
     }
   }
@@ -77,7 +82,7 @@ if (apiKeyRoute) {
   ok.push('Notarization: Apple ID + app-specific password');
   notes.push([
     'The API key route is preferred: it is a file path rather than a password in the environment.',
-    'See docs/DEVELOPER_ID_RELEASE.md, step 3.',
+    'Set APPLE_API_KEY, APPLE_API_KEY_ID and APPLE_API_ISSUER to use that route.',
   ].join('\n    '));
   if (!/^[a-z]{4}-[a-z]{4}-[a-z]{4}-[a-z]{4}$/i.test(env.APPLE_APP_SPECIFIC_PASSWORD)) {
     notes.push('APPLE_APP_SPECIFIC_PASSWORD is not in the xxxx-xxxx-xxxx-xxxx shape Apple issues.');
@@ -90,7 +95,7 @@ if (apiKeyRoute) {
 } else {
   blockers.push([
     'No notarization credentials in the environment.',
-    'Set one of these (see docs/DEVELOPER_ID_RELEASE.md, step 3):',
+    'Choose one credential configuration:',
     '  APPLE_API_KEY + APPLE_API_KEY_ID + APPLE_API_ISSUER        ← recommended, a file path',
     '  APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID',
     '  APPLE_KEYCHAIN + APPLE_KEYCHAIN_PROFILE',

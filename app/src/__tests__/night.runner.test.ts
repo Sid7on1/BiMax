@@ -17,12 +17,16 @@ jest.mock('electron', () => ({
 }));
 
 import { afterNightTurn, isNightShift, nightShiftBudget, setNightRunnerHost, startNightShift } from '../main/night.runner';
+import type { NightShiftRecord, ThreadSummary } from '../shared/threads';
 
 const repo = path.join(tmp, 'repo');
 const created: string[] = [];
 const notes: Array<[string, string]> = [];
 const submitted: Array<[string, string]> = [];
 let answer = '';
+const shifts = new Map<string, NightShiftRecord>();
+let outcome: ThreadSummary['outcome'];
+let verified = false;
 
 beforeAll(() => {
   fs.mkdirSync(path.join(tmp, 'userData', 'night'), { recursive: true });
@@ -35,7 +39,9 @@ beforeAll(() => {
     threads: () => ({
       create: (root: string) => { created.push(root); return `night-${created.length}`; },
       rename: () => undefined,
-      get: () => ({ summary: { status: 'idle' }, state: { items: [{ kind: 'msg', msg: { role: 'assistant', content: answer } }] } }),
+      get: (id: string) => ({ summary: { status: 'idle', outcome, lastInputId: shifts.get(id)?.inputId }, state: { items: [{ kind: 'msg', msg: { role: 'assistant', content: answer } }] } }),
+      recordNightShift: (id: string, record: NightShiftRecord) => { shifts.set(id, record); return true; },
+      nightShiftVerified: () => verified,
       send: () => undefined,
       submit: (id: string, words: string) => { submitted.push([id, words]); },
       addNote: (id: string, text: string) => { notes.push([id, text]); },
@@ -74,13 +80,28 @@ test('a shift works in its own checkout on its own branch, keeps the Mac awake, 
   expect(awake.started).toBe(1);
   expect(submitted.at(-1)![0]).toBe(id);
 
-  answer = 'Tidied it.\nNIGHT SHIFT DONE';
-  afterNightTurn(id);
-  await new Promise((resolve) => setTimeout(resolve, 300)); // the briefing reads git and writes a file
+  fs.writeFileSync(path.join(worktree, 'a.txt'), 'tidied\n');
+  execFileSync('git', ['-C', worktree, 'commit', '-qam', 'milestone: tidy']);
+  outcome = 'completed';
+  verified = true;
+  await afterNightTurn(id);
   expect(isNightShift(id)).toBe(false);
   expect(awake.stopped).toBe(1);
   const briefings = fs.readdirSync(path.join(tmp, 'userData', 'night')).filter((f) => f.endsWith('-briefing.md'));
   expect(briefings).toHaveLength(1);
   expect(notes.at(-1)![0]).toBe(id);
+  expect(notes.at(-1)![1]).toContain('Finished on its own');
+  expect(shifts.get(id)?.state).toBe('finished');
   expect(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('a\n'); // the working copy was never touched
+});
+
+test('failed assistant output cannot finish a shift', async () => {
+  await expect(startNightShift(repo, 'Check the catalog', 3, inTwoHours())).resolves.toMatchObject({ ok: true });
+  const id = `night-${created.length}`;
+  outcome = 'failed';
+  answer = 'The command failed. NIGHT SHIFT DONE';
+  await afterNightTurn(id);
+  expect(shifts.get(id)?.state).toBe('failed');
+  expect(notes.at(-1)![1]).toContain('Stopped by an error');
+  expect(notes.at(-1)![1]).not.toContain('Finished on its own');
 });

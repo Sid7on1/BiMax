@@ -1,9 +1,7 @@
 import { constants, realpathSync, statSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import path from 'node:path';
-import { repositoryTaskIntent } from '../protocol/turn.evidence';
 
-const sourcePath = /(?:^|[\s`"'(])((?:\.\/)?[\w.-]+(?:\/[\w.-]+)*\.(?:[cm]?[jt]sx?|py|go|rs|java|swift))(?=$|[\s`"'),:;]|\.(?:\s|$))/gi;
 const readRestriction = /\b(?:avoid|never|do not|don['’]t)\s+(?:read|open|inspect|access|look at)\b/i;
 const nodeCheck = /\b(?:run|rerun|execute)\s+(?:exactly\s+)?`?node\s+(?:(--test)\s+)?((?:\.\/)?[\w.-]+(?:\/[\w.-]+)*\.[cm]?js)(?=$|[\s`,;]|\.(?:\s|$))/i;
 const testFile = /(?:^|[./-])(?:tests?|spec|check)(?=[./-])/i;
@@ -21,21 +19,6 @@ function projectFile(root: string, file: string): string | undefined {
     if (target === full && target.startsWith(root + path.sep) && statSync(target).isFile()) return target;
   } catch { /* Only present regular files count as repair evidence. */ }
   return undefined;
-}
-
-/** Explicit repair with an existing in-project source path and a named verification step. */
-export function focusedRepairFiles(prompt: string, cwd: string): string[] {
-  const { repair, verify } = repositoryTaskIntent(prompt);
-  if (!repair || !verify || !allowsRepairPreloads(prompt)) return [];
-  const [request] = prompt.split(/[.!?]\s+|\n|\b(?:preserve|except|without|leave|avoid|never|do not|don['’]t)\b/i, 1);
-  let root: string;
-  try { root = realpathSync(cwd); } catch { return []; }
-  const files = new Set<string>();
-  for (const [, match] of request.matchAll(sourcePath)) {
-    const file = match.replace(/^\.\//, '');
-    if (!/^(?:verify|test|check)\.[cm]?js$/.test(file) && projectFile(root, file)) files.add(file);
-  }
-  return [...files];
 }
 
 /** Read the named check and its literal Node test inputs without executing the wrapper. */

@@ -1,12 +1,13 @@
+import { latestHumanRequest } from '../../context/history';
 import { ToolRegistry } from '../../tools/tool.registry';
 import { BuiltTool } from '../../tools/tool.factory';
 import { LlmAdapter } from '../../core/llm.adapter';
 import { ModelCapabilities } from '../../core/capabilities';
-import { buildUserContent, isScreenshotObservationMessage } from '../../core/multimodal';
+import { buildUserContent } from '../../core/multimodal';
 import { engineEvents } from '../events';
 import * as os from 'os';
 import { randomUUID } from 'node:crypto';
-import { allowsRepairPreloads, focusedRepairFiles } from '../../core/focused.repair';
+import { allowsRepairPreloads } from '../../core/focused.repair';
 import { currentRun } from '../../core/run.checkpoint';
 import { AgentLoop, type AgentLoopOptions } from '../../core/agent.loop';
 import { peerContext } from '../../core/subagent.context';
@@ -42,7 +43,7 @@ type PersonaTurnOptions = Pick<AgentLoopOptions,
   'maxIterations' | 'useLite' | 'signal' | 'sessionId' | 'toolNames' | 'requireTool' | 'verificationContinuation'
   | 'askForCompletionCheck' | 'finishVerifiedRepair' | 'requestProjectRepair' | 'subAgentTeam' | 'peerContext' | 'projectMemoryRoot'
   | 'preferredSubAgentKeyId' | 'onTextBoundary' | 'streamToolActivity'
-> & { planMode?: boolean; images?: string[]; internalTurn?: boolean };
+> & { planMode?: boolean; images?: string[]; internalTurn?: boolean; humanText?: string };
 
 type PersonaPromptOptions = {
   focusedRepair?: boolean;
@@ -449,19 +450,15 @@ export abstract class AgentPersona {
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
       if ((m.role === 'system' || m.role === 'user')
+        && m.origin !== 'human' && m.origin !== 'steering'
         && typeof m.content === 'string'
         && m.content.startsWith(AgentPersona.TURN_CONTEXT_MARKER)) {
         messages.splice(i, 1);
       }
     }
     if (!turnContext) return messages;
-    let lastUser = -1;
-    for (let j = messages.length - 1; j >= 0; j--) {
-      if (messages[j].role === 'user' && !isScreenshotObservationMessage(messages[j])) {
-        lastUser = j;
-        break;
-      }
-    }
+    const latest = latestHumanRequest(messages);
+    const lastUser = latest ? messages.indexOf(latest) : -1;
     const msg = {
       role: 'system',
       content: `${AgentPersona.TURN_CONTEXT_MARKER}\nBackground for THIS turn (auto-refreshed each user message — trust the latest copy only):\n\n${turnContext}`,
@@ -518,9 +515,9 @@ export abstract class AgentPersona {
       const canSee = (this.llmAdapter as any).canSeeImages?.() ?? !!caps?.visionInput;
       const built = buildUserContent(prompt, images, canSee);
       if (built.notice && onToken) onToken(`_${built.notice}_\n`);
-      this.messages.push({ role: 'user', content: built.content });
+      this.messages.push({ role: 'user', origin: options?.internalTurn ? 'engine' : 'human', humanText: options?.humanText ?? prompt, content: built.content });
     } else {
-      this.messages.push({ role: 'user', content: prompt });
+      this.messages.push({ role: 'user', origin: options?.internalTurn ? 'engine' : 'human', humanText: options?.humanText ?? prompt, content: prompt });
     }
     let executionLog = '';
 
@@ -587,8 +584,7 @@ export abstract class AgentPersona {
     // Cache split (see splitPrompt): the system prompt carries only the static persona + session
     // suffix, so its bytes are stable turn-over-turn and the provider's prompt-prefix cache holds.
     // The volatile per-turn blocks ride a [TurnContext] system message near the tail instead.
-    const initialRepairFiles = approvedRepairReads ?? (contextMode === 'smart' && !options?.requestProjectRepair && !options?.planMode && !options?.toolNames && !images.length
-      ? focusedRepairFiles(prompt, this.cwd) : []);
+    const initialRepairFiles = approvedRepairReads ?? [];
     const focusedRepair = initialRepairFiles.length > 0;
     const parts = compactRepair ? undefined : this.getSystemPromptParts({
       focusedRepair,
@@ -665,7 +661,7 @@ export abstract class AgentPersona {
           if (options?.onTextBoundary) options.onTextBoundary('discard');
           else onToken?.(`\n\n_Self-review flagged issues; revising…_\n`);
           this.messages.push({
-            role: 'user',
+            role: 'user', origin: 'engine',
             content: `Automated self-review of your previous answer flagged these issues:\n${review}\n\nAddress each one now. If a point is mistaken, briefly explain why; otherwise correct it. Then give the final answer.`,
           });
           executionLog += await this.runPass(loop, executionPrompt, passOpts, onToken);
@@ -683,7 +679,7 @@ export abstract class AgentPersona {
           if (options?.onTextBoundary) options.onTextBoundary('discard');
           else onToken?.(`\n\n_Red-team review found potential issues; addressing…_\n`);
           this.messages.push({
-            role: 'user',
+            role: 'user', origin: 'engine',
             content:
               `Adversarial review of your work found these potential issues:\n${findings}\n\n` +
               `Address each point that is a real defect (not a false alarm). If a point is wrong, briefly say why. ` +
@@ -717,7 +713,7 @@ export abstract class AgentPersona {
     onToken?: (token: string) => void,
     options?: { useLite?: boolean; inlineCode?: boolean; actionStatus?: boolean; signal?: AbortSignal },
   ): Promise<string> {
-    this.messages.push({ role: 'user', content: prompt });
+    this.messages.push({ role: 'user', origin: 'human', humanText: prompt, content: prompt });
     const HISTORY = parseInt(process.env.BIMAX_CONVO_HISTORY || '20', 10);
     const window = this.messages.slice(-HISTORY);
     let out = '';

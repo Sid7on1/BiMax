@@ -64,6 +64,7 @@ test('the app takes engine source only through its public API and the protocol t
 test('the Desktop main-process entry point only exposes shared run state', () => {
   expect(importsOf(path.join(repo, DESKTOP_STATE_DOOR)).map(imp => imp.spec)).toEqual([
     '../core/run.verification', '../core/run.verification', '../review/review.model', '../review/review.model',
+    '../review/workspace.revision',
     '../core/run.checkpoint', '../core/run.checkpoint', '../governor/token.ledger',
   ]);
 });

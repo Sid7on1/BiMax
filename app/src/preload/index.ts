@@ -5,6 +5,7 @@ import type { TokenUsageView } from '../shared/token.usage';
 import type { McpSettingsRequest, McpSettingsResponse, RunTimeline, TokenLimits } from '../../../src/engine/api';
 import type { ExtensionResult, SkillCatalogView, SkillDetails, SkillImportView, SkillScope } from '../shared/extensions';
 import type { MarketAction } from '../shared/extension.market';
+import type { HandoffPreview, HandoffResult } from '../shared/isolated.handoff';
 
 /**
  * The renderer's only door to the engine. Mirrors the NDJSON protocol 1:1 — `send` takes a
@@ -120,6 +121,7 @@ const api = {
     list: () => ipcRenderer.invoke('threads:list'),
     onList: (cb: (value: any) => void) => subscribe('threads:list', cb),
     runState: (id: string): Promise<RunTimeline | null> => ipcRenderer.invoke('runs:state', id),
+    workspaceRevision: (id: string): Promise<string | null> => ipcRenderer.invoke('review:workspace-revision', id),
     runAction: (id: string, runId: string, action: 'resume' | 'stop'): Promise<{ ok: boolean; error?: string }> =>
       ipcRenderer.invoke('runs:action', id, runId, action),
     reasoning: (id: string, messageId: string): Promise<string | null> => ipcRenderer.invoke('threads:reasoning', id, messageId),
@@ -309,13 +311,20 @@ const api = {
   },
   getProject: (): Promise<string> => ipcRenderer.invoke('app:get-project'),
   recentProjects: (): Promise<string[]> => ipcRenderer.invoke('app:recent-projects'),
+  openIsolatedProject: (root: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('app:open-isolated-project', root),
+  isolatedProject: (root: string): Promise<{ source: string } | null> => ipcRenderer.invoke('app:isolated-project', root),
+  isolatedHandoff: {
+    preview: (threadId: string): Promise<HandoffResult<HandoffPreview>> => ipcRenderer.invoke('review:handoff-preview', threadId),
+    discard: (id: string): Promise<boolean> => ipcRenderer.invoke('review:handoff-discard', id),
+    apply: (id: string): Promise<HandoffResult<number>> => ipcRenderer.invoke('review:handoff-apply', id),
+  },
   welcome: {
     pickProject: (): Promise<import('../shared/welcome').WelcomeProject | null> => ipcRenderer.invoke('welcome:pick-project'),
     evidence: (): Promise<import('../shared/welcome').WelcomeEvidence | null> => ipcRenderer.invoke('welcome:evidence'),
     sample: (): Promise<import('../shared/welcome').WelcomeSample | null> => ipcRenderer.invoke('welcome:sample'),
     finishAlert: (id: string): Promise<boolean> => ipcRenderer.invoke('welcome:finish-alert', id),
   },
-  openProject: (dir: string): Promise<string | null> => ipcRenderer.invoke('app:open-project', dir),
+  openProject: (dir: string, continuation?: boolean): Promise<string | null> => ipcRenderer.invoke('app:open-project', dir, continuation),
   rendererReady: (): void => ipcRenderer.send('app:renderer-ready'),
   // Phase 9 contextual runtime surface. Both reads are bounded snapshots; the single write can
   // only report interaction/accessibility state and therefore only constrain adaptive work.

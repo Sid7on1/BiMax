@@ -10,6 +10,7 @@ import {
 } from './review.model';
 import { CLAIMING_TOOLS } from '../core/agent.loop';
 import { isRepoWideEvidenceCommand } from '../mind/epistemic.ledger';
+import { advanceReviewGeneration, restoreReviewGeneration, reviewGeneration } from './review.generation';
 
 /**
  * The review recorder — the single producer of per-thread review state, shaped exactly like the
@@ -49,6 +50,7 @@ export class ReviewManager {
   private runningMutations = new Set<string>(); // tool_call ids of in-flight mutating tools
   private emitTimer: ReturnType<typeof setTimeout> | null = null;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private persistence?: 'pending' | 'unsaved' | 'unreadable';
 
   // --- thread lifecycle -------------------------------------------------------------------
 
@@ -57,10 +59,12 @@ export class ReviewManager {
     const id = getSessionRecorder()?.currentId() ?? '';
     if (id === this.facts.sessionId) return;
     if (this.facts.sessionId) this.close(); // rotate/switch away: seal the old thread's facts
+    this.persistence = undefined;
     if (id) {
       const loaded = this.loadFacts(id);
       if (loaded) {
         this.facts = loaded;
+        for (const fact of [...loaded.changes, ...loaded.verifications]) restoreReviewGeneration(fact.generation ?? 0);
         this.markDanglingInterrupted('restored'); // a previous process may have died mid-approval
       } else {
         // Fresh thread adopts anything recorded before the session id existed (rare boot facts).
@@ -116,14 +120,16 @@ export class ReviewManager {
     if (!c || !c.tool) return;
     const file = c.file || '(unattributed)';
     const now = Date.now();
+    const generation = advanceReviewGeneration();
     const existing = this.facts.changes.find(x => x.file === file);
     if (existing) {
       existing.edits++;
       existing.lastAt = now;
+      existing.generation = generation;
       existing.lastCallId = c.callId ?? existing.lastCallId;
       if (!existing.tools.includes(c.tool)) existing.tools.push(c.tool);
     } else {
-      this.facts.changes.push({ file, tools: [c.tool], edits: 1, lastCallId: c.callId, lastAt: now });
+      this.facts.changes.push({ file, tools: [c.tool], edits: 1, lastCallId: c.callId, lastAt: now, generation });
     }
     if (c.moduleExports?.length) {
       const pending = this.facts.moduleExports ??= [];
@@ -142,20 +148,24 @@ export class ReviewManager {
     if (c.moduleExports?.length) this.saveNow();
   }
 
-  onEvidence(e: { command: string; ok: boolean; settled: number; coveredFiles?: string[]; repoWide?: boolean }): void {
+  onEvidence(e: { command: string; ok: boolean; settled: number; coveredFiles?: string[]; repoWide?: boolean; generation?: number; workspaceRevision?: string }): void {
     if (!e || !e.command) return;
     this.addVerification({
       command: String(e.command).slice(0, 200), ok: !!e.ok, settled: Number(e.settled) || 0, at: Date.now(),
+      generation: e.generation ?? reviewGeneration(),
+      workspaceRevision: e.workspaceRevision,
       coveredFiles: Array.isArray(e.coveredFiles) ? [...new Set(e.coveredFiles.map(String))] : [],
       repoWide: e.repoWide === true || (e.repoWide === undefined && !!e.ok && isRepoWideEvidenceCommand(e.command)),
     });
   }
 
-  onReportedTests(report: { command: string; passes: number; reportedCoverageFiles?: string[] }): void {
+  onReportedTests(report: { command: string; passes: number; reportedCoverageFiles?: string[]; generation?: number; workspaceRevision?: string }): void {
     if (!report?.command || !Number.isSafeInteger(report.passes) || report.passes < 1) return;
     this.addVerification({
       command: report.command.slice(0, 200), ok: true, settled: 0, at: Date.now(),
       reportedPasses: report.passes, coveredFiles: [], repoWide: false,
+      generation: report.generation ?? reviewGeneration(),
+      workspaceRevision: report.workspaceRevision,
       ...(report.reportedCoverageFiles?.length ? { reportedCoverageFiles: report.reportedCoverageFiles } : {}),
     });
   }
@@ -214,11 +224,13 @@ export class ReviewManager {
   // --- publication & persistence ------------------------------------------------------------
 
   snapshot() {
-    return toSnapshot(this.facts, { applying: this.runningMutations.size > 0 });
+    const snapshot = toSnapshot(this.facts, { applying: this.runningMutations.size > 0 });
+    return this.persistence ? { ...snapshot, persistence: this.persistence } : snapshot;
   }
 
   private touch(): void {
     this.facts.updatedAt = Date.now();
+    if (!this.persistence && this.facts.sessionId) this.persistence = 'pending';
     this.scheduleEmit();
     this.scheduleSave();
   }
@@ -241,6 +253,7 @@ export class ReviewManager {
   saveNow(): void {
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
     if (!this.facts.sessionId) return; // nothing durable to attach the facts to yet
+    if (this.persistence === 'unreadable') return;
     try {
       const file = reviewPath(this.facts.sessionId);
       const temporary = `${file}.${randomUUID()}.tmp`;
@@ -251,13 +264,18 @@ export class ReviewManager {
       } finally {
         fs.rmSync(temporary, { force: true });
       }
-    } catch { /* persistence is best-effort — never break the live turn */ }
+      if (this.persistence) this.scheduleEmit();
+      this.persistence = undefined;
+    } catch {
+      this.persistence = 'unsaved';
+      this.scheduleEmit();
+    }
   }
 
   private loadFacts(id: string): ReviewFacts | null {
     try {
       const parsed = JSON.parse(fs.readFileSync(reviewPath(id), 'utf8'));
-      if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.approvals)) return null;
+      if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.approvals)) throw new Error('Invalid Review history');
       return {
         version: 1,
         sessionId: id,
@@ -274,8 +292,9 @@ export class ReviewManager {
         interrupted: !!parsed.interrupted,
         updatedAt: Number(parsed.updatedAt) || Date.now(),
       };
-    } catch {
-      return null; // pre-review thread / unreadable file → fresh facts, never an error
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.persistence = 'unreadable';
+      return null;
     }
   }
 

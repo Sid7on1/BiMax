@@ -14,22 +14,10 @@
 export const MAX_NIGHT_BUDGET = 100;
 export const MAX_NIGHT_HOURS = 16;
 
-export interface NightShift {
-  threadId: string;
-  repo: string;
-  worktree: string;
-  branch: string;
-  base: string;
-  goal: string;
-  budgetUsd: number;
-  startedAt: number;
-  until: number;
-}
-
-/** The branch a shift works on: `bimax/night-2026-09-22-2330`, unique to the minute it started. */
-export function nightBranch(now: Date): string {
+/** The branch has a readable start time and a distinct run identity. */
+export function nightBranch(now: Date, runId: string): string {
   const pad = (n: number): string => String(n).padStart(2, '0');
-  return `bimax/night-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
+  return `bimax/night-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}-${runId}`;
 }
 
 /** "07:00" → the next 07:00 after `now`, at most MAX_NIGHT_HOURS away; null when it cannot be read or is too far. */
@@ -66,29 +54,28 @@ export function nightWords(goal: string, branch: string, budget: number, until: 
 - Split the work into milestones. After each one, run the project's check (its tests or build) and commit it on this branch with a message starting "milestone:". Never push.
 - When you need a decision, choose the safer option, write the question and what you chose in NIGHT-QUESTIONS.md, commit it, and carry on with work that does not depend on it.
 - When you finish or run out of time, end with a short briefing: what is done, what is not, and how to review it.
-- When everything is done, end your final message with the line ${NIGHT_DONE}.]`;
+- Define the overall goal and required verification with OutcomeTool. When it is verified and your work has been committed, record verified completion with OutcomeTool before the briefing.]`;
 }
 
-/** The line a shift ends with when all its work is done. */
-export const NIGHT_DONE = 'NIGHT SHIFT DONE';
 /** A shift's turn can end before its work does; it is continued at most this many times. */
 export const MAX_CONTINUATIONS = 20;
 
 /** What the shift does after a turn ends: carry on with the next milestone, or stop and brief — and why. */
-export function nightNext(input: { now: number; until: number; spent: number; budget: number; answer: string; outcome?: string; continuations: number }): 'continue' | BriefingFacts['stoppedBy'] {
-  if (input.answer.includes(NIGHT_DONE)) return 'finished';
+export function nightNext(input: { now: number; until: number; spent: number; budget: number; verified?: boolean; outcome?: string; continuations: number }): 'continue' | BriefingFacts['stoppedBy'] {
   // Before "failed": at its budget the engine refuses the next call, and that is why the turn failed.
   if (input.spent >= input.budget) return 'budget';
   if (input.outcome === 'failed') return 'failed';
   if (input.now >= input.until - 5 * 60_000) return 'morning';
   if (input.outcome === 'interrupted') return 'stopped';
-  if (input.continuations >= MAX_CONTINUATIONS) return 'finished';
+  if (input.outcome === 'time-limit') return 'limit';
+  if (input.outcome === 'completed' && input.verified) return 'finished';
+  if (input.continuations >= MAX_CONTINUATIONS) return 'limit';
   return 'continue';
 }
 
 /** The words that continue a shift after a turn ended early. */
 export function nightContinue(minutesLeft: number, dollarsLeft: number): string {
-  return `[Night shift: carry on with the next milestone. About ${Math.max(1, Math.round(minutesLeft))} minutes and $${dollarsLeft.toFixed(2)} are left. If everything is done, end with ${NIGHT_DONE}.]`;
+  return `[Night shift: carry on with the next milestone. About ${Math.max(1, Math.round(minutesLeft))} minutes and $${dollarsLeft.toFixed(2)} are left. Record verified completion with OutcomeTool only after all required work is checked and committed.]`;
 }
 
 /** What the shift spent: its scope's totals today and on earlier days since it started (a shift can cross midnight UTC). */
@@ -116,14 +103,14 @@ export interface BriefingFacts {
   spentUsd: number | null;
   budgetUsd: number;
   check?: string;
-  stoppedBy: 'finished' | 'morning' | 'budget' | 'failed' | 'stopped';
+  stoppedBy: 'finished' | 'morning' | 'budget' | 'failed' | 'stopped' | 'limit';
   answer: string;
   questions: string;
 }
 
 /** The morning briefing, as Markdown: short enough to read over coffee, with the commands to review it. */
 export function briefing(facts: BriefingFacts): string {
-  const ended = { finished: 'Finished on its own', morning: 'Stopped at the morning time', budget: 'Stopped at its budget', failed: 'Stopped by an error', stopped: 'Stopped by you' }[facts.stoppedBy];
+  const ended = { finished: 'Finished on its own', morning: 'Stopped at the morning time', budget: 'Stopped at its budget', failed: 'Stopped by an error', stopped: 'Stopped by you', limit: 'Stopped at its run limit' }[facts.stoppedBy];
   const check = facts.check === 'passed' ? 'the check passed' : facts.check === 'failed' ? 'the check FAILED' : facts.check === 'tests-edited' ? 'the check passed after test files changed — read those' : 'no check result';
   const spent = facts.spentUsd === null ? 'spend unknown' : `$${facts.spentUsd.toFixed(2)} of $${facts.budgetUsd}`;
   const lines = [

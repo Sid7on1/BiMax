@@ -34,7 +34,10 @@ async function turn(shape: { window: number; systemChars: number; toolChars: num
     maxTokens: Math.min(4096, Math.floor(shape.window * 0.15)),
     async *chat(messages: any[], options: any = {}) {
       const main = options.system !== undefined;
-      if (main) requests.push({ messages: messages.map((m) => ({ ...m })), options });
+      if (main) {
+        requests.push({ messages: messages.map((m) => ({ ...m })), options });
+        options.requestObserver?.({ id: 'fixture-request', phase: 'dispatched' });
+      }
       yield { type: 'token', text: main ? 'It is src/config/limits.ts.' : '## Goal\nContinue the task.' };
     },
   } as any;

@@ -1,6 +1,6 @@
 import { cancelVerification, emptyFacts, normalizeVerificationCommand, readRunCheckpoint, reconcileRun, recoverVerification,
   retireVerification, runCheckpointFile, TokenLedger, toSnapshot, validTokenLimits, verificationBootId, writeRunCheckpoint,
-  type ReviewSnapshot, type RunCheckpoint, type RunTimeline, type VerificationJob } from '../../../src/engine/desktop.state.api';
+  captureWorkspaceRevision, type ReviewSnapshot, type RunCheckpoint, type RunTimeline, type VerificationJob } from '../../../src/engine/desktop.state.api';
 import { OutputsStore } from './outputs.store';
 import { outputBinding } from './outputs.service';
 import { OutputPreview } from './outputs.preview';
@@ -90,6 +90,9 @@ import { killAllPtys } from './pty';
 import { registerWorkspaceIpc } from './workspace.ipc';
 import { ProjectFiles, configureProjectFileHelper } from './project.files';
 import { pickInitialProject, loadSettings, recordProject, recentProjects, isRealProject, saveSettings } from './settings';
+import { createIsolatedProject } from './isolated.project';
+import { handoffError, prepareHandoff, previewHandoff, publishHandoff, type HandoffTarget } from './isolated.handoff';
+import type { HandoffPreview, HandoffResult } from '../shared/isolated.handoff';
 import {
   REQUIRED_WEB_PREFERENCES, RENDERER_CSP, RENDERER_IMAGE_SOURCES, InvalidPayloadError,
   accountChannelAllowed, isTrustedSender, isAllowedNavigation, isAllowedPermission,
@@ -173,16 +176,26 @@ const recoveringRuns = new Map<string, { runId: string; job?: VerificationJob }>
 const threadHistoryPages = new ThreadHistoryPages();
 let welcomeSampleWork: Promise<WelcomeSample> | undefined;
 const projectFinishAlerts = new Map<string, string>();
+const revisionReads = new Map<string, Promise<string | null>>();
+
+function currentWorkspaceRevision(root: string): Promise<string | null> {
+  const pending = revisionReads.get(root);
+  if (pending) return pending;
+  const read = captureWorkspaceRevision(root).finally(() => revisionReads.delete(root));
+  revisionReads.set(root, read);
+  return read;
+}
 
 function recoveredReview(id: string, checkpoint: RunCheckpoint): ReviewSnapshot | undefined {
   const previous = threads.get(id).state.review;
   const recorded = checkpoint.verification;
   const step = checkpoint.steps.at(-1);
-  if (step?.kind !== 'command' || step.exitCode === undefined || (!recorded && step.exitCode === 0)) return;
+  if (step?.kind !== 'command' || step.exitCode === undefined || (!recorded && step.exitCode === 0)) return undefined;
   const facts = { ...emptyFacts(previous?.sessionId ?? id), ...previous, interrupted: true };
   const at = Date.now();
   const verifications = facts.verifications.filter(verification => verification.command !== step.label);
   verifications.push({ command: step.label, ok: step.exitCode === 0, at, settled: 0, coveredFiles: [], repoWide: false,
+    ...(step.workspaceRevision ? { workspaceRevision: step.workspaceRevision } : {}),
     ...(recorded?.passes ? { reportedPasses: recorded.passes } : {}),
     ...(recorded?.files ? { reportedCoverageFiles: recorded.files } : {}) });
   return toSnapshot({ ...facts, verifications, approvals: facts.approvals.map(approval => approval.resolution
@@ -224,18 +237,31 @@ function withRunAction(thread: ThreadSummary): ThreadSummary {
   return runAction ? { ...thread, runAction } : thread;
 }
 
-function verifiedCheckpoint(checkpoint: RunCheckpoint | null, id?: string): boolean {
-  if (!id || checkpoint?.id !== id || checkpoint.status !== 'completed' || !checkpoint.verification) return false;
+async function currentCheckpointReceipt(checkpoint: RunCheckpoint, read = currentWorkspaceRevision): Promise<boolean> {
+  if (!checkpoint.verification) return false;
   const receipt = checkpoint.verification;
   const step = checkpoint.steps.find(candidate => candidate.id === receipt.step);
   return step?.kind === 'command' && step.state === 'finished' && step.exitCode === 0
-    && normalizeVerificationCommand(step.label) === normalizeVerificationCommand(receipt.command);
+    && normalizeVerificationCommand(step.label) === normalizeVerificationCommand(receipt.command)
+    && !!step.workspaceRevision && await read(checkpoint.root) === step.workspaceRevision;
+}
+
+async function verifiedCheckpoint(checkpoint: RunCheckpoint | null, id?: string): Promise<boolean> {
+  return !!id && checkpoint?.id === id && checkpoint.status === 'completed' && currentCheckpointReceipt(checkpoint);
 }
 
 async function welcomeEvidence(): Promise<WelcomeEvidence> {
   const library = threads.list().filter(thread => thread.origin === 'project');
   const indexed = new Set<string>();
   const facts = new Map<string, number>();
+  const revisions = new Map<string, Promise<string | null>>();
+  const readRevision = (root: string) => {
+    const pending = revisions.get(root);
+    if (pending) return pending;
+    const read = currentWorkspaceRevision(root);
+    revisions.set(root, read);
+    return read;
+  };
   let verified = 0;
   for (const [index, thread] of library.entries()) {
     if (index % 8 === 0) await new Promise<void>(resolve => setImmediate(resolve));
@@ -248,7 +274,10 @@ async function welcomeEvidence(): Promise<WelcomeEvidence> {
       facts.set(thread.root, savedFacts);
     }
     if (!thread.lastInputId || thread.check === 'tests-edited' || current.summary.lastInputId !== thread.lastInputId) continue;
-    try { if (verifiedCheckpoint(readRunCheckpoint(checkpointPath(thread.id), thread.root), thread.lastInputId)) verified++; }
+    try {
+      const checkpoint = matchingCheckpoint(thread);
+      if (checkpoint?.status === 'completed' && await currentCheckpointReceipt(checkpoint, readRevision)) verified++;
+    }
     catch { /* a missing or unreadable receipt never counts */ }
   }
   const sample = loadSettings().welcomeSample ?? null;
@@ -510,7 +539,7 @@ function speakFinished(id: string): void {
   speakAloud(spokenUpdate(summary, answer && answer.kind === 'msg' ? answer.msg.content : ''));
 }
 /** A task finished while it was not on screen: say so, with the start of its answer. */
-function notifyFinished(id: string, force = false): void {
+async function notifyFinished(id: string, force = false): Promise<void> {
   if (waitingForAccount || !Notification.isSupported()) return;
   const { summary, state } = threads.get(id);
   if (summary.origin === 'project' && !force) {
@@ -518,7 +547,7 @@ function notifyFinished(id: string, force = false): void {
     projectFinishAlerts.delete(id);
     if (!runId || runId !== summary.lastInputId || (threads.activeId === id && win?.isFocused())) return;
     let valid = false;
-    try { valid = summary.check !== 'tests-edited' && verifiedCheckpoint(readRunCheckpoint(checkpointPath(id), summary.root), runId); }
+    try { valid = summary.check !== 'tests-edited' && await verifiedCheckpoint(readRunCheckpoint(checkpointPath(id), summary.root), runId); }
     catch { /* review remains available */ }
     const body = valid ? PROJECT_FINISH_ALERT.passed : summary.outcome === 'completed'
       ? PROJECT_FINISH_ALERT.completed : PROJECT_FINISH_ALERT.incomplete;
@@ -1458,7 +1487,12 @@ async function privateWorkerQuery(owner: string, prefix: string, label: string, 
   const id=++presentationRequestId;
   return new Promise((resolve,reject)=>{
     const timer=setTimeout(()=>{presentationWaiters.delete(id);reject(new Error('The request timed out. Refresh before trying again.'));},timeout);
-    presentationWaiters.set(id,{owner,label,resolve:value=>{clearTimeout(timer);presentationWaiters.delete(id);value?.error?reject(new Error(value.error)):resolve(value?.result);}});
+    presentationWaiters.set(id,{owner,label,resolve:value=>{
+      clearTimeout(timer);
+      presentationWaiters.delete(id);
+      if (value?.error) reject(new Error(value.error));
+      else resolve(value?.result);
+    }});
     engine.sendFromRenderer({t:'query',id,text:prefix+JSON.stringify(request)});
   });
 }
@@ -1557,6 +1591,7 @@ function createSupervisor(threadId?: string): EngineSupervisor {
         // A night shift's own budget replaces the per-task share (FL5); it also runs unattended.
         ...spendLedgerEnvironment(app.getPath('userData'), threadId, (threadId && nightShiftBudget(threadId)) || loadSettings().perTaskSpendUsd),
         BIMAX_TOKEN_LEDGER_PATH: tokenLedgerPath(),
+        ...(threadId && isolatedProject(project) ? { BIMAX_ISOLATED_PROJECT: '1' } : {}),
         ...(threadId && isNightShift(threadId) ? { BIMAX_UNATTENDED: '1' } : {}),
         // Keychain-backed secrets enter only at the child boundary. They never pass through the
         // renderer or the engine protocol and are not written to diagnostics.
@@ -1676,6 +1711,10 @@ function openProject(projectDir: string): string {
   const id = startEngine(projectDir);
   recordProject(realpathSync(projectDir));
   return id;
+}
+
+function isolatedProject(root: string) {
+  return loadSettings().isolatedProjects?.[root];
 }
 
 async function pickProjectFolder(): Promise<WelcomeProject | null> {
@@ -1965,7 +2004,7 @@ app.whenReady().then(async () => {
       recordModelTime(id, tookMs);
       const spoken = pushTalkThreads.get(id);
       // A night shift (FL5) is continued or briefed, not announced after every milestone.
-      if (isNightShift(id)) afterNightTurn(id);
+      if (isNightShift(id)) void afterNightTurn(id).catch(error => console.warn('[night shift] Could not settle shift:', error));
       else if (spoken) { pushTalkThreads.delete(id); deliverPushTalkAnswer(id, spoken); } else { notifyFinished(id); speakFinished(id); }
       // FL6: a ⌘2 task whose check passed can become a skill; said once per task.
       const done = threads.get(id).summary;
@@ -2402,7 +2441,7 @@ app.whenReady().then(async () => {
     talkLog(`start requested in the ${surface === 'main' ? 'main window' : '⌘2 bar'}`);
     if (!voiceAvailable()) return { ok: false, code: 'unsupported', error: 'Talk mode needs macOS 26 or later.' };
     if (talk.active && talkOwner === surface) return { ok: true };
-    let root: string | null = null;
+    let root: string | null;
     if (surface === 'main') {
       root = threads.activeId ? threads.get(threads.activeId).summary.root : null;
       if (!root) return { ok: false, error: 'Open a project to talk about it.' };
@@ -2655,19 +2694,88 @@ app.whenReady().then(async () => {
     return id;
   });
   secureHandle('threads:select', false, (_e, id: unknown) => { if (typeof id !== 'string') return false; selectThread(id); return true; });
-  secureHandle('runs:state', null as RunTimeline | null, (_event, id) => {
+  secureHandle('review:workspace-revision', null as string | null, async (_event, id) => {
+    if (typeof id !== 'string' || id !== threads.activeId) return null;
+    const generation = projectGeneration;
+    const revision = await currentWorkspaceRevision(threads.get(id).summary.root);
+    return threads.activeId === id && generation === projectGeneration ? revision : null;
+  });
+  let handoff: { id: string; threadId: string; generation: number; target: HandoffTarget; revision: string } | undefined;
+  let handoffBusy = false;
+  const handoffTarget = (threadId: unknown): HandoffTarget | undefined => {
+    if (typeof threadId !== 'string' || threadId !== threads.activeId) return undefined;
+    const summary = threads.get(threadId).summary;
+    const copy = summary.origin === 'project' ? isolatedProject(summary.root) : undefined;
+    return copy ? { root: summary.root, source: copy.source, base: copy.base } : undefined;
+  };
+  const handoffIsIdle = ({ root, source }: HandoffTarget) => !threads.list().some(chat =>
+    ['starting', 'working', 'needs-you'].includes(chat.status) && [root, source].some(folder =>
+      insideFolder(folder, chat.root) || insideFolder(chat.root, folder)));
+  const unavailableHandoff = { ok: false as const, error: 'Open Review in the isolated chat to hand off its changes.' };
+  const busyHandoff = { ok: false as const, error: 'Finish or stop the active work in both checkouts before handing off changes.' };
+  const staleHandoff = { ok: false as const, error: 'This preview is out of date. Review a fresh diff before applying.' };
+  secureHandle<HandoffResult<HandoffPreview>>('review:handoff-preview', unavailableHandoff, async (_event, threadId) => {
+    const target = handoffTarget(threadId);
+    if (!target || typeof threadId !== 'string') return unavailableHandoff;
+    if (handoffBusy || !handoffIsIdle(target)) return busyHandoff;
+    const generation = projectGeneration;
+    const id = randomUUID();
+    handoff = undefined;
+    handoffBusy = true;
+    try {
+      const draft = await prepareHandoff(target);
+      const files = previewHandoff(draft);
+      if (generation !== projectGeneration || threadId !== threads.activeId) return staleHandoff;
+      handoff = { id, threadId, generation, target, revision: draft.revision };
+      return { ok: true, value: { id, source: target.source, branch: draft.branch, files } };
+    } catch (error) { return { ok: false, error: handoffError(error) }; }
+    finally { handoffBusy = false; }
+  });
+  secureHandle('review:handoff-discard', false, (_event, id) => {
+    if (!handoff || handoff.id !== id) return false;
+    handoff = undefined;
+    return true;
+  });
+  secureHandle<HandoffResult<number>>('review:handoff-apply', unavailableHandoff, async (_event, id) => {
+    if (handoffBusy) return busyHandoff;
+    const approval = handoff;
+    if (!approval || approval.id !== id || approval.generation !== projectGeneration) return staleHandoff;
+    handoff = undefined;
+    const target = handoffTarget(approval.threadId);
+    if (!target || target.source !== approval.target.source || target.root !== approval.target.root || target.base !== approval.target.base) return staleHandoff;
+    if (!handoffIsIdle(target)) return busyHandoff;
+    handoffBusy = true;
+    try {
+      const draft = await prepareHandoff(target);
+      if (approval.generation !== projectGeneration || quitCleanupDone || draft.revision !== approval.revision) return staleHandoff;
+      if (!handoffIsIdle(target)) return busyHandoff;
+      const applied = publishHandoff(draft);
+      threads.addNote(approval.threadId, `Applied the approved diff to ${path.basename(target.source)} (${draft.branch}). ${applied} ${applied === 1 ? 'file' : 'files'} changed in the source working tree.`, 'isolated-handoff');
+      return { ok: true, value: applied };
+    } catch (error) { return { ok: false, error: handoffError(error) }; }
+    finally { handoffBusy = false; }
+  });
+  secureHandle('runs:state', null as RunTimeline | null, async (_event, id) => {
     if (typeof id !== 'string' || id !== threads.activeId) return null;
     const { summary } = threads.get(id);
     const checkpoint = matchingCheckpoint(summary);
     if (!checkpoint) return null;
     const recovering = recoveringRuns.get(id);
-    const { status, canResume, canStop } = runAvailability(checkpoint, summary, recovering?.runId === checkpoint.id,
+    const availability = runAvailability(checkpoint, summary, recovering?.runId === checkpoint.id,
       threads.continuationWaiting(id, checkpoint.id));
-    const recovery = checkpoint.recovery ?? (status === 'needs-review' && checkpoint.planApproval === 'pending'
+    const receipt = checkpoint.verification;
+    const verificationStale = !!receipt && !await currentCheckpointReceipt(checkpoint);
+    const legacyApproval = checkpoint.planApproval === 'approved' && !checkpoint.planRevision && availability.canResume;
+    if (threads.activeId !== id || threads.get(id).summary.lastInputId !== checkpoint.id) return null;
+    const status = legacyApproval || verificationStale && availability.status === 'completed' ? 'needs-review' : availability.status;
+    const recovery = verificationStale && status === 'needs-review' ? 'The saved check is out of date. Run it again to verify the current workspace.'
+      : legacyApproval ? 'Review a fresh plan to bind approval to the current workspace.'
+      : checkpoint.recovery ?? (status === 'needs-review' && checkpoint.planApproval === 'pending'
       ? 'Submit the repair again to review a fresh plan.' : undefined);
     let usage: RunTimeline['usage'];
     try { usage = getTokenUsageLedger().runPhases(id, checkpoint.id); } catch { /* Usage lookup must stay independent of recovery. */ }
-    return { id: checkpoint.id, title: checkpoint.title, status, recovery, verification: checkpoint.verification,
+    return { id: checkpoint.id, title: checkpoint.title, status, recovery, verification: verificationStale ? undefined : receipt,
+      verificationStale,
       usage,
       approvedStages: checkpoint.planApproval === 'approved' ? checkpoint.stages : undefined,
       pendingCheck: status === 'completed' ? undefined : checkpoint.pendingCheck
@@ -2676,7 +2784,8 @@ app.whenReady().then(async () => {
       steps: checkpoint.steps.map(({ id, label, kind, state, exitCode, passedTests, checkConfirmed, retryOf, job }) => ({
         id, label, kind, state, exitCode, passedTests, checkConfirmed, retryOf, verifying: job?.phase === 'launching',
       })),
-      canResume, canStop: status === 'recovering' ? Boolean(recovering?.job) : canStop };
+      canResume: availability.canResume && !legacyApproval,
+      canStop: status === 'recovering' ? Boolean(recovering?.job) : availability.canStop };
   });
   secureHandle('runs:action', { ok: false } as { ok: boolean; error?: string }, async (_event, id, runId, action) => {
     if (typeof id !== 'string' || id !== threads.activeId || typeof runId !== 'string') return { ok: false };
@@ -3213,7 +3322,7 @@ app.whenReady().then(async () => {
       configureProviderCredential({
         name: request.name,
         ...(request.apiKey ? { apiKey: request.apiKey } : {}),
-        ...(request.baseURL ? { baseURL: request.baseURL } : {}),
+        ...(typeof request.baseURL === 'string' ? { baseURL: request.baseURL } : {}),
         ...(typeof request.rpm === 'number' ? { rpm: request.rpm } : {}),
       });
       // A child cannot have its environment mutated in place. Start a new generation with the
@@ -3232,9 +3341,7 @@ app.whenReady().then(async () => {
     if (typeof request.index !== 'number' || !Number.isInteger(request.index)) throw new InvalidPayloadError('key position must be a whole number');
     try {
       removeProviderKey({ name: request.name, index: request.index });
-      // The removed key must stop being used now, not at the next launch: restart with the new pool.
-      const dir = projectDir();
-      if (dir) startEngine(dir, { restart: true });
+      threads.revokeProviderCredentials();
       return { ok: true };
     } catch (error) {
       return { ok: false, error: String((error as Error)?.message || error) };
@@ -3271,12 +3378,45 @@ app.whenReady().then(async () => {
 
   // Recent projects for the welcome screen (validated, most-recent first).
   secureHandle<string[]>('app:recent-projects', [], () => recentProjects());
+  secureHandle<{ source: string } | null>('app:isolated-project', null, (_event, root) => {
+    const copy = typeof root === 'string' && root === projectDir() ? isolatedProject(root) : undefined;
+    return copy ? { source: copy.source } : null;
+  });
+  secureHandle<{ ok: boolean; error?: string }>('app:open-isolated-project', { ok: false }, async (event, source) => {
+    if (event.sender.id !== win?.webContents.id || typeof source !== 'string' || !isRealProject(source)) return { ok: false };
+    const selected = threads.activeId;
+    if (source !== projectDir() && (!recentProjects().includes(source) || !!selected)) return { ok: false };
+    if (isolatedProject(source)) return { ok: false, error: 'Open the source project to start another isolated chat.' };
+    try {
+      const copy = await createIsolatedProject(source, app.getPath('userData'));
+      const saved = { ...loadSettings().isolatedProjects, [copy.root]: { source: copy.source, base: copy.base } };
+      if (!saveSettings({ isolatedProjects: saved })) throw new Error('The copy was created but Bimax could not save its settings.');
+      if (threads.activeId !== selected) return { ok: false, error: 'Your selection changed. Bimax kept the isolated copy without opening it.' };
+      const id = startEngine(copy.root);
+      threads.addNote(id, `Isolated checkout of ${path.basename(copy.source)} at ${copy.base.slice(0, 10)}. File edits use this checkout, and shell commands run offline.`);
+      if (copy.dependencyNote) threads.addNote(id, copy.dependencyNote);
+      return { ok: true };
+    } catch (error) { return { ok: false, error: (error as Error).message }; }
+  });
 
   // Open a specific recent project by path (from the welcome list). isRealProject is the gate: an
   // arbitrary renderer-supplied path is not a project just because it is a directory.
-  secureHandle<string | null>('app:open-project', null, (_e, dir: unknown) => {
-    if (typeof dir === 'string' && isRealProject(dir)) { openProject(dir); return dir; }
-    return null;
+  secureHandle<string | null>('app:open-project', null, async (_e, dir: unknown, continuation: unknown) => {
+    if (typeof dir !== 'string' || !isRealProject(dir)) return null;
+    if (continuation === true) {
+      const selected = threads.activeId;
+      await loadHistory();
+      if (threads.activeId !== selected || !isRealProject(dir)) return null;
+      const root = realpathSync(dir);
+      const latest = threads.list().find(chat => chat.origin === 'project' && chat.root === root && !chat.empty);
+      if (latest) {
+        selectThread(latest.id);
+        recordProject(root);
+        return dir;
+      }
+    }
+    openProject(dir);
+    return dir;
   });
 
   // Composer attach: pick files, return paths relative to the project so they insert as @refs.

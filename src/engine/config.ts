@@ -234,17 +234,20 @@ export function __resetConfigForTests(): void {
 // Distinguishes "file absent" (normal) from "file corrupt" (must not be silently treated as
 // empty — a later save would then rewrite the file from just the update, losing every other
 // key). A corrupt file is preserved to config.json.corrupt-<ts> and an empty scope returned.
-async function readJson(file: string): Promise<Partial<EngineConfig>> {
+async function readJson(file: string, requireReadable = false): Promise<Partial<EngineConfig>> {
   let raw: string;
   try {
     raw = await fs.readFile(file, 'utf-8');
-  } catch {
+  } catch (error) {
+    if (requireReadable && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     return {}; // absent/unreadable — an empty scope
   }
   try {
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-  } catch {
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    throw new Error('Settings must be a JSON object.');
+  } catch (error) {
+    if (requireReadable) throw error;
     const backup = `${file}.corrupt-${Date.now()}`;
     try {
       await fs.copyFile(file, backup);
@@ -365,6 +368,7 @@ export function getConfig(): EngineConfig {
 }
 
 export interface SaveOptions {
+  requirePersistence?: boolean;
   /**
    * Who is asking for persistence.
    *   'user'    (default) — an explicit user action (/command, Settings UI). Always persisted.
@@ -443,7 +447,7 @@ async function doSave(updates: Partial<EngineConfig>, opts: SaveOptions = {}): P
     }
   }
 
-  cached = { ...current, ...effectiveUpdates }; // the live session reflects accepted session state
+  const next = { ...current, ...effectiveUpdates };
 
   // Route each accepted key to the file it belongs in.
   const globalUpdates: Record<string, any> = {};
@@ -451,42 +455,39 @@ async function doSave(updates: Partial<EngineConfig>, opts: SaveOptions = {}): P
   for (const [key, value] of Object.entries(accepted)) {
     if (PROJECT_KEYS.includes(key as keyof EngineConfig)) projectUpdates[key] = value;
     else globalUpdates[key] = value;
-    // A persisted value's provenance becomes its destination scope.
-    sources[key as keyof EngineConfig] = PROJECT_KEYS.includes(key as keyof EngineConfig) ? 'project' : 'global';
   }
 
   try {
-    if (Object.keys(globalUpdates).length) {
-      const existing = await readJson(globalPath());
+    const writesGlobal = Object.keys(globalUpdates).length > 0;
+    const writesProject = Object.keys(projectUpdates).length > 0;
+    // Validate both destinations before replacing either when Desktop expects a persisted result.
+    const existingProject = writesProject || writesGlobal
+      ? await readJson(projectPath(), opts.requirePersistence) : {};
+    if (writesGlobal) {
+      const existing = await readJson(globalPath(), opts.requirePersistence);
       await writeJsonAtomic(globalPath(), { ...existing, ...globalUpdates });
-      // Migrate-on-write: a legacy combined project file merges LAST in loadConfig, so a stale copy
-      // of a global key there (e.g. an old `model`) silently shadows the value we just saved — the
-      // user "changes model" and nothing actually changes (this pinned sub-agents to a model the
-      // user had switched away from). Strip the just-updated global keys from the project file.
-      try {
-        const existingProject = await readJson(projectPath());
-        const stale = Object.keys(globalUpdates).filter((k) => k in existingProject);
-        if (stale.length) {
-          for (const k of stale) delete (existingProject as any)[k];
-          await writeJsonAtomic(projectPath(), existingProject);
-        }
-      } catch {
-        /* no project file — nothing to migrate */
-      }
     }
-    if (Object.keys(projectUpdates).length) {
-      const existing = await readJson(projectPath());
-      await writeJsonAtomic(projectPath(), { ...existing, ...projectUpdates });
+    // Remove the legacy project copy of any global key written above.
+    const stale = Object.keys(globalUpdates).filter(key => key in existingProject);
+    if (stale.length || writesProject) {
+      for (const key of stale) delete existingProject[key as keyof EngineConfig];
+      try { await writeJsonAtomic(projectPath(), { ...existingProject, ...projectUpdates }); }
+      catch (error) { if (opts.requirePersistence || writesProject) throw error; }
     }
   } catch (e: any) {
     // A read-only config dir (EROFS/EACCES/EPERM) must not crash the session — the in-memory
     // state above already reflects the change; it just won't survive a restart.
-    if (['EROFS', 'EACCES', 'EPERM'].includes(e?.code)) {
+    if (!opts.requirePersistence && ['EROFS', 'EACCES', 'EPERM'].includes(e?.code)) {
       console.warn(`[Config] Config directory is not writable (${e.code}) — change applies to this session only.`);
     } else {
+      await loadConfig();
       throw e;
     }
   }
 
-  return cached;
+  cached = next;
+  for (const key of Object.keys(accepted) as (keyof EngineConfig)[]) {
+    sources[key] = PROJECT_KEYS.includes(key) ? 'project' : 'global';
+  }
+  return next;
 }

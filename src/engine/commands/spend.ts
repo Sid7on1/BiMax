@@ -49,20 +49,21 @@ globalCommandRegistry.register({
     } catch (e: any) {
       return {
         type: 'message', level: 'error',
-        content: `Could not read the spend ledger at \`${ledgerPath}\`: ${e?.message || e}\n\nSpending is not blocked by this — the governor falls back to this engine’s own daily total.`,
+        content: `Could not read the spend ledger: ${e?.message || e}. Provider requests require a ledger reservation.`,
       };
     }
 
-    const remaining = cap > 0 ? Math.max(0, cap - state.total) : null;
-    const pct = cap > 0 ? Math.round((state.total / cap) * 100) : null;
+    const remaining = cap > 0 ? Math.max(0, cap - state.total - (state.uncertain ?? 0) - (state.reserved ?? 0)) : null;
 
     const lines = [
       '## Spend', '',
       cap > 0
-        ? `**${money(state.total)} of ${money(cap)}** today (${pct}%), **${money(remaining!)} left** — across every Bimax Thread on this Mac.`
+        ? `**${money(state.total)}** from reported usage today. **${money(remaining!)}** available under the **${money(cap)}** daily cap.`
         : `**${money(state.total)}** today. No cap is set (\`MAX_DAILY_SPEND\` is 0 or the governor is off).`,
       '',
     ];
+    if (state.uncertain) lines.push(`Estimated exposure for requests without provider usage: **${money(state.uncertain)}**.`);
+    if (state.reserved) lines.push(`Reserved for open requests: **${money(state.reserved)}**.`);
 
     if (scope) {
       const share = parseFloat(process.env.BIMAX_SPEND_SCOPE_CAP || '');
@@ -94,7 +95,7 @@ globalCommandRegistry.register({
       lines.push('**Earlier days**', '');
       for (const day of summary.days.slice(0, 7)) {
         const top = Object.entries(day.models).sort((a, b) => b[1] - a[1])[0];
-        lines.push(`- ${day.date} — ${money(day.total)}${top ? ` (most on \`${top[0]}\`)` : ''}`);
+        lines.push(`- ${day.date} — ${money(day.total)}${day.uncertain ? ` and ${money(day.uncertain)} estimated exposure` : ''}${top ? ` (most on \`${top[0]}\`)` : ''}`);
       }
       lines.push('');
     }

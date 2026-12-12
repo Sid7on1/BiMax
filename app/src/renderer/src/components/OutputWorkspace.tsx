@@ -25,6 +25,14 @@ export default function OutputWorkspace({
     [previous, setPrevious] = useState<OutputDocument | null>(null),
     [pending, setPending] = useState<{ id: string; version?: string } | null>(null);
   const pendingPreview = useRef(false);
+  const editRevision = useRef(0);
+  const savePending = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const savedDraft = useRef<{ current: string; previous: string } | null>(null);
+  const editSource = (text: string) => {
+    editRevision.current++;
+    setSource(text);
+  };
   const [token, setToken] = useState<string | null>(null),
     [events, setEvents] = useState<PreviewEvent[]>([]);
   const previewHost = useRef<HTMLDivElement>(null),
@@ -38,11 +46,21 @@ export default function OutputWorkspace({
       : null;
   useEffect(() => {
     if (!draftKey || !document) return;
+    if (source !== document.content) {
+      try { localStorage.setItem(draftKey, source); }
+      catch {
+        setError('The draft could not be retained locally. Save or export it before closing.');
+        return;
+      }
+    }
     try {
-      if (source !== document.content) localStorage.setItem(draftKey, source);
-      else localStorage.removeItem(draftKey);
+      if (source === document.content) localStorage.removeItem(draftKey);
+      if (savedDraft.current?.current === draftKey) {
+        localStorage.removeItem(savedDraft.current.previous);
+        savedDraft.current = null;
+      }
     } catch {
-      setError('The draft could not be retained locally. Save or export it before closing.');
+      setError('Artifact saved. A local draft copy could not be cleared.');
     }
   }, [draftKey, source]);
   const dirty = !!document && source !== document.content;
@@ -177,10 +195,14 @@ export default function OutputWorkspace({
     }
   };
   const save = async (asCopy = false) => {
-    if (!api || !threadId || !document) return;
+    if (!api || !threadId || !document || savePending.current) return;
+    savePending.current = true;
+    setSaving(true);
+    setError('');
     const owner = threadId;
     stop();
     const savingEpoch = epoch.current;
+    const savingRevision = editRevision.current;
     try {
       const value = await api.save(owner, {
         key: asCopy ? crypto.randomUUID() : 'edit',
@@ -192,11 +214,15 @@ export default function OutputWorkspace({
       });
       if (savingEpoch !== epoch.current || owner !== ownerRef.current) return;
       if (!value) throw new Error('Output was not saved.');
-      if (draftKey) localStorage.removeItem(draftKey);
+      const newDraft = `bimax:output-draft:${owner}:${value.record.id}:${value.version.id}`;
+      if (draftKey && draftKey !== newDraft) savedDraft.current = { current: newDraft, previous: draftKey };
       setDocument(value);
-      setSource(value.content);
+      if (savingRevision === editRevision.current) setSource(value.content);
     } catch (error) {
-      setError(String(error));
+      if (savingEpoch === epoch.current && owner === ownerRef.current) setError(String(error));
+    } finally {
+      savePending.current = false;
+      setSaving(false);
     }
   };
   const create = async () => {
@@ -303,7 +329,7 @@ export default function OutputWorkspace({
           <div className="output-toolbar">
             <button aria-pressed={mode === 'preview'} onClick={() => showMode('preview')}>Preview</button>
             <button aria-pressed={mode === 'source'} onClick={() => showMode('source')}>Source</button>
-            {dirty && document.record.ownerThreadId === threadId && <button onClick={() => void save()}>Save version</button>}
+            {dirty && document.record.ownerThreadId === threadId && <button disabled={saving} onClick={() => void save()}>Save version</button>}
           </div>
           <details className="output-options" ref={optionsRef}>
             <summary>Version &amp; actions</summary>
@@ -320,7 +346,7 @@ export default function OutputWorkspace({
                 onClick={() => { if (optionsRef.current) optionsRef.current.open = false; void compare(); }}>Compare</button>}
               {runnable && <button aria-pressed={mode === 'console'} onClick={() => showMode('console')}>Console</button>}
               {document.record.ownerThreadId !== threadId &&
-                <button disabled={!threadId} onClick={() => void save(true)}>Save a copy here</button>}
+                <button disabled={!threadId || saving} onClick={() => void save(true)}>Save a copy here</button>}
               <button disabled={document.state !== 'available'} onClick={() => {
                 void api?.export(document.record.id, document.version.id).catch(error => setError(String(error)));
               }}>Export</button>
@@ -340,7 +366,7 @@ export default function OutputWorkspace({
               key={`${document.record.id}:${document.version.id}`}
               content={source}
               format={format!}
-              onChange={setSource}
+              onChange={editSource}
             />
           ) : mode === 'compare' ? (
             <div className="output-compare">
@@ -402,7 +428,7 @@ export default function OutputWorkspace({
                   <OutputDocumentEditor
                     key={`${document.record.id}:${document.version.id}`}
                     content={source}
-                    onChange={setSource}
+                    onChange={editSource}
                   />
                 ) : format === 'vega-lite' ? (
                   <OutputChart key={document.version.id} content={source} onSelect={followup} />

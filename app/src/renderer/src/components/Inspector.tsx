@@ -197,7 +197,7 @@ function FileTabs({
 
 export function Inspector({
   tabs, active, onTab, onArtifacts,
-  review, pendingCheck, recordedCheck, reviewActivity, gitStatus, checkpoints, onRefreshGit, onCommand,
+  review, pendingCheck, recordedCheck, reviewActivity, gitStatus, checkpoints, onRefreshGit, onCommand, isolated,
   project, onOpenFile, lastFile,
   openFiles, dirtyFiles, onCloseFile, onCloseFiles, onDirty,
   wide, onToggleWide, threadId, outputSelection,
@@ -216,6 +216,7 @@ export function Inspector({
   checkpoints: UiSnapshotCheckpoint[] | undefined;
   onRefreshGit: () => void;
   onCommand: (cmd: string) => void;
+  isolated?: boolean;
   project: string;
   onOpenFile: (rel: string) => void;
   /** The last file this panel showed. The Files tree marks it, so switching to that lane still
@@ -442,9 +443,9 @@ export function Inspector({
             ) : activeLane.id === 'outputs' ? (
               <React.Suspense fallback={<p>Opening artifacts…</p>}><>{outputSelection?.grant && closedApp!==outputSelection.nonce ? <McpToolWorkspace key={`${threadId}:${outputSelection.nonce}`} threadId={threadId} grant={outputSelection.grant} onClose={()=>setClosedApp(outputSelection.nonce)} /> : <OutputWorkspace key={threadId} threadId={threadId} requested={outputSelection?.grant ? null : outputSelection} />}</></React.Suspense>
             ) : activeLane.id === 'review' ? (
-              <ReviewPanel key={`${project}:${threadId ?? ''}`} status={gitStatus} review={review} pendingCheck={pendingCheck}
+              <ReviewPanel key={`${project}:${threadId ?? ''}`} project={project} threadId={threadId} status={gitStatus} review={review} pendingCheck={pendingCheck}
                 recordedCheck={recordedCheck} activity={reviewActivity}
-                refresh={onRefreshGit} onCommand={onCommand} checkpoints={checkpoints} />
+                refresh={onRefreshGit} onCommand={onCommand} checkpoints={checkpoints} isolated={isolated} />
             ) : activeLane.id === 'files' ? (
               <FilesPanel project={project} onOpenFile={onOpenFile} activeFile={lastFile} />
             ) : activeLane.id === 'terminal' ? (

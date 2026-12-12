@@ -48,10 +48,22 @@ export interface SpendLedgerFile {
   models?: Record<string, number>;
   /** Earlier days, newest first, at most HISTORY_DAYS (N6): a day's totals are kept when it rolls over, not lost. */
   history?: SpendDay[];
+  reservations?: Record<string, SpendReservation>;
+  uncertain?: { total: number; scopes: Record<string, number> };
+}
+
+interface SpendReservation {
+  day: string;
+  scope: string | null;
+  model: string;
+  usd: number;
+  pid: number;
+  expires: number;
+  dispatched: boolean;
 }
 
 /** One finished day's spend. */
-export interface SpendDay { date: string; total: number; scopes: Record<string, number>; models: Record<string, number> }
+export interface SpendDay { date: string; total: number; scopes: Record<string, number>; models: Record<string, number>; uncertain?: number }
 
 /** How many finished days the ledger keeps. */
 export const HISTORY_DAYS = 30;
@@ -68,6 +80,8 @@ export interface SpendState {
   total: number;
   scope: string | null;
   scopeTotal: number;
+  uncertain?: number;
+  reserved?: number;
 }
 
 export type ChargeRefusal = { ok: false; reason: string; which: 'machine' | 'scope'; state: SpendState };
@@ -86,6 +100,56 @@ function wait(ms: number): void {
 
 function fresh(date: string): SpendLedgerFile {
   return { version: 1, date, total: 0, scopes: {} };
+}
+
+function processAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
+}
+
+function closeReservation(file: SpendLedgerFile, id: string, actual: number | undefined, uncertain: boolean) {
+  const reservation = file.reservations?.[id];
+  if (!reservation) return;
+  delete file.reservations![id];
+  const { scope, model, usd } = reservation;
+  if (reservation.day && reservation.day !== file.date) {
+    if (!(uncertain && reservation.dispatched) && !(actual !== undefined && Number.isFinite(actual) && actual > 0)) return;
+    file.history ??= [];
+    let day = file.history.find(entry => entry.date === reservation.day);
+    if (!day) {
+      day = { date: reservation.day, total: 0, scopes: {}, models: {} };
+      file.history.push(day);
+      file.history.sort((a, b) => b.date.localeCompare(a.date));
+      file.history = file.history.slice(0, HISTORY_DAYS);
+    }
+    if (uncertain && reservation.dispatched) day.uncertain = (day.uncertain ?? 0) + usd;
+    else if (actual !== undefined) {
+      day.total += actual;
+      if (scope) day.scopes[scope] = (day.scopes[scope] ?? 0) + actual;
+      day.models[model] = (day.models[model] ?? 0) + actual;
+    }
+    return;
+  }
+  if (uncertain && reservation.dispatched) {
+    file.uncertain ??= { total: 0, scopes: {} };
+    file.uncertain.total += usd;
+    if (scope) file.uncertain.scopes[scope] = (file.uncertain.scopes[scope] ?? 0) + usd;
+  } else if (actual !== undefined && Number.isFinite(actual) && actual > 0) {
+    file.total += actual;
+    if (scope) file.scopes[scope] = (file.scopes[scope] ?? 0) + actual;
+    file.models ??= {};
+    file.models[model] = (file.models[model] ?? 0) + actual;
+  }
+}
+
+function admittedTotals(file: SpendLedgerFile, scope: string | null): SpendState {
+  const pending = Object.values(file.reservations ?? {}).filter(request => !request.day || request.day === file.date);
+  const reserved = pending.reduce((sum, request) => sum + request.usd, 0);
+  const uncertain = file.uncertain?.total ?? 0;
+  return { date: file.date, scope, total: file.total + uncertain + reserved,
+    scopeTotal: scope ? (file.scopes[scope] ?? 0) + (file.uncertain?.scopes[scope] ?? 0) +
+      pending.reduce((sum, request) => sum + (request.scope === scope ? request.usd : 0), 0) : 0 };
 }
 
 /**
@@ -141,7 +205,10 @@ export class SpendLedger {
           file = {
             version: 1, date: parsed.date, total: parsed.total, scopes: map(parsed.scopes), models: map(parsed.models),
             history: Array.isArray(parsed.history) ? parsed.history.filter((d: any) => d && typeof d.date === 'string' && typeof d.total === 'number')
-              .map((d: any) => ({ date: d.date, total: d.total, scopes: map(d.scopes), models: map(d.models) })) : [],
+              .map((d: any) => ({ date: d.date, total: d.total, scopes: map(d.scopes), models: map(d.models), ...(d.uncertain ? { uncertain: d.uncertain } : {}) })) : [],
+            reservations: parsed.reservations && typeof parsed.reservations === 'object' ? parsed.reservations : undefined,
+            uncertain: parsed.uncertain && typeof parsed.uncertain.total === 'number'
+              ? { total: parsed.uncertain.total, scopes: map(parsed.uncertain.scopes) } : undefined,
           };
         }
       } catch { /* absent or corrupt → start today at zero */ }
@@ -149,9 +216,14 @@ export class SpendLedger {
       // Midnight rollover happens here, inside the lock, so a process that outlives the day resets
       // exactly once no matter how many engines are running. The day that ended goes to the history (N6).
       if (file.date !== date) {
-        const ended: SpendDay = { date: file.date, total: file.total, scopes: file.scopes, models: file.models ?? {} };
-        const history = file.total > 0 ? [ended, ...(file.history ?? [])] : (file.history ?? []);
-        file = { ...fresh(date), history: history.slice(0, HISTORY_DAYS) };
+        const ended: SpendDay = { date: file.date, total: file.total, scopes: file.scopes, models: file.models ?? {},
+          ...(file.uncertain?.total ? { uncertain: file.uncertain.total } : {}) };
+        const history = file.total > 0 || ended.uncertain ? [ended, ...(file.history ?? [])] : (file.history ?? []);
+        const reservations = file.reservations;
+        file = { ...fresh(date), history: history.slice(0, HISTORY_DAYS), reservations };
+      }
+      for (const [id, request] of Object.entries(file.reservations ?? {})) {
+        if (request.expires <= now || !processAlive(request.pid)) closeReservation(file, id, undefined, true);
       }
 
       const result = fn(file, now);
@@ -176,6 +248,8 @@ export class SpendLedger {
       total: file.total,
       scope,
       scopeTotal: scope ? (file.scopes[scope] ?? 0) : 0,
+      ...(file.uncertain?.total ? { uncertain: file.uncertain.total } : {}),
+      ...(file.reservations && Object.keys(file.reservations).length ? { reserved: Object.values(file.reservations).reduce((sum, item) => sum + (item.day === file.date ? item.usd : 0), 0) } : {}),
     }));
   }
 
@@ -184,7 +258,34 @@ export class SpendLedger {
    * consistent snapshot but writes nothing, so a check is never a charge.
    */
   wouldAllow(amountUsd: number, caps: SpendCaps, scope: string | null = null): ChargeResult {
-    return this.decide(this.read(scope), amountUsd, caps, scope);
+    return this.withLock(file => this.decide(admittedTotals(file, scope), amountUsd, caps, scope));
+  }
+
+  reserve(id: string, usd: number, caps: SpendCaps, scope: string | null, model: string): ChargeResult {
+    return this.withLock((file, now) => {
+      const verdict = this.decide(admittedTotals(file, scope), usd, caps, scope);
+      if (!verdict.ok) return verdict;
+      file.reservations ??= {};
+      file.reservations[id] = { day: file.date, usd, scope, model, pid: process.pid, expires: now + 60_000, dispatched: false };
+      return verdict;
+    });
+  }
+
+  dispatch(id: string): boolean {
+    return this.withLock((file, now) => {
+      const request = file.reservations?.[id];
+      if (!request || request.dispatched || request.day !== file.date) return false;
+      request.dispatched = true;
+      request.expires = now + 60 * 60_000;
+      return true;
+    });
+  }
+
+  finish(id: string, actual?: number, uncertain = false): number {
+    return this.withLock(file => {
+      closeReservation(file, id, actual, uncertain);
+      return file.total;
+    });
   }
 
   private decide(state: SpendState, amountUsd: number, caps: SpendCaps, scope: string | null): ChargeResult {
@@ -216,7 +317,7 @@ export class SpendLedger {
         date: file.date, total: file.total, scope,
         scopeTotal: scope ? (file.scopes[scope] ?? 0) : 0,
       };
-      const verdict = this.decide(state, amountUsd, caps, scope);
+      const verdict = this.decide(admittedTotals(file, scope), amountUsd, caps, scope);
       if (!verdict.ok) return verdict;
 
       const amount = Number.isFinite(amountUsd) && amountUsd > 0 ? amountUsd : 0;

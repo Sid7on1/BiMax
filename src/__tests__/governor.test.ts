@@ -5,6 +5,8 @@ import { GlobalPrompter } from '../engine/prompter';
 import { engineEvents } from '../engine/events';
 import * as path from 'path';
 import * as fs from 'fs/promises';
+import { globalCommandRegistry, type CommandContext } from '../engine/commands/registry';
+import '../engine/commands/plan';
 
 jest.mock('../engine/prompter', () => ({
   GlobalPrompter: {
@@ -21,6 +23,17 @@ describe('Governor', () => {
     await fs.rm(path.join(process.cwd(), '.breakglass/credits'), { recursive: true, force: true }).catch(() => undefined);
     const eventBus = new EventBus();
     governor = new Governor(eventBus);
+  });
+
+  it.each(['strict', 'auto'] as const)('/plan off restores %s permissions', async mode => {
+    governor.mode = mode;
+    const context = { options: { governor } } as CommandContext;
+    await globalCommandRegistry.execute('/plan on', context);
+    expect(governor.mode).toBe('plan');
+    await globalCommandRegistry.execute('/plan off', context);
+    expect(governor.mode).toBe(mode);
+    await globalCommandRegistry.execute('/plan off', context);
+    expect(governor.mode).toBe(mode);
   });
 
   describe('FileSystemVeto', () => {

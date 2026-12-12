@@ -84,29 +84,38 @@ const PAGES: Page[] = [
     ],
   },
   {
-    id: 'safety', label: 'Agent safety', icon: <Shield size={15} />, subtitle: 'Project-scoped approval and mutation gates',
+    id: 'safety', label: 'Agent safety', icon: <Shield size={15} />, subtitle: 'Approval defaults and the shell boundary',
     items: [
       { key: 'diffApproval', label: 'Diff approval', desc: 'Surface every mutating edit and wait for approval.', control: { kind: 'toggle' } },
       { key: 'blastGate', label: 'Blast-radius gate', desc: 'Confirm edits touching high-impact code symbols.', control: { kind: 'toggle' } },
-      { key: 'sandboxBash', label: 'Sandboxed shell', desc: 'Run compatible shell commands through the macOS sandbox.', control: { kind: 'toggle' } },
+      { key: 'sandboxBash', label: 'Sandboxed shell', desc: 'Desktop project commands run through the macOS sandbox.', control: { kind: 'toggle' } },
     ],
   },
   { id: 'mcp', label: 'MCP Servers', icon: <Cable size={15} />, subtitle: 'Connect and approve external tools for your project', items: [] },
   { id: 'skills', label: 'Skills', icon: <BookOpen size={15} />, subtitle: 'Manage reusable project and personal instructions', items: [] },
   { id: 'installed', label: 'Installed', icon: <Check size={15} />, subtitle: 'Manage installed servers and skills', items: [] },
-  { id: 'updates', label: 'Updates', icon: <ArrowRight size={15} />, subtitle: 'Review new versions of installed extensions', items: [] },
+  { id: 'updates', label: 'Extension updates', icon: <ArrowRight size={15} />, subtitle: 'Review new versions of installed extensions', items: [] },
   { id: 'support', label: 'Support', icon: <Activity size={15} />, subtitle: 'App health and diagnostics', items: [
     { key: 'verbose', label: 'Diagnostic detail', desc: 'Include more troubleshooting information in local engine logs.', control: { kind: 'toggle' } },
   ] },
 ];
 
-const NAV_GROUPS: { label: string; pages: PageId[] }[] = [
-  { label: 'Models & usage', pages: ['providers', 'model', 'usage'] },
-  { label: 'Preferences', pages: ['general', 'account', 'mobile', 'voice', 'shortcuts'] },
-  { label: 'Project work', pages: ['autonomy', 'safety'] },
+const NAV_GROUPS: { label: string; pages: [PageId, ...PageId[]] }[] = [
+  { label: 'General', pages: ['general', 'shortcuts'] },
+  { label: 'Models & usage', pages: ['model', 'providers', 'usage'] },
+  { label: 'Agent defaults', pages: ['safety', 'autonomy'] },
   { label: 'Extensions', pages: ['mcp', 'skills', 'installed', 'updates'] },
-  { label: 'Advanced', pages: ['environment', 'alchemist'] },
+  { label: 'Account & devices', pages: ['account', 'mobile', 'voice'] },
+  { label: 'Support', pages: ['support', 'environment', 'alchemist'] },
 ];
+
+const PAGE_SCOPE: Record<PageId, string> = {
+  general: 'This Mac', shortcuts: 'This Mac', providers: 'This Mac · Keychain', model: 'This Mac · active model',
+  usage: 'This Mac · per-run limits', autonomy: 'Default for projects', safety: 'Default for projects',
+  mcp: 'Personal and project', skills: 'Personal and project', installed: 'Personal and project', updates: 'Personal and project',
+  account: 'Signed-in account', mobile: 'This Mac · paired devices', voice: 'This Mac',
+  environment: 'Current environment', alchemist: 'Current environment', support: 'This Mac',
+};
 
 const SEARCH_TERMS: Partial<Record<PageId, string>> = {
   account: 'profile email sign out',
@@ -144,15 +153,30 @@ export function SettingsDialog({
   configSet: (patch: EngineConfig) => Promise<EngineConfig>;
   catalogGet: (refresh?: boolean) => Promise<EngineCatalog>;
 }): React.ReactElement {
-  const [page, setPage] = useState<PageId>('providers');
+  const [page, setPage] = useState<PageId>('general');
   const [search, setSearch] = useState('');
   const [showMedia, setShowMedia] = useState(false);
   const [target, setTarget] = useState<keyof EngineConfig>();
   const [cfg, setCfg] = useState<EngineConfig | null>(null);
   const [unsupported, setUnsupported] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const [saveState, setSaveState] = useState<'idle' | 'pending' | 'saved'>('idle');
   const contentRef = useRef<HTMLDivElement>(null);
+  const focusOwner = useRef<HTMLElement | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const debounceRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const confirmedConfig = useRef<EngineConfig>({});
+  const saves = useRef(new Map<keyof EngineConfig, symbol>());
+  const generation = useRef(0);
+
+  useLayoutEffect(() => {
+    generation.current++;
+    debounceRef.current.forEach(clearTimeout);
+    debounceRef.current.clear();
+    saves.current.clear();
+    setSaveState('idle');
+    setSaveError('');
+  }, [projectRoot, engineAvailable]);
 
   useLayoutEffect(() => {
     if (open && startAtUsage) {
@@ -178,11 +202,12 @@ export function SettingsDialog({
     void configGet().then((value) => {
       if(!current)return;
       setUnsupported(Object.keys(value).length === 0);
+      confirmedConfig.current = value;
       setCfg(value);
       if (typeof value.reducedMotion === 'boolean') applyMotionPreference(value.reducedMotion);
     }).catch(()=>{if(current){setCfg({});setUnsupported(true);}});
     return()=>{current=false;};
-  }, [open, configGet, engineAvailable]);
+  }, [open, configGet, engineAvailable, projectRoot]);
 
   useEffect(() => () => {
     debounceRef.current.forEach((timer) => clearTimeout(timer));
@@ -191,17 +216,32 @@ export function SettingsDialog({
 
   const apply = (key: keyof EngineConfig, value: unknown, debounceMs = 0): void => {
     setSaveError('');
+    setSaveState('pending');
+    const token = Symbol();
+    const owner = generation.current;
+    saves.current.set(key, token);
     setCfg((current) => ({ ...(current ?? {}), [key]: value }) as EngineConfig);
-    // Reduce motion is the one setting the PAGE has to act on; it takes effect before the save lands.
-    if (key === 'reducedMotion') applyMotionPreference(Boolean(value));
     const timers = debounceRef.current;
     const previous = timers.get(key as string);
     if (previous) clearTimeout(previous);
     const save = (): void => {
       timers.delete(key as string);
       void configSet({ [key]: value } as EngineConfig).then((canonical) => {
-        if (timers.size === 0 && Object.keys(canonical).length > 0) setCfg(canonical);
-      }).catch(() => setSaveError('Could not save the change. Try again.'));
+        if (generation.current !== owner || saves.current.get(key) !== token) return;
+        const effective = { [key]: canonical[key], settingSources: canonical.settingSources ?? confirmedConfig.current.settingSources };
+        confirmedConfig.current = { ...confirmedConfig.current, ...effective };
+        setCfg(current => ({ ...current, ...effective }));
+        saves.current.delete(key);
+        if (saves.current.size === 0) setSaveState('saved');
+        if (key === 'reducedMotion') applyMotionPreference(Boolean(canonical[key]));
+      }).catch(async () => {
+        const effective = await configGet().catch(() => confirmedConfig.current);
+        if (generation.current !== owner || saves.current.get(key) !== token) return;
+        saves.current.delete(key);
+        setCfg(current => ({ ...current, [key]: effective[key] }));
+        if (!saves.current.size) setSaveState('idle');
+        setSaveError('Could not save the change. Try again.');
+      });
     };
     if (debounceMs > 0) timers.set(key as string, setTimeout(save, debounceMs)); else save();
   };
@@ -209,6 +249,7 @@ export function SettingsDialog({
   const q = search.trim().toLowerCase();
   const matches = (value: string): boolean => q.split(/\s+/).every(term => value.toLowerCase().includes(term));
   const currentPage = PAGES.find((entry) => entry.id === page) ?? PAGES[0];
+  const currentGroup = NAV_GROUPS.find(group => group.pages.includes(page));
   const results = q ? PAGES.flatMap(entry => {
     const items = entry.items.filter(item => matches(`${item.label} ${item.desc}`));
     const sections = `${entry.label} ${entry.subtitle} ${SEARCH_TERMS[entry.id] ?? ''}`;
@@ -222,7 +263,7 @@ export function SettingsDialog({
   };
   const rows = (items: Item[]) => items.map(item => (
     <SettingRow key={item.key} item={item} cfg={cfg ?? {}} onApply={apply}
-      highlighted={target === item.key} disabled={unsupported || !cfg} />
+      highlighted={target === item.key} disabled={unsupported || !cfg} enforced={item.key === 'sandboxBash' && Boolean(projectRoot)} />
   ));
   const engineHint = unsupported && <p role="status" className="settings-message">Open a project with a ready engine to change these settings.</p>;
 
@@ -242,7 +283,7 @@ export function SettingsDialog({
         <ActionCard icon={<Cpu size={18} />} title={cfg?.model || 'Current chat model'}
           description={cfg?.model ? 'Used for new chat and coding requests.' : engineAvailable
             ? (cfg ? 'Choose a model from your provider.' : 'Loading model…') : 'Open a project to choose a chat model.'}
-          action="Choose model" onClick={engineAvailable ? onOpenModels : undefined} />
+          action="Choose model" onClick={engineAvailable && cfg?.settingSources?.model !== 'env' ? onOpenModels : undefined} />
         {engineHint}
         <SettingsGroup title="Reasoning and context">{rows([reasoning, toolContext])}</SettingsGroup>
         <details className="settings-disclosure" open={advanced.some(item => item.key === target) || undefined}>
@@ -319,13 +360,17 @@ export function SettingsDialog({
     case 'autonomy':
       content = <>
         {engineHint}
-        <SettingsGroup title="Run budgets">{rows(currentPage.items.slice(0, 4))}</SettingsGroup>
+        <details className="settings-disclosure" open={currentPage.items.slice(0, 4).some(item => item.key === target) || undefined}>
+          <summary>Run budgets</summary>
+          <div>{rows(currentPage.items.slice(0, 4))}</div>
+        </details>
         <SettingsGroup title="Verification">{rows(currentPage.items.slice(4, 7))}</SettingsGroup>
         <SettingsGroup title="Git automation">{rows(currentPage.items.slice(7))}</SettingsGroup>
       </>;
       break;
     case 'safety':
       content = <>
+        <p className="settings-message">Use the chat’s approval menu to change how that conversation asks for permission.</p>
         {engineHint}
         <SettingsGroup title="Approvals and impact">{rows(currentPage.items.slice(0, 2))}</SettingsGroup>
         <SettingsGroup title="Shell boundary">{rows(currentPage.items.slice(2))}</SettingsGroup>
@@ -335,33 +380,33 @@ export function SettingsDialog({
 
   return (
     <Dialog open={open} onOpenChange={(value) => { if (!value) onClose(); }}>
-      <DialogContent aria-describedby={undefined} data-seed-trigger={startAtUsage ? USAGE_BUTTON_ID : PROFILE_BUTTON_ID} className="settings-shell flex h-[min(760px,calc(100vh-32px))] w-[min(980px,calc(100vw-32px))] max-w-none flex-row gap-0 overflow-hidden p-0">
+      <DialogContent aria-describedby={undefined} data-seed-trigger={startAtUsage ? USAGE_BUTTON_ID : PROFILE_BUTTON_ID}
+        onOpenAutoFocus={event => {
+          focusOwner.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          event.preventDefault();
+          searchRef.current?.focus();
+        }} onCloseAutoFocus={event => {
+          const owner = focusOwner.current;
+          if (owner?.isConnected && owner !== document.body) { event.preventDefault(); owner.focus(); }
+        }} className="settings-shell flex h-[min(760px,calc(100vh-32px))] w-[min(980px,calc(100vw-32px))] max-w-none flex-row gap-0 overflow-hidden p-0">
         <nav className="settings-nav" aria-label="Settings sections">
           <div className="settings-nav-header">
             <div className="settings-nav-title"><Settings2 size={16} aria-hidden /> Settings</div>
             <div className="settings-search">
               <Search size={14} aria-hidden />
-              <input autoFocus value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search settings" aria-label="Search settings" />
+              <input ref={searchRef} value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search settings" aria-label="Search settings" />
               {search && <button type="button" onClick={() => setSearch('')} aria-label="Clear search"><X size={13} aria-hidden /></button>}
             </div>
           </div>
           <div className="settings-nav-groups">
-            {NAV_GROUPS.map(group => <section key={group.label} aria-label={group.label} className="settings-nav-group">
-              <h3 aria-hidden>{group.label}</h3>
-              {PAGES.filter(entry => group.pages.includes(entry.id)).map(entry => (
-                <button key={entry.id} type="button" onClick={() => showPage(entry.id)}
-                  aria-current={!q && page === entry.id ? 'page' : undefined}
-                  className="settings-nav-item">
-                  <span aria-hidden>{entry.icon}</span><span className="min-w-0 flex-1">{entry.label}</span>
-                </button>
-              ))}
-            </section>)}
-          </div>
-          <div className="settings-nav-footer">
-            <button type="button" className="settings-nav-item" onClick={() => showPage('support')}
-              aria-current={!q && page === 'support' ? 'page' : undefined}>
-              <Activity size={15} aria-hidden /> <span>Support</span>
-            </button>
+            {NAV_GROUPS.map(group => (
+              <button key={group.label} type="button" className="settings-nav-item"
+                aria-current={!q && group === currentGroup ? 'true' : undefined}
+                onClick={() => showPage(group === currentGroup ? page : group.pages[0])}>
+                <span aria-hidden>{PAGES.find(entry => entry.id === group.pages[0])?.icon}</span>
+                <span className="min-w-0 flex-1">{group.label}</span>
+              </button>
+            ))}
           </div>
         </nav>
 
@@ -372,11 +417,23 @@ export function SettingsDialog({
               <DialogTitle>{q ? 'Search results' : currentPage.label}</DialogTitle>
               <p>{q ? `Matches for “${search.trim()}”` : currentPage.subtitle}</p>
             </div>
+            {!q && <span className="settings-page-scope" title={PAGE_SCOPE[page]}>{PAGE_SCOPE[page]}</span>}
             <button onClick={onClose} title="Close" aria-label="Close settings" className="settings-close"><X size={17} aria-hidden /></button>
           </header>
+          {!q && currentGroup && (
+            <nav className="settings-subnav" aria-label={`${currentGroup.label} pages`}>
+              {currentGroup.pages.map(id => (
+                <button key={id} type="button" className="settings-subnav-item"
+                  aria-current={page === id ? 'page' : undefined} onClick={() => showPage(id)}>
+                  {PAGES.find(entry => entry.id === id)?.label}
+                </button>
+              ))}
+            </nav>
+          )}
 
           <div ref={contentRef} key={q ? 'search' : page} className="settings-page">
             {saveError && <p role="alert" className="settings-message text-rust">{saveError}</p>}
+            <p role="status" className="settings-save-status">{saveState === 'pending' ? 'Saving changes…' : saveState === 'saved' && !saveError ? 'Changes saved' : ''}</p>
             {q ? (
               <div className="settings-search-results">
                 {results.map(({ entry, items }) => <ActionCard key={entry.id} icon={entry.icon} title={entry.label}
@@ -618,23 +675,27 @@ function ActionCard({ icon, title, description, action, onClick }: { icon: React
   return <button onClick={onClick} className="settings-action-card pressable">{body}</button>;
 }
 
-function SettingRow({ item, cfg, onApply, highlighted, disabled }: { item: Item; cfg: EngineConfig; onApply: (key: keyof EngineConfig, value: unknown, debounceMs?: number) => void; highlighted: boolean; disabled: boolean }): React.ReactElement {
-  const value = cfg[item.key];
+function SettingRow({ item, cfg, onApply, highlighted, disabled, enforced }: { item: Item; cfg: EngineConfig; onApply: (key: keyof EngineConfig, value: unknown, debounceMs?: number) => void; highlighted: boolean; disabled: boolean; enforced: boolean }): React.ReactElement {
+  const value = enforced || cfg[item.key];
+  const source = cfg.settingSources?.[item.key];
+  const locked = enforced || source === 'env';
+  const scope = enforced ? 'Enforced for project shells' : source === 'env' ? 'Set at launch' : source === 'global' ? 'Saved on this Mac'
+    : source === 'project' ? 'Saved for this project' : source === 'default' ? 'Default on this Mac' : undefined;
   const descriptionId = React.useId();
   return <div className="settings-row" data-settings-match={highlighted || undefined}>
-    <div className="settings-row-copy"><strong>{item.label}</strong><p id={descriptionId}>{item.desc}</p></div>
+    <div className="settings-row-copy"><strong>{item.label}</strong><p id={descriptionId}>{item.desc}{scope && <small className="settings-row-scope">{scope}</small>}</p></div>
     <div className="settings-control">
-      {item.control.kind === 'toggle' && <Toggle disabled={disabled} checked={Boolean(value)}
+      {item.control.kind === 'toggle' && <Toggle disabled={disabled || locked} checked={Boolean(value)}
         onChange={next => onApply(item.key, next)} label={item.label} descriptionId={descriptionId} />}
       {item.control.kind === 'select' && <div className="relative">
-        <select disabled={disabled} value={String(value ?? item.control.options[0].value)}
+        <select disabled={disabled || locked} value={String(value ?? item.control.options[0].value)}
           onChange={event => onApply(item.key, event.target.value)} aria-label={item.label}
           aria-describedby={descriptionId} className="settings-select">
           {item.control.options.map(option => <option key={option.value} value={option.value} className="bg-raise">{option.label}</option>)}
         </select>
         <ChevronDown size={12} aria-hidden className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-faint" />
       </div>}
-      {item.control.kind === 'number' && <input type="number" disabled={disabled}
+      {item.control.kind === 'number' && <input type="number" disabled={disabled || locked}
         value={value === undefined || value === null ? '' : Number(value)} min={item.control.min} max={item.control.max}
         step={item.control.step} placeholder={item.control.placeholder} aria-label={item.label} aria-describedby={descriptionId}
         onChange={event => onApply(item.key, numberSetting(event.target.value, item.control.kind === 'number' && item.control.emptyUnset === true), 600)}

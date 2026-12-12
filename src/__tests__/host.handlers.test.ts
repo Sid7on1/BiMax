@@ -1,5 +1,6 @@
 import { EventEmitter } from 'events';
 import { MessageChannel } from 'node:worker_threads';
+import { once } from 'node:events';
 import { startPortHost } from '../protocol/port.host';
 import { INBOUND_FIXTURES, INBOUND_KINDS } from '../protocol/schema/fixtures';
 
@@ -38,6 +39,32 @@ test('each inbound kind reaches its handler through the port host', async () => 
   const expected = [...new Set(INBOUND_FIXTURES.map((frame) => HANDLED[frame.t]).filter(Boolean))].sort();
   expect([...called].sort()).toEqual(expected);
   expect(called.has('onSteer')).toBe(true);
+});
+
+test('a failed durable settings write returns an explicit error and effective config', async () => {
+  const { port1, port2 } = new MessageChannel();
+  const dispose = startPortHost({
+    emitter: new EventEmitter(), port: port1,
+    onConfigGet: () => ({ maxTokens: 4096 }),
+    onConfigSet: async () => { throw new Error('simulated write failure'); },
+  } as any);
+  try {
+    let result;
+    const timer = setTimeout(() => port2.close(), 1000);
+    try {
+      const channel = (async () => {
+        while (true) {
+          const [chunk] = await once(port2, 'message');
+          const frames = String(chunk).trim().split('\n').map(line => JSON.parse(line));
+          const match = frames.find(frame => frame.t === 'configResult' && frame.id === 814);
+          if (match) return match;
+        }
+      })();
+      port2.postMessage({ t: 'configSet', id: 814, patch: { maxTokens: 8192 } });
+      result = await Promise.race([channel, once(port2, 'close').then(() => undefined)]);
+    } finally { clearTimeout(timer); }
+    expect(result).toMatchObject({ t: 'configResult', id: 814, config: { maxTokens: 4096 }, error: expect.any(String) });
+  } finally { dispose(); port2.close(); }
 });
 
 // The heartbeat's own test is in port.host.test.ts ('the heartbeat goes out on the port, through the queue …').

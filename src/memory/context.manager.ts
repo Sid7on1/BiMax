@@ -1,5 +1,5 @@
 import { LLMProvider, Message } from '../core/llm.provider';
-import { contentToText, isScreenshotObservationMessage } from '../core/multimodal';
+import { contentToText } from '../core/multimodal';
 import { Logger } from '../utils/logger';
 import { fileStateCache } from './file-state-cache';
 import { RECALL_PREFIX } from './recall';
@@ -12,7 +12,7 @@ import { IGraphStore } from '../graph/models';
 import { crossRepoMapSync } from '../graph/cross.repo';
 import { compressBacklog, proxyCompress, recordCompression, looksLikeCode } from './headroom.compress';
 import { engineEvents } from '../engine/events';
-import { latestHumanRequest, retainRecentHistory } from '../context/history';
+import { activeHumanMessages, latestHumanRequest, retainRecentHistory } from '../context/history';
 import { withRequestDeadline } from '../utils/request.deadline';
 import { types } from 'node:util';
 
@@ -55,8 +55,8 @@ export function getContextManagerGraphStore(): IGraphStore | null { return _grap
 // skipped — boosting on "read"/"improve" would surface unrelated symbols. Empty for a vague request,
 // so the map falls back to pure PageRank ranking.
 export function focusTermsFromMessages(msgs: Message[]): string[] {
-  const lastUser = [...msgs].reverse().find(m => m.role === 'user' && !isScreenshotObservationMessage(m));
-  const text = lastUser ? contentToText(lastUser.content as any) : '';
+  const lastUser = latestHumanRequest(msgs);
+  const text = lastUser ? lastUser.humanText ?? contentToText(lastUser.content) : '';
   if (!text) return [];
   const terms = new Set<string>();
   for (const w of text.match(/[A-Za-z_][A-Za-z0-9_./-]{2,}/g) || []) {
@@ -72,18 +72,14 @@ export function focusTermsFromMessages(msgs: Message[]): string[] {
 export function injectRepoMap(messages: Message[], outline: string): Message[] {
   const withoutOldMap = messages.filter(m => !(
     (m.role === 'system' || m.role === 'user')
+    && m.origin !== 'human' && m.origin !== 'steering'
     && typeof m.content === 'string'
     && m.content.startsWith('[RepoMap]')
   ));
   if (!outline) return withoutOldMap;
 
-  let lastUser = -1;
-  for (let i = withoutOldMap.length - 1; i >= 0; i--) {
-    if (withoutOldMap[i].role === 'user' && !isScreenshotObservationMessage(withoutOldMap[i])) {
-      lastUser = i;
-      break;
-    }
-  }
+  const latest = latestHumanRequest(withoutOldMap);
+  const lastUser = latest ? withoutOldMap.indexOf(latest) : -1;
   const insertionIndex = lastUser >= 0 ? lastUser : withoutOldMap.length;
   // Screenshot observations are protocol turns, not new human requests. Anchor the refreshed map
   // before the latest real user turn so it never lands inside assistant → tool → assistant → user.
@@ -884,13 +880,13 @@ Comma-separated list of files created, modified, or important to the task.`,
   private moveOldestTurnsOut(messages: Message[], budget: number): Message[] {
     const system = messages.filter((m) => m.role === 'system' && !isContinuationMessage(m));
     let tail = messages.filter((m) => m.role !== 'system');
-    const latestUser = latestHumanRequest(tail);
+    const active = activeHumanMessages(tail);
     let current = messages;
     while (tail.length && this.requestTokens(current) > budget) {
       let cut = 1;
       while (cut < tail.length && tail[cut].role === 'tool') cut++;
       const leaving = tail.slice(0, cut);
-      if (latestUser && leaving.includes(latestUser)) break;
+      if (active.some(message => leaving.includes(message))) break;
       this.continuation.absorb(leaving, (text) => this.archive(text));
       tail = tail.slice(cut);
       current = [...system, ...this.continuationMessages(), ...tail];

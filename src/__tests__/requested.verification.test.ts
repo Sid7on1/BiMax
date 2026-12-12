@@ -11,7 +11,7 @@ import * as selfModel from '../mind/self.model';
 import { CompletionChecks, __setCompletionChecks } from '../outcome/completion.check';
 import { OutcomeManager, __setOutcomeManager } from '../outcome/outcome.manager';
 import { HeadlessSession } from '../protocol/headless.session';
-import { repositoryTaskIntent, requestsVerificationReceipt, trackTurnEvidence } from '../protocol/turn.evidence';
+import { requestedVerificationCommand, trackTurnEvidence } from '../protocol/turn.evidence';
 import { createBashTool } from '../tools/implementations/bash.tool';
 import { createEditFileTool } from '../tools/implementations/edit.tool';
 import { createReadFileTool } from '../tools/implementations/file.tool';
@@ -29,19 +29,10 @@ test.each([
   ['Fix calc.cjs. Do not run `npm test`.', undefined],
   ['Run `npm test` and run `npm run build`.', undefined],
 ])('recognizes one explicit supported verification directive in %s', (input, command) => {
-  expect(repositoryTaskIntent(input).verificationCommand).toBe(command);
-});
-
-test.each([
-  ['Fix calc.cjs. Run `node verify.cjs` and report the result.', true],
-  ['Fix calc.cjs. Run `node verify.cjs`.', false],
-  ['Fix calc.cjs. Run `node verify.cjs` and report the result. Then run the lint suite.', false],
-])('recognizes a terminal receipt-only request in %s', (input, expected) => {
-  expect(requestsVerificationReceipt(input, 'node verify.cjs')).toBe(expected);
+  expect(requestedVerificationCommand(input)).toBe(command);
 });
 
 test('a check before the edit and a denied attempt cannot complete the run or trigger another attempt', () => {
-  const intent = repositoryTaskIntent(prompt);
   const evidence = trackTurnEvidence(Date.now(), [], requested);
   try {
     const check = { toolName: 'BashTool', input: JSON.stringify({ command: requested }) };
@@ -49,9 +40,19 @@ test('a check before the edit and a denied attempt cannot complete the run or tr
     engineEvents.emit('review_evidence', { command: requested, ok: true });
     engineEvents.emit('review_change', { file: 'calc.cjs' });
     engineEvents.emit('tool_call', check);
-    engineEvents.emit('tool_call_result', { ...check, status: 'error', output: 'Permission denied' });
+    engineEvents.emit('tool_call_result', { ...check, status: 'error', outcome: 'blocked', output: 'Permission denied' });
     expect(evidence.verificationContinuation()).toBeUndefined();
-    expect(evidence.report(intent)).toMatchObject({ incomplete: true, pendingCheck: requested });
+    expect(evidence.report()).toMatchObject({ incomplete: true, pendingCheck: requested });
+  } finally { evidence.dispose(); }
+});
+
+test('a rejected early draft does not consume the verification attempt for later edits', () => {
+  const evidence = trackTurnEvidence(Date.now(), [], requested);
+  try {
+    engineEvents.emit('tool_call', { toolName: 'BashTool', input: JSON.stringify({ command: requested, timeout: 'invalid' }) });
+    engineEvents.emit('review_change', { file: 'calc.cjs' });
+    expect(evidence.verificationContinuation()).toContain(requested);
+    expect(evidence.verificationContinuation()).toBeUndefined();
   } finally { evidence.dispose(); }
 });
 
@@ -125,7 +126,8 @@ test.each(['plain folder', 'empty Git index'])('a project with %s can edit an ex
     expect(readFileSync(file, 'utf8')).toBe('print("Hello Sid!")\n');
     expect(allow).toHaveBeenCalledTimes(1);
     expect(reviewPlan).not.toHaveBeenCalled();
-    expect(readRunCheckpoint(checkpoint, root)).toBeNull();
+    expect(readRunCheckpoint(checkpoint, root)).toMatchObject({ id: 'edit', status: 'completed',
+      steps: [expect.objectContaining({ kind: 'edit', state: 'finished' })] });
     await session.dispatch('did you change it ?', undefined, undefined, 'status');
     expect(converse).toHaveBeenCalledWith('did you change it ?', expect.any(Function),
       expect.objectContaining({ actionStatus: true, useLite: false }));
@@ -145,9 +147,16 @@ test.each(['plain folder', 'empty Git index'])('a project with %s can edit an ex
   }
 });
 
-test.each(['native', 'text', 'ignored', 'first pass', 'omitted check', 'receipt', 'no coverage'])(
-  'verification is grounded on a dirty repository with a %s provider script',
-  async profile => {
+test.each([
+  ['native', prompt], ['text', prompt], ['ignored', prompt], ['first pass', prompt], ['omitted check', prompt],
+  ['receipt', 'Fix the bug in calc.cjs. Run `node verify.cjs` and report the result.'],
+  ['no coverage', 'Fix the bug in calc.cjs. Run `node verify.cjs` and report the result.'],
+  ['vague', 'Fix the incorrect total.'],
+  ['vague', 'The total seems off. Can you sort it out?'],
+  ['vague', 'Could you take a look? We are charging one too many.'],
+])(
+  'verification is grounded on a dirty repository (%s): %s',
+  async (profile, request) => {
     const previousCwd = process.cwd();
     const previousCheckpoint = process.env.BIMAX_DESKTOP_RUN_CHECKPOINT;
     const previousRoot = process.env.BIMAX_THREAD_ROOT;
@@ -156,9 +165,9 @@ test.each(['native', 'text', 'ignored', 'first pass', 'omitted check', 'receipt'
     mkdirSync(root);
     const checkpointFile = path.join(scratch, 'run.json');
     const receiptRequest = profile === 'receipt' || profile === 'no coverage';
-    const command = receiptRequest ? 'node verify.cjs' : requested;
-    const request = receiptRequest ? 'Fix the bug in calc.cjs. Run `node verify.cjs` and report the result.' : prompt;
-    const firstPass = profile === 'first pass' || receiptRequest;
+    const command = receiptRequest ? 'node verify.cjs'
+      : profile === 'vague' ? 'node --test --test-reporter=tap verification.cjs' : requested;
+    const firstPass = profile === 'first pass' || profile === 'vague' || receiptRequest;
     const fixture = (name: string) => path.join(root, name);
     const getMindRoot = jest.spyOn(selfModel, 'mindSingletonRoot').mockReturnValue(root);
     const reviewPlan = jest.spyOn(GlobalPrompter, 'ask').mockResolvedValue('Approve plan');
@@ -212,15 +221,9 @@ test.each(['native', 'text', 'ignored', 'first pass', 'omitted check', 'receipt'
       let round = 0;
       const llm = {
         userModel: 'selected-model', liteModel: 'selected-model',
-        async *chat(messages, options) {
-          const names = options.tools?.map(tool => tool.name);
-          const evidenceFile = receiptRequest ? 'verify.cjs' : 'verification.cjs';
-          if (names?.includes('PlanProjectRepair')) yield call('PlanProjectRepair', { files: ['calc.cjs'] });
-          else if (names?.includes('ReadProjectFiles')) {
-            if (!messages.some(message => message.role === 'tool')) yield call('ReadProjectFiles', { files: ['calc.cjs', evidenceFile] });
-            else yield { type: 'token', text: JSON.stringify([{ files: ['calc.cjs'], goal: 'Correct the total',
-              check: { cwd: '.', argv: command.split(' '), evidenceFile } }]) };
-          } else yield rounds[round++] ?? reply;
+        async *chat(_messages, options) {
+          expect(options.tools?.map(tool => tool.name)).toContain('EditFileTool');
+          yield rounds[round++] ?? reply;
           yield { type: 'done' };
         },
       } satisfies LLMProvider & { userModel: string; liteModel: string };
@@ -228,8 +231,7 @@ test.each(['native', 'text', 'ignored', 'first pass', 'omitted check', 'receipt'
       const persona = {
         messages: [],
         async execute(query: string, onToken: (token: string) => void, options: AgentLoopOptions) {
-          const repairOptions = receiptRequest && !options.requestProjectRepair ? { ...options, initialRepairFiles: ['calc.cjs'] } : options;
-          for await (const token of loop.execute([{ role: 'user', content: query }], 'Coding assistant.', repairOptions, { cwd: root })) onToken(token);
+          for await (const token of loop.execute([{ role: 'user', content: query }], 'Coding assistant.', options, { cwd: root })) onToken(token);
         },
       };
       const session = new HeadlessSession({
@@ -244,17 +246,22 @@ test.each(['native', 'text', 'ignored', 'first pass', 'omitted check', 'receipt'
       expect(readFileSync(fixture('calc.cjs'), 'utf8')).toBe('module.exports = 1 + 1;\n');
       expect(readFileSync(fixture('user.txt'), 'utf8')).toBe('uncommitted user work\n');
       expect(readFileSync(fixture('scratch.txt'), 'utf8')).toBe('an untracked user file\n');
-      expect(reviewPlan).toHaveBeenCalledTimes(1);
-      expect(commands.map(step => step.label)).toEqual(profile === 'ignored' ? [] : [command]);
+      expect(reviewPlan).not.toHaveBeenCalled();
+      expect(checkpoint.planApproval).toBeUndefined();
+      expect(commands.map(step => step.label)).toEqual(firstPass || profile === 'omitted check' ? [command]
+        : profile === 'ignored' ? [smoke] : [smoke, command]);
       expect(commands.every(step => step.exitCode === 0)).toBe(true);
       if (profile === 'receipt') expect(checkpoint.verification?.files).toContain('calc.cjs');
-      const expectedRounds = firstPass ? 3 : profile === 'omitted check' ? 4 : 5;
-      expect(round).toBe(expectedRounds);
-      expect(messages.at(-1)).toContain(profile === 'ignored'
-        ? `Stage 1 is pending.` : `${command} finished with exit code 0`);
-      if (profile === 'receipt') expect(loop.messages.at(-1)?.content).toBe(messages.at(-1));
+      expect(messages.at(-1)).toContain(profile === 'ignored' ? 'has no result after the latest work'
+        : profile === 'vague' ? reply.text : `\`${command}\``);
       expect(checkpoint.status).toBe(profile === 'ignored' ? 'failed' : 'completed');
-      expect(checkpoint.pendingCheck).toBeUndefined();
+      expect(checkpoint.pendingCheck).toBe(profile === 'ignored' ? command : undefined);
+      if (profile === 'vague') {
+        expect(round).toBe(4);
+        expect(checkpoint.verification).toMatchObject({ command, passes: 1 });
+        expect(execFileSync('git', ['diff', '--name-only'], { encoding: 'utf8' }).trim().split('\n')).toEqual(['calc.cjs', 'user.txt']);
+        expect(execFileSync(process.execPath, ['--test', '--test-reporter=tap', 'verification.cjs'], { encoding: 'utf8' })).toContain('# pass 1');
+      }
     } finally {
       engineEvents.off('message', capture);
       reviewPlan.mockRestore();

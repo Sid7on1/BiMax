@@ -1,10 +1,14 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
+import type { BudgetVeto } from '../governor/budget.veto';
+import { countTokens } from '../context/request.budget';
 import { activeRunBudget, reserveRun } from './run.budget';
 import { readTokenUsage, rejectedBeforeInference, reserveTokens, type TokenReceipt } from './token.usage';
 import { ratesFor, tokenCost } from './model.pricing';
 import OpenAI from 'openai';
 import { Logger } from '../utils';
 import { ApiKeyManager, KeyResult } from '../credits/api.key.manager';
-import { LLMProvider, Message, ChatOptions, ChatEvent } from './llm.provider';
+import { LLMProvider, Message, ChatOptions, ChatEvent, type RequestObservation } from './llm.provider';
 import { capabilitiesFor, ModelCapabilities, anthropicBetaHeaders } from './capabilities';
 import { contentToText } from './multimodal';
 import { globalTelemetry } from '../telemetry/telemetry';
@@ -37,6 +41,9 @@ export {
   ThinkTagFilter, stripThink, extractJson, chooseThinkStrategy, hasMeaningfulStreamPayload,
 };
 export type { ToolCallSlot };
+
+type TransportObservation = { dispatch(bytes: number): void; response(status: number): void };
+const transportObservation = new AsyncLocalStorage<TransportObservation>();
 
 /** Pure request router, exported so image-slot behavior stays regression-testable. */
 export function selectRequestModel(
@@ -104,7 +111,7 @@ export class LlmAdapter implements LLMProvider {
   // provider-default model so the picker actually changes the model. Unset = use the key/default.
   public userModel?: string = process.env.BGW_MODEL || undefined;
 
-  private budgetVeto?: any; // Will be typed as BudgetVeto but avoiding circular imports or just use any here
+  private budgetVeto?: BudgetVeto;
 
   constructor(private apiKeyManager: ApiKeyManager) {
     if (this.strictModel) {
@@ -115,7 +122,7 @@ export class LlmAdapter implements LLMProvider {
     }
   }
 
-  public setBudgetVeto(budgetVeto: any) {
+  public setBudgetVeto(budgetVeto: BudgetVeto) {
     this.budgetVeto = budgetVeto;
   }
 
@@ -205,7 +212,18 @@ export class LlmAdapter implements LLMProvider {
           subsystem: 'LlmAdapter',
           purpose: 'model request',
         });
-        return normalizeProviderErrorResponse(await fetch(...args));
+        const observation = transportObservation.getStore();
+        if (observation) {
+          const [input, init] = args;
+          const request = input instanceof Request ? input : undefined;
+          const body = typeof init?.body === 'string' ? init.body : request ? await request.clone().text() : '';
+          init?.signal?.throwIfAborted();
+          request?.signal.throwIfAborted();
+          observation.dispatch(Buffer.byteLength(body, 'utf8'));
+        }
+        const response = await fetch(...args);
+        observation?.response(response.status);
+        return normalizeProviderErrorResponse(response);
       };
       client = new OpenAI({ apiKey, baseURL, maxRetries: 0, fetch: providerFetch });
       this.clientCache.set(cacheKey, client);
@@ -519,21 +537,63 @@ export class LlmAdapter implements LLMProvider {
 
   /** Conservative admission estimate includes the prompt, tool schemas, and requested output. */
   private requestInputTokens(request: any): number {
-    return Buffer.byteLength(JSON.stringify({ messages: request.messages, tools: request.tools }), 'utf8') + 64;
+    return Buffer.byteLength(JSON.stringify(request), 'utf8') + 64;
   }
 
-  private async admitRequest(kr: KeyResult, model: string, activity: 'conversation' | 'support', input: number, output: number, usd: number) {
-    const reservation = reserveRun(input + output, usd);
+  private admitRequest(kr: KeyResult, model: string, activity: 'conversation' | 'support', input: number, output: number,
+    observe?: ChatOptions['requestObserver']) {
+    const id = randomUUID();
+    const emit = (event: Omit<RequestObservation, 'id'>) => { try { observe?.({ ...event, id }); } catch { /* observational */ } };
+    const usd = this.cost(kr, model, input, output);
+    let reservation: ReturnType<typeof reserveRun> | undefined;
     let tokens: TokenReceipt | undefined;
+    let spend: ReturnType<BudgetVeto['reserveProviderSpend']> | undefined;
     try {
-      tokens = reserveTokens(kr.provider ?? 'configured', model, activity, input, output);
-      if (this.budgetVeto) await this.budgetVeto.checkVeto(usd);
-      return { reservation, tokens };
+      reservation = reserveRun(input + output, usd);
+      tokens = reserveTokens(kr.provider ?? 'configured', model, activity, input, output, id);
+      spend = this.budgetVeto?.reserveProviderSpend(id, usd, model);
     } catch (error) {
       tokens?.cancel();
-      reservation.settle(0, 0);
+      reservation?.settle(0, 0);
+      emit({ phase: 'denied', inputEstimate: input });
       throw error;
     }
+    emit({ phase: 'admitted', inputEstimate: input });
+    let dispatched = false;
+    let status: number | undefined;
+    let closed = false;
+    const transport: TransportObservation = {
+      dispatch: bytes => {
+        if (dispatched) return; // only unmetered callers may hedge
+        tokens?.dispatch();
+        spend?.dispatch();
+        dispatched = true;
+        if (activity === 'conversation') markProviderRequest();
+        emit({ phase: 'dispatched', bytes, inputEstimate: input });
+      },
+      response: code => {
+        status = code;
+        emit({ phase: 'answered', status });
+      },
+    };
+    const finish = (usage?: ReturnType<typeof readTokenUsage>, interrupted = false) => {
+      if (closed) return;
+      closed = true;
+      if (!dispatched || (!usage && rejectedBeforeInference(status))) {
+        if (dispatched) tokens?.reject();
+        else tokens?.cancel();
+        spend?.finish();
+        reservation?.settle(0, 0);
+        if (!dispatched) emit({ phase: 'denied' });
+      } else {
+        const actual = usage && this.cost(kr, model, usage.input, usage.output, usage.cached ?? 0);
+        tokens?.settle(usage);
+        spend?.finish(actual, !usage);
+        reservation?.settle(usage ? usage.input + usage.output : undefined, actual);
+        if (interrupted || status === undefined) emit({ phase: 'incomplete', status });
+      }
+    };
+    return { transport, finish };
   }
 
   /** See llm.errors.ts. Kept on the class because callers and tests ask the adapter. */
@@ -580,7 +640,7 @@ export class LlmAdapter implements LLMProvider {
 
   /**
    * One non-streaming completion on the next key: the budget reserved, then settled with the provider's usage (or the
-   * estimate when it sends none), or released on failure. The key is reported 200 the moment the provider answers — a
+   * estimate when it sends none), or released on a known pre-inference rejection. The key is reported 200 the moment the provider answers — a
    * later client-side failure (parsing, bookkeeping) must never re-bill it: a malformed-but-200 response once threw at
    * `.choices[0]`, the catch reported 500, and the sole key sat out a cooldown the next call slept through (~4s of
    * self-inflicted latency per turn, measured live against a 120ms mock). A failure before that is reported with its
@@ -600,28 +660,20 @@ export class LlmAdapter implements LLMProvider {
     if (request.max_tokens === undefined && request.max_completion_tokens === undefined) request.max_tokens = this.maxTokens;
     const inputTokens = this.requestInputTokens(request);
     const outputTokens = Number(request.max_tokens ?? request.max_completion_tokens ?? estimatedTokens);
-    const estimatedCostUsd = this.cost(kr, request.model, inputTokens, outputTokens);
-    const { reservation, tokens } = await this.admitRequest(kr, request.model, 'support', inputTokens, outputTokens, estimatedCostUsd);
+    const admission = this.admitRequest(kr, request.model, 'support', inputTokens, outputTokens);
     let keySettled = false;
-    let dailyReservationClosed = false;
     try {
-      const response = await client.chat.completions.create(request, { timeout: this.requestTimeout });
+      const response = await transportObservation.run(admission.transport, async () =>
+        await client.chat.completions.create(request, { timeout: this.requestTimeout }));
       this.apiKeyManager.reportKeyResult(kr.idx!, 200);
       keySettled = true;
-      const usage = response.usage;
-      tokens?.settle(readTokenUsage(usage));
-      const spentUsd = usage ? this.cost(kr, request.model, Number(usage.prompt_tokens) || 0, Number(usage.completion_tokens) || 0, usage.prompt_tokens_details?.cached_tokens ?? (usage as any).cache_read_input_tokens ?? 0) : estimatedCostUsd;
-      reservation.settle(usage ? (Number(usage.prompt_tokens) || 0) + (Number(usage.completion_tokens) || 0) : undefined, spentUsd);
-      dailyReservationClosed = true;
-      if (this.budgetVeto) await this.budgetVeto.recordSpend(spentUsd, estimatedCostUsd, request.model);
+      admission.finish(readTokenUsage(response.usage));
       return response;
     } catch (e: any) {
-      if (this.budgetVeto && !dailyReservationClosed) await this.budgetVeto.releaseReservation(estimatedCostUsd);
-      if (!keySettled && rejectedBeforeInference(e?.status)) tokens?.cancel();
       if (!keySettled) this.apiKeyManager.reportKeyResult(kr.idx!, this.errorStatus(e), retryAfterSecs(e));
       if (opts.explainModelErrors) this.enrichModelNotFound(e, kr, opts.lite);
       throw e;
-    } finally { tokens?.settle(); reservation.settle(); }
+    } finally { admission.finish(); }
   }
 
   /** A request that asks for a JSON object when the model can promise one (`extractJson` recovers it otherwise). */
@@ -731,20 +783,25 @@ export class LlmAdapter implements LLMProvider {
       throw e;
     }
     // `let`: a hedged request (openStream) can be answered first on a second key, which then owns the stream.
-    let kr = await this.getKey(options.signal);
+    const krAttempt = await this.getKey(options.signal).catch(error => {
+      try { options.requestObserver?.({ id: randomUUID(), phase: 'denied' }); } catch { /* observational */ }
+      throw error;
+    });
+    let kr = krAttempt;
     const client = this.createClient(kr);
     let attemptedModel: string | undefined;
     const request = this.buildChatRequest(kr, messages, options, picked => { attemptedModel = picked; });
-    const inputTokens = this.requestInputTokens(request.requestOptions);
     const outputTokens = Number(request.requestOptions.max_tokens ?? request.requestOptions.max_completion_tokens ?? options.maxTokens ?? this.maxTokens);
-    const estimatedCostUsd = this.cost(kr, request.model, inputTokens, outputTokens);
-    const { reservation, tokens } = await this.admitRequest(kr, request.model, 'conversation', inputTokens, outputTokens, estimatedCostUsd);
-    // Declared outside the try so the catch can tell whether the reservation was
-    // already settled by a mid-stream usage report — otherwise an error after the
-    // usage chunk would release the same reservation twice (under-counting spend).
+    if (options.contextLimit && !LlmAdapter.messagesHaveImages(request.requestOptions.messages) &&
+      countTokens(JSON.stringify(request.requestOptions)) + outputTokens + options.contextLimit.margin > options.contextLimit.window) {
+      try { options.requestObserver?.({ id: randomUUID(), phase: 'denied' }); } catch { /* observational */ }
+      yield { type: 'error', kind: 'context', recoverable: true, message: 'The serialized provider request exceeded the model context budget before dispatch.' };
+      return;
+    }
+    const inputTokens = this.requestInputTokens(request.requestOptions);
+    const admission = this.admitRequest(kr, request.model, 'conversation', inputTokens, outputTokens, options.requestObserver);
     let usageRecorded = false;
     let reportedTokens: ReturnType<typeof readTokenUsage>;
-    let dailyReservationClosed = false;
     let closeUnfinishedStream: (() => void) | undefined;
 
     try {
@@ -765,7 +822,7 @@ export class LlmAdapter implements LLMProvider {
       const tightBudget = !process.env.BGW_FIRST_CHUNK_TIMEOUT_MS && !capsSayReasoner && this.apiKeyManager.size() > 1;
       const firstBudgetMs = tightBudget ? Math.min(this.firstChunkTimeoutMs, 60_000) : this.firstChunkTimeoutMs;
 
-      const opened = await this.openStream(kr, client, request, options, firstBudgetMs);
+      const opened = await transportObservation.run(admission.transport, () => this.openStream(kr, client, request, options, firstBudgetMs));
       kr = opened.key;
       const { stream, startedAt: requestStartMs } = opened;
 
@@ -824,11 +881,10 @@ export class LlmAdapter implements LLMProvider {
         // more than one usage chunk would otherwise release the reservation repeatedly.
         if (chunk.usage && !usageRecorded) {
           const usage = chunk.usage;
-          const input = Math.max(0, Number(usage.prompt_tokens) || 0), output = Math.max(0, Number(usage.completion_tokens) || 0);
-          reservation.settle(input + output, this.cost(kr, request.model, input, output, usage.prompt_tokens_details?.cached_tokens ?? usage.cache_read_input_tokens ?? 0));
+          if (!reportedTokens) continue;
           usageRecorded = true;
-          dailyReservationClosed = true;
-          yield* this.settleStreamUsage(usage, kr, estimatedCostUsd, request.model);
+          admission.finish(reportedTokens);
+          yield* this.settleStreamUsage(usage);
         }
       }
 
@@ -837,25 +893,13 @@ export class LlmAdapter implements LLMProvider {
         options.signal?.throwIfAborted();
         yield event;
       }
-      // Only fall back to the estimate if the stream never reported real usage,
-      // otherwise we would double-count the spend already recorded above.
-      if (this.budgetVeto && !usageRecorded) {
-        await this.budgetVeto.recordSpend(estimatedCostUsd, estimatedCostUsd, request.model); // Conservative estimate
-      }
-      dailyReservationClosed = true;
+      admission.finish(reportedTokens);
       this.apiKeyManager.reportKeyResult(kr.idx!, 200);
       this.providerBreaker.record(Outcome.Success);
-      reservation.settle();
       options.signal?.throwIfAborted();
       yield { type: 'done' };
 
     } catch (e: any) {
-      // Only release if a mid-stream usage report hasn't already settled the
-      // reservation, otherwise we would release it a second time.
-      if (this.budgetVeto && !usageRecorded) await this.budgetVeto.releaseReservation(estimatedCostUsd);
-      if (!closeUnfinishedStream && rejectedBeforeInference(e?.status)) tokens?.cancel();
-      dailyReservationClosed = true;
-
       if (isUserAbort(e, options.signal)) {
         yield { type: 'error', message: 'Request cancelled.', recoverable: false };
         return;
@@ -890,10 +934,7 @@ export class LlmAdapter implements LLMProvider {
       // Consumers may return from this generator while it is paused at a yielded
       // event. That bypasses both the loop and catch; release the HTTP stream here.
       closeUnfinishedStream?.();
-      tokens?.settle(reportedTokens);
-      reservation.settle();
-      // Generator cancellation can skip success/catch; close its daily reservation too.
-      if (this.budgetVeto && !dailyReservationClosed) await this.budgetVeto.recordSpend(estimatedCostUsd, estimatedCostUsd, request.model);
+      admission.finish(reportedTokens, true);
     }
   }
 
@@ -905,9 +946,10 @@ export class LlmAdapter implements LLMProvider {
   private buildChatRequest(kr: KeyResult, messages: Message[], options: ChatOptions, onModel: (model: string) => void): {
     model: string; caps: ModelCapabilities; requestOptions: any; requestInit: any; wireNames: ToolNameMap;
   } {
+    const wire = messages.map(({ origin, humanText, commandResult, ...payload }) => payload);
     let finalMessages: any[] = options.system
-      ? [{ role: 'system', content: options.system }, ...messages]
-      : messages;
+      ? [{ role: 'system', content: options.system }, ...wire]
+      : wire;
 
     if (kr.provider === 'nvidia' || String(kr.baseURL || '').includes('api.nvidia.com')) {
       finalMessages = normalizeNvidiaMessages(finalMessages);
@@ -1028,7 +1070,6 @@ export class LlmAdapter implements LLMProvider {
     // No-op when no turn timeline is active (classifier/critic/sub-agent calls, tests) and
     // idempotent within a turn (only the first streaming call of a turn counts).
     const startedAt = Date.now();
-    markProviderRequest();
     const headerBudgetMs = Math.min(this.requestTimeout, firstBudgetMs);
     const { model, requestOptions, requestInit } = request;
     try {
@@ -1041,7 +1082,7 @@ export class LlmAdapter implements LLMProvider {
         first: kr,
         signal: options.signal,
         budgetMs: headerBudgetMs,
-        hedgeAfterMs: activeRunBudget() || process.env.BIMAX_TOKEN_LEDGER_PATH || isLoopbackEndpoint(kr.baseURL) ? 0 : this.hedgeAfterMs,
+        hedgeAfterMs: activeRunBudget() || this.budgetVeto || options.requestObserver || process.env.BIMAX_TOKEN_LEDGER_PATH || isLoopbackEndpoint(kr.baseURL) ? 0 : this.hedgeAfterMs,
         start: (legKey, budgetMs) => {
           const leg = new AbortController();
           const signal = options.signal ? AbortSignal.any([options.signal as AbortSignal, leg.signal]) : leg.signal;
@@ -1089,7 +1130,7 @@ export class LlmAdapter implements LLMProvider {
   }
 
   /** Record a usage chunk: perf and telemetry, the `usage` event, and the spend it settles. */
-  private async *settleStreamUsage(usage: any, kr: KeyResult, estimatedCostUsd: number, model: string): AsyncGenerator<ChatEvent> {
+  private async *settleStreamUsage(usage: any): AsyncGenerator<ChatEvent> {
     // Coerce token counts to real numbers: several providers omit completion_tokens (or send
     // null) on mid-stream usage chunks, and `prompt + undefined` is NaN — which would poison
     // the context manager's token tracking AND the budget's currentDailySpend (NaN > cap is
@@ -1107,10 +1148,6 @@ export class LlmAdapter implements LLMProvider {
       cacheCreationTokens: Number(cacheCreate) || 0,
     }));
     globalTelemetry.recordUsage(promptToks, cacheRead, cacheCreate);
-    if (this.budgetVeto) {
-      const actualCostUsd = this.cost(kr, model, promptToks, completionToks, Number(cacheRead) || 0);
-      await this.budgetVeto.recordSpend(actualCostUsd, estimatedCostUsd, model);
-    }
     yield { type: 'usage', prompt: promptToks, completion: completionToks };
   }
 }

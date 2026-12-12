@@ -32,7 +32,7 @@ export function useEngine() {
   // Config round-trips (protocol v3) resolve promises instead of flowing through the reducer —
   // settings pages await them directly; nothing renders in the transcript.
   const configId = useRef(0);
-  const configPending = useRef(new EngineRequests<EngineConfig>(() => ({})));
+  const configPending = useRef(new EngineRequests<{ config: EngineConfig; error?: string }>(error => ({ config: {}, error })));
   // Catalogue round-trips share the shape but not the map: a `catalogResult` and a `configResult`
   // can be in flight at the same time (the model window opens both at once) and their ids are
   // allocated from separate counters, so one keyed map would let a config reply resolve a catalogue
@@ -56,7 +56,7 @@ export function useEngine() {
       // Check before resolving queries or buffering text, so stale replies cannot affect this view.
       if (threadId !== store.getState().threadId) return;
       if (msg.t === 'configResult') {
-        configPending.current.resolve(msg.id, msg.config as EngineConfig);
+        configPending.current.resolve(msg.id, { config: msg.config as EngineConfig, error: msg.error });
         return;
       }
       if (msg.t === 'catalogResult') {
@@ -194,9 +194,11 @@ export function useEngine() {
     dispatch({ type: 'clearCompletions' });
   }, []);
 
-  const configRoundTrip = useCallback((send: (id: number) => void): Promise<EngineConfig> => {
+  const configRoundTrip = useCallback(async (send: (id: number) => void): Promise<EngineConfig> => {
     const id = ++configId.current;
-    return configPending.current.request(id, 3000, 'engine did not answer', () => send(id));
+    const response = await configPending.current.request(id, 3000, 'Engine did not answer.', () => send(id));
+    if (response.error) throw new Error(response.error);
+    return response.config;
   }, []);
 
   const configGet = useCallback(

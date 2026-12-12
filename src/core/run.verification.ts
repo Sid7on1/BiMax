@@ -213,10 +213,19 @@ const [id, result, stop, timeout, bin, ...args] = process.argv.slice(1);
 delete process.env.ELECTRON_RUN_AS_NODE;
 const child = spawn(bin, args, {detached:true,stdio:['ignore','pipe','pipe'],env:process.env});
 const max = ${MAX_COMMAND_OUTPUT_CHARS};
-let stdout = '', stderr = '', cancelled, done = false, killTimer;
-const append = (before, chunk) => before.length > max ? before : (before + chunk).slice(0, max + 1);
-child.stdout.setEncoding('utf8').on('data', chunk => { stdout = append(stdout, chunk); });
-child.stderr.setEncoding('utf8').on('data', chunk => { stderr = append(stderr, chunk); });
+let cancelled, done = false, killTimer;
+const capture = stream => {
+  const tailSize = 8192;
+  const marker = '\\n...[middle omitted; final output follows]\\n';
+  let prefix = '', tail = '', length = 0;
+  stream.setEncoding('utf8').on('data', chunk => {
+    length += chunk.length;
+    if (prefix.length < max) prefix = (prefix + chunk).slice(0, max);
+    tail = (tail + chunk).slice(-tailSize);
+  });
+  return () => length <= max ? prefix : prefix.slice(0, max - tailSize - marker.length) + marker + tail;
+};
+const stdout = capture(child.stdout), stderr = capture(child.stderr);
 function send(signal) {
   if (child.pid && !done) try { process.kill(-child.pid, signal); } catch {}
 }
@@ -244,9 +253,8 @@ function complete(code, reason) {
   clearTimeout(timer);
   clearTimeout(killTimer);
   clearInterval(watcher);
-  const trim = text => text.length > max ? text.slice(0, max) + '\\n...[truncated]' : text;
   const stopReason = cancelled || (fs.existsSync(stop) ? 'stopped' : undefined);
-  const payload = JSON.stringify({id,code:stopReason ? null : code,reason:stopReason || reason,at:Date.now(),stdout:trim(stdout),stderr:trim(stderr)});
+  const payload = JSON.stringify({id,code:stopReason ? null : code,reason:stopReason || reason,at:Date.now(),stdout:stdout(),stderr:stderr()});
   const temporary = result + '.tmp';
   const fd = fs.openSync(temporary,'wx',0o600);
   try { fs.writeFileSync(fd,payload); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }

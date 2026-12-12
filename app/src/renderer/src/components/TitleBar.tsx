@@ -1,12 +1,15 @@
 import React, { useLayoutEffect, useRef } from 'react';
-import { Folder, PanelLeft, PanelRight } from 'lucide-react';
+import { Folder, GitFork, PanelLeft, PanelRight } from 'lucide-react';
 
 /** Window drag area and chat-specific shortcuts. */
 export function CanvasChrome({
-  project, showProject, protocolMismatch, inspectorToggleVisible, inspectorMounted, onArtifacts,
+  project, showProject, isolatedSource, openingIsolated, onIsolate, protocolMismatch, inspectorToggleVisible, inspectorMounted, onArtifacts,
 }: {
   project: string;
   showProject?: boolean;
+  isolatedSource?: string;
+  openingIsolated?: boolean;
+  onIsolate?: () => void;
   protocolMismatch: number | null;
   inspectorToggleVisible: boolean;
   inspectorMounted?: boolean;
@@ -16,10 +19,14 @@ export function CanvasChrome({
     <div className="canvas-chrome flex h-11 shrink-0 items-center gap-2 select-none"
       data-workbench-toggle={inspectorToggleVisible ? '' : undefined}
       data-reserve-toggle={inspectorToggleVisible && !inspectorMounted ? '' : undefined}>
-      {showProject && project && <span className="chat-project-caption" title={project}>
-        <Folder size={13} aria-hidden /> <span>{project.split('/').filter(Boolean).pop() || 'Project'}</span>
+      {(showProject || isolatedSource) && project && <span className="chat-project-caption" title={project}>
+        {isolatedSource ? <GitFork size={13} aria-hidden /> : <Folder size={13} aria-hidden />}
+        <span>{(isolatedSource ?? project).split('/').filter(Boolean).pop() || 'Project'}</span>
+        <span className="chat-project-mode">{isolatedSource ? 'Isolated' : 'Local'}</span>
       </span>}
       <span className="drag-region h-full flex-1" />
+      {onIsolate && <button type="button" className="no-drag output-entry" disabled={openingIsolated} onClick={onIsolate}
+        aria-label="Open isolated copy" title="Open an isolated copy from the last Git commit"><GitFork size={15} aria-hidden /></button>}
       {onArtifacts && <ArtifactsShortcut onOpen={onArtifacts} />}
       {protocolMismatch !== null && (
         <span className="no-drag shrink-0 rounded-lg px-2 py-1 text-xs text-rust">

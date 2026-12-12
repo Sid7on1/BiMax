@@ -655,21 +655,26 @@ function QuickConversation({ items }: { items: TranscriptItem[] }): React.ReactE
 /** A run of tool calls as one line — "Done · 3 steps · Read, Edit" — that opens to show each call. */
 function QuickSteps({ calls }: { calls: ToolCallEntry[] }): React.ReactElement {
   const [open, setOpen] = useState(false);
-  const running = calls.some((call) => call.status === 'running');
-  const failed = calls.filter((call) => call.status === 'error').length;
+  const steps = calls.map(call => ({ call, status: call.status === 'error' || call.exitCode !== undefined && call.exitCode !== 0 ? 'error'
+    : call.status === 'running' || call.commandRunning ? 'running'
+    : call.toolName === 'BashTool' && call.exitCode === undefined ? 'unknown' : 'success' }));
+  const running = steps.some(step => step.status === 'running');
+  const failed = steps.filter(step => step.status === 'error').length;
+  const unknown = steps.some(step => step.status === 'unknown');
   const names = [...new Set(calls.map((call) => toolDisplayName(call.toolName)))].slice(0, 3).join(', ');
   return (
     <div className="quick-steps">
       <button type="button" className="quick-steps-summary" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
         <ChevronRight size={12} className={cn('transition-transform', open && 'rotate-90')} aria-hidden />
-        <span>{running ? 'Working' : failed ? `${failed} failed` : 'Done'} · {calls.length} step{calls.length === 1 ? '' : 's'} · {names}</span>
+        <span>{failed ? `${failed} failed` : running ? 'Working' : unknown ? 'Exit unknown' : 'Done'} · {calls.length} step{calls.length === 1 ? '' : 's'} · {names}</span>
       </button>
       {open ? (
         <ul className="quick-steps-list">
-          {calls.map((call) => (
-            <li key={call.id} data-status={call.status}>
-              {call.status === 'error' ? <X size={11} aria-hidden /> : call.status === 'success' ? <Check size={11} aria-hidden /> : <span className="quick-dot" aria-hidden />}
+          {steps.map(({ call, status }) => (
+            <li key={call.id} data-status={status}>
+              {status === 'error' ? <X size={11} aria-hidden /> : status === 'success' ? <Check size={11} aria-hidden /> : <span className="quick-dot" aria-hidden />}
               <span className="quick-step-name">{toolDisplayName(call.toolName)}</span>
+              {call.toolName === 'BashTool' && <span>{call.exitCode !== undefined ? `Exit ${call.exitCode}` : call.commandRunning ? 'Background launch' : status === 'error' ? 'Failed' : status === 'running' ? 'Running' : 'Exit unknown'}</span>}
               <span className="quick-step-input" title={call.toolName === 'BimaxCuTool' ? 'Computer Use' : call.input}>{call.toolName === 'BimaxCuTool' ? computerUseActivity(call.input) : call.input.slice(0, 160)}</span>
             </li>
           ))}

@@ -43,6 +43,9 @@ Does NOT push. Use commit to checkpoint a logical unit of work.`,
   execute: async (args: { action: string; message?: string; paths?: string }, context?: any) => {
     const cwd = context?.cwd || process.cwd();
     if (!isGitRepo(cwd)) return 'Error: not a git repository (run `git init` first).';
+    if (process.env.BIMAX_ISOLATED_PROJECT === '1' && (args.action === 'add' || args.action === 'commit')) {
+      return 'Git staging and commits are unavailable in an isolated checkout. Review the edits in Bimax.';
+    }
 
     switch (args.action) {
       case 'status': {

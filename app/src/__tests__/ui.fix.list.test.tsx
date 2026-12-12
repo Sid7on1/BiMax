@@ -427,7 +427,7 @@ describe('item 9 — find and replace is Cursor’s widget', () => {
     // The stock panel's input styling must not reach the widget's fields.
     expect(editor).toContain("'.cm-panel:not(.find-widget-host) input, .cm-textfield'");
     const widget = read('app/src/renderer/src/components/FindWidget.tsx');
-    expect(widget).toContain('return search({ top: true, createPanel: (view) => new FindPanel(view) });');
+    expect(widget).toContain('search({ top: true, createPanel: (view) => new FindPanel(view) })');
     expect(widget).toContain("runScopeHandlers(view, event.nativeEvent, 'search-panel')");
   });
 });

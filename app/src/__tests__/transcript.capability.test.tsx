@@ -68,7 +68,7 @@ test('terminal and mixed tool runs share one row while messages and actionable r
       parts: [{ kind: 'output', id: 'version', outputId: 'example', versionId: 'v1', title: 'Example' }] } };
 
   expect(buildRows(commands)).toEqual([{
-    kind: 'group', key: buildRows([first])[0].key, kindOf: 'command', calls: commands.map(item => item.call),
+    kind: 'group', key: buildRows([first])[0].key, kindOf: 'command', entries: commands,
   }]);
 
   const read = tool('read', 'ReadFileTool');
@@ -77,9 +77,28 @@ test('terminal and mixed tool runs share one row while messages and actionable r
   expect(buildRows([...commands, message, read, edit, rich, worker, tool('after', 'BashTool')])).toEqual([
     expect.objectContaining({ kind: 'group', key: 't-one' }),
     expect.objectContaining({ kind: 'msg', key: 'progress' }),
-    expect.objectContaining({ kind: 'group', key: 't-read', kindOf: 'mixed', calls: [read.call, edit.call] }),
+    expect.objectContaining({ kind: 'group', key: 't-read', kindOf: 'mixed', entries: [read, edit] }),
     expect.objectContaining({ kind: 'tool', key: 't-artifact', call: rich.call }),
     expect.objectContaining({ kind: 'tool', key: 't-worker' }),
     expect.objectContaining({ kind: 'tool', key: 't-after' }),
   ]);
+});
+
+test('folds completed approvals into the ordered tool activity while keeping the current decision visible', () => {
+  const tool = (id: string, toolName: string): TranscriptItem =>
+    ({ kind: 'tool', call: { id, toolName, status: 'success', input: '', output: '', startTime: '' } });
+  const approval = (id: string, state: string): TranscriptItem => ({
+    kind: 'msg', msg: { id, role: 'system', uiComponent: 'approval-activity', content: 'Move README.md to the Bin',
+      payload: { state }, timestamp: '' },
+  });
+  const remove = tool('remove', 'DeleteTool');
+  const verify = tool('verify', 'BashTool');
+  const accepted = approval('approve', 'approved');
+  const waiting = approval('wait', 'waiting');
+  const rows = buildRows([remove, accepted, verify, waiting]);
+  expect(rows).toEqual([
+    { kind: 'group', key: 't-remove', kindOf: 'mixed', entries: [remove, accepted, verify] },
+    { kind: 'msg', key: 'wait', item: waiting },
+  ]);
+  expect(buildRows([remove, approval('refused', 'declined')]).map(row => row.kind)).toEqual(['tool', 'msg']);
 });

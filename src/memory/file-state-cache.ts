@@ -86,6 +86,23 @@ export class FileStateCache {
    * the model it already has the file — prevents the most common token-wasting pattern.
    */
   get(absPath: string, currentMtime: number, offset?: number, limit?: number, currentStamp?: string): string | null {
+    const entry = this.lookup(absPath, currentMtime, offset, limit, currentStamp);
+    if (!entry) return null;
+    entry.hitCount++;
+    if (entry.hitCount >= FileStateCache.DEDUP_WARN_THRESHOLD) {
+      const lines = entry.content.split('\n').length;
+      return `[FileStateCache] ${absPath} (${lines} lines) is unchanged and already in your context from a previous read — do NOT read it again. Use the content you already have, or call FreeContextTool if you need to reclaim the space.`;
+    }
+    return entry.content;
+  }
+
+  /** A disk-cache hit alone cannot establish that the model still sees the previous result. */
+  snapshot(absPath: string, mtime: number, stamp: string, start?: number, end?: number) {
+    const entry = this.lookup(absPath, mtime, start, end, stamp);
+    return entry?.stamp === stamp && entry.fileHash ? { content: entry.content, fileHash: entry.fileHash } : undefined;
+  }
+
+  private lookup(absPath: string, currentMtime: number, offset?: number, limit?: number, currentStamp?: string) {
     const key = makeKey(absPath, offset, limit);
     const entry = this.cache.get(key);
     if (!entry) return null;
@@ -95,12 +112,13 @@ export class FileStateCache {
       return null;
     }
     this.touchLru(key);
-    entry.hitCount++;
-    if (entry.hitCount >= FileStateCache.DEDUP_WARN_THRESHOLD) {
-      const lines = entry.content.split('\n').length;
-      return `[FileStateCache] ${absPath} (${lines} lines) is unchanged and already in your context from a previous read — do NOT read it again. Use the content you already have, or call FreeContextTool if you need to reclaim the space.`;
-    }
-    return entry.content;
+    return entry;
+  }
+
+  readHash(absPath: string, returnedText: string, offset?: number, limit?: number): string | undefined {
+    const entry = this.cache.get(makeKey(absPath, offset, limit));
+    // Identity belongs to the text just returned by get(), never the cache's short repeat-read stub.
+    return entry?.content === returnedText ? entry.fileHash : undefined;
   }
 
   /**

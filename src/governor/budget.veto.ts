@@ -9,6 +9,11 @@ import * as path from 'path';
 import { Mutex } from 'async-mutex';
 import { SpendLedger, resolveSpendContext, type SpendCaps } from './spend.ledger';
 
+export interface ProviderSpendReservation {
+  dispatch(): void;
+  finish(actual?: number, uncertain?: boolean): void;
+}
+
 export class BudgetVeto {
   /**
    * The machine-wide ledger, when the host configured one (`BIMAX_SPEND_LEDGER_PATH`), plus the
@@ -22,14 +27,12 @@ export class BudgetVeto {
    * The local counters below are kept either way: they are what the warning and the log line read,
    * and they still bound THIS process. The shared ledger is authoritative for the refusal.
    *
-   * KNOWN BOUND, stated rather than hidden: reservations remain in-process, so two engines can each
-   * pass a check and each start one call before either settles. The overshoot is therefore at most
-   * one in-flight call per live engine — bounded by MAX_LIVE_ENGINES — and `recordSettled` always
-   * books the real cost, so the total stays truthful and the next check refuses. Distributed
-   * reservations would need a lease protocol; that is not worth it for a bounded single-call window.
+   * Provider requests use the durable shared reservation path below. The local reservation counter
+   * still serves legacy direct governor callers.
    */
   private readonly shared: SpendLedger | null;
   private readonly scope: string | null;
+  private readonly providerSpend: SpendLedger;
   private currentDailySpend: number = 0;
   private reservedSpend: number = 0;
   // The day `currentDailySpend` belongs to. A long-running process (day-long autonomous loops)
@@ -57,6 +60,7 @@ export class BudgetVeto {
 
     const creditsDir = path.join(stateDir('.breakglass'), 'credits');
     this.spendFilePath = path.join(creditsDir, 'spend.json');
+    this.providerSpend = this.shared ?? new SpendLedger(path.join(creditsDir, 'provider-spend.json'));
 
     // Use sync fs here because constructor cannot be async easily
     if (!fsSync.existsSync(creditsDir)) {
@@ -64,6 +68,34 @@ export class BudgetVeto {
     }
 
     this.loadPersistentSpendSync();
+  }
+
+  reserveProviderSpend(id: string, estimated: number, model: string): ProviderSpendReservation {
+    if (!Number.isFinite(estimated) || estimated < 0) throw new GovernorVetoError('Invalid provider spend estimate.');
+    this.rolloverIfNewDay();
+    this.assertLocalBudget(estimated);
+    try {
+      const verdict = this.providerSpend.reserve(id, estimated, this.enabled ? this.caps() : { daily: 0 }, this.scope, model);
+      if (!verdict.ok) throw new GovernorVetoError(verdict.reason);
+    } catch (error) {
+      if (error instanceof GovernorVetoError) throw error;
+      throw new GovernorVetoError('The spend ledger is unavailable. Bimax stopped before calling the provider.');
+    }
+    return {
+      dispatch: () => {
+        if (!this.providerSpend.dispatch(id)) throw new GovernorVetoError('The spend reservation expired before dispatch.');
+      },
+      finish: (actual, uncertain) => {
+        try {
+          const confirmed = this.providerSpend.finish(id, actual, uncertain);
+          if (actual !== undefined) {
+            this.rolloverIfNewDay();
+            this.warnIfApproachingCap(confirmed);
+          }
+        }
+        catch { Logger.error('[Governor] Could not settle the provider request. Its reservation remains in the spend ledger.'); }
+      },
+    };
   }
 
   private loadPersistentSpendSync() {
@@ -170,17 +202,17 @@ export class BudgetVeto {
    * Caller holds the budget mutex. Never throws: a warning that breaks a turn would be worse than
    * the silence it replaces.
    */
-  private warnIfApproachingCap(): void {
+  private warnIfApproachingCap(spent = this.currentDailySpend): void {
     if (!this.enabled) return;
     const cap = SafetyPolicy.maxDailySpendUsd;
     if (!(cap > 0) || this.warnedOn === this.spendDate) return;
-    if (this.currentDailySpend < cap * BudgetVeto.WARN_AT) return;
+    if (spent < cap * BudgetVeto.WARN_AT) return;
     this.warnedOn = this.spendDate;
-    const remaining = Math.max(0, cap - this.currentDailySpend);
+    const remaining = Math.max(0, cap - spent);
     try {
       engineEvents.emit('status',
-        `Daily budget ${Math.round((this.currentDailySpend / cap) * 100)}% used `
-        + `($${this.currentDailySpend.toFixed(2)} of $${cap.toFixed(2)}, $${remaining.toFixed(2)} left). `
+        `Daily budget ${Math.round((spent / cap) * 100)}% used `
+        + `($${spent.toFixed(2)} of $${cap.toFixed(2)}, $${remaining.toFixed(2)} left). `
         + `Raise it with MAX_DAILY_SPEND or disable the cap with /governor off before starting long work.`);
     } catch { /* the warning is an observer — never let it break a turn */ }
   }

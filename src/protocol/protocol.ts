@@ -180,6 +180,7 @@ export interface ConfigResultMsg {
   t: 'configResult';
   id: number;
   config: { [k: string]: JsonValue };
+  error?: string;
 }
 
 /**
@@ -522,6 +523,7 @@ export const FORWARDED_EVENTS: readonly string[] = [
   // Outcome domain: compact full snapshot of the active contract, acceptance gate, task/gap counts,
   // iteration and blocker. Null means this thread has no substantial outcome contract yet.
   'outcome_update',
+  'night_shift_verified',
   // The driver re-emits each reply token here so the out-of-process front-end can render the stream.
   'stream_token',
   'stream_discard',

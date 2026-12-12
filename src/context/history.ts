@@ -5,10 +5,27 @@ import { contentToText, isScreenshotObservationMessage } from '../core/multimoda
 export function latestHumanRequest(messages: readonly Message[]): Message | undefined {
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
-    if (message.role === 'user' && !isScreenshotObservationMessage(message)
-      && !/^\[(?:ContextManager|INCOMPLETE REPLY)\]/.test(contentToText(message.content))) return message;
+    if (isHumanRequest(message)) return message;
   }
   return undefined;
+}
+
+export function isHumanRequest(message: Message): boolean {
+  if (message.role !== 'user') return false;
+  if (message.origin !== undefined) return message.origin === 'human' || message.origin === 'steering';
+  return !isScreenshotObservationMessage(message) && !/^\[(?:ContextManager|INCOMPLETE REPLY|LOOP DETECTED|Loop Warning|OPERATION BLOCKED)\b/i
+    .test(contentToText(message.content));
+}
+
+export function activeHumanMessages(messages: readonly Message[]): Message[] {
+  const latest = latestHumanRequest(messages);
+  if (!latest) return [];
+  if (latest.origin !== 'steering') return [latest];
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (message.origin !== 'steering' && isHumanRequest(message)) return [message, latest];
+  }
+  return [latest];
 }
 
 /**
@@ -33,6 +50,5 @@ export function retainRecentHistory(messages: readonly Message[], count: number)
     start = complete ? owner : end;
   }
   const tail = history.slice(start);
-  const request = latestHumanRequest(history);
-  return request && !tail.includes(request) ? [request, ...tail] : tail;
+  return [...activeHumanMessages(history).filter(message => !tail.includes(message)), ...tail];
 }

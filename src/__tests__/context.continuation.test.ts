@@ -33,6 +33,22 @@ afterAll(() => {
   fs.rmSync(temp, { recursive: true, force: true });
 });
 
+test('a background launch and a legacy result without a status survive compaction without becoming passes', () => {
+  const state = new ContinuationState();
+  state.absorb([
+    bashCall('background', 'npm test'),
+    { role: 'tool', tool_call_id: 'background', content: JSON.stringify({ taskId: 'task-1', state: 'running' }) },
+    bashCall('legacy', 'npm run lint'),
+    { role: 'tool', tool_call_id: 'legacy', content: JSON.stringify({ stdout: 'Lint started', stderr: '' }) },
+    bashCall('finished', 'npm run check'),
+    { role: 'tool', tool_call_id: 'finished', content: JSON.stringify({ stdout: 'Check complete', stderr: '', exitCode: 0 }) },
+  ] as any, () => null);
+  const block = state.render(() => null);
+  expect(block).toContain('BashTool `npm test` → background launch; exit unknown');
+  expect(block).toContain('BashTool `npm run lint` → exit unknown');
+  expect(block).toContain('BashTool `npm run check` → exit 0');
+});
+
 test("the user's words, the commands run and the assistant's claims survive ten compactions that summarize nothing", async () => {
   const manager = new ContextManager(keepsNothing);
   const failingRun = JSON.stringify({

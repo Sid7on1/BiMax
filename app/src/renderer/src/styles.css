@@ -1841,7 +1841,7 @@
 .chat-provider-actions details[open] { flex-basis: 100%; }
 .chat-provider-actions summary { cursor: pointer; }
 .welcome-layout {
-  width: min(100%, 800px);
+  width: min(100%, 840px);
   margin-inline: auto;
   padding: 8px clamp(18px, 5cqw, 42px) 32px;
 }
@@ -1886,6 +1886,19 @@
 }
 .welcome-actions { display: grid; gap: 8px; }
 .welcome-actions .welcome-action-primary { min-height: 44px; }
+.welcome-isolation {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--color-line);
+  padding: 15px 4px;
+  color: var(--color-ink);
+  font-size: 13px;
+}
+.welcome-isolation p { margin-top: 3px; color: var(--color-dim); font-size: 12px; }
+.chat-project-mode { flex: none; color: var(--color-dim); font-size: 11px; }
 .project-welcome .welcome-project-row:focus-visible {
   outline: 2px solid var(--color-ink);
   outline-offset: 2px;

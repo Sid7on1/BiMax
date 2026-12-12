@@ -116,6 +116,7 @@ export function normalizeReviewSnapshot(raw: unknown): ReviewSnapshot | null {
   return {
     sessionId: str(raw.sessionId),
     state,
+    ...(raw.persistence === 'pending' || raw.persistence === 'unsaved' || raw.persistence === 'unreadable' ? { persistence: raw.persistence } : {}),
     nextAction: str(raw.nextAction),
     approvals: arr<Record<string, any>>(raw.approvals).filter(isRecord).map(approval => ({
       id: num(approval.id),
@@ -137,6 +138,7 @@ export function normalizeReviewSnapshot(raw: unknown): ReviewSnapshot | null {
       edits: num(change.edits),
       ...(change.lastCallId ? { lastCallId: str(change.lastCallId) } : {}),
       lastAt: num(change.lastAt),
+      ...(Number.isSafeInteger(change.generation) ? { generation: Number(change.generation) } : {}),
     })),
     moduleExports: arr<unknown>(raw.moduleExports).filter(isRecord).map(change => ({
       file: str(change.file),
@@ -154,6 +156,9 @@ export function normalizeReviewSnapshot(raw: unknown): ReviewSnapshot | null {
       coveredFiles: arr<string>(check.coveredFiles).map(str),
       repoWide: check.repoWide === true,
       at: num(check.at),
+      ...(Number.isSafeInteger(check.generation) ? { generation: Number(check.generation) } : {}),
+      ...(typeof check.workspaceRevision === 'string' && /^[a-f0-9]{64}$/.test(check.workspaceRevision)
+        ? { workspaceRevision: check.workspaceRevision } : {}),
     })),
     checkpoints: arr<Record<string, any>>(raw.checkpoints).filter(isRecord).map(checkpoint => ({
       id: str(checkpoint.id), label: str(checkpoint.label), ts: num(checkpoint.ts),

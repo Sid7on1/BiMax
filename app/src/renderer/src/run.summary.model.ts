@@ -13,7 +13,7 @@
 import type { TranscriptItem } from './engine.state';
 import { freshTestReport, requiresBuildVerification, verificationState, type ReviewSnapshot } from './protocol';
 
-export type RunVerdict = 'verified' | 'failed' | 'unchecked' | 'no-check-needed' | 'stopped';
+export type RunVerdict = 'in-progress' | 'verified' | 'failed' | 'unchecked' | 'no-check-needed' | 'stopped';
 
 export interface RunSummary {
   /** Stable for one run: the id of the message that started it. */
@@ -39,12 +39,10 @@ function baseName(file: string): string {
   return file.replace(/\\/g, '/').split('/').filter(Boolean).pop() ?? file;
 }
 
-/** The summary of the latest run, or null while it is still running, before any run, or when it changed nothing. */
+/** The latest run's observed changes, with its verdict once work has settled. */
 export function runSummary(items: TranscriptItem[], review: ReviewSnapshot | null, busy: boolean,
   earlierUser?: { id: string; at: number }, pendingCheck?: string): RunSummary | null {
-  if (busy || !review) return null;
-  // A question waiting on the person is not an ending.
-  if (review.state === 'awaiting_approval' || review.state === 'applying') return null;
+  if (!review) return null;
 
   let start = earlierUser;
   for (let i = items.length - 1; i >= 0; i--) {
@@ -62,7 +60,8 @@ export function runSummary(items: TranscriptItem[], review: ReviewSnapshot | nul
   if (changes.length === 0) return null;
   const checks = review.verifications.filter((run) => run.at >= from.at);
 
-  const verdict: RunVerdict = review.interrupted
+  const inProgress = busy || review.state === 'awaiting_approval' || review.state === 'applying';
+  const verdict: RunVerdict = inProgress ? 'in-progress' : review.interrupted
     ? 'stopped'
     : pendingCheck ? 'unchecked' : !changes.some((change) => requiresBuildVerification(change.file))
       ? 'no-check-needed'
@@ -71,19 +70,23 @@ export function runSummary(items: TranscriptItem[], review: ReviewSnapshot | nul
         return state === 'verified' ? 'verified' : state === 'verification_failed' ? 'failed' : 'unchecked';
       })();
 
-  const what = changes.length === 1 ? `Changed ${baseName(changes[0].file)}` : `Changed ${changes.length} files`;
-  const last = [...checks].reverse().find(run => run.reportedPasses === undefined);
-  const lastGreen = [...checks].reverse().find(run => run.reportedPasses === undefined && run.ok);
+  const deleted = changes.every(change => change.tools.length === 1 && change.tools[0] === 'DeleteTool');
+  const verb = deleted ? 'Deleted' : 'Changed';
+  const what = changes.length === 1 ? `${verb} ${baseName(changes[0].file)}` : `${verb} ${changes.length} files`;
+  const last = [...checks].reverse().find(run => !run.stale && run.reportedPasses === undefined);
+  const lastGreen = [...checks].reverse().find(run => !run.stale && run.reportedPasses === undefined && run.ok);
   const reported = freshTestReport(changes, checks);
   const headline = {
+    'in-progress': `${what} · work in progress`,
     verified: `${what} · ${lastGreen ? `${shortCommand(lastGreen.command)} passed` : 'checked'}`,
     failed: `${what} · ${last ? `${shortCommand(last.command)} failed` : 'a check failed'}`,
     unchecked: pendingCheck ? `${what} · requested check pending`
       : reported === undefined ? `${what} · not checked yet` : `${what} · passing tests reported`,
-    'no-check-needed': `${what} · no test needed for text or media`,
+    'no-check-needed': deleted ? what : `${what} · no test needed for text or media`,
     stopped: `Stopped · ${what.charAt(0).toLowerCase()}${what.slice(1)} so far`,
   }[verdict];
   const next = {
+    'in-progress': '',
     verified: '',
     failed: 'Needs a fix before it can be trusted — the details are in Review.',
     unchecked: pendingCheck ? 'Open Review for the requested check.' : reported === undefined ? 'Review has no passing check that covers these edits.'
@@ -99,6 +102,6 @@ export function runSummary(items: TranscriptItem[], review: ReviewSnapshot | nul
     headline,
     next,
     files: changes.map((change) => ({ file: change.file, edits: change.edits })),
-    checks: checks.map((run) => ({ command: run.command, ok: run.ok })),
+    checks: checks.filter(run => !run.stale).map((run) => ({ command: run.command, ok: run.ok })),
   };
 }

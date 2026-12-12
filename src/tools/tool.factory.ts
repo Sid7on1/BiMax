@@ -9,6 +9,7 @@ import { reportCapability } from '../core/capability.status';
 import { enforceThreadScope } from './thread.scope';
 import { resolvePath } from './path.util';
 import { noEffects } from '../evidence/schema';
+import { normalizePatchArguments } from './edit.arguments';
 
 export interface ToolDef<TArgs = any> {
   scopeOnly?: boolean;
@@ -112,11 +113,18 @@ export function buildTool(def: ToolDef, governor: IGovernor): BuiltTool {
     isConcurrencySafe,
     concurrencySafeFor,
     execute: async (args: any, context?: any) => {
+      let implementationStarted = false;
       const failure = (reason: string) => reportCapability({ id: `tool:${def.name}`, label: def.name,
         state: 'unavailable', reason, impact: 'This operation did not complete successfully.',
         action: 'Inspect the tool result before continuing.' });
       try {
         context?.signal?.throwIfAborted();
+        try { args = normalizePatchArguments(def.name, args); }
+        catch (error) {
+          const outcome = outcomeError('invalid_args', (error as Error).message);
+          context?.reportOutcome?.(outcome);
+          return outcome.text;
+        }
         const refusal = def.refuseBeforeApproval?.(args ?? {});
         if (refusal) throw classifiedError(refusal, 'permission', 'blocked');
         await enforceThreadScope(args, context?.cwd || process.cwd());
@@ -175,6 +183,7 @@ export function buildTool(def: ToolDef, governor: IGovernor): BuiltTool {
           // Reuse is offered only by the workflow runtime, after all current guards/pre-hooks ran.
           // Cache raw implementation output so post-hooks still execute exactly once on every call.
           const reused = def.workflowReadOnly === true ? await context?.workflowReuse?.() : undefined;
+          implementationStarted = true;
           const implementationResult = reused === undefined ? await def.execute(args, context) : reused;
           // Legacy tools still return explicit Error: prose. Preserve it but do not paint success.
           const raw = typeof implementationResult === 'string' && /^Error:/i.test(implementationResult.trim())
@@ -217,6 +226,7 @@ export function buildTool(def: ToolDef, governor: IGovernor): BuiltTool {
           restoreScope?.();
         }
       } catch (error: any) {
+        if (!implementationStarted) context?.reportToolNotRun?.();
         failure(error?.name === 'GovernorVetoError' ? 'Workspace or permission policy rejected the operation.' : 'The operation threw an error.');
         throw error;
       }

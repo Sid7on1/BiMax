@@ -79,7 +79,7 @@ mac:
   darkModeSupport: true
   # macOS 13 keeps the application on a current Electron-compatible product floor.
   minimumSystemVersion: "13.0"
-  # Release signing (see docs/SECURITY_INSTALL.md). Hardened runtime + entitlements are always
+  # Release signing. Hardened runtime + entitlements are always
   # declared so that WHEN a Developer ID cert is present (CSC_LINK/CSC_KEY_PASSWORD, or one in the
   # keychain with CSC_IDENTITY_AUTO_DISCOVERY=true) electron-builder produces a correctly hardened,
   # signed app and nested components. Keyless local builds remain unsigned; release CI must set
@@ -111,7 +111,7 @@ mac:
   #   APPLE_API_KEY + APPLE_API_KEY_ID + APPLE_API_ISSUER   ← preferred: a file path, not a password
   #   APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID
   #
-  # See docs/DEVELOPER_ID_RELEASE.md.
+  # Run app/scripts/preflight-release.mjs with Node to check signing and notarization credentials.
   # notarize: false
 
 dmg:

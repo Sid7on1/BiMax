@@ -172,13 +172,20 @@ declare global {
       };
       getProject: () => Promise<string>;
       recentProjects: () => Promise<string[]>;
+      openIsolatedProject: (root: string) => Promise<{ ok: boolean; error?: string }>;
+      isolatedProject: (root: string) => Promise<{ source: string } | null>;
+      isolatedHandoff: {
+        preview: (threadId: string) => Promise<import('../../shared/isolated.handoff').HandoffResult<import('../../shared/isolated.handoff').HandoffPreview>>;
+        discard: (id: string) => Promise<boolean>;
+        apply: (id: string) => Promise<import('../../shared/isolated.handoff').HandoffResult<number>>;
+      };
       welcome: {
         pickProject: () => Promise<import('../../shared/welcome').WelcomeProject | null>;
         evidence: () => Promise<import('../../shared/welcome').WelcomeEvidence | null>;
         sample: () => Promise<import('../../shared/welcome').WelcomeSample | null>;
         finishAlert: (id: string) => Promise<boolean>;
       };
-      openProject: (dir: string) => Promise<string | null>;
+      openProject: (dir: string, continuation?: boolean) => Promise<string | null>;
       rendererReady: () => void;
       phase9: {
         adaptiveState: () => Promise<AdaptiveRuntimeSnapshot | null>;

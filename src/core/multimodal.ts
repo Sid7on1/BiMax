@@ -310,7 +310,8 @@ export function appendScreenshotObservation(
       content: 'Tool results received. I will inspect the fresh screenshot before choosing the next action.',
     });
   }
-  messages.push(observation);
+  const observed = { ...observation, origin: 'engine' as const };
+  messages.push(observed);
 }
 
 /**

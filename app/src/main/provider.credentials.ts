@@ -1,5 +1,6 @@
 import { app, safeStorage } from 'electron';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { PROVIDER_LABEL } from '../../../src/protocol/protocol';
 
@@ -35,6 +36,7 @@ interface StoredProviderCredentials {
   version: 1;
   activeProvider?: string;
   baseURL?: string;
+  baseURLs?: Record<string, string>;
   /** One ciphertext per key. A plain string is the single-key form written before key pools. */
   encrypted: Record<string, string | string[]>;
   /** Per-provider requests-per-minute limit for EACH key; absent = the engine's default. */
@@ -54,15 +56,14 @@ export interface ProviderCredentialStatus {
   keyHint?: string;
   /** The saved per-key limit, when the person set one. */
   rpm?: number;
-  storage: 'keychain' | 'none';
+  storage: 'keychain' | 'none' | 'unavailable';
+  baseURL?: string;
   active: boolean;
 }
 
-let loaded = false;
-let activeProvider = '';
-let activeBaseURL = '';
-const keys = new Map<string, string[]>();
-const rpmLimits = new Map<string, number>();
+type Credentials = { activeProvider: string; keys: Map<string, string[]>; rpmLimits: Map<string, number>; endpoints: Map<string, string> };
+const empty = (): Credentials => ({ activeProvider: '', keys: new Map(), rpmLimits: new Map(), endpoints: new Map() });
+let current: Credentials | undefined;
 
 function storePath(): string {
   return path.join(app.getPath('userData'), 'provider-credentials.v1.json');
@@ -86,20 +87,30 @@ export function splitKeys(raw: string): string[] {
   return String(raw || '').split(/[\s,]+/).map((k) => k.trim()).filter(Boolean);
 }
 
-/** Load once after Electron is ready. A corrupt/unreadable store fails closed with no secrets. */
-export function loadProviderCredentials(): void {
-  if (loaded) return;
-  loaded = true;
-  const file = storePath();
-  if (!existsSync(file)) return;
+function displayableEndpoint(value: string | undefined): string | undefined {
+  if (!value) return undefined;
   try {
-    const stored = JSON.parse(readFileSync(file, 'utf8')) as StoredProviderCredentials;
-    if (stored.version !== 1 || !stored.encrypted || typeof stored.encrypted !== 'object') return;
-    activeProvider = PROVIDER_ENV[String(stored.activeProvider || '')] ? String(stored.activeProvider) : '';
-    activeBaseURL = typeof stored.baseURL === 'string' ? stored.baseURL : '';
+    const url = new URL(value);
+    if (url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash && !/\s/.test(value)) return value;
+  } catch { /* Keep legacy values on disk without displaying embedded credentials. */ }
+  return undefined;
+}
+
+/** Load once after Electron is ready. A corrupt/unreadable store fails closed with no secrets. */
+export function loadProviderCredentials(): boolean {
+  if (current) return true;
+  const next = empty();
+  try {
+    const stored = JSON.parse(readFileSync(storePath(), 'utf8')) as StoredProviderCredentials;
+    if (stored?.version !== 1 || !stored.encrypted || typeof stored.encrypted !== 'object' || Array.isArray(stored.encrypted)) return false;
+    next.activeProvider = PROVIDER_ENV[String(stored.activeProvider || '')] ? String(stored.activeProvider) : '';
+    if (next.activeProvider && typeof stored.baseURL === 'string' && stored.baseURL) next.endpoints.set(next.activeProvider, stored.baseURL);
+    for (const [name, value] of Object.entries(stored.baseURLs ?? {})) {
+      if (PROVIDER_ENV[name] && typeof value === 'string' && value) next.endpoints.set(name, value);
+    }
     if (stored.rpm && typeof stored.rpm === 'object') {
       for (const [name, value] of Object.entries(stored.rpm)) {
-        if (PROVIDER_ENV[name] && Number.isInteger(value) && value >= 0 && value <= MAX_RPM) rpmLimits.set(name, value);
+        if (PROVIDER_ENV[name] && Number.isInteger(value) && value >= 0 && value <= MAX_RPM) next.rpmLimits.set(name, value);
       }
     }
     const encrypted = Object.entries(stored.encrypted)
@@ -110,44 +121,52 @@ export function loadProviderCredentials(): void {
     // After an ad-hoc local update macOS can block that lookup behind an authorization exchange
     // before Bimax has created a window, which looks exactly like an app that never launched.
     // Avoid Keychain entirely until ciphertext actually exists.
-    if (encrypted.length === 0) return;
-    if (!safeStorage.isEncryptionAvailable()) return;
+    if (encrypted.length && !safeStorage.isEncryptionAvailable()) return false;
     for (const [name, values] of encrypted) {
       const decrypted = values
         .map((encoded) => safeStorage.decryptString(Buffer.from(encoded, 'base64')).trim())
         .filter(Boolean);
-      if (decrypted.length) keys.set(name, [...new Set(decrypted)].slice(0, MAX_KEYS_PER_PROVIDER));
+      if (decrypted.length !== values.length) return false;
+      next.keys.set(name, [...new Set(decrypted)].slice(0, MAX_KEYS_PER_PROVIDER));
     }
-  } catch {
-    keys.clear();
-    rpmLimits.clear();
-    activeProvider = '';
-    activeBaseURL = '';
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
   }
+  current = next;
+  return true;
 }
 
-function persist(): void {
-  if (!safeStorage.isEncryptionAvailable()) {
+function editCredentials(): Credentials {
+  if (!loadProviderCredentials() || !current) throw new Error('Saved provider credentials are unavailable. Unlock Keychain or repair the saved store before editing.');
+  return { activeProvider: current.activeProvider, keys: new Map(current.keys), rpmLimits: new Map(current.rpmLimits), endpoints: new Map(current.endpoints) };
+}
+
+function persist(next: Credentials): void {
+  if (next.keys.size && !safeStorage.isEncryptionAvailable()) {
     throw new Error('macOS Keychain is unavailable. Bimax did not save the API key.');
   }
   const file = storePath();
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   try { chmodSync(path.dirname(file), 0o700); } catch { /* best effort on non-POSIX volumes */ }
   const encrypted: Record<string, string[]> = {};
-  for (const [name, values] of keys) {
+  for (const [name, values] of next.keys) {
     encrypted[name] = values.map((value) => safeStorage.encryptString(value).toString('base64'));
   }
   const payload: StoredProviderCredentials = {
     version: 1,
-    ...(activeProvider ? { activeProvider } : {}),
-    ...(activeBaseURL ? { baseURL: activeBaseURL } : {}),
+    ...(next.activeProvider ? { activeProvider: next.activeProvider } : {}),
+    ...(next.endpoints.size ? { baseURLs: Object.fromEntries(next.endpoints) } : {}),
     encrypted,
-    ...(rpmLimits.size ? { rpm: Object.fromEntries(rpmLimits) } : {}),
+    ...(next.rpmLimits.size ? { rpm: Object.fromEntries(next.rpmLimits) } : {}),
   };
-  const tmp = `${file}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-  try { chmodSync(tmp, 0o600); } catch { /* best effort */ }
-  renameSync(tmp, file);
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    renameSync(tmp, file);
+    current = next;
+  } finally {
+    try { rmSync(tmp, { force: true }); } catch { /* The published record is independent of temporary-file cleanup. */ }
+  }
 }
 
 /**
@@ -155,47 +174,50 @@ function persist(): void {
  * set its custom endpoint, and set its per-key requests-per-minute limit (0 = no limit).
  */
 export function configureProviderCredential(input: { name: string; apiKey?: string; baseURL?: string; rpm?: number }): void {
-  loadProviderCredentials();
   const name = assertProvider(input.name);
   const added = splitKeys(String(input.apiKey || ''));
   const baseURL = String(input.baseURL || '').trim();
   for (const key of added) {
     if (key.length < 8 || key.length > 8192) throw new Error('An API key length is invalid.');
   }
-  if (baseURL && !/^https:\/\/[^\s]+$/i.test(baseURL)) throw new Error('Custom provider endpoints must use HTTPS.');
+  if (baseURL && !displayableEndpoint(baseURL)) throw new Error('Use an HTTPS endpoint without embedded credentials, a query or a fragment.');
   if (input.rpm !== undefined && !(Number.isInteger(input.rpm) && input.rpm >= 0 && input.rpm <= MAX_RPM)) {
     throw new Error(`Requests per minute must be a whole number from 0 to ${MAX_RPM}.`);
   }
+  const next = editCredentials();
   if (added.length) {
-    const pool = [...new Set([...(keys.get(name) ?? []), ...added])];
+    const pool = [...new Set([...(next.keys.get(name) ?? []), ...added])];
     if (pool.length > MAX_KEYS_PER_PROVIDER) throw new Error(`A provider can hold at most ${MAX_KEYS_PER_PROVIDER} keys.`);
-    keys.set(name, pool);
+    next.keys.set(name, pool);
   }
-  if (input.rpm !== undefined) rpmLimits.set(name, input.rpm);
-  // A custom endpoint belongs to one provider. Adding a key or changing the limit must not erase
-  // the endpoint already set for it; switching provider (or sending an endpoint) replaces it.
-  if (input.baseURL !== undefined || name !== activeProvider) activeBaseURL = baseURL;
-  activeProvider = name;
-  persist();
+  if (input.rpm !== undefined) next.rpmLimits.set(name, input.rpm);
+  if (input.baseURL !== undefined) {
+    if (baseURL) next.endpoints.set(name, baseURL);
+    else next.endpoints.delete(name);
+  }
+  next.activeProvider = name;
+  persist(next);
 }
 
 /** Remove one key from a provider's pool by its position in `keyHints`. */
 export function removeProviderKey(input: { name: string; index: number }): void {
-  loadProviderCredentials();
+  const credentials = editCredentials();
   const name = assertProvider(input.name);
-  const pool = keys.get(name) ?? [];
+  const pool = credentials.keys.get(name) ?? [];
   if (!Number.isInteger(input.index) || input.index < 0 || input.index >= pool.length) {
     throw new Error('That key is no longer saved.');
   }
   const next = pool.filter((_, i) => i !== input.index);
-  if (next.length) keys.set(name, next);
-  else keys.delete(name);
-  persist();
+  if (next.length) credentials.keys.set(name, next);
+  else credentials.keys.delete(name);
+  persist(credentials);
 }
 
 /** Decrypted only at the engine spawn boundary; never returned through IPC. */
 export function providerCredentialEnvironment(): Record<string, string> {
   loadProviderCredentials();
+  const { keys, rpmLimits, activeProvider, endpoints } = current ?? empty();
+  const activeBaseURL = endpoints.get(activeProvider);
   const env: Record<string, string> = {};
   for (const [name, values] of keys) env[PROVIDER_ENV[name]] = values.join(',');
   for (const [name, rpm] of rpmLimits) env[`${PROVIDER_ENV[name]}_RPM`] = String(rpm);
@@ -205,9 +227,11 @@ export function providerCredentialEnvironment(): Record<string, string> {
 }
 
 export function providerCredentialStatuses(): ProviderCredentialStatus[] {
-  loadProviderCredentials();
+  const available = loadProviderCredentials();
+  const { keys, rpmLimits, activeProvider, endpoints } = current ?? empty();
   return Object.entries(PROVIDER_ENV).map(([name, apiKeyEnv]) => {
     const pool = keys.get(name) ?? [];
+    const baseURL = displayableEndpoint(endpoints.get(name));
     const hints = pool.map(keyHint);
     return {
       name,
@@ -218,7 +242,8 @@ export function providerCredentialStatuses(): ProviderCredentialStatus[] {
       keyHints: hints,
       ...(hints.length ? { keyHint: hints[hints.length - 1] } : {}),
       ...(rpmLimits.has(name) ? { rpm: rpmLimits.get(name)! } : {}),
-      storage: pool.length ? 'keychain' : 'none',
+      storage: !available ? 'unavailable' : pool.length ? 'keychain' : 'none',
+      ...(baseURL ? { baseURL } : {}),
       active: name === activeProvider,
     };
   });

@@ -40,6 +40,7 @@ export interface ReviewChange {
   edits: number;              // successful mutating tool calls attributed to this file
   lastCallId?: string;        // last tool_call id — deep link into the transcript
   lastAt: number;
+  generation?: number;
 }
 
 export interface ReviewVerification {
@@ -51,6 +52,8 @@ export interface ReviewVerification {
   coveredFiles: string[];     // exact mutation claims covered by this run
   repoWide: boolean;          // successful command had no path restriction
   at: number;
+  generation?: number;
+  workspaceRevision?: string;
 }
 
 export interface ReviewCheckpointFact {
@@ -101,6 +104,7 @@ export interface ReviewSnapshot {
   lastCheckpoint: ReviewCheckpointFact | null;
   todos: ReviewTodo[];
   interrupted: boolean;
+  persistence?: 'pending' | 'unsaved' | 'unreadable';
   updatedAt: number;
 }
 

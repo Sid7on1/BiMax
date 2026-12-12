@@ -1,5 +1,6 @@
 import { app } from 'electron';
-import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync, renameSync, rmSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 
@@ -18,6 +19,8 @@ export interface AppSettings {
   welcomeSample?: import('../shared/welcome').WelcomeSample;
   lastProject?: string;
   recentProjects?: string[];
+  /** App-owned Git worktrees, keyed by their canonical checkout path. */
+  isolatedProjects?: Record<string, { source: string; base: string }>;
   /** Older engine session IDs suppressed after their chat is moved to the Bin. */
   hiddenProjectSessions?: Record<string, string[]>;
   /** Where the ⌘2 bar was last dragged to (its top-left, in screen coordinates). */
@@ -80,13 +83,18 @@ export function loadSettings(): AppSettings {
 }
 
 export function saveSettings(patch: Partial<AppSettings>): boolean {
+  const target = settingsPath();
+  const temporary = `${target}.${randomUUID()}.tmp`;
   try {
     const next = { ...loadSettings(), ...patch };
-    mkdirSync(path.dirname(settingsPath()), { recursive: true });
-    writeFileSync(settingsPath(), JSON.stringify(next, null, 2));
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(temporary, JSON.stringify(next, null, 2), { mode: 0o600, flag: 'wx' });
+    renameSync(temporary, target);
     return true;
   } catch {
     return false;
+  } finally {
+    try { rmSync(temporary, { force: true }); } catch { /* failed save keeps the prior settings */ }
   }
 }
 

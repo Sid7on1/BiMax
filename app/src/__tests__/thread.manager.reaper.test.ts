@@ -1,4 +1,4 @@
-import { ThreadManager, IDLE_ENGINE_TTL_MS } from '../main/thread.manager';
+import { ThreadManager, IDLE_ENGINE_TTL_MS, type SavedInput } from '../main/thread.manager';
 import { engineReducer } from '../renderer/src/engine.state';
 import { PROTOCOL_VERSION } from '../renderer/src/protocol';
 
@@ -16,7 +16,7 @@ function manager(): { threads: ThreadManager; engines: ReturnType<typeof engineF
   const engines: ReturnType<typeof engineFor>[] = [];
   const threads = new ThreadManager({
     engine: () => { const e = engineFor(); engines.push(e); return e; },
-    changed: () => {}, selected: () => {}, message: () => {}, approval: () => {}, save: () => {},
+    changed: () => {}, selected: () => {}, message: () => {}, approval: () => {}, save: () => {}, saveNow: () => {},
   } as any);
   return { threads, engines };
 }
@@ -25,6 +25,49 @@ const stale = (threads: ThreadManager, id: string): void => {
   // Reach past the clock rather than sleeping: the record's own activity stamp is the input.
   (threads as any).records.get(id).summary.updatedAt = Date.now() - IDLE_ENGINE_TTL_MS - 1;
 };
+
+test('a cold Night Shift is paused without replaying its queued automation', () => {
+  const { threads } = manager();
+  const root = '/tmp/isolated-night-shift';
+  const id = threads.create(root);
+  const record = threads.get(id);
+  const userInput: SavedInput = { id: 'user', text: 'Inspect work', display: 'Inspect work', state: 'queued', autoStart: true, at: 10 };
+  record.inputs = [{ ...userInput, id: 'night', text: 'Continue the shift' }, userInput];
+  const shift = { repo: '/tmp/source', worktree: root, branch: 'bimax/night-test', base: 'test-commit',
+    goal: 'Check migration', budgetUsd: 2, startedAt: 1, until: 100, continuations: 1,
+    inputId: 'night', state: 'running' as const };
+  expect(threads.recordNightShift(id, shift)).toBe(true);
+  const cold = manager();
+  cold.threads.loadSaved(JSON.parse(JSON.stringify({ summary: record.summary, state: record.state, inputs: record.inputs })));
+  cold.threads.resumeWaiting();
+  expect(cold.engines).toHaveLength(0);
+  const saved = cold.threads.get(id);
+  expect(saved.summary.nightShift).toEqual({ ...shift, state: 'paused' });
+  expect(saved.inputs).toEqual([{ ...userInput, autoStart: undefined }]);
+  expect(saved.state.items).toEqual(expect.arrayContaining([expect.objectContaining({
+    msg: expect.objectContaining({ content: expect.stringContaining('Night shift paused') }),
+  })]));
+});
+
+test('credential revocation disposes every resident engine and does not replay sent input', () => {
+  const { threads, engines } = manager();
+  const active = threads.create('/tmp/key-active');
+  const background = threads.create('/tmp/key-background');
+  threads.select(active);
+  threads.start(active);
+  threads.start(background);
+  expect(engines).toHaveLength(2);
+  const record = threads.get(background);
+  const queued: SavedInput = { id: 'queued', text: 'Later', display: 'Later', state: 'queued', at: 10 };
+  record.inputs = [{ ...queued, id: 'sent', state: 'sent', text: 'Already dispatched' }, queued];
+  threads.revokeProviderCredentials();
+  expect(engines[0].dispose).toHaveBeenCalledTimes(1);
+  expect(engines[1].dispose).toHaveBeenCalledTimes(1);
+  expect(engines).toHaveLength(3);
+  expect(threads.engine(active)).toBe(engines[2]);
+  expect(record.inputs).toEqual([queued]);
+  expect(engines[2].sendFromRenderer.mock.calls.some(([frame]) => frame.t === 'input')).toBe(false);
+});
 
 test('an idle engine nobody is looking at is reclaimed once it goes stale', () => {
   const { threads } = manager();

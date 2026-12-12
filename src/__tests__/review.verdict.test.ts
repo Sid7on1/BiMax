@@ -52,4 +52,18 @@ describe('verificationState', () => {
   test('prose and media need no coverage', () => {
     expect(verificationState([change('src/a.ts', 10), change('README.md', 10)], [run(true, 11, { repoWide: false, coveredFiles: ['src/a.ts'] })])).toBe('verified');
   });
+  test('a check for an earlier revision stays stale even when the clock has not moved', () => {
+    const changes = [{ file: 'a.ts', lastAt: 10, generation: 2 }];
+    const stale = { ...run(true, 10), generation: 1 };
+    const current = { ...run(true, 10), generation: 2 };
+    expect(verificationState(changes, [stale])).toBe('unverified');
+    expect(verificationState(changes, [current])).toBe('verified');
+  });
+  test('a disk-stale result is historical even when the mutation generation still matches', () => {
+    const changes = [{ file: 'a.ts', lastAt: 10, generation: 2 }];
+    const current = { ...run(true, 11), generation: 2 };
+    const stale = { ...current, stale: true };
+    expect(verificationState(changes, [stale])).toBe('unverified');
+    expect(verificationState(changes, [stale, current])).toBe('verified');
+  });
 });

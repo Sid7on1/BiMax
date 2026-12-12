@@ -121,6 +121,24 @@ describe('GrepTool', () => {
     const bad = await tool.execute({ pattern: '([', path: dir }, { cwd: dir });
     expect(bad).toContain('invalid regular expression');
   });
+
+  it('keeps a match deep in a long log line without admitting unseen text as edit evidence', async () => {
+    const long = 'x'.repeat(200_000) + 'build-mobile-renderer' + 'y'.repeat(195_000);
+    await fs.writeFile(path.join(dir, 'audit.log'), `first line\n${long}\nlast line`);
+    const reportEditEvidence = jest.fn();
+    for (const args of [{}, { contextLines: 0 }]) {
+      const result = await tool.execute({ ...args, pattern: 'build-mobile-renderer', path: 'audit.log' }, { cwd: dir, reportEditEvidence });
+      expect(result).toContain('audit.log:2:');
+      expect(result).toContain('build-mobile-renderer');
+      expect(result).toContain('Search output clipped');
+      expect(result.length).toBeLessThan(1_000);
+    }
+    expect(reportEditEvidence).not.toHaveBeenCalled();
+    await fs.writeFile(path.join(dir, 'many.log'), Array.from({ length: 90 }, () => 'match ' + 'x'.repeat(475)).join('\n'));
+    const many = await tool.execute({ pattern: 'match', path: 'many.log' }, { cwd: dir });
+    expect(many).toContain('Search output clipped');
+    expect(many.length).toBeLessThan(16_500);
+  });
 });
 
 describe('GlobTool', () => {

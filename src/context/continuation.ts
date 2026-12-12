@@ -1,5 +1,6 @@
 import type { Message } from '../core/llm.provider';
 import { contentToText } from '../core/multimodal';
+import { isHumanRequest } from './history';
 
 /**
  * The continuation state: what a long task must not lose when compaction removes the messages that said it
@@ -101,15 +102,26 @@ function outcomeSentences(text: string): string[] {
 }
 
 /** The exit status a command's tool result shows, and its last meaningful line. */
-function commandOutcome(content: string): { status: string; lastLine: string } {
+function commandOutcome(content: string, result?: Message['commandResult']): { status: string; lastLine: string } {
+  if (result) {
+    const status = result.running ? 'background launch; exit unknown' : Number.isInteger(result.exitCode)
+      ? `exit ${result.exitCode}` : result.failedToStart ? 'failed to run' : 'exit unknown';
+    return { status, lastLine: commandOutcome(content).lastLine };
+  }
   if (content.startsWith('Tool Error:')) return { status: 'failed to run', lastLine: normalize(content.split('\n')[0]).slice(0, 200) };
   let body = content;
-  let status = 'ran';
+  let status = 'exit unknown';
   try {
-    const parsed = JSON.parse(content) as { stdout?: string; stderr?: string };
-    const code = /\[command exited with code (\d+)\]/.exec(parsed.stderr ?? '')?.[1];
-    status = code ? `exit ${code}` : 'exit 0';
-    body = `${parsed.stdout ?? ''}\n${(parsed.stderr ?? '').replace(/\[command exited with code \d+\]/, '')}`;
+    const parsed = JSON.parse(content) as { stdout?: string; stderr?: string; exitCode?: number; taskId?: string; state?: string; note?: string };
+    if (typeof parsed.taskId === 'string') {
+      status = 'background launch; exit unknown';
+      body = parsed.note ?? '';
+    } else if (typeof parsed.stdout === 'string' && typeof parsed.stderr === 'string') {
+      const legacy = /\[command exited with code ([1-9]\d*)\]\s*$/.exec(parsed.stderr)?.[1];
+      if (Number.isInteger(parsed.exitCode)) status = `exit ${parsed.exitCode}`;
+      else if (legacy) status = `exit ${legacy}`;
+      body = `${parsed.stdout}\n${parsed.stderr.replace(/\[command exited with code \d+\]\s*$/, '')}`;
+    }
   } catch { /* not a shell payload: a stub or plain text */ }
   const lines = body.split('\n').map(normalize).filter(Boolean);
   return { status, lastLine: (lines[lines.length - 1] ?? '').slice(0, 200) };
@@ -143,11 +155,11 @@ export class ContinuationState {
     for (const message of removed) {
       const text = contentToText(message.content ?? '').trim();
       if (!text) continue;
-      if (message.role === 'user' && !ENGINE_TAG.test(text)) this.addInstruction(text, archive);
+      if (isHumanRequest(message) && (message.origin || !ENGINE_TAG.test(text))) this.addInstruction(message.humanText ?? text, archive);
       else if (message.role === 'assistant') for (const sentence of outcomeSentences(text)) this.addClaim(sentence);
       else if (message.role === 'tool') {
         const call = calls.get((message as { tool_call_id?: string }).tool_call_id ?? '');
-        if (call && /bash|shell|command|test/i.test(call.name)) this.addCommand(call, text, archive);
+        if (call && /bash|shell|command|test/i.test(call.name)) this.addCommand(call, text, archive, message.commandResult);
       }
     }
   }
@@ -283,10 +295,10 @@ export class ContinuationState {
     if (this.claims.length > MAX_CLAIMS) this.claims.shift();
   }
 
-  private addCommand(call: { name: string; args: string }, content: string, archive: Archiver): void {
+  private addCommand(call: { name: string; args: string }, content: string, archive: Archiver, result?: Message['commandResult']): void {
     let command = '';
     try { command = String((JSON.parse(call.args) as { command?: unknown }).command ?? ''); } catch { /* unparsable arguments */ }
-    const { status, lastLine } = commandOutcome(content);
+    const { status, lastLine } = commandOutcome(content, result);
     const handle = HANDLE.exec(content)?.[0] ?? (content.length >= 512 ? archive(content) ?? undefined : undefined);
     this.commands.push({
       tool: call.name, command: normalize(command).slice(0, 160) || '(no command recorded)', status, lastLine,

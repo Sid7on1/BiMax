@@ -23,6 +23,7 @@ import { BashStaticAnalyzer } from '../governor/bash.analyzer';
 
 export type CompletionCheck =
   | { kind: 'command'; command: string }
+  | { kind: 'absent'; path: string }
   | { kind: 'file'; path: string; contains?: string }
   | { kind: 'json'; path: string };
 
@@ -80,6 +81,7 @@ export const ASK_FOR_CHECK = [
 
 export function describeCheck(check: CompletionCheck): string {
   if (check.kind === 'command') return `\`${check.command}\` exits 0`;
+  if (check.kind === 'absent') return `${check.path} is absent`;
   if (check.kind === 'json') return `${check.path} is valid JSON`;
   return check.contains !== undefined ? `${check.path} contains "${check.contains}"` : `${check.path} exists`;
 }
@@ -113,6 +115,12 @@ function commandText(output: string): string {
   } catch { return output; }
 }
 
+/** A directory entry must be gone. A dangling link or a permission error is not proof of absence. */
+export function pathIsAbsent(file: string): boolean {
+  try { fs.lstatSync(file); return false; }
+  catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT'; }
+}
+
 async function evaluate(check: CompletionCheck, run: CommandRunner, cwd: string): Promise<CheckResult> {
   if (check.kind === 'command') {
     const { exitCode, output } = await run(check.command);
@@ -121,6 +129,10 @@ async function evaluate(check: CompletionCheck, run: CommandRunner, cwd: string)
     return { check, ok: exitCode === 0, detail: text ? `${status}: ${text}` : status };
   }
   const file = path.resolve(cwd, check.path);
+  if (check.kind === 'absent') {
+    const ok = pathIsAbsent(file);
+    return { check, ok, detail: ok ? describeCheck(check) : `Could not confirm that ${check.path} is absent` };
+  }
   let stat: fs.Stats;
   try { stat = fs.statSync(file); } catch { return { check, ok: false, detail: `${check.path} does not exist` }; }
   if (!stat.isFile()) return { check, ok: false, detail: `${check.path} is not a file` };
@@ -177,6 +189,8 @@ export class CompletionChecks {
   private setThisTurn = false;
   /** Files the current user turn changed, as the tools named them. */
   private changedFiles = new Set<string>();
+  private removedPaths = new Set<string>();
+  private changedOtherFiles = false;
   private executed = new Map<string, Awaited<ReturnType<CommandRunner>>>();
 
   constructor(private readonly io: {
@@ -214,14 +228,18 @@ export class CompletionChecks {
     this.asked = false;
     this.setThisTurn = false;
     this.executed.clear();
+    this.removedPaths.clear();
+    this.changedOtherFiles = false;
     if (!internal) { this.data.attempts = 0; this.changedFiles.clear(); }
   }
 
   /** The turn changed files: a check that passed before this no longer says anything about the result. */
-  noteChange(file?: string): void {
+  noteChange(file?: string, removedPath?: string): void {
     this.changed = true;
     this.executed.clear();
     if (file) this.changedFiles.add(file);
+    if (removedPath) this.removedPaths.add(removedPath);
+    else this.changedOtherFiles = true;
     if (this.data.checks.length && this.data.state === 'passed') this.update('pending');
   }
 
@@ -276,7 +294,12 @@ export class CompletionChecks {
    */
   async settle(run: CommandRunner, cwd: string, { askForCheck = true } = {}): Promise<Verdict> {
     this.syncSession();
-    if (!this.data.checks.length) {
+    // A standalone deletion has an exact postcondition. Keep it turn-local so it never
+    // becomes a prerequisite for the next task or replaces an explicit check.
+    const checks: CompletionCheck[] = this.data.checks.length || this.data.skipped || this.changedOtherFiles
+      ? this.data.checks
+      : [...this.removedPaths].map(file => ({ kind: 'absent', path: path.relative(cwd, file) || '.' }));
+    if (!checks.length) {
       if (!this.changed) return { end: null };
       if (this.executed.size) {
         // Review owns the observed evidence and its scope. Do not ask the model to schedule it again.
@@ -292,7 +315,7 @@ export class CompletionChecks {
     if (!this.changed && !this.setThisTurn && this.data.state !== 'pending' && this.data.attempts === 0) return { end: null };
 
     const results: CheckResult[] = [];
-    for (const check of this.data.checks) {
+    for (const check of checks) {
       results.push(await evaluate(check, async command =>
         this.executed.get(JSON.stringify([path.resolve(cwd), command.trim()])) ?? run(command), cwd));
     }
@@ -320,7 +343,9 @@ export class CompletionChecks {
     const max = this.maxRetries();
     const lines = failed.map((r) => `- ${describeCheck(r.check)} — ${r.detail}`).join('\n');
     this.update('failed');
-    if (this.data.attempts <= max) {
+    // The user approved the original removal. If the path reappears, report it without
+    // sending the model back to delete a possibly different item.
+    if (this.data.checks.length && this.data.attempts <= max) {
       return {
         continue: `[Completion check] The check did not pass, so the task is not done (attempt ${this.data.attempts} of ${max + 1}):\n${lines}\n`
           + 'Find and fix the cause, then finish again; Bimax will rerun the check. Do not change or skip the check, or edit the '

@@ -672,6 +672,7 @@ export class OutcomeManager {
     if (phase === 'verified') contract.verifiedAt ||= Date.now();
     if (phase === 'blocked' && detail) this.setBlocker(detail, [], true);
     else this.touch();
+    if (phase === 'verified' && process.env.BIMAX_UNATTENDED === '1') engineEvents.emit('night_shift_finish_requested');
     return gate;
   }
 

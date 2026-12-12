@@ -2,9 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { EditorView, runScopeHandlers, type Panel, type ViewUpdate } from '@codemirror/view';
-import { EditorSelection, type EditorState, type Extension } from '@codemirror/state';
+import { EditorSelection, EditorState, StateEffect, StateField, type Extension, type SelectionRange } from '@codemirror/state';
 import {
-  SearchQuery, closeSearchPanel, findNext, findPrevious, getSearchQuery, replaceAll, replaceNext, search, setSearchQuery,
+  SearchQuery, closeSearchPanel, findNext, findPrevious, getSearchQuery, replaceAll, replaceNext, search, searchPanelOpen,
+  setSearchQuery,
 } from '@codemirror/search';
 import { ArrowDown, ArrowUp, CaseSensitive, ChevronRight, Regex, Replace, ReplaceAll, TextSelect, WholeWord, X } from 'lucide-react';
 import { cn } from '../lib/cn';
@@ -75,6 +76,22 @@ type QuerySpec = {
   test?: SearchQuery['test'];
 };
 
+const setSelectionScope = StateEffect.define<SelectionRange | null>();
+const selectionScope = StateField.define<SelectionRange | null>({
+  create: () => null,
+  update(scope, transaction) {
+    for (const effect of transaction.effects) {
+      if (effect.is(setSelectionScope)) return effect.value;
+    }
+    return scope && searchPanelOpen(transaction.state) ? scope.map(transaction.changes) : null;
+  },
+});
+
+const withinSelection: NonNullable<SearchQuery['test']> = (_match, state, from, to) => {
+  const scope = state.field(selectionScope);
+  return !scope || (scope.from < scope.to && from >= scope.from && to <= scope.to);
+};
+
 function specOf(query: SearchQuery): QuerySpec {
   return {
     search: query.search, caseSensitive: query.caseSensitive, literal: query.literal, regexp: query.regexp,
@@ -83,11 +100,17 @@ function specOf(query: SearchQuery): QuerySpec {
 }
 
 /** Change the query, and — when asked — move to the nearest match, as Cursor does while you type. */
-function commit(view: EditorView, patch: Partial<QuerySpec>, jump: boolean): void {
-  const query = new SearchQuery({ ...specOf(getSearchQuery(view.state)), ...patch });
-  const match = jump ? nearestMatch(view.state, query, view.state.selection.main.from) : null;
+function commit(
+  view: EditorView, patch: Partial<QuerySpec>, jump: boolean, scopeChange?: StateEffect<SelectionRange | null>,
+): void {
+  const state = scopeChange ? view.state.update({ effects: scopeChange }).state : view.state;
+  const query = new SearchQuery({ ...specOf(getSearchQuery(state)), ...patch, test: withinSelection });
+  const match = jump ? nearestMatch(state, query, state.selection.main.from) : null;
+  const effects: StateEffect<unknown>[] = [setSearchQuery.of(query)];
+  if (scopeChange) effects.push(scopeChange);
+  if (match) effects.push(EditorView.scrollIntoView(match.from, { y: 'nearest' }));
   view.dispatch({
-    effects: match ? [setSearchQuery.of(query), EditorView.scrollIntoView(match.from, { y: 'nearest' })] : setSearchQuery.of(query),
+    effects,
     selection: match ? EditorSelection.single(match.from, match.to) : undefined,
   });
 }
@@ -134,8 +157,7 @@ function Action({ label, keys, onClick, disabled, children }: {
 export function FindWidget({ view, state }: { view: EditorView; state: EditorState }): React.ReactElement {
   const query = getSearchQuery(state);
   const [replaceOpen, setReplaceOpen] = useState(query.replace !== '');
-  /** Find in selection: the range chosen when it was turned on. The selection itself moves to each match. */
-  const [scope, setScope] = useState<{ from: number; to: number } | null>(null);
+  const scope = state.field(selectionScope);
 
   // The fields hold their own text, so typing never waits on a round trip through the editor's state; they follow
   // the query only when it changes from outside — ⌘F with a selection, which pre-fills the find field.
@@ -150,11 +172,7 @@ export function FindWidget({ view, state }: { view: EditorView; state: EditorSta
   const findRef = useRef<HTMLInputElement>(null);
 
   const close = (): void => { closeSearchPanel(view); view.focus(); };
-  const toggleScope = (): void => {
-    const next = scope ? null : { from: selection.from, to: selection.to };
-    setScope(next);
-    commit(view, { test: next ? (_match, _state, from, to) => from >= next.from && to <= next.to : undefined }, true);
-  };
+  const toggleScope = (): void => commit(view, {}, true, setSelectionScope.of(scope ? null : selection));
   const flags = (event: React.KeyboardEvent): boolean => {
     // ⌥⌘C / ⌥⌘W / ⌥⌘R, Cursor's keys for the three toggles on a Mac.
     if (!(event.metaKey && event.altKey)) return false;
@@ -193,6 +211,7 @@ export function FindWidget({ view, state }: { view: EditorView; state: EditorSta
               autoComplete="off"
               onChange={(event) => { setFindText(event.target.value); commit(view, { search: event.target.value }, true); }}
               onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                 if (flags(event)) { event.preventDefault(); return; }
                 if (event.key === 'Enter') { event.preventDefault(); (event.shiftKey ? findPrevious : findNext)(view); return; }
                 // ⌘G, ⇧⌘G, Esc and the rest of CodeMirror's search keys.
@@ -242,6 +261,7 @@ export function FindWidget({ view, state }: { view: EditorView; state: EditorSta
                 autoComplete="off"
                 onChange={(event) => { setReplaceText(event.target.value); commit(view, { replace: event.target.value }, false); }}
                 onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                   if (flags(event)) { event.preventDefault(); return; }
                   if (event.key === 'Enter') {
                     event.preventDefault();
@@ -298,5 +318,15 @@ class FindPanel implements Panel {
 
 /** The editor's search, with this widget as its panel. */
 export function findWidget(): Extension {
-  return search({ top: true, createPanel: (view) => new FindPanel(view) });
+  return [
+    search({ top: true, createPanel: (view) => new FindPanel(view) }),
+    selectionScope,
+    // CodeMirror can replace the query when Find is reopened from an editor selection.
+    EditorState.transactionExtender.of((transaction) => {
+      if (!transaction.effects.some((effect) => effect.is(setSearchQuery))) return null;
+      const query = getSearchQuery(transaction.state);
+      if (query.test === withinSelection || !transaction.state.field(selectionScope)) return null;
+      return { effects: setSearchQuery.of(new SearchQuery({ ...specOf(query), test: withinSelection })) };
+    }),
+  ];
 }
