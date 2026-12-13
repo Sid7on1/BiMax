@@ -2,7 +2,7 @@ import { constants, lstatSync, realpathSync, renameSync, type BigIntStats } from
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { EXACT_SINGLE_LINE_EDIT, type IGovernor } from '../core/interfaces';
+import { EXACT_PROJECT_EDIT, PATCH_PREVIEW, type IGovernor } from '../core/interfaces';
 import { globalTransactionManager } from '../core/transaction.manager';
 import { backupFile, capDiff, compactHunks, unifiedDiff } from '../engine/fileEditor';
 import { requestDiffApproval } from '../engine/diffApproval';
@@ -24,6 +24,17 @@ const MAX_BATCH_BYTES = 32 * 1024 * 1024;
 const MAX_HUNKS = 100;
 
 export function closestRegion(content: string, oldString: string): string | null {
+  // A missing read receipt can still have an exact, unique destination.
+  // Anchor the diagnostic there before scoring individual lines shared by
+  // other blocks. This never supplies evidence or selects a replacement.
+  const offset = oldString ? content.indexOf(oldString) : -1;
+  if (offset >= 0 && content.indexOf(oldString, offset + 1) < 0) {
+    const line = content.slice(0, offset).split('\n').length;
+    const start = offset ? content.lastIndexOf('\n', offset - 1) + 1 : 0;
+    const excerpt = content.slice(start, start + 2000).split('\n', 5);
+    return excerpt.slice(0, oldString.split('\n', 5).length)
+      .map((row, i) => `${String(line + i).padStart(5)}  ${row.slice(0, 220)}`).join('\n');
+  }
   const oldLines = oldString.slice(0, 2000).split('\n').map(l => l.trim()).filter(l => l.length > 3);
   if (oldLines.length === 0) return null;
 
@@ -154,13 +165,6 @@ function isHunk(raw: unknown): raw is EditHunk {
     && (value.replaceAll === undefined || typeof value.replaceAll === 'boolean');
 }
 
-function oneLineReplacement(oldText: string, newText: string): boolean {
-  const ending = (text: string): string => text.endsWith('\r\n') ? '\r\n' : text.endsWith('\n') ? '\n' : '';
-  const isLine = (text: string): boolean => text.length <= 1024 && text.trim().length > 0
-    && !/[\r\n\0\u2028\u2029]/u.test(text.replace(/\r?\n$/, ''));
-  return isLine(oldText) && isLine(newText) && ending(oldText) === ending(newText);
-}
-
 async function stageFile(target: string, content: string, mode: number): Promise<string> {
   const temporary = path.join(path.dirname(target), '.' + randomUUID() + '.bimax-patch');
   const handle = await fs.open(temporary, 'wx', 0o600);
@@ -202,6 +206,7 @@ export async function applyExactPatch(tool: PatchTool, raw: unknown, governor: I
     if (!Array.isArray(rawHunks) || !rawHunks.length || rawHunks.length > MAX_HUNKS || !rawHunks.every(isHunk))
       return outcomeError('invalid_args', 'Provide up to 100 valid edits with a nonempty path and oldString, and a different newString.');
     let totalBytes = 0;
+    let routine = true;
     for (const [index, hunk] of rawHunks.entries()) {
       context?.signal?.throwIfAborted();
       const requested = resolvePath(hunk.path, cwd);
@@ -225,6 +230,7 @@ export async function applyExactPatch(tool: PatchTool, raw: unknown, governor: I
       file.paths.add(requested);
       const label = (rawHunks.length > 1 ? 'Edit #' + (index + 1) + ' in ' : '') + hunk.path;
       const { first, count } = locate(file.updated, hunk, label);
+      if (hunk.replaceAll || !hunk.newString.trim() || hunk.oldString.trim() === file.updated.trim()) routine = false;
       file.anchorOffset ??= first + hunk.oldString.length - hunk.oldString.trimStart().length;
       const evidence = context?.editEvidence;
       if (evidence && !evidence.some(item => item.file === absolute && item.hash === file.base.hash && item.text.includes(hunk.oldString))) {
@@ -254,8 +260,9 @@ export async function applyExactPatch(tool: PatchTool, raw: unknown, governor: I
       const single = tool === 'EditFileTool' ? rawHunks[0] as EditHunk : undefined;
       await governor.approveTaskExecution('FILE_WRITE', {
         tool, ...(single ?? {}), targetPath: file.absolute, context, isDestructive: true,
-        [EXACT_SINGLE_LINE_EDIT]: !!single && !single.replaceAll && !exports.length &&
-          oneLineReplacement(single.oldString, single.newString),
+        [EXACT_PROJECT_EDIT]: routine && !exports.length,
+        [PATCH_PREVIEW]: () => capDiff(compactHunks(file.base.text, file.updated, file.display)
+          .map(hunk => hunk.display).join('\n')),
       });
       context?.signal?.throwIfAborted();
       if (!await checkBlastRadius(file.absolute)) return outcomeRejected('Edit cancelled at the blast-radius gate.');

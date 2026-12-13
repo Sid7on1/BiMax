@@ -10,6 +10,7 @@ import path from 'node:path';
  */
 
 const repo = path.resolve(__dirname, '../../..');
+const macBuild = readFileSync(path.join(repo, 'app/scripts/mac-build.mjs'), 'utf8');
 const buildScript = readFileSync(path.join(repo, 'app/scripts/build-intents.sh'), 'utf8');
 const builderConfig = readFileSync(path.join(repo, 'app/electron-builder.yml'), 'utf8');
 const swift = readFileSync(path.join(repo, 'native/intents/BimaxIntents.swift'), 'utf8');
@@ -61,13 +62,19 @@ describe('the extension is packaged where macOS looks', () => {
 
   it('builds before the app is packaged, in every mac dist script', () => {
     const pkg = JSON.parse(readFileSync(path.join(repo, 'app/package.json'), 'utf8'));
-    for (const name of ['dist:mac', 'dist:mac:x64', 'dist:mac:local']) {
-      const script: string = pkg.scripts[name];
-      expect(script).toContain('build-intents.sh');
-      // The extension has to exist before electron-builder copies it, and the gate has to run after.
-      expect(script.indexOf('build-intents.sh')).toBeLessThan(script.indexOf('electron-builder'));
-      expect(script.indexOf('check-app-actions')).toBeGreaterThan(script.indexOf('electron-builder'));
+    for (const [name, mode] of [['dist:mac', 'stable'], ['dist:mac:x64', 'stable'], ['dist:mac:local', 'local']]) {
+      const script = pkg.scripts[name].match(/^bash (scripts\/[\w-]+\.sh) /);
+      expect(script).toBeTruthy();
+      const wrapper = readFileSync(path.join(repo, 'app', script[1]), 'utf8');
+      expect(wrapper).toContain('mac-build.mjs" ' + mode + ' ');
     }
+    const stage = macBuild.slice(macBuild.indexOf('export function stageMac'), macBuild.indexOf('export function buildMac'));
+    expect(stage).toContain("bash('scripts/build-intents.sh'");
+    const pack = macBuild.indexOf("binary('electron-builder'");
+    const stageCall = macBuild.indexOf('stageMac(arch, { root, run, env, probeDir }');
+    expect(stageCall).toBeGreaterThanOrEqual(0);
+    expect(stageCall).toBeLessThan(pack);
+    expect(macBuild.indexOf("node('scripts/check-app-actions.mjs'")).toBeGreaterThan(pack);
   });
 });
 
@@ -173,19 +180,15 @@ describe('entity schemas read real state, and stay inside the app floor', () => 
 
 
 describe('the release path checks itself, before and after', () => {
-  const pkg = JSON.parse(readFileSync(path.join(repo, 'app/package.json'), 'utf8'));
   const preflight = readFileSync(path.join(repo, 'app/scripts/preflight-release.mjs'), 'utf8');
   const verify = readFileSync(path.join(repo, 'app/scripts/verify-release.mjs'), 'utf8');
 
   it('preflights BEFORE building and verifies the artifact AFTER', () => {
-    for (const name of ['dist:mac', 'dist:mac:x64']) {
-      const script: string = pkg.scripts[name];
-      // A missing certificate should cost seconds, not a full pack plus a failed upload.
-      expect(script.indexOf('preflight-release')).toBeGreaterThanOrEqual(0);
-      expect(script.indexOf('preflight-release')).toBeLessThan(script.indexOf('electron-builder'));
-      // And a green build log is not evidence: the artifact is inspected afterwards.
-      expect(script.indexOf('verify-release')).toBeGreaterThan(script.indexOf('electron-builder'));
-    }
+    const preflightCall = macBuild.indexOf("if (stable) node('scripts/preflight-release.mjs'");
+    const pack = macBuild.indexOf("binary('electron-builder'");
+    expect(preflightCall).toBeGreaterThanOrEqual(0);
+    expect(preflightCall).toBeLessThan(pack);
+    expect(macBuild.indexOf("node('scripts/verify-release.mjs'")).toBeGreaterThan(pack);
   });
 
   it('never prints a secret', () => {

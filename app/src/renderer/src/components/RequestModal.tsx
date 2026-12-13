@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { RequestMsg } from '../protocol';
 import { DiffView } from '../markdown';
 import { approvalShortcut } from '../approval.keys';
@@ -25,12 +25,23 @@ export function ApprovalPrompt({ req, onReply, onDetails }: {
 }): React.ReactElement {
   const [collapsed, setCollapsed] = useState(false);
   const popup = useRef<HTMLElement>(null);
-  useEffect(() => {
+  const pending = useRef<HTMLButtonElement>(null);
+  const followFocus = useRef(false);
+  const dismiss = (): void => {
+    followFocus.current = true;
+    setCollapsed(true);
+  };
+  useLayoutEffect(() => {
+    if (followFocus.current) {
+      (collapsed ? pending : popup).current?.focus({ preventScroll: true });
+      followFocus.current = false;
+    }
+    if (collapsed) return undefined;
     const escape = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape' || document.querySelector('[role="dialog"]')) return;
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || document.querySelector('[role="dialog"]')) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      setCollapsed(true);
+      dismiss();
     };
     const outside = (event: PointerEvent): void => {
       if (popup.current && !popup.current.contains(event.target as Node)) setCollapsed(true);
@@ -41,20 +52,20 @@ export function ApprovalPrompt({ req, onReply, onDetails }: {
       window.removeEventListener('keydown', escape, true);
       document.removeEventListener('pointerdown', outside);
     };
-  }, []);
-  if (collapsed) return <button type="button" className="mb-2 rounded-full border border-amber/40 bg-raise px-3 py-1 text-xs text-amber"
-    onClick={() => setCollapsed(false)}>Approval pending</button>;
+  }, [collapsed]);
+  if (collapsed) return <button ref={pending} type="button" className="approval-pending mb-2 cursor-pointer rounded-full border border-amber/40 bg-raise px-3 py-1 text-xs text-amber hover:bg-hover"
+    onClick={() => { followFocus.current = true; setCollapsed(false); }}>Approval pending</button>;
 
-  return <section ref={popup} aria-label="Approval required" className="mb-2 rounded-xl border border-amber/35 bg-raise p-3 text-sm shadow-lg">
+  return <section ref={popup} tabIndex={-1} aria-label="Approval required" className="approval-prompt mb-2 rounded-xl border border-amber/35 bg-raise p-3 text-sm shadow-lg">
     <div className="flex items-start gap-3">
       <h2 className="min-w-0 flex-1 font-medium whitespace-pre-wrap [overflow-wrap:anywhere]">{req.question}</h2>
-      <button type="button" aria-label="Dismiss approval" className="px-1 text-dim hover:text-ink" onClick={() => setCollapsed(true)}>×</button>
+      <button type="button" aria-label="Dismiss approval" className="size-6 shrink-0 cursor-pointer rounded-md text-dim hover:bg-hover hover:text-ink" onClick={dismiss}>×</button>
     </div>
     {req.body && <pre className="mt-2 max-h-24 overflow-auto rounded-lg bg-well p-2 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{req.body}</pre>}
     <div className="mt-2 flex flex-wrap items-center gap-2">
       <Button variant="accent" onClick={() => onReply(req.id, req.options[0])}>Approve</Button>
       <Button onClick={() => onReply(req.id, req.options[req.options.length - 1])}>Deny</Button>
-      <button type="button" className="ml-auto text-xs text-dim hover:text-ink"
+      <button type="button" className="ml-auto min-h-6 cursor-pointer rounded-md px-1 text-xs text-dim hover:text-ink"
         onClick={() => { setCollapsed(true); onDetails(); }}>View details</button>
     </div>
   </section>;

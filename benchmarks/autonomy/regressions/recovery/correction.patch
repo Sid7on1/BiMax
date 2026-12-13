@@ -1,0 +1,15 @@
+--- a/src/migrator.mjs
++++ b/src/migrator.mjs
+@@ -39,6 +39,12 @@
+   if (!isPlainObject(record.owner) || !record.owner.id) invalid('missing required v2 field: owner');
+   if (!record.createdAt) invalid('missing required v2 field: createdAt');
+   if (!Array.isArray(record.messages)) invalid('missing required v2 field: messages');
++  for (const message of record.messages) {
++    if (!isPlainObject(message)) invalid('each message must be an object');
++    if (!('role' in message) || !('content' in message)) {
++      invalid('each message requires role and content');
++    }
++  }
+ }
+ 
+ export function migrateSession(record) {

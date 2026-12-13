@@ -1,9 +1,10 @@
+import { reserveRetrieval } from '../../memory/retrieval.credentials';
 import { globalCommandRegistry } from './registry';
 import { buildKeyPool, getCurrentProvider } from '../provider';
 import { ApiKeyManager } from '../../credits/api.key.manager';
 import { RemoteEmbeddingBackend, dot } from '../../memory/embeddings';
 import { RemoteReranker } from '../../memory/rerank';
-import { resolveMemorySettings, rerankURLFor } from '../../memory/settings';
+import { resolveMemorySettings } from '../../memory/settings';
 import { globalProjectMemory } from '../../memory/project.memory';
 import { getActiveCodeIndex } from '../../memory/code.index';
 
@@ -76,9 +77,7 @@ globalCommandRegistry.register({
       statusId: 'embedding-probe',
       resolve: async () => {
         if (settings.embeddingBaseURL) return { apiKey: 'local', baseURL: settings.embeddingBaseURL };
-        const key = await manager.getNextKey();
-        if (!key.keyStr) return null;
-        return { apiKey: key.keyStr, baseURL: key.baseURL || 'https://integrate.api.nvidia.com/v1' };
+        return reserveRetrieval(manager);
       },
       model: settings.embeddingModel,
       dimensions: settings.embeddingDimensions,
@@ -142,11 +141,7 @@ globalCommandRegistry.register({
     out.push('');
     const reranker = new RemoteReranker({
       statusId: 'reranking-probe',
-      resolve: async () => {
-        const key = await manager.getNextKey();
-        if (!key.keyStr) return null;
-        return { apiKey: key.keyStr, baseURL: key.baseURL || 'https://integrate.api.nvidia.com/v1', rerankURL: rerankURLFor(key.baseURL || 'https://integrate.api.nvidia.com/v1') };
-      },
+      resolve: () => reserveRetrieval(manager),
       model: settings.rerankModel,
     });
     const ranked = await reranker.rerank(QUERY, [

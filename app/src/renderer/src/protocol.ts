@@ -72,6 +72,8 @@ export interface EngineConfig {
 // --- Event payloads --------------------------------------------------------------------------
 
 export interface ToolCallEntry {
+  verificationProblem?: 'failed' | 'empty' | 'missing' | 'changed';
+  outcome?: 'ok' | 'error' | 'rejected' | 'blocked';
   exitCode?: number;
   commandRunning?: true;
   parts?: import('../../../../src/protocol/protocol').PresentationPart[];

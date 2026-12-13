@@ -1,4 +1,5 @@
 import { RunState } from '../core/agent.run.state';
+import io from 'node:fs/promises';
 import { readFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createEditFileTool } from '../tools/implementations/edit.tool';
 import { createMultiEditTool } from '../tools/implementations/multiedit.tool';
@@ -103,7 +104,7 @@ test('ranged reads reuse whole snapshots and refresh after an external edit, eve
   const replacement = 'const a = 0;\nconst b = 100;';
   writeFileSync(file, replacement);
   expect(await read.execute(args, context)).toBe('2: const b = 100;');
-  expect(reportEditEvidence).toHaveBeenLastCalledWith({ file, hash: hashFileText(replacement), text: 'const b = 100;' });
+  expect(reportEditEvidence).toHaveBeenLastCalledWith({ file, hash: hashFileText(replacement), text: 'const b = 100;', firstLine: 2 });
   fileStateCache.invalidate(file);
 });
 
@@ -185,7 +186,7 @@ test.each([false, true])('the provider sees navigation on the first importer rea
   const llm = { userModel: 'scripted', applyConfig() {}, async *chat(messages: Message[]) {
     if (round) seen.push(String(messages.find(m => m.tool_call_id === 'read-' + (round - 1))?.content));
     if (round === 3) {
-      const original = messages.find(m => m.tool_call_id === 'read-1')!;
+      const original = messages.find(m => m.tool_call_id === (numbered ? 'read-2' : 'read-1'))!;
       original.content = '[tool result cleared to save context]';
     }
     if (round === 4) put('code.ts', text + 'const changed = true;');
@@ -203,7 +204,7 @@ test.each([false, true])('the provider sees navigation on the first importer rea
   expect(seen[0]).toContain(source);
   expect(seen[0]).toContain('bridge.ts → screen.ts');
   expect(seen[1]).toContain(text);
-  expect(seen[2]).toContain('identical read');
+  expect(seen[2]).toContain(numbered ? '2: const x = 1;' : 'identical read');
   expect(seen[3]).toContain(numbered ? '2: const x = 1;' : text);
   expect(seen[4]).toContain('const changed = true;');
 });
@@ -250,6 +251,132 @@ test('related reads run each guard and do not grant evidence for clipped content
   expect(reportEditEvidence.mock.calls.map(([e]) => e.text)).toEqual(['first', 'z'.repeat(6000)]);
   expect(await reader.execute({ path: 'first.ts', relatedPaths: ['./first.ts'] }, { cwd })).toMatch(/distinct/);
   expect(approveTaskExecution).toHaveBeenCalledTimes(2);
+});
+
+test.each([1, 3, 4])('nested groups share the outer budget of %i and retain request order', async limit => {
+  const original = process.env.BIMAX_MAX_PARALLEL_TOOLS;
+  process.env.BIMAX_MAX_PARALLEL_TOOLS = String(limit);
+  try {
+    const files = Array.from({ length: 8 }, (_, i) => 'part-' + i + '.txt');
+    files.forEach((f, i) => put(f, 'value' + i));
+    let active = 0, peak = 0;
+    const approveTaskExecution = jest.fn(async (_type, { path: file }) => {
+      peak = Math.max(peak, ++active);
+      await new Promise(resolve => setTimeout(resolve, file === files[0] ? 30 : 5));
+      active--;
+    });
+    const tools = new ToolRegistry();
+    tools.register(createReadFileTool({ approveTaskExecution } as unknown as IGovernor));
+    let rounds = 0;
+    const llm = { userModel: 'scripted', applyConfig() {}, async *chat() {
+      if (!rounds++) {
+        for (const i of [0, 4]) yield { type: 'tool_call', name: 'ReadFileTool', id: 'r' + i,
+          args: JSON.stringify({ path: files[i], relatedPaths: files.slice(i + 1, i + 4) }) };
+      } else yield { type: 'token', text: 'Done.' };
+      yield { type: 'done' };
+    } } as unknown as LLMProvider;
+    const loop = new AgentLoop(llm, tools);
+    for await (const token of loop.execute([{ role: 'user', content: 'Compare the parts' }], 'sys', { maxIterations: 3 }, { cwd })) void token;
+    const receipts = loop.messages.filter(m => m.role === 'tool');
+    expect(receipts.map(m => m.tool_call_id)).toEqual(['r0', 'r4']);
+    expect(receipts.map(m => m.content).join('').match(/value\d/g)).toEqual(files.map((_, i) => 'value' + i));
+    expect(approveTaskExecution).toHaveBeenCalledTimes(8);
+    expect(peak).toBe(limit);
+  } finally {
+    if (original === undefined) delete process.env.BIMAX_MAX_PARALLEL_TOOLS;
+    else process.env.BIMAX_MAX_PARALLEL_TOOLS = original;
+  }
+});
+
+test('concurrent ranges share one authorized read, then observe an external rewrite', async () => {
+  const file = put('ranges.txt', 'first\nsecond');
+  const approveTaskExecution = jest.fn(async () => {});
+  const reader = createReadFileTool({ approveTaskExecution } as unknown as IGovernor);
+  const pendingReads = new Map();
+  const context = { cwd, pendingReads };
+  const load = io.readFile;
+  let loads = 0;
+  const spy = jest.spyOn(io, 'readFile').mockImplementation(async (...args) => {
+    if (args[0] === file) {
+      loads++;
+      await new Promise(resolve => setTimeout(resolve, 30));
+    }
+    return load(...args);
+  });
+  try {
+    const readLine = (line: number) => reader.execute({ path: file, startLine: line, endLine: line }, context);
+    expect(await Promise.all([readLine(1), readLine(2)])).toEqual(['1: first', '2: second']);
+    expect(loads).toBe(1);
+    expect(pendingReads.size).toBe(0);
+    writeFileSync(file, 'changed\nsecond');
+    expect(await readLine(1)).toBe('1: changed');
+    expect(loads).toBe(2);
+    expect(approveTaskExecution).toHaveBeenCalledTimes(3);
+  } finally { spy.mockRestore(); }
+});
+
+test('a running group can use a seat released by an unrelated call before a slow member finishes', async () => {
+  const previous = process.env.BIMAX_MAX_PARALLEL_TOOLS;
+  process.env.BIMAX_MAX_PARALLEL_TOOLS = '2';
+  const names = ['slow', 'next', 'fast'];
+  const actions: string[] = [];
+  let release!: () => void;
+  const held = new Promise<void>(r => { release = r; });
+  const timeout = setTimeout(release, 2000);
+  try {
+    for (const name of names) put(name, name);
+    const tools = new ToolRegistry();
+    tools.register(createReadFileTool({ approveTaskExecution: async (_kind: string, input: { path: string }) => {
+      const name = path.basename(input.path);
+      actions.push('start ' + name);
+      if (name === 'slow') await held;
+      if (name === 'next') release();
+      actions.push('end ' + name);
+    }} as unknown as IGovernor));
+    const llm = { userModel: 'scripted', applyConfig() {}, async *chat(messages: Message[]) {
+      if (!messages.some(m => m.role === 'tool')) {
+        for (const args of [{path:'slow',relatedPaths:['next']},{path:'fast'}])
+          yield { type:'tool_call', id:args.path, name:'ReadFileTool', args:JSON.stringify(args) };
+      } else yield { type:'token', text:'All three files read.' };
+      yield { type:'done' };
+    }} as unknown as LLMProvider;
+    const loop = new AgentLoop(llm, tools);
+    for await (const token of loop.execute([{role:'user',content:'Compare files.'}], 'sys', {maxIterations:3}, {cwd})) void token;
+    expect(actions).toHaveLength(6);
+    expect(actions.indexOf('start next')).toBeLessThan(actions.indexOf('end slow'));
+    expect(loop.messages.filter(m => m.role === 'tool').map(m => m.tool_call_id)).toEqual(['slow','fast']);
+  } finally {
+    clearTimeout(timeout);
+    if (previous === undefined) delete process.env.BIMAX_MAX_PARALLEL_TOOLS;
+    else process.env.BIMAX_MAX_PARALLEL_TOOLS = previous;
+  }
+});
+
+test('a thrown scope error stops queued reads and discards unfinished batch evidence', async () => {
+  put('allowed.txt', 'first');
+  const reportOutcome = jest.fn(), reportEditEvidence = jest.fn();
+  const reader = createReadFileTool(governor);
+  const inspectRelatedRead = jest.fn(async (file: string) => {
+    if (file === 'denied.txt') throw new Error('blocked by scope');
+  });
+  await expect(reader.execute({ path: 'allowed.txt', relatedPaths: ['denied.txt', 'absent.txt'] }, {
+    cwd, readConcurrency: 2, reportOutcome, reportEditEvidence, inspectRelatedRead,
+  })).rejects.toThrow('blocked by scope');
+  expect(inspectRelatedRead).toHaveBeenCalledTimes(2);
+  expect(reportEditEvidence).not.toHaveBeenCalled();
+});
+
+test('steering stops queued group members and interrupted reads yield no edit evidence', async () => {
+  let stopped = false;
+  put('start.txt', 'first');
+  const reportOutcome = jest.fn(), reportEditEvidence = jest.fn();
+  const result = await read.execute({ path: 'start.txt', relatedPaths: ['next.txt'] }, {
+    cwd, readConcurrency: 1, reportOutcome, reportEditEvidence, stopReads: () => stopped,
+    inspectRelatedRead: () => { stopped = true; },
+  });
+  expect(result).toContain('[Read skipped]');
+  expect(reportOutcome).toHaveBeenCalledWith(expect.objectContaining({ errorClass: 'interrupted' }));
+  expect(reportEditEvidence).not.toHaveBeenCalled();
 });
 
 test('isolated npm commands cannot wait for a registry download or use a shared cache', () => {
@@ -571,7 +698,8 @@ test('JSX repair leaves partial evidence, valid code, ambiguous anchors and addi
   expect(jsxReplacement({ ...args, replaceAll: true }, cwd, evidence(text))).toBeUndefined();
 });
 
-test('numeric preview filters on simple foreground checks never mask a failing test', async () => {
+test.each(['Check the test', 'Parse `id|name|value` and verify it with `node --test fail.test.cjs`.'])(
+  'numeric preview filters never mask a failing test for %s', async request => {
   const cmd = 'node --test fail.test.cjs';
   put('fail.test.cjs', 'throw new Error("intentional test failure");');
   const tools = new ToolRegistry();
@@ -584,7 +712,7 @@ test('numeric preview filters on simple foreground checks never mask a failing t
     yield { type: 'done' };
   } } as unknown as LLMProvider;
   const loop = new AgentLoop(llm, tools);
-  for await (const _ of loop.execute([{ role: 'user', content: 'Check the test' }], 'sys', {}, { cwd })) { /* drain */ }
+  for await (const _ of loop.execute([{ role: 'user', content: request }], 'sys', {}, { cwd })) { /* drain */ }
   const attempts = loop.messages.filter(m => m.role === 'tool');
   expect(attempts).toHaveLength(1);
   expect(attempts[0].commandResult?.exitCode).toBe(1);
@@ -592,7 +720,30 @@ test('numeric preview filters on simple foreground checks never mask a failing t
   expect(attempts[0].content).not.toContain('finish here');
 });
 
+test('only a redundant current-directory prefix is removed before approval and checkpointing', () => {
+  const command = 'cd /tmp/worktree && npm test';
+  const cwd = '/tmp/worktree';
+  expect(directCheck(command, 'repair it', cwd)).toBe('npm test');
+  expect(directCheck(command + ' | tail -8', 'repair it', cwd)).toBe('npm test');
+  expect(directCheck(command + ' 2>&1', 'repair it', cwd)).toBe('npm test');
+  expect(directCheck('npm test 2>&1', 'repair it', cwd)).toBe('npm test');
+  expect(directCheck('npm test 2>&1', 'run npm test 2>&1', cwd)).toBe('npm test 2>&1');
+  for (const raw of ['npm test 2>file', 'npm test 2>&1 && false', 'npm test 2>&1 | cat', 'npm test 2>&1 >file']) {
+    expect(directCheck(raw, 'repair it', cwd)).toBe(raw);
+  }
+  expect(directCheck(command, 'please run ' + command, cwd)).toBe(command);
+  expect(directCheck(command, 'repair it', '/tmp')).toBe(command);
+  for (const other of [command + ' && echo ok', command + '; false', command + ' | grep ok',
+    'cd /tmp/worktree && echo hello', 'cd /tmp/worktree/sub && npm test', 'cd $HOME && npm test']) {
+    expect(directCheck(other, 'repair it', cwd)).toBe(other);
+  }
+});
+
 test('explicit pipes, chained commands, interactive tools and non-checks keep shell semantics', () => {
+  const preview = 'npm test 2>&1 | head -50';
+  expect(directCheck(preview, 'Handle a|b input and run npm test')).toBe('npm test');
+  expect(directCheck(preview, 'Run npm test | grep checkout')).toBe(preview);
+  expect(directCheck(preview, 'Please use npm test|head -50')).toBe(preview);
   const cmd = 'cd /tmp/worktree && npx tsc --noEmit --project mobile/tsconfig.json';
   expect(directCheck(cmd + ' 2>&1 | head -50', 'change this')).toBe(cmd);
   expect(directCheck('npm run lint | tail -n 12', 'lint')).toBe('npm run lint');
@@ -889,6 +1040,47 @@ test.each(['visible', 'arguments removed', 'receipt removed', 'external edit'])(
   },
 );
 
+test.each(['visible', 'arguments removed', 'receipt removed', 'diff removed', 'external edit'])(
+  'distant patches on a new file require the original write and all intervening diffs (%s)', async mode => {
+    const file = path.join(cwd, 'example.txt');
+    const content = ['first', ...Array(20).fill('padding'), 'middle', ...Array(20).fill('padding'), 'last'].join('\n');
+    const partial = content.replace('first', 'one').replace('middle', 'two');
+    await scriptedTurn([
+      ['WriteFileTool', { path: 'example.txt', content }],
+      ['EditFileTool', { path: 'example.txt', oldString: 'first', newString: 'one' }],
+      ['EditFileTool', { path: 'example.txt', oldString: 'middle', newString: 'two' }],
+      ['EditFileTool', { path: 'example.txt', oldString: 'last', newString: 'three' }],
+    ], (step, messages) => {
+      if (step !== 3) return;
+      expect(readFileSync(file, 'utf8')).toBe(partial);
+      if (mode === 'arguments removed') messages.find(m => m.tool_calls?.length)!.tool_calls![0].function.arguments = '{}';
+      if (mode === 'receipt removed') messages.find(m => m.tool_call_id === '1')!.content = '[cleared]';
+      if (mode === 'diff removed') messages.find(m => m.tool_call_id === '2')!.content = '[cleared]';
+      if (mode === 'external edit') writeFileSync(file, partial + '\nexternal');
+    });
+    expect(readFileSync(file, 'utf8')).toBe(mode === 'visible' ? partial.replace('last', 'three')
+      : mode === 'external edit' ? partial + '\nexternal' : partial);
+  },
+);
+
+test('checkpoint refusals follow the inspected revision and can recover with fresh evidence', async () => {
+  const file = put('source.txt', 'value=0');
+  const run = new RunRecorder(path.join(cwd, 'run.json'), {
+    version: 1, id: 'refresh', title: 'Edit', root: cwd, status: 'running', repair: false, verify: false, steps: [],
+  });
+  const calls: [string, object][] = [];
+  for (let i = 0; i < 5; i++) {
+    const patch: [string, object] = ['EditFileTool', { path: 'source.txt', oldString: 'value=' + i, newString: 'value=' + (i + 1) }];
+    calls.push(patch, patch, ['ReadFileTool', {path: 'source.txt'}], patch);
+  }
+  // Another application invalidates the prior receipt before each new pair of attempts.
+  const results = await run.within(() => scriptedTurn(calls, step => {
+    if (step % 4 === 0 && step < calls.length) writeFileSync(file, 'value=' + step / 4 + '\nexternal ' + step);
+  }));
+  expect(results.filter(text => text.includes('Edited source.txt'))).toHaveLength(5);
+  expect(readFileSync(file, 'utf8')).toBe('value=5\nexternal 16');
+});
+
 test('discovery can rank separated words without changing exact symbol resolution', async () => {
   const { discoverNodes, resolveNodeId } = await import('../graph/node.search');
   const nodes = new Map(['formatLine', 'formatInvoice', 'formatInvoiceLine'].map(name => [name, {
@@ -975,4 +1167,263 @@ test('running out of continuations with work still open cannot yield a completed
     evidence.dispose();
     clearActiveTodos();
   }
+});
+
+test.each(['intact', 'prefix removed', 'suffix only', 'external change'])(
+  'overlapping reads share numbered lines only with visible evidence at the same revision (%s)', async mode => {
+    const rows = Array.from({ length: 70 }, (_, i) => `record-${i + 1} = ${'x'.repeat(60)}`);
+    const file = put('records.txt', rows.join('\n'));
+    const anchor = mode === 'suffix only' ? rows[42] : rows.slice(39, 41).join('\n');
+    const results = await scriptedTurn([
+      ['ReadFileTool', { path: 'records.txt', startLine: 1, endLine: 40 }],
+      ['ReadFileTool', { path: 'records.txt', startLine: 21, endLine: 60 }],
+      ['EditFileTool', { path: 'records.txt', oldString: anchor, newString: 'corrected' }],
+    ], (step, messages) => {
+      if (step === 1 && mode === 'external change') put('records.txt', rows.join('\n') + '\nexternal');
+      if (step === 2 && (mode === 'prefix removed' || mode === 'suffix only'))
+        messages.find(m => m.tool_call_id === '1')!.content = '[compacted]';
+    });
+    expect(results[1]).toContain('41: ' + rows[40]);
+    expect(results[1].includes('21: ' + rows[20])).toBe(mode === 'external change');
+    const disk = rows.join('\n') + (mode === 'external change' ? '\nexternal' : '');
+    expect(readFileSync(file, 'utf8')).toBe(mode === 'prefix removed' ? disk : disk.replace(anchor, 'corrected'));
+  },
+);
+
+test('one list-shaped selection preserves wire history, per-file approvals, ranges and exact edits', async () => {
+  const allowed: string[] = [];
+  const tools = new ToolRegistry();
+  const authorize = { approveTaskExecution: async (_type: string, args: {path: string}) => {
+    allowed.push(args.path);
+  }} as unknown as IGovernor;
+  tools.register(createReadFileTool(authorize));
+  tools.register(createEditFileTool(governor));
+  put('one.ts','const a = 1;');
+  const second = put('two.ts','const b = 1;\nconst c = 3;');
+  const rounds = [
+    {paths:['one.ts','two.ts']},
+    {paths:['two.ts'],startLine:2,endLine:2},
+    {path:'two.ts',oldString:'const b = 1;',newString:'const b = 2;'},
+  ];
+  let i = 0;
+  const llm = { userModel:'fixture', applyConfig() {}, async *chat(messages: Message[], options: any) {
+    const schema = options.tools.find((t: any) => t.name === 'ReadFileTool').input_schema;
+    expect(schema.required).toEqual(['paths']);
+    expect(schema.properties.paths).toMatchObject({type:'array', minItems:1,maxItems:4});
+    if (i === 1) {
+      expect(JSON.parse(messages.at(-2)!.tool_calls![0].function.arguments)).toEqual(rounds[0]);
+      expect(messages.at(-1)?.content).toContain('--- two.ts ---');
+    }
+    if (i === 2) expect(messages.at(-1)?.content).toContain('2: const c = 3;');
+    if (i < rounds.length) {
+      const id = i++;
+      yield { type:'tool_call', id:String(id),name:id === 2 ? 'EditFileTool' : 'ReadFileTool',args:JSON.stringify(rounds[id]) };
+    } else yield {type:'token',text:'Updated the second file.'};
+    yield {type:'done'};
+  }} as unknown as LLMProvider;
+  const loop = new AgentLoop(llm,tools);
+  for await (const token of loop.execute([{role:'user',content:'Update the second file.'}],'sys',{maxIterations:4},{cwd})) void token;
+  expect(allowed.sort()).toEqual(['one.ts','two.ts','two.ts']);
+  expect(readFileSync(second,'utf8')).toBe('const b = 2;\nconst c = 3;');
+});
+
+test.each([{paths:[]},{paths:['one','two'],path:'one'},{paths:['one',2]},{paths:['one','two'],startLine:1},
+  {paths:['one','two','three','four','five']}])('invalid lists never act on a subset %j', async args => {
+  put('one','private content');
+  const results = await scriptedTurn([['ReadFileTool',args]]);
+  expect(results).toHaveLength(1);
+  expect(results[0]).not.toContain('private content');
+  expect(results[0]).toMatch(/required|missing|four|at most|maximum|items/i);
+});
+
+test('grouped and individual reads share only live, exact text and retain complete original results', async () => {
+  const base = 'head\n--- b ---\n' + 'a'.repeat(1200);
+  const changed = base + '\ntail';
+  put('a',base);
+  put('b','independent');
+  const seen: string[] = [];
+  const results = await scriptedTurn([
+    ['ReadFileTool',{path:'a'}],
+    ['ReadFileTool',{path:'b',relatedPaths:['./a']}],
+    ['ReadFileTool',{path:'b'}],
+    ['ReadFileTool',{path:'./a'}],
+    ['ReadFileTool',{path:'a',relatedPaths:['b']}],
+  ], (step,messages) => {
+    if (step >= 2) seen.push(String(messages.find(m => m.tool_call_id === '2')!.content));
+    if (step === 2) messages.find(m => m.tool_call_id === '1')!.content = '[removed]';
+    if (step === 4) put('a',changed);
+    if (step === 5) expect(messages.at(-1)?.content).toContain(changed);
+  });
+  expect(seen[0]).toContain('independent');
+  expect(seen[0]).toContain('identical read');
+  expect(seen[0]).not.toContain(base);
+  expect(seen[1]).toContain(base);
+  expect(results[1]).toContain(base);
+});
+
+test('long discovery accounts for entire grouped reads while retaining a needed sibling', async () => {
+  const { ContextManager } = await import('../memory/context.manager');
+  const manager = new ContextManager({} as LLMProvider);
+  const state = new RunState({} as LLMProvider, 100);
+  const history: Message[] = [{role:'user',content:'Find the billing implementation'}];
+  for (let i = 0; i < 16; i++) {
+    const id = 'group-' + i;
+    const members = ['first','other','third','last'].map(name => ({
+      file:name+i, text:name.repeat(1100), hash:'fixture',
+    }));
+    const content = members.map(m => m.text).join('\n');
+    history.push({role:'assistant', tool_calls:[{id,type:'function',function:{name:'ReadFileTool',arguments:'{}'}}]},
+      {role:'tool',tool_call_id:id,content});
+    state.editEvidence.set(id,members.map(m=>({...m,resultHash:state.resultHash(history.at(-1)!)})));
+  }
+  const after = manager.releaseDiscovery(history,state.editEvidence,new Set(['other0']),false);
+  expect(after[2]).toEqual(history[2]);
+  expect(after[4].content).toContain('archive:');
+  expect(after.at(-1)).toEqual(history.at(-1));
+  state.pruneEditEvidence(after);
+  expect(state.editEvidence.size).toBeLessThan(9);
+  expect(state.editEvidence.get('group-0')).toHaveLength(4);
+});
+
+test('long discovery bounds old ranges before editing and preserves the newest parallel group', async () => {
+  const { ContextManager } = await import('../memory/context.manager');
+  const context = new ContextManager({} as LLMProvider);
+  const state = new RunState({} as LLMProvider, 100);
+  const history: Message[] = [{ role: 'user', origin: 'human', content: 'Inspect the invoices.' }];
+  for (let i = 0; i < 20; i += 2) {
+    const ids = [String(i), String(i + 1)];
+    history.push({ role: 'assistant', tool_calls: ids.map(id => ({ id, type: 'function',
+      function: { name: 'ReadFileTool', arguments: '{}' } })) });
+    for (const id of ids) {
+      const content = id + ' repeated'.repeat(1100);
+      const m: Message = { role: 'tool', tool_call_id: id, content };
+      history.push(m);
+      state.editEvidence.set(id, [{ file: 'report.txt', text: content, hash: 'same', resultHash: state.resultHash(m) }]);
+    }
+  }
+  const after = context.releaseDiscovery(history, state.editEvidence, new Set(), false);
+  expect(after[2].content).toContain('archive:');
+  expect(after.slice(-3)).toEqual(history.slice(-3));
+  expect(after.map(m => m.tool_call_id)).toEqual(history.map(m => m.tool_call_id));
+  state.pruneEditEvidence(after);
+  expect(state.editEvidence.size).toBeLessThan(10);
+  expect(context.releaseDiscovery(after, state.editEvidence, new Set(), false)).toBe(after);
+});
+
+test.each(['fresh', 'drained', 'changed'])('a later full read can stand alone when the previous edit is compacted (%s)', async mode => {
+  const source = 'first=0\n' + '# filler\n'.repeat(90) + 'last=0\n';
+  const path = 'sample.ini';
+  const file = put(path, source);
+  put('other.ini', 'unrelated=true');
+  const results = await scriptedTurn([
+    ['ReadFileTool', { path }],
+    ['EditFileTool', { path, oldString: 'first=0', newString: 'first=1' }],
+    ['ReadFileTool', { path: 'other.ini' }],
+    ['ReadFileTool', { path }],
+    ['EditFileTool', { path, oldString: 'last=0', newString: 'last=1' }],
+  ], (step, messages) => {
+    if (step !== 4) return;
+    for (const id of mode === 'drained' ? ['1', '2', '4'] : ['1', '2']) {
+      messages.find(m => m.tool_call_id === id)!.content = '[released]';
+    }
+    if (mode === 'changed') put(path, source.replace('first=0', 'first=1') + '# external\n');
+  });
+  expect(results[4]).toContain(mode === 'fresh' ? 'Edited ' : mode === 'changed' ? 'revision changed' : 'needs an exact excerpt');
+  expect(readFileSync(file, 'utf8')).toBe(source.replace('first=0', 'first=1').replace('last=0', mode === 'fresh' ? 'last=1' : 'last=0') +
+    (mode === 'changed' ? '# external\n' : ''));
+});
+
+test('a complete visible replacement retires obsolete reads while partial calls and dependent excerpts retain them', async () => {
+  const { ContextManager } = await import('../memory/context.manager');
+  const context = new ContextManager({} as LLMProvider);
+  const state = new RunState({} as LLMProvider, 100);
+  const file = 'a.js';
+  const content = 'let a = 2;';
+  const old = 'let a = 1;' + ' // abc'.repeat(500);
+  const messages: Message[] = [{role: 'user', content: 'change a'}];
+  for (const [id, name, text] of [['a','ReadFileTool',old], ['b','WriteFileTool',content]]) {
+    const result: Message = {role: 'tool', tool_call_id: id, content: id === 'a' ? text : 'written'};
+    messages.push({role: 'assistant', tool_calls: [{id, type: 'function',
+      function: {name, arguments: JSON.stringify({path: file, content: id === 'b' ? content : undefined})}}]}, result);
+    state.editEvidence.set(id, [{file, text, hash: hashFileText(text), resultHash: state.resultHash(result),
+      writtenPath: id === 'b' ? file : undefined}]);
+  }
+  const compact = () => context.releaseDiscovery(messages, state.editEvidence, new Set());
+  expect(compact()[2].content).toContain('tool result cleared');
+  state.editEvidence.set('c', [{file, hash: '', text: '', lineage: [{id: 'a', hash: hashFileText(old)}]}]);
+  expect(compact()[2].content).toBe(old);
+  state.editEvidence.delete('c');
+  messages[3].tool_calls![0].function.arguments = '{}';
+  expect(compact()[2].content).toBe(old);
+});
+
+test('only removes superseded annotations for the same test graph, keeping command failures and pairing', () => {
+  const state = new RunState({} as LLMProvider, 100);
+  const first: Message = {role: 'tool', tool_call_id: 'a', content: 'failed with static inputs'};
+  const second: Message = {role: 'tool', tool_call_id: 'b', content: 'passed with static inputs'};
+  const history = [first];
+  state.replaceCheckScope([], first, 'A', 'failed');
+  state.replaceCheckScope(history, second, 'A', 'passed');
+  expect(history).toEqual([{role: 'tool', tool_call_id: 'a', content: 'failed'}]);
+  history.push(second);
+  state.replaceCheckScope(history, first, 'B', 'failed');
+  expect(history[1]).toBe(second);
+});
+
+test('identical successful command results share a visible copy without caching execution or crossing user turns', async () => {
+  const { shareCommandOutput } = await import('../context/history');
+  const { fenceUntrusted } = await import('../mind/taint');
+  const result = (id: string, value = 'a'): Message => ({role: 'tool', tool_call_id: id, commandResult: {exitCode: 0},
+    content: fenceUntrusted('BashTool', JSON.stringify({command: id}), JSON.stringify({exitCode: 0, stdout: value.repeat(900)}))});
+  const a = result('one'), b = result('two'), c = result('three', 'b');
+  const original = [a,b,c];
+  const projected = shareCommandOutput(original);
+  expect(projected[0]).toBe(a);
+  expect(projected[1].content).toContain('"sameDisplayedResultAs":"one"');
+  expect(projected[1].content).toContain('<untrusted source="shell: two">');
+  expect(projected[2]).toBe(c);
+  expect(original[1].content).toContain('a'.repeat(900));
+  expect(shareCommandOutput([b,c])[0]).toBe(b);
+  expect(shareCommandOutput([a,{role: 'user', content: 'again'},b])[2]).toBe(b);
+  for (const flag of [{exitCode:1}, {stale:true}, {unexercisedFiles:2}, {verificationProblem:'failed' as const}]) {
+    const variant = {...b, commandResult:{exitCode:0, ...flag}};
+    expect(shareCommandOutput([a,variant])[1]).toBe(variant);
+  }
+});
+
+test.each([false, true])('missing related file preserves evidence for only the visible sibling revision (external change %s)', async changed => {
+  const file = put('valid.txt', 'previous value\n');
+  const results = await scriptedTurn([
+    ['ReadFileTool', {path:'absent.txt', relatedPaths:['valid.txt']}],
+    ['EditFileTool', {path:'valid.txt', oldString:'previous value', newString:'updated value'}],
+  ], step => {
+    if (changed && step === 1) put('valid.txt', 'previous value\nexternal edit\n');
+  });
+  expect(results[0]).toContain('File not found');
+  expect(results[0]).toContain('previous value');
+  expect(readFileSync(file, 'utf8')).toBe(changed ? 'previous value\nexternal edit\n' : 'updated value\n');
+});
+
+test('budget cleanup retains the base of a recent patch but hard overflow still revokes its authority', async () => {
+  const { ContextManager } = await import('../memory/context.manager');
+  const context = new ContextManager({} as LLMProvider);
+  const state = new RunState({} as LLMProvider, 20);
+  const messages: Message[] = [{role:'user', content:'repair'}];
+  for (let i = 0; i < 10; i++) {
+    const id = String(i);
+    const content = 'visible source ' + id + ' text'.repeat(450);
+    const result: Message = {role:'tool', tool_call_id:id, content};
+    messages.push({role:'assistant', tool_calls:[{id, type:'function', function:{name:'ReadFileTool', arguments:'{}'}}]}, result);
+    state.editEvidence.set(id, [{file:id, hash:hashFileText(content), text:content, resultHash:state.resultHash(result)}]);
+  }
+  const patch = state.editEvidence.get('9')![0];
+  patch.lineage = ['0','1'].map(id => ({id, hash:state.editEvidence.get(id)![0].resultHash!}));
+  const retained = context.reactiveDrain(messages, state.editEvidence).messages;
+  expect(retained[2]).toBe(messages[2]);
+  expect(retained[4]).toBe(messages[4]);
+  expect(retained[6].content).toContain('tool result cleared');
+  state.pruneEditEvidence(retained);
+  expect(state.editEvidence.has('9')).toBe(true);
+  state.pruneEditEvidence(context.reactiveDrain(retained).messages);
+  expect(state.editEvidence.has('9')).toBe(false);
 });

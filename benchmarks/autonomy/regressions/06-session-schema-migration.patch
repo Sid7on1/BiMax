@@ -1,0 +1,83 @@
+diff --git a/src/migrator.mjs b/src/migrator.mjs
+index 4faf184..b64c8a8 100644
+--- a/src/migrator.mjs
++++ b/src/migrator.mjs
+@@ -4,20 +4,32 @@ function invalid(message) {
+ 
+ export function migrateSession(record) {
+   if (!record || typeof record !== 'object') invalid('expected an object');
+-  if (record.version === 2) return record;
++  if (record.version === 2) {
++    // Return a deep clone to ensure no mutation of caller-owned nested values
++    return JSON.parse(JSON.stringify(record));
++  }
+   if (record.version !== 1) invalid('unsupported version');
+   if (!record.id || !record.user || !record.startedAt || !Array.isArray(record.turns)) {
+     invalid('missing required v1 fields');
+   }
+ 
+-  // BUG: this mutates the caller and discards metadata while translating the schema.
+-  record.version = 2;
+-  record.owner = { id: record.user };
+-  record.createdAt = record.startedAt;
+-  record.messages = record.turns.map(turn => ({ role: turn.role, content: turn.text }));
+-  record.metadata = {};
+-  delete record.user;
+-  delete record.startedAt;
+-  delete record.turns;
+-  return record;
+-}
++  // Collect unknown top-level fields (everything except version, id, user, startedAt, turns, metadata)
++  const { version, id, user, startedAt, turns, metadata, ...rest } = record;
++
++  // Migrate turns to messages, preserving unknown fields in each turn
++  const messages = turns.map(turn => {
++    const { role, text, ...turnRest } = turn;
++    return { role, content: text, ...turnRest };
++  });
++
++  // Build v2 record: preserve metadata and unknown top-level fields
++  return {
++    version: 2,
++    id,
++    owner: { id: user },
++    createdAt: startedAt,
++    messages,
++    ...(metadata !== undefined ? { metadata } : {}),
++    ...rest,
++  };
++}
+\ No newline at end of file
+diff --git a/src/summary.mjs b/src/summary.mjs
+index 36edd27..45e7fde 100644
+--- a/src/summary.mjs
++++ b/src/summary.mjs
+@@ -1,14 +1,16 @@
+ import { migrateSession } from './migrator.mjs';
+ 
+ export function summarizeSessions(records) {
+-  // BUG: sorting the caller's array violates the public purity contract.
+-  return records.sort((a, b) => a.startedAt.localeCompare(b.startedAt)).map(record => {
+-    const session = migrateSession(record);
+-    return {
+-      id: session.id,
+-      ownerId: session.owner.id,
+-      createdAt: session.createdAt,
+-      messageCount: session.messages.length,
+-    };
+-  });
+-}
++  // Create a new array to avoid mutating the caller's array
++  const migrated = records.map(record => migrateSession(record));
++  // Sort by createdAt then id, without mutating the original
++  return [...migrated].sort((a, b) => {
++    const cmp = a.createdAt.localeCompare(b.createdAt);
++    return cmp !== 0 ? cmp : a.id.localeCompare(b.id);
++  }).map(session => ({
++    id: session.id,
++    ownerId: session.owner.id,
++    createdAt: session.createdAt,
++    messageCount: session.messages.length,
++  }));
++}
+\ No newline at end of file

@@ -274,6 +274,7 @@ export function installBridge(fixture) {
     },
     git: {
       status: async () => H.fixture.git.status,
+      browse: async () => H.fixture.git.browser ?? null,
       diff: async () => H.fixture.git.diff,
       branches: async () => ({ current: H.fixture.git.status?.branch ?? '', all: [] }),
       log: async () => [],

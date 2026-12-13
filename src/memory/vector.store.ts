@@ -568,6 +568,31 @@ export class VectorStore {
     const relevance = options.requireRelevantEvidence ? recallQueryEvidence(query) : null;
     if (relevance && !relevance.hasTerms) return [];
     const lexicalEligible = (text: string): boolean => minScore <= 0 || lexicalRelevance(query, text) >= minScore;
+    // Tag scoping happens BEFORE depth is consumed (see SearchOptions) — filtering after
+    // truncation quietly returns fewer results than asked for whenever unscoped documents rank
+    // higher, which reads to the caller as "the memory doesn't exist".
+    const tagSet = options.tags?.length ? new Set(options.tags) : null;
+    const exclSet = options.excludeTags?.length ? new Set(options.excludeTags) : null;
+    const docAllowed = (doc: VectorDocument | undefined): boolean => {
+      if (!doc) return false;
+      const tags = doc.metadata?.tags ?? [];
+      if (tagSet && !tags.some((t) => tagSet.has(t))) return false;
+      if (exclSet && tags.some((t) => exclSet.has(t))) return false;
+      if (options.where && !options.where(tags)) return false;
+      return true;
+    };
+    // Do not send a request to a remote service when this scope has no memories.
+    // Recheck the scope below because the store may change during embedding.
+    if (this.embeddings && mode !== 'lexical') {
+      const eligible = await this.rwMutex.runExclusive(async () => {
+        await this.loadStore(true);
+        return this.store.some(docAllowed);
+      });
+      if (!eligible) {
+        this.mode = { lexical: true, dense: false, reranked: false };
+        return [];
+      }
+    }
     const queryVector = this.embeddings && mode !== 'lexical'
       ? (await this.embeddings.embed([query], 'query').catch(() => null))?.[0] ?? null
       : null;
@@ -585,19 +610,6 @@ export class VectorStore {
       if (!this.store.length) return null;
       this.rebuildIndex();
 
-      // Tag scoping happens BEFORE depth is consumed (see SearchOptions) — filtering after
-      // truncation quietly returns fewer results than asked for whenever unscoped documents rank
-      // higher, which reads to the caller as "the memory doesn't exist".
-      const tagSet = options.tags?.length ? new Set(options.tags) : null;
-      const exclSet = options.excludeTags?.length ? new Set(options.excludeTags) : null;
-      const docAllowed = (doc: VectorDocument | undefined): boolean => {
-        if (!doc) return false;
-        const tags = doc.metadata?.tags ?? [];
-        if (tagSet && !tags.some((t) => tagSet.has(t))) return false;
-        if (exclSet && tags.some((t) => exclSet.has(t))) return false;
-        if (options.where && !options.where(tags)) return false;
-        return true;
-      };
       const allowed = (chunkId: string): boolean => docAllowed(this.ownerOf(chunkId));
 
       // Deeper than `limit` on purpose: fusion can only promote a candidate that appears in a list,

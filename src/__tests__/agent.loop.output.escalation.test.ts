@@ -1,3 +1,4 @@
+import { trackTurnEvidence } from '../protocol/turn.evidence';
 import { AgentLoop } from '../core/agent.loop';
 import { ChatEvent, ChatOptions, LLMProvider, Message } from '../core/llm.provider';
 import { ToolRegistry } from '../tools/tool.registry';
@@ -57,14 +58,17 @@ describe('AgentLoop — scoped pure-reasoning output escalation', () => {
       },
     };
 
-    const output = await run(new AgentLoop(llm, new ToolRegistry(), null as any));
+    const evidence = trackTurnEvidence(Date.now());
+    let output: string;
+    try {
+      output = await run(new AgentLoop(llm, new ToolRegistry(), null as any));
+      expect(evidence.failed).toBe(true);
+    } finally { evidence.dispose(); }
     const effectiveBudgets = requestedBudgets.map(budget => budget ?? llm.maxTokens);
 
-    // Three escalation retries are allowed: the third is capped at 16k rather than exceeding it.
-    // One existing bounded continuation then runs at the configured default before giving up.
-    expect(effectiveBudgets).toEqual([4096, 8192, 16384, 16384, 4096]);
-    expect(Math.max(...effectiveBudgets)).toBe(16384);
-    expect(calls).toBe(5);
+    // An empty cutoff at the ceiling has no visible answer to stitch.
+    expect(effectiveBudgets).toEqual([4096, 8192, 16384]);
+    expect(calls).toBe(3);
     expect(output).toContain('response hit the max output limit');
   });
 
@@ -140,6 +144,26 @@ describe('AgentLoop — scoped pure-reasoning output escalation', () => {
       typeof message.content === 'string' &&
       message.content.includes('Continue from exactly where it stopped'),
     )).toBe(true);
+  });
+
+  it('keeps the larger reservation across throttling without spending the last work round', async () => {
+    const budgets: (number | undefined)[] = [];
+    const llm: BudgetedProvider = {
+      maxTokens: 4096,
+      async *chat(_messages, options) {
+        budgets.push(options.maxTokens);
+        if (budgets.length === 1) yield* pureReasoningTruncation();
+        else if (budgets.length === 2)
+          yield {type: 'error', message: 'throttled', status: 429, recoverable: true, kind: 'transient', retryAfterSecs: 0};
+        else {
+          yield {type: 'token', text: 'Finished on the final round.'};
+          yield {type: 'done'};
+        }
+      },
+    };
+    const output = await run(new AgentLoop(llm, new ToolRegistry()), 1);
+    expect(output).toBe('Finished on the final round.');
+    expect(budgets).toEqual([undefined, 8192, 8192]);
   });
 });
 

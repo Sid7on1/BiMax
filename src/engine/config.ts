@@ -77,7 +77,7 @@ export interface EngineConfig {
   // run may take in minutes (0: no limit). BIMAX_TASK_MAX_RETRIES / BIMAX_TASK_MAX_MINUTES override them per engine.
   taskCheckRetries: number;
   taskMaxMinutes: number;
-  // Spending (N6), set in Settings. Unset means the older sources decide: MAX_DAILY_SPEND (default $5) and the
+  // Spending (N6), set in Settings. Unset means the older sources decide: MAX_DAILY_SPEND (off by default in Mac threads) and the
   // desktop's per-Thread share. When set, they win over those, because Settings is the one the user can see.
   spendDailyCapUsd?: number;
   spendTaskShareUsd?: number;

@@ -1,6 +1,7 @@
 import { IGovernor } from '../../core/interfaces';
 import { getOutcomeManager } from '../../outcome/outcome.manager';
 import { CriterionStatus, EvidenceKind, OutcomeTaskStatus } from '../../outcome/outcome.model';
+import { outcomeError } from '../outcome';
 import { buildTool } from '../tool.factory';
 
 interface OutcomeArgs {
@@ -161,8 +162,15 @@ export const createOutcomeTool = (governor: IGovernor) => buildTool({
   },
   execute: async (args: OutcomeArgs) => {
     const manager = getOutcomeManager();
+    // Refuse unmet preconditions before any side effect. Throwing after
+    // checkpoint admission would leave an unconfirmed operation on disk.
+    if (args.action !== 'define' && args.action !== 'status' && args.action !== 'schedule' && !manager.hasContract()) {
+      return outcomeError('invalid_args', 'No outcome contract is active.');
+    }
     switch (args.action) {
       case 'define':
+        if (!args.objective?.trim()) return outcomeError('invalid_args', 'Outcome objective is required.');
+        if (!args.criteria?.length) return outcomeError('invalid_args', 'At least one acceptance criterion is required.');
         manager.define(args.objective || '', (args.criteria || []).map(c => ({
           id: c.id, description: c.description, required: c.required, verification: c.verification, files: c.files,
           requiresFreshEvidence: c.requires_fresh_evidence,

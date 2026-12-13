@@ -129,8 +129,12 @@ export function useEngine() {
   }, []);
 
   const setControls = useCallback((controls: Omit<ControlsMsg, 't'>) => {
-    window.bimax.send({ t: 'controls', ...controls });
-  }, []);
+    const pending = store.getState().request as { id: number; approvalToken?: string } | null;
+    window.bimax.send({ t: 'controls', ...controls,
+      ...(controls.autonomy === 'auto' && pending?.approvalToken
+        ? { reconsiderId: pending.id, approvalToken: pending.approvalToken } : {}),
+    });
+  }, [store]);
 
   // Chrome-initiated commands (/mode, /clear, palette executions): straight to the engine, no
   // local user bubble — the engine's own messages/status are the feedback.

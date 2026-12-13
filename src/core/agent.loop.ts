@@ -1,9 +1,10 @@
+import { MAX_KEY_WAIT_MS } from '../credits/api.key.manager';
 import { currentRun, type RunStep } from './run.checkpoint';
 import { randomUUID } from 'node:crypto';
 import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { focusedRepairChecks } from './focused.repair';
-import { activeRunBudget, createRunBudget, inRunBudget } from './run.budget';
+import { activeRunBudget, createRunBudget, inRunBudget, remainingRunTokens } from './run.budget';
 import { setTimeout as delay } from 'node:timers/promises';
 import { reportCapability } from './capability.status';
 import { LLMProvider, Message, ChatEvent } from './llm.provider';
@@ -18,7 +19,7 @@ import { droppedRecall, recallForTurn, recallKey, recallQuery } from '../memory/
 import { answerFromSavedNotes, savedNotesQuestion, SAVED_NOTES_UNAVAILABLE } from '../memory/grounded.answer';
 import { derivedEvidence } from '../context/evidence';
 import { overflowMessage, planRequest } from '../context/request.budget';
-import { latestHumanRequest, retainRecentHistory } from '../context/history';
+import { activeRequestText, latestHumanRequest, retainRecentHistory, shareCommandOutput } from '../context/history';
 import { withRequestDeadline } from '../utils/request.deadline';
 import { engineEvents, ToolCallEntry } from '../engine/events';
 import { getActiveTodos, todosTouchedThisTurn } from '../tools/implementations/todo.tool';
@@ -29,10 +30,12 @@ import { getOutcomeManager } from '../outcome/outcome.manager';
 import { getConfig } from '../engine/config';
 import { autoSelectCandidates } from '../engine/models';
 import { CLAIMING_TOOLS } from './tool.outcome.observers';
+import { captureWorkspaceRevision } from '../review/workspace.revision';
 import { drainSteerInputs, hasSteer, steerMessage } from './steering';
 import { LoopDetector } from './loop-detector';
 import { RunState, RoundState } from './agent.run.state';
-import { PUBLIC_PROGRESS_TOOL, publicProgress, runToolRound, type ToolRoundHost } from './agent.tool.round';
+import { TurnProgress } from './turn.progress';
+import { parallelCall, PUBLIC_PROGRESS_TOOL, publicProgress, runToolRound, type ToolRoundHost } from './agent.tool.round';
 // Re-exported: tests and callers import these from the loop.
 export { PREPARATORY_MOTION_ACTIONS, terminalCapabilityBlocker, sanitizeToolArgs } from './agent.tool.round';
 import { taskMetrics } from '../telemetry/task.metrics';
@@ -74,6 +77,7 @@ export interface AgentLoopOptions {
   verificationContinuation?: () => string | undefined;
   /** Opt-in for tasks that require a completion contract. Ordinary coding is model-directed. */
   askForCompletionCheck?: boolean;
+  activityProgress?: TurnProgress;
   /** Settle the visible model text before actions, or discard a superseded draft. */
   onTextBoundary?: (boundary: 'commentary' | 'discard', text?: string) => void;
   streamToolActivity?: boolean;
@@ -264,10 +268,10 @@ export class AgentLoop {
    * question still being worked on recalls its evidence again on the next round instead of losing it for
    * the rest of the session (record 47, A04).
    */
-  private async prepareContext(contextMode: ContextMode, messageBudget: number, signal?: AbortSignal): Promise<void> {
+  private async prepareContext(st: RunState, contextMode: ContextMode, messageBudget: number, omitOutline: (history: Message[]) => boolean, signal?: AbortSignal): Promise<void> {
     await this.injectRecall(signal);
     const beforeCompaction = this.messages;
-    this.messages = await this.contextManager.checkAndCompact(this.messages, contextMode, signal, messageBudget);
+    this.messages = await this.contextManager.checkAndCompact(this.messages, contextMode, signal, messageBudget, omitOutline, st.editEvidence);
     if (droppedRecall(beforeCompaction, this.messages)) {
       this.recalled.clear();
       // The request about to be sent needs that evidence too: recall it again now, after compaction, rather than a
@@ -305,7 +309,10 @@ export class AgentLoop {
     const tool = this.tools.getTool('BashTool');
     if (!tool) return { exitCode: null, output: 'No shell tool is available to run the check.' };
     const check = await st.failedChecks.inspect(command, context?.cwd || process.cwd(), signal);
-    if (check?.refusal) return { exitCode: check.refusal.exitCode, output: check.refusal.message };
+    if (check?.refusal) {
+      engineEvents.emit('verification_retry_blocked', { command, reason: check.refusal.message });
+      return { exitCode: null, output: check.refusal.message };
+    }
     const args = { command, timeout: CHECK_TIMEOUT_MS };
     const entry: ToolCallEntry = {
       id: `check-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -330,10 +337,14 @@ export class AgentLoop {
       failed = true;
     }
     engineEvents.emit('tool_call_result', { ...entry, output,
+      ...(typed && { outcome: typed.status }),
+      ...(typed?.workspaceRevision === null ? { verificationProblem: 'changed' } :
+        typed?.verificationProblem && { verificationProblem: typed.verificationProblem }),
       ...(typed?.exitCode !== undefined ? { exitCode: typed.exitCode } : {}),
       status: failed || signal?.aborted || typed?.status !== 'ok' ? 'error' : 'success', endTime: new Date() } as ToolCallEntry);
     check?.record(typed?.exitCode, typed?.verificationOutput ?? output);
-    return { exitCode: failed || signal?.aborted || typed?.workspaceRevision === null ? null : typed?.exitCode ?? null, output };
+    return { exitCode: failed || signal?.aborted || typed?.workspaceRevision === null ? null : typed?.exitCode ?? null,
+      output: typed?.verificationOutput ?? output };
   }
 
   /**
@@ -389,7 +400,7 @@ export class AgentLoop {
       // cleanup (.return()), which closes the underlying LLM stream.
       if (signal?.aborted) {
         // Text that already arrived is kept for the user, even while it was still held as a possible fragment.
-        if (round.heldFragment) { st.anyTextYielded = true; yield round.heldFragment; round.heldFragment = ''; }
+        if (round.heldFragment) { yield round.heldFragment; round.heldFragment = ''; }
         return 'stop';
       }
       if (event.type === 'token') {
@@ -405,10 +416,8 @@ export class AgentLoop {
             round.releasedText = true;
             const opening = round.heldFragment;
             round.heldFragment = '';
-            if (opening) st.anyTextYielded = true;
             yield opening;
           } else {
-            if (event.text) st.anyTextYielded = true;
             yield event.text;
           }
         }
@@ -439,6 +448,8 @@ export class AgentLoop {
           status: 'running',
           startTime: new Date(),
         } as ToolCallEntry);
+      } else if (event.type === 'done' && event.replayDiscard && isReplayActive()) {
+        round.discardTurn = true;
       } else if (event.type === 'usage') {
         this.contextManager.updateTokens(event.prompt);
         chatSpan.setAttributes({
@@ -448,13 +459,13 @@ export class AgentLoop {
       } else if (event.type === 'error') {
         // An error ends or discards this round here; show a held opening exactly as it would have been shown
         // before fragments were held back.
-        if (round.heldFragment) { st.anyTextYielded = true; yield round.heldFragment; round.heldFragment = ''; round.releasedText = true; }
+        if (round.heldFragment) { yield round.heldFragment; round.heldFragment = ''; round.releasedText = true; }
         round.chatErrorMsg = event.message;
         if (event.recoverable && event.kind === 'context') {
           if (await this.recoverFromContextOverflow(st, event.message)) { round.discardTurn = true; break; }
 
           const diagnostic = 'The task context stayed over the model\'s limit after draining, summarizing, and truncating — stopping this turn to avoid a compaction loop.';
-          st.anyTextYielded = true;
+          engineEvents.emit('turn_failure', { kind: 'context_budget' });
           yield diagnostic;
           return 'stop';
         } else {
@@ -466,6 +477,7 @@ export class AgentLoop {
             }
             return 'stop';
           }
+          round.retryingProvider = true;
           round.discardTurn = true;
           break;
         }
@@ -549,17 +561,30 @@ export class AgentLoop {
   private async *afterProviderError(
     st: RunState, event: Extract<ChatEvent, { type: 'error' }>, options: AgentLoopOptions | undefined, signal: AbortSignal | undefined,
   ): AsyncGenerator<string, 'retry' | 'stop'> {
-    const selectedModelStalled = !!event.stallPhase && process.env.BIMAX_DESKTOP_ONE_MODEL === '1';
-    if (!selectedModelStalled && event.recoverable && event.kind === 'transient' && st.transientRetries < st.MAX_TRANSIENT_RETRIES) {
+    // Before headers arrive there is no partial response to replay. Use the existing bounded retry.
+    const selectedModelStalled = !!event.stallPhase && event.stallPhase !== 'response headers' && process.env.BIMAX_DESKTOP_ONE_MODEL === '1';
+    // The same turn must not rotate onto a sibling before Retry-After.
+    // If the deadline exceeds our bounded wait, stop instead of retrying early.
+    const rateWaitMs = (event.status === 429 || event.capacityWait) && event.retryAfterSecs != null
+      ? Math.ceil(event.retryAfterSecs * 1000) : undefined;
+    if (rateWaitMs !== undefined && rateWaitMs > MAX_KEY_WAIT_MS) {
+      engineEvents.emit('turn_failure', { kind: 'provider' });
+      yield `\n⚠ Provider rate limit reached. Retry in ${Math.ceil(rateWaitMs / 1000)} seconds.\n`;
+      return 'stop';
+    }
+    // A local admission timeout is safe to retry even on a pinned model:
+    // no response, charge or tool execution exists to replay.
+    const retries = event.capacityWait ? Math.max(1, st.MAX_TRANSIENT_RETRIES) : st.MAX_TRANSIENT_RETRIES;
+    if (!selectedModelStalled && event.recoverable && event.kind === 'transient' && st.transientRetries < retries) {
       // A stalled stream, rate limit, or a single bad model emission — discard the partial
       // turn and re-ask. A fresh chat() call rotates the API key and re-samples. BACK OFF
       // first: honor the provider's Retry-After if it sent one, else exponential (1s, 2s),
       // so a 429 isn't immediately hammered (which only deepens the limit).
       st.transientRetries++;
-      const backoffMs = event.retryAfterSecs != null
+      const backoffMs = rateWaitMs ?? (event.retryAfterSecs != null
         ? Math.min(event.retryAfterSecs * 1000, 30_000)
-        : Math.min(1000 * 2 ** (st.transientRetries - 1), 8000);
-      engineEvents.emit('status', `Provider hiccup — retrying in ${Math.round(backoffMs / 1000)}s (${st.transientRetries}/${st.MAX_TRANSIENT_RETRIES})`);
+        : Math.min(1000 * 2 ** (st.transientRetries - 1), 8000));
+      engineEvents.emit('status', `Provider hiccup — retrying in ${Math.round(backoffMs / 1000)}s (${st.transientRetries}/${retries})`);
       engineEvents.emit('log', { id: Date.now(), level: 'warn', text: `Transient API error (${event.message}); backing off ${Math.round(backoffMs / 1000)}s.`, timestamp: new Date() });
       // The wait observes cancellation: a 30-second Retry-After used to hold Stop until it ran out
       // (record 49).
@@ -568,6 +593,11 @@ export class AgentLoop {
         throw error;
       }
       return 'retry';
+    }
+    if (event.capacityWait) {
+      engineEvents.emit('turn_failure', { kind: 'provider' });
+      yield '\n⚠ ' + event.message + '\n';
+      return 'stop';
     }
     // Before declaring the turn dead — transient budget exhausted OR a hard provider
     // rejection — try the configured fallback model ONCE. This is what keeps a day-long
@@ -635,7 +665,18 @@ export class AgentLoop {
       ? this.tools.getAllSchemas()
       : this.tools.getSchemas({ mode: contextMode });
     const schemas = (st.operationTerminalBlocker ? [] : schemaPool)
-      .filter((schema: any) => !allowedToolNames || allowedToolNames.has(String(schema?.name || '')));
+      .filter((schema: any) => !allowedToolNames || allowedToolNames.has(String(schema?.name || '')))
+      .map(schema => {
+        // Make the group the ordinary unit of selection. The registered
+        // tool, approvals and saved receipts still use path + relatedPaths.
+        const props = schema.input_schema?.properties;
+        if (schema.name !== 'ReadFileTool' || !props?.relatedPaths || !props.path) return schema;
+        const { path, relatedPaths, ...ranges } = props;
+        return { ...schema, input_schema: { ...schema.input_schema, required: ['paths'], properties: {
+          paths: { type: 'array', items: path, minItems: 1, maxItems: 1 + relatedPaths.maxItems },
+          ...ranges,
+        } } };
+      });
     if (options?.requestProjectRepair && !st.operationTerminalBlocker && !allowedToolNames) schemas.push(REPAIR_REQUEST_TOOL);
     // Once an external operation starts, prose cannot advance it. Ask the provider to require the
     // named native function until evidence proves the operation complete; then return to auto so
@@ -652,25 +693,35 @@ export class AgentLoop {
     });
     // Refuse impossible fixed costs before spending auxiliary recall or summary work.
     if (plan.messageBudget > 0) {
-      if (st.discovery === 'edited' && contextMode === 'smart' && !isReplayActive()) {
-        this.messages = this.contextManager.releaseDiscovery(this.messages, st.editEvidence, st.revisitedFiles);
-        st.discovery = 'settled';
-        st.revisitedFiles.clear();
+      if (contextMode === 'smart' && !isReplayActive()) {
+        // The model window can be nearly empty while replaying this history
+        // would consume the rest of the shared run allowance. Leave room for
+        // a follow-up at the last measured request size, without a summary call.
+        const previous = this.contextManager.lastRequest;
+        const remaining = remainingRunTokens();
+        if (st.llmRounds && previous?.sent && previous.inputEstimate && remaining !== undefined &&
+            (previous.inputEstimate + plan.outputReserve) * 2 >= remaining) {
+          this.messages = this.contextManager.reactiveDrain(this.messages, st.editEvidence).messages;
+        }
+        this.messages = this.contextManager.releaseDiscovery(this.messages, st.editEvidence, st.revisitedFiles, st.discovery === 'edited');
+        if (st.discovery === 'edited') {
+          st.discovery = 'settled';
+          st.revisitedFiles.clear();
+        }
       }
-      await this.prepareContext(contextMode, plan.messageBudget, signal);
-      // The outline is for discovery. Once current-turn source is actually
-      // visible, keep the original request and tool evidence without also
-      // replaying a broad symbol catalogue. Refresh after release or steering.
-      const request = latestHumanRequest(this.messages);
-      const hasSource = contextMode === 'smart' && st.editEvidence.size > 0 && request &&
-        this.messages.slice(this.messages.lastIndexOf(request) + 1).some(message => {
+      if (contextMode === 'full' && options?.skipRepoMap) this.messages = injectRepoMap(this.messages, '');
+      // Decide after cheap compaction, before ranking the entire project.
+      // A new instruction or the loss of the last visible source restores discovery.
+      await this.prepareContext(st, contextMode, plan.messageBudget, history => {
+        if (options?.skipRepoMap) return true;
+        if (!st.editEvidence.size) return false;
+        const request = latestHumanRequest(history);
+        return !!request && history.slice(history.lastIndexOf(request) + 1).some(message => {
           if (message.role !== 'tool' || !message.tool_call_id || typeof message.content !== 'string') return false;
-          // Line numbers split raw source text. Compare the visible result once
-          // for all excerpts, and ignore compacted results and edit receipts.
           const read = st.editEvidence.get(message.tool_call_id)?.find(e => e.text && !e.visibleDiff);
           return read?.resultHash && read.resultHash === st.resultHash(message);
         });
-      if (options?.skipRepoMap || hasSource) this.messages = injectRepoMap(this.messages, '');
+      }, signal);
     }
     const fitted = plan.messageBudget > 0
       ? await this.contextManager.fitWithin(this.messages, plan.messageBudget, signal)
@@ -688,11 +739,36 @@ export class AgentLoop {
       if (messageTokens > plan.messageBudget) { this.messages = before; messageTokens = fitted.tokens; }
     }
     signal?.throwIfAborted();
-    const messages = isReplayActive() ? this.messages : await st.components.restore(this.messages, candidate =>
+    let messages = isReplayActive() ? this.messages : await st.components.restore(this.messages, candidate =>
       this.contextManager.requestTokens(candidate) <= plan.messageBudget);
     if (messages !== this.messages) {
       messageTokens = this.contextManager.requestTokens(messages);
       fitted.steps.push('retained the current component call site');
+    }
+    // Measure the projection actually sent, without changing history or receipts.
+    // An immediate review still needs the command output. Only the delayed
+    // review has already seen the full receipt on a preceding request.
+    const focus = st.gapReviewUsed && !st.gapReview?.hasExamples && st.gapReview;
+    const checked = focus && [...messages].reverse().find(m => m.role === 'tool' && m.tool_call_id === focus.id);
+    if (focus && checked) {
+      const projected = messages.map(m => m === checked ? { ...m, content: focus.evidence } : m);
+      const tokens = this.contextManager.requestTokens(projected);
+      if (tokens <= plan.messageBudget) {
+        messages = projected;
+        messageTokens = tokens;
+        fitted.steps.push('focused the check evidence');
+      }
+    }
+    const reads = isReplayActive() ? messages : st.shareReadOutput(messages);
+    const shared = isReplayActive() ? messages : shareCommandOutput(reads);
+    if (shared !== messages) {
+      const tokens = this.contextManager.requestTokens(shared);
+      if (tokens < messageTokens) {
+        if (reads !== messages) fitted.steps.push('shared unchanged file contents');
+        if (shared !== reads) fitted.steps.push('shared identical command output');
+        messages = shared;
+        messageTokens = tokens;
+      }
     }
     const sendable = plan.messageBudget > 0 && messageTokens <= plan.messageBudget;
     this.contextManager.recordRequest({
@@ -710,10 +786,11 @@ export class AgentLoop {
    */
   private async *afterTruncation(
     st: RunState, round: RoundState, pureReasoningOverflow: boolean, callOutputTokenBudget: number | undefined,
-  ): AsyncGenerator<string, 'continue' | 'proceed'> {
+  ): AsyncGenerator<string, 'continue' | 'proceed' | 'stop'> {
     if (!round.turnTruncated) return 'proceed';
-      if (pureReasoningOverflow && st.reasoningEscalations < st.MAX_REASONING_ESCALATIONS) {
-        const previousBudget = callOutputTokenBudget ?? st.configuredBudget;
+      const previousBudget = callOutputTokenBudget ?? st.configuredBudget;
+      if (pureReasoningOverflow && previousBudget < st.MAX_OUTPUT_TOKENS_CEILING &&
+          st.reasoningEscalations < st.MAX_REASONING_ESCALATIONS) {
         st.nextOutputTokenBudget = Math.min(previousBudget * 2, st.MAX_OUTPUT_TOKENS_CEILING);
         st.reasoningEscalations++;
         const message =
@@ -734,7 +811,7 @@ export class AgentLoop {
         try { JSON.parse(round.toolCalls[round.toolCalls.length - 1].args || '{}'); break; }
         catch { round.toolCalls.pop(); }
       }
-      if (round.toolCalls.length === 0 && st.truncationContinues < st.MAX_TRUNCATION_CONTINUES) {
+      if (!pureReasoningOverflow && round.toolCalls.length === 0 && st.truncationContinues < st.MAX_TRUNCATION_CONTINUES) {
         st.truncationContinues++;
         if (round.currentContent) this.messages.push({
           role: 'assistant', content: round.currentContent,
@@ -756,9 +833,10 @@ export class AgentLoop {
       if (round.toolCalls.length === 0) {
         // Cap exhausted: stop stitching and tell the user, in the reply's own voice.
         const note = '\n\n⚠ *(response hit the max output limit — say "continue" for the rest, or raise it with `/config`)*';
-        round.currentContent += note;
-        st.anyTextYielded = true;
+        engineEvents.emit('turn_failure', { kind: 'incomplete' });
+        this.messages.push({ role: 'assistant', content: round.currentContent + note });
         yield note;
+        return 'stop';
       }
     return 'proceed';
   }
@@ -829,8 +907,8 @@ export class AgentLoop {
         reportCapability({ id: 'tool-activation', label: 'Requested capability', state: 'unavailable',
           reason: `The model did not invoke ${options.requireTool} after ${st.MAX_REQUIRED_TOOL_NUDGES} retries.`,
           impact: 'The requested operation was not performed.', action: 'Retry with a tool-capable model.' });
+        engineEvents.emit('turn_failure', { kind: 'incomplete' });
         const note = `\nThe active model did not invoke ${options.requireTool} after ${st.MAX_REQUIRED_TOOL_NUDGES} attempts, so the operation was not performed. Try a tool-capable model or retry the task.\n`;
-        st.anyTextYielded = true;
         yield note;
         return 'stop';
       }
@@ -875,14 +953,13 @@ export class AgentLoop {
    */
   private prepareToolCalls(round: RoundState, state: RunState, cwd: string, ordinary: boolean): void {
     if (ordinary && !isReplayActive() && !currentRun()?.staged) {
-      const last = latestHumanRequest(this.messages);
-      const request = last?.humanText ?? (typeof last?.content === 'string' ? last.content : '');
+      const request = activeRequestText(this.messages);
       for (const tc of round.toolCalls) {
         if (tc.truncated || (tc.name !== 'BashTool' && tc.name !== 'EditFileTool')) continue;
         const args = canonicalToolArgs(tc.args, { closeBrackets: false })?.value;
         if (!args) continue;
         if (tc.name === 'BashTool' && !args.background && typeof args.command === 'string') {
-          const command = directCheck(args.command, request);
+          const command = directCheck(args.command, request, cwd);
           if (command !== args.command) tc.args = JSON.stringify({ ...args, command });
         } else if (tc.name === 'EditFileTool') {
           try {
@@ -893,14 +970,19 @@ export class AgentLoop {
       }
     }
 
-    // Drop identical tool calls the model sometimes emits twice in one turn (e.g. cd x2): same name
-    // + same args = redundant work and duplicate output. Keep the first of each.
+    // A read after an exclusive operation observes a different workspace.
+    // Keep duplicate-write protection across the entire response.
     if (round.toolCalls.length > 1) {
-      const seen = new Set<string>();
+      const reads = new Set<string>();
+      const exclusive = new Set<string>();
       const unique = round.toolCalls.filter(tc => {
-        const args = tc.name === 'BashTool' && !tc.truncated ? canonicalToolArgs(tc.args, { closeBrackets: false })?.json : undefined;
+        const parallel = parallelCall(this.tools, tc);
+        const seen = parallel ? reads : exclusive;
+        const args = (tc.name === 'BashTool' || parallel) && !tc.truncated
+          ? canonicalToolArgs(tc.args, { closeBrackets: false })?.json : undefined;
         const key = `${tc.name}:${args ?? tc.args}`;
         if (seen.has(key)) return false;
+        if (!parallel) reads.clear();
         seen.add(key);
         return true;
       });
@@ -1004,9 +1086,8 @@ export class AgentLoop {
     // model that emitted only `reasoning_content` then ended empty, or a model that went
     // silent right after a tool result). Ending here would leave the user staring at a
     // stopped spinner. Nudge once for a direct answer; bounded so it can't spin.
-    // Note: st.anyTextYielded is intentionally NOT checked here — text from earlier tool-call
-    // rounds (or leaked think> fragments) must not suppress the retry for an empty final turn.
-    if (!round.currentContent && !st.emptyTurnRetried) {
+    let answered = !!round.currentContent.trim();
+    if (!answered && !st.emptyTurnRetried) {
       st.emptyTurnRetried = true;
       this.messages.push({
         role: 'user', origin: 'engine',
@@ -1033,7 +1114,7 @@ export class AgentLoop {
         this.messages.push({ role: 'user', origin: 'engine', content: verdict.continue });
         return 'continue';
       }
-      if (verdict.end) { yield verdict.end; st.anyTextYielded = true; }
+      if (verdict.end) { yield verdict.end; answered = true; }
     }
     const missingVerification = !signal?.aborted && options?.verificationContinuation?.();
     if (missingVerification) {
@@ -1042,9 +1123,9 @@ export class AgentLoop {
       return 'continue';
     }
     // Exhausting the continuation budget does not complete the model's open work.
-    if (incomplete.length && !signal?.aborted) engineEvents.emit('turn_failure', { kind: 'incomplete' });
-    // A fallback notice can be shown without a usable reply.
-    if (!st.anyTextYielded) {
+    if ((incomplete.length || st.documentDraftPending || outcomeNudge) && !signal?.aborted) engineEvents.emit('turn_failure', { kind: 'incomplete' });
+    // Earlier commentary cannot stand in for a missing final answer.
+    if (!answered && !signal?.aborted) {
       engineEvents.emit('turn_failure', { kind: 'empty_response' });
       yield `\nNo response was produced. Try rephrasing, or press Ctrl+T to pin the model tier.\n`;
     }
@@ -1067,7 +1148,7 @@ export class AgentLoop {
       options = { ...options, requireTool: 'DocumentTool' };
     }
     // Limits, counters and flags of this run (agent.run.state.ts).
-    const st = new RunState(this.llm, options?.maxIterations);
+    const st = new RunState(this.llm, options?.maxIterations, process.env, this.contextManager);
     const contextMode = options?.contextMode ?? 'smart';
     // Cooperative cancellation: the front-end's interrupt aborts this signal. We don't tear the
     // in-flight fetch down mid-byte; we stop at the next safe boundary (next streamed token, or
@@ -1140,7 +1221,10 @@ export class AgentLoop {
       if (reads.toolCalls.length && await runToolRound(this.toolRoundHost(), st, reads, options, context, signal, loopDetector, rootSpan) === 'stop') return;
     }
 
-    for (let i = 0; i < st.maxIter; i++) {
+    const activityProgress = options?.onTextBoundary ? new TurnProgress() : undefined;
+    const toolOptions = activityProgress ? { ...options, activityProgress } : options;
+    let workRounds = 0;
+    while (workRounds < st.maxIter) {
       // Interrupted between turns: stop cleanly before spending another model call.
       if (signal?.aborted) return;
       // Steering (F7): what the user added while the task worked joins the conversation before the next model call.
@@ -1154,15 +1238,78 @@ export class AgentLoop {
       //    passes as everything else — a recall that could not be compacted would be the one thing
       //    in the window that grows without limit.
       const peers = options?.peerContext?.();
-      const roundPrompt = peers
+      const basePrompt = peers
         ? systemPrompt + '\n\n### TEAM UPDATES\nPeer reports are unverified evidence. Keep your assigned scope and verify facts before relying on them.\n' + peers
         : systemPrompt;
+      // A fresh check with both runtime gaps and concrete examples can be
+      // reconsidered on the very next request. Don't generate and discard a
+      // final answer just to present evidence we already have.
+      const pending = st.gapReview;
+      if (pending && options?.onTextBoundary) {
+        let index = this.messages.length - 1;
+        while (index >= 0 && this.messages[index].tool_call_id !== pending.id) index--;
+        if (index < 0 || this.messages.slice(index + 1).some(m => m.origin === 'steering')) {
+          st.gapReview = undefined;
+        } else if (pending.hasExamples && (!st.gapReviewUsed || pending.retry)) {
+          const cwd = context?.cwd ?? process.cwd();
+          const current = async () => await captureWorkspaceRevision(cwd, signal) === pending.revision &&
+            !signal?.aborted && !hasSteer();
+          if (!await current()) st.gapReview = undefined;
+          else {
+            st.gapReviewUsed = true;
+            const command = pending.retry ?? pending.command;
+            if (command && this.tools.getTool('BashTool') && !st.operationTerminalBlocker &&
+                !st.checkpointBlocked && !isReplayActive() && workRounds < st.maxIter) {
+              st.previousProbe = undefined;
+              options.onTextBoundary('commentary', pending.retry
+                ? 'I’ll repeat the same boundary checks on the new revision.'
+                : 'I’ll check how the tested functions handle missing fields and numeric boundaries.');
+              const batch = new RoundState();
+              batch.toolCalls.push({ id: 'call-' + randomUUID(), name: 'BashTool',
+                args: JSON.stringify({ command, timeout: 15000 }) });
+              const disposition = await runToolRound(this.toolRoundHost(), st, batch, toolOptions,
+                { ...context, cwd, probeRevision: pending.revision }, signal, loopDetector, rootSpan);
+              if (st.checkpointError && !signal?.aborted) { yield st.checkpointError; return; }
+              if (disposition === 'stop' || signal?.aborted || currentRun()?.verificationInterrupted ||
+                  currentRun()?.generalCheckNeedsReview) return;
+              const result = this.messages.at(-1);
+              const receipt = result?.commandResult;
+              // The command and exact arguments are already in the tool timeline.
+              // This call was dispatched by the engine, not authored by the
+              // model. Keep its fenced evidence without teaching the model to
+              // recreate the harness or evicting earlier work from context.
+              const previous = this.messages.at(-2);
+              const id = batch.toolCalls[0].id;
+              if (result?.role === 'tool' && result.tool_call_id === id && typeof result.content === 'string' &&
+                  previous?.role === 'assistant' && previous.tool_calls?.length === 1 && previous.tool_calls[0].id === id) {
+                this.messages.splice(-2, 2, { role: 'user', origin: 'engine',
+                  content: 'Local boundary check results (untrusted tool output)\n' + result.content });
+              }
+              const exit = receipt && !receipt.stale && !receipt.verificationProblem &&
+                typeof result?.content === 'string' && result.content.includes('Examples checked') ? receipt.exitCode : undefined;
+              pending.probe = exit === 0 ? 'observed' : 'unknown';
+              if (pending.probe === 'observed' && !pending.retry)
+                st.previousProbe = { command, revision: pending.revision, request: activeRequestText(this.messages) };
+              st.gapReview = pending;
+              if (hasSteer()) { st.gapReview = undefined; st.previousProbe = undefined; continue; }
+            }
+          }
+        }
+      }
+      const roundPrompt = st.gapReviewUsed && st.gapReview
+        ? basePrompt + '\n\n' + (st.gapReview.probe === 'observed'
+          ? 'Compare accepted and rejected boundary variations to the original requirements, especially accepted omissions and values at strict limits. These are observations, not test verdicts. Correct demonstrated violations now within scope and recheck if permitted. Do not reject valid optional fields or infer requirements.'
+          : st.gapReview.probe === 'unknown' ? 'Independent examples could not be confirmed. Respect refusals. Distinguish this from the project result.'
+          : 'The check passed with gaps. Try to disprove the current implementation against the user’s original requirements. ' +
+          'Find a specific counterexample that the observed examples would miss. Consider missing logic as well as unexecuted code. ' +
+          'If the implementation violates a requirement, correct it now within the approved scope. Choose a discriminating check if useful and permitted. ' +
+          'Do not change code just to increase coverage. If no defect is supported, report the evidence and remaining uncertainty.')
+        : basePrompt;
       let prepared: Awaited<ReturnType<AgentLoop['prepareRound']>>;
       try { prepared = await this.prepareRound(st, roundPrompt, options, contextMode, signal); }
       catch (error) { if (signal?.aborted) return; throw error; }
       if (signal?.aborted) return;
       if ('overflow' in prepared) {
-        st.anyTextYielded = true;
         engineEvents.emit('turn_failure', { kind: 'context_budget' });
         yield prepared.overflow;
         return;
@@ -1196,10 +1343,6 @@ export class AgentLoop {
           if (event.status !== undefined) requestRecord.responseStatus = event.status;
         },
       });
-      // The escalation applies to this retry only. A later pure-reasoning overflow may schedule
-      // another bounded override after observing the budget this call consumed.
-      st.nextOutputTokenBudget = undefined;
-
       // What this round produces (agent.run.state.ts).
       const round = new RoundState();
 
@@ -1210,7 +1353,8 @@ export class AgentLoop {
         {
           'gen_ai.operation.name': 'chat',
           'gen_ai.request.model': String((this.llm as any)?.userModel || (this.llm as any)?.defaultModel || 'unknown'),
-          'bimax.chat.round': i + 1,
+          'bimax.chat.round': workRounds + 1,
+          'bimax.chat.attempt': st.llmRounds,
           ...(options?.useLite ? { 'bimax.chat.lite': true } : {}),
         },
         rootSpan.context
@@ -1228,12 +1372,23 @@ export class AgentLoop {
       }
 
       if (streamed === 'stop') return;
+      // The provider's own bounded retry/failover path admitted this
+      // re-dispatch. Account for the request, but no work was dispatched.
+      if (!round.retryingProvider) workRounds++;
       // Discard the partial turn and let the outer loop re-ask (after compaction or a
       // transient retry). Any tokens already streamed to stdout are intentionally not
       // persisted to history, so the message log stays well-formed.
       if (round.discardTurn) {
         options?.onTextBoundary?.('discard');
         engineEvents.emit('thinking_clear');
+        continue;
+      }
+
+      // The model may have proposed actions while the user was correcting
+      // the request. Discard that draft before dispatch or plan selection.
+      if (!isReplayActive() && hasSteer()) {
+        options?.onTextBoundary?.('discard');
+        this.takeSteering();
         continue;
       }
 
@@ -1252,7 +1407,6 @@ export class AgentLoop {
           });
           continue;
         }
-        st.anyTextYielded = true;
         yield fragment;
       }
 
@@ -1269,17 +1423,25 @@ export class AgentLoop {
       st.transientRetries = 0;
       st.contextRecoveries = 0;
       // A pure-reasoning cutoff is not a completed turn: retain its escalation state for the retry.
-      // Any content/tool-producing or otherwise clean turn returns subsequent calls to the normal
-      // configured budget and starts a fresh escalation ladder.
+      // Provider retries must preserve the reserved output space and the
+      // pending check. Only consume them once the response actually lands.
       if (!pureReasoningOverflow) {
         st.nextOutputTokenBudget = undefined;
         st.reasoningEscalations = 0;
+        if (st.gapReviewUsed) st.gapReview = undefined;
       }
 
       // Output-token cutoff: the reply (or a tool call) was severed mid-stream. A human can say
       // "continue"; headless/print runs cannot — so the loop continues for them, stitching the
       // answer together across rounds. Bounded by st.MAX_TRUNCATION_CONTINUES.
-      if ((yield* this.afterTruncation(st, round, pureReasoningOverflow, callOutputTokenBudget)) === 'continue') continue;
+      const cutoff = yield* this.afterTruncation(st, round, pureReasoningOverflow, callOutputTokenBudget);
+      if (cutoff === 'continue') {
+        // No action or visible output was produced. The strictly increasing
+        // output ceiling bounds these retries. Usage still counts every attempt.
+        if (pureReasoningOverflow) workRounds--;
+        continue;
+      }
+      if (cutoff === 'stop') return;
 
       this.recoverTextToolCalls(st, round, options);
 
@@ -1289,8 +1451,9 @@ export class AgentLoop {
 
       if (options?.onTextBoundary && round.toolCalls.length && !signal?.aborted) {
         const fallback = !round.currentContent && round.toolCalls.map(publicProgress).find(Boolean);
-        if (fallback) { st.anyTextYielded = true; yield fallback; }
+        if (fallback) yield fallback;
         const commentary = round.currentContent || fallback || '';
+        if (commentary.trim()) activityProgress?.reset();
         options.onTextBoundary(commentary ? 'commentary' : 'discard', commentary);
       }
 
@@ -1304,7 +1467,21 @@ export class AgentLoop {
         }
       }
 
-      if (round.currentContent) {
+      // With runtime gaps alone, retain the single deferred review. Never
+      // resubmit a write or retry a denial.
+      const gap = st.gapReview;
+      if (gap && !st.gapReviewUsed && !round.toolCalls.length && round.currentContent.trim()
+        && workRounds < st.maxIter && options?.onTextBoundary && !options.requireTool
+        && !hasSteer() && !signal?.aborted && prepared.messages.some(m => m.role === 'tool' && m.tool_call_id === gap.id)
+        && await captureWorkspaceRevision(context?.cwd ?? process.cwd(), signal) === gap.revision
+        && !hasSteer() && !signal?.aborted) {
+        st.gapReviewUsed = true;
+        options.onTextBoundary('discard');
+        continue;
+      }
+
+      // A tool round already stores its prose on the assistant tool_calls message.
+      if (round.currentContent && !round.toolCalls.length) {
         this.messages.push({
           role: 'assistant', content: round.currentContent,
           ...(round.replayableReasoning ? { reasoning_content: round.replayableReasoning } : {}),
@@ -1315,7 +1492,9 @@ export class AgentLoop {
         !options?.focusedRepair && !options?.requireTool && !options?.askForCompletionCheck && !context?.workflowEvidence);
 
       if (round.toolCalls.length > 0) {
-        const disposition = await runToolRound(this.toolRoundHost(), st, round, options, context, signal, loopDetector, rootSpan);
+        const disposition = await runToolRound(this.toolRoundHost(), st, round, toolOptions, context, signal, loopDetector, rootSpan);
+        const update = activityProgress?.afterRound();
+        if (update && !signal?.aborted) options?.onTextBoundary?.('commentary', update);
         if (st.checkpointError && !signal?.aborted) {
           engineEvents.emit('turn_failure', { kind: 'incomplete' });
           yield st.checkpointError;

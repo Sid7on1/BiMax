@@ -413,7 +413,7 @@ try {
   assert.deepEqual(after, before);
   if (await page.$eval('.inspector-chrome-toggle', element => element.getAttribute('aria-expanded')) === 'true') {
     await click('.inspector-chrome-toggle');
-    await page.waitForFunction(() => !document.querySelector('#inspector'));
+    await page.waitForFunction(() => !document.querySelector('#inspector .evidence-studio'));
   }
   await click('.sidebar-chrome-toggle[aria-pressed="true"]');
   await page.waitForSelector('#sidebar', { hidden: true });

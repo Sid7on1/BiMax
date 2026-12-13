@@ -185,7 +185,7 @@ export class SpendLedger {
     let fd: number | null = null;
     for (let attempt = 0; attempt < LOCK_ATTEMPTS; attempt++) {
       try { fd = fs.openSync(lock, 'wx', 0o600); break; } catch (error: any) {
-        if (error?.code !== 'EEXIST') throw new SpendLedgerError(`Spend ledger unavailable: ${error?.message || error}`);
+        if (error?.code !== 'EEXIST') throw Object.assign(new SpendLedgerError(`Spend ledger unavailable: ${error?.message || error}`), { code: error?.code });
         try {
           if (this.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) fs.unlinkSync(lock);
         } catch { /* another process released it */ }

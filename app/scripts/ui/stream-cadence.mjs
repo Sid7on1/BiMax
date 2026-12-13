@@ -1,3 +1,4 @@
+/* global window, document, getComputedStyle, performance, requestAnimationFrame, console, process */
 import assert from 'node:assert/strict';
 import { openRenderer, serveRenderer, WINDOW_SIZES } from './harness.mjs';
 import { baseFixture } from './fixtures.mjs';
@@ -28,7 +29,7 @@ try {
     window.replayStream('message', { id: 'cadence-user', role: 'user', content: 'Stream a reply.' });
   });
   await page.waitForSelector('[data-chat-transcript]');
-  const burst = 'The first burst of text arrives from the provider with enough words to show how steadily the reply appears.';
+  const burst = '123456789012345👩🏽‍💻 The first burst of text arrives from the provider with enough words to show how steadily the reply appears.';
   const samples = await page.evaluate(async (selector, text) => {
     const values = [];
     const start = performance.now();
@@ -43,9 +44,16 @@ try {
   }, live, burst);
   console.log('Visible prefix lengths and times (ms)', samples.map(({ at, value }) => [value.length, Math.round(at)]));
   assert.equal(samples.at(-1)?.value, burst);
+  assert(samples.every(({ value }) => value.length <= 15 || value.startsWith('123456789012345👩🏽‍💻')),
+    'Pacing must keep the joined emoji intact');
   assert(samples.every(({ value }, index) => burst.startsWith(value) && value.startsWith(samples[index - 1]?.value ?? '')));
   if (!process.argv.includes('--baseline')) {
     assert(samples.length >= 3, 'A provider burst must paint at least three increasing prefixes');
+    assert(await page.$eval(live, node => {
+      const paragraph = node.querySelector('p:last-child');
+      return paragraph && getComputedStyle(paragraph, '::after').animationName === 'conversation-blink'
+        && node.parentElement.offsetHeight === node.offsetHeight;
+    }), 'The streaming caret must stay on the last line of prose');
     assert(samples[0].at < 150 && samples.at(-1).at < 350, 'The first text and catch-up must be bounded');
   }
 
@@ -78,6 +86,8 @@ try {
     await page.evaluate(value => window.replayStream('stream_token', value), burst);
     const reduced = await page.waitForSelector(live);
     assert.equal(await reduced.evaluate(node => node.textContent), burst, 'Reduce Motion reveals the full available burst');
+    assert.equal(await reduced.evaluate(node => getComputedStyle(node.querySelector('p:last-child'), '::after').animationName),
+      'none', 'Reduce Motion leaves the inline caret steady');
 
     const timestamp = new Date().toISOString();
     const turnId = 'timeline';
@@ -87,7 +97,7 @@ try {
     });
     const first = message(0, 'commentary', 'I’ll inspect the two inputs.');
     const second = message(1, 'commentary', 'Both inputs loaded. I’ll run the check.');
-    const finalReply = message(2, 'response', 'The check finished with exit code 0.');
+    const finalReply = { ...message(2, 'response', 'The check finished with exit code 0.'), thoughtMs: 2600 };
     const call = (id, toolName, input) => ({ id, activityId: `activity-${id}`, toolName, input, output: '', status: 'running', startTime: timestamp });
     const a = call('a', 'ReadFileTool', '{"path":"a.txt"}');
     const b = call('b', 'ReadFileTool', '{"path":"b.txt"}');
@@ -97,7 +107,11 @@ try {
     const complete = (tool, output) => ({ ...tool, output, status: 'success', endTime: timestamp });
     const feed = (name, ...args) => page.evaluate(({ name, args }) => window.replayStream(name, ...args), { name, args });
     await feed('spinner_state', 'idle', 'Ready');
-    await feed('message', user);
+    // Keep this whole turn on screen so a virtualized row scrolling away
+    // cannot be mistaken for a premature fold.
+    await page.setViewport({ ...WINDOW_SIZES[1], deviceScaleFactor: 2 });
+    await page.evaluate(msg => window.selectCadenceHistory([{ kind: 'msg', msg }], 1), user);
+    await page.waitForSelector('[data-message-id=timeline-user]', { visible: true });
     await feed('stream_token', 'I’ll inspect ', pos(0));
     await page.waitForFunction(selector => document.querySelector(selector)?.textContent.includes('I’ll inspect'), {}, live);
     await feed('stream_token', 'the two inputs.', pos(0, 'I’ll inspect '.length));
@@ -106,10 +120,27 @@ try {
       .catch(() => assert.fail('The first commentary disappeared at the tool boundary.'));
     await feed('tool_call', a);
     await feed('tool_call', b);
+    await page.waitForFunction(() => document.querySelector('[data-tool-activity] button')?.textContent.includes('2 running'));
     await feed('tool_call_result', complete(b, 'Second input'));
+    await page.waitForFunction(() => document.querySelector('[data-tool-activity] button')?.textContent.includes('1/2'));
     await feed('tool_call_result', complete(a, 'First input'));
     await feed('stream_token', second.content, pos(1));
+    await page.waitForFunction((selector, expected) => document.querySelector(selector)?.textContent === expected, {}, live, second.content);
+    assert(await page.$('[data-message-id=timeline-0]'), 'A streaming progress note must not hide earlier commentary');
+    assert(await page.$eval('[data-tool-activity] > button', el => el.textContent.includes('Explored 2')),
+      'The previous reads must stay visible while a new progress note streams');
     await feed('message', second);
+    await page.waitForSelector('[data-message-id=timeline-1]');
+    const connected = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll('.chat-progress > .reading-column')];
+      return rows.length === 3 && rows.every((el, i) => {
+        const previous = rows[i - 1]?.getBoundingClientRect();
+        const box = el.getBoundingClientRect();
+        return getComputedStyle(el, '::before').width === '1px'
+          && (!previous || (Math.abs(previous.bottom - box.top) < 1.5 && previous.left === box.left));
+      });
+    });
+    assert(connected, 'Commentary and tool results should share one continuous line');
     await feed('tool_call', check);
     await feed('message', { ...approval, payload: { state: 'waiting' } });
     await page.waitForFunction(() => document.querySelector('[data-message-id=approval-check]')?.textContent.includes('Waiting for approval'));
@@ -125,31 +156,95 @@ try {
     const prefix = 'The check finished ';
     await feed('stream_token', prefix, pos(2));
     await page.waitForFunction((selector, expected) => document.querySelector(selector)?.textContent.includes(expected), {}, live, prefix.trim());
-    await feed('message', finalReply);
-    await page.waitForSelector('[data-assistant-segment=response] [data-message-id=timeline-2]');
-    const expected = [first.content, 'Explored 2', second.content, 'Ran', 'Approved · Run lint', finalReply.content];
-    const verifyRows = async () => {
-      const rows = await page.$$eval('[data-transcript-row]', nodes => nodes.map(node => node.textContent.trim()).join('\n'));
-      let start = 0;
-      for (const text of expected) {
-        const at = rows.indexOf(text, start);
-        assert(at >= 0, `Missing or out-of-order transcript row: ${text}\n${rows}`);
-        start = at + text.length;
-      }
+    const group = '[data-tool-activity] > button';
+    const compact = async () => {
+      await page.waitForFunction(selector => document.querySelector(selector)?.textContent.includes('3 tool calls'), {}, group);
+      assert.equal(await page.$$eval(group, nodes => nodes.length), 1);
+      assert.equal(await page.$eval(group, el => el.getAttribute('aria-expanded')), 'false');
+      assert.equal(await page.$('[data-assistant-segment=commentary]'), null);
+      assert.equal(await page.$('[data-message-id=approval-check]'), null);
     };
-    await verifyRows();
+    // A provider can still append tool calls to this text. Until the response
+    // is confirmed, leave progress visible and preserve the expanded receipt.
+    assert(await page.$('[data-message-id=timeline-1]'));
+    assert(await page.$('[data-message-id=approval-check]'));
+    assert.equal(await page.$$eval(group, nodes => nodes.length), 2);
+    await feed('message', finalReply);
+    await page.waitForSelector('[data-assistant-segment=response] [data-message-id=timeline-2] .conversation-thought-toggle');
     await page.waitForSelector(live, { hidden: true });
-    // Reopening selects a fresh history revision. The previous live list is already scrolled
-    // past a very tall reply, and its mounted DOM rows are not the saved transcript.
+    await compact();
+    const verifyDetails = async () => {
+      // Wait for the restored list to finish measuring its hidden probe row.
+      await page.waitForFunction(selector => {
+        const button = document.querySelector(selector);
+        const rect = button?.getBoundingClientRect();
+        return rect && button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+      }, { timeout: 4000 }, group);
+      await page.click(group);
+      await page.waitForSelector('[data-message-id=approval-check]', { visible: true, timeout: 4000 });
+      const text = await page.$eval('[data-tool-activity]', el => el.innerText);
+      let cursor = 0;
+      for (const part of ['a.txt', 'b.txt', 'npm run lint', 'Approved · Run lint']) {
+        const at = text.indexOf(part, cursor);
+        assert(at >= 0, 'Missing or out-of-order tool detail ' + part + ' in ' + text);
+        cursor = at + part.length;
+      }
+      assert(!text.includes(first.content) && !text.includes(second.content));
+      await page.click(group);
+      await compact();
+    };
+    await verifyDetails();
+    // Reopening selects a fresh history revision.
     const savedMessage = msg => ({ kind: 'msg', msg });
     const savedTool = call => ({ kind: 'tool', call });
     const items = [savedMessage(user), savedMessage(first), savedTool(complete(a, 'First input')),
       savedTool(complete(b, 'Second input')), savedMessage(second), savedTool(complete(check, 'Lint exited with code 0')),
       savedMessage({ ...approval, payload: { state: 'approved' } }), savedMessage(finalReply)];
-    await page.setViewport({ ...WINDOW_SIZES[1], deviceScaleFactor: 2 });
     await page.evaluate(items => window.selectCadenceHistory(items, 2), items);
-    await page.waitForSelector('[data-assistant-segment=commentary] [data-message-id=timeline-0]');
-    await verifyRows();
+    await page.waitForSelector('[data-message-id=timeline-user]');
+    await compact();
+    await verifyDetails();
+
+    const issue = { ...complete(call('bad', 'BashTool', '{"command":"npm test"}'), 'test result'), exitCode: 2 };
+    await feed('tool_call_result', issue);
+    await page.waitForFunction(() => document.querySelector('[data-chat-transcript]')?.textContent.includes('Exit 2'));
+    await page.click('.inspector-chrome-toggle');
+    const review = '[aria-label="Right panel pages"] [data-pane-page="review"]';
+    await page.waitForSelector(review, { visible: true });
+    await page.click(review);
+    await page.waitForFunction(() => document.querySelector('#inspector h2')?.textContent.trim() === 'Tool calls');
+    await page.waitForFunction(() => document.querySelector('#inspector')?.textContent.includes('Exit 2'));
+    await page.evaluate(entries => window.selectCadenceHistory(entries, 3), [...items, savedTool(issue)]);
+    await page.waitForFunction(() => document.querySelector('#inspector')?.textContent.includes('Exit 2')
+      && document.querySelector('[data-chat-transcript]')?.textContent.includes('Exit 2'));
+    const diagnostic = text => feed('log', { id: text, text, level: 'error', timestamp: new Date().toISOString() });
+    await diagnostic('Agent error: Request cancelled.');
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await page.$('[aria-label="Dismiss error"]'), null);
+    await diagnostic('A recoverable failure.');
+    await page.waitForSelector('[aria-label="Dismiss error"]', { visible: true });
+    assert.equal(await page.$eval('[role="status"] [title="A recoverable failure."]', el => el.textContent), 'A recoverable failure.');
+    await page.click('[aria-label="Dismiss error"]');
+    await page.waitForSelector('[aria-label="Dismiss error"]', { hidden: true });
+
+    // Toggle the other pane while dragging, then resize the window mid-gesture.
+    // The saved pivot and current constraints must still describe the same three panels.
+    const box = await page.$eval('#task + [data-separator]', node => {
+      const rect = node.getBoundingClientRect();
+      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    });
+    await page.mouse.move(box.x, box.y);
+    await page.mouse.down();
+    for (let n = 0; n < 6; n++) {
+      await page.evaluate(() => document.querySelector('.sidebar-chrome-toggle').click());
+      await page.setViewport({ ...WINDOW_SIZES[n % 2], deviceScaleFactor: 2 });
+      await page.mouse.move(box.x - (n + 1) * 5, box.y);
+    }
+    await page.mouse.up();
+    assert.equal(await page.$$eval('[data-panel]', nodes => nodes.filter(n =>
+      ['sidebar','task','inspector'].includes(n.id)).length), 3);
+    assert(await page.$('textarea[data-bimax-composer]'));
+    assert(!(await page.evaluate(() => document.body.innerText.includes('could not draw this screen'))));
   }
   assert.deepEqual(pageErrors, []);
 } finally {

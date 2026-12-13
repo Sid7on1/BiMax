@@ -75,6 +75,24 @@ test('ignores only untracked root user model writes', async () => {
   expect(await captureWorkspaceRevision(root)).not.toBe(tracked);
 });
 
+test('appending to the engine pattern log preserves a receipt only for untracked root state', async () => {
+  execFileSync('git', ['init', '-q', root]);
+  const log = path.join(root, '.bimax', 'genome-patterns.jsonl');
+  await fs.mkdir(path.dirname(log));
+  const initial = await captureWorkspaceRevision(root);
+  await fs.writeFile(log, '{}\n');
+  await fs.appendFile(log, '{"event":"update"}\n');
+  expect(await captureWorkspaceRevision(root)).toBe(initial);
+  const nested = path.join(root, 'app', '.bimax', 'genome-patterns.jsonl');
+  await fs.mkdir(path.dirname(nested), { recursive: true });
+  await fs.writeFile(nested, '{}\n');
+  expect(await captureWorkspaceRevision(root)).not.toBe(initial);
+  execFileSync('git', ['-C', root, 'add', '-f', log]);
+  const tracked = await captureWorkspaceRevision(root);
+  await fs.appendFile(log, '{}\n');
+  expect(await captureWorkspaceRevision(root)).not.toBe(tracked);
+});
+
 test('offline replay bookkeeping cannot stale a check, but tracked or unrelated lab files still can', async () => {
   execFileSync('git', ['init', '-q', root]);
   const initial = await captureWorkspaceRevision(root);

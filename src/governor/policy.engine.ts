@@ -25,6 +25,8 @@ export const SafetyPolicy = {
     // Settings (N6) before the environment: it is the value the user can see and change.
     const configured = configuredSpend('spendDailyCapUsd');
     if (configured !== undefined) return configured;
+    // Mac threads opt in to spending limits. Explicit caps still apply to every worker.
+    if (process.env.BIMAX_THREAD_ROOT && !process.env.MAX_DAILY_SPEND?.trim()) return 0;
     const parsed = parseFloat(process.env.MAX_DAILY_SPEND || '');
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : 5.00;
   },

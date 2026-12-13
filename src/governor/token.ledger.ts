@@ -101,7 +101,7 @@ export class TokenLedger {
 
   close(): void { this.db.close(); }
 
-  private limits(): TokenLimits {
+  limits(): TokenLimits {
     return this.db.prepare('SELECT daily, perRun FROM token_limits WHERE id = 1').get() ?? { daily: 0, perRun: 0 };
   }
 
@@ -138,7 +138,8 @@ export class TokenLedger {
       this.db.exec('COMMIT');
       return id;
     } catch (error) {
-      this.db.exec('ROLLBACK');
+      // SQLITE_FULL can roll back the transaction itself. Keep the original storage error.
+      try { this.db.exec('ROLLBACK'); } catch { /* already rolled back */ }
       throw error;
     }
   }

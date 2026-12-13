@@ -1,0 +1,7 @@
+{
+  "id": "08-search-scope",
+  "fixture": "fixture",
+  "promptFile": "prompt.md",
+  "trajectoryFile": "trajectory.json",
+  "successCheck": { "command": "node", "args": ["./check.cjs"] }
+}

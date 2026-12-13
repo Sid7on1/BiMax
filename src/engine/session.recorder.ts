@@ -66,6 +66,8 @@ export class SessionRecorder {
       input: call.input,
       output: String(call.output ?? '').slice(0, TOOL_OUTPUT_CAP),
       status: call.status,
+      outcome: call.outcome,
+      verificationProblem: call.verificationProblem,
       exitCode: call.exitCode,
       commandRunning: call.commandRunning,
       startTime: call.startTime,

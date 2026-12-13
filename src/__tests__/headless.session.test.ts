@@ -16,6 +16,7 @@ import type { LLMProvider } from '../core/llm.provider';
 import { Governor } from '../governor/governor';
 import { EventBus } from '../core/event.bus';
 import { createWriteFileTool } from '../tools/implementations/file.tool';
+import { createMultiEditTool } from '../tools/implementations/multiedit.tool';
 import { createEditFileTool } from '../tools/implementations/edit.tool';
 import { isDiffApprovalEnabled, registerDiffApprover, setDiffApprovalEnabled } from '../engine/diffApproval';
 import { getAgentMode } from '../engine/agentMode';
@@ -73,6 +74,31 @@ describe('HeadlessSession — set_tier routing parity', () => {
     expect(messages).toEqual(expect.arrayContaining([
       expect.objectContaining({ role: 'assistant', content: 'Coordinator continued the outcome.' }),
     ]));
+  });
+
+  it.each([false, true])('keeps analysis alongside an incidental failed check only when no edits were recorded (edited=%s)', async edited => {
+    const answer = 'The worker owns the queue. Its state is lost on restart.';
+    const execute = async (_prompt: string, onToken: (text: string) => void) => {
+      if (edited) engineEvents.emit('review_change', { file: 'worker.ts' });
+      engineEvents.emit('review_evidence', { command: 'npm test', ok: false });
+      onToken(answer);
+    };
+    const session = new HeadlessSession({
+      personas: { bimax: { messages: [], execute } as any },
+      options: { llmAdapter: { userModel: 'model', liteModel: 'model' }, governor: { mode: 'default' } },
+      graphStore: {} as any,
+    });
+    const replies: string[] = [];
+    const collect = (msg: any) => { if (msg.segment === 'response') replies.push(msg.content); };
+    engineEvents.on('message', collect);
+    try {
+      await session.dispatch('Trace how the worker persists the queue in this project.');
+    } finally {
+      engineEvents.off('message', collect);
+    }
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toContain('`npm test` failed.');
+    expect(replies[0].includes(answer)).toBe(!edited);
   });
 
   it('persists slash-command settings through the headless dependency', async () => {
@@ -195,6 +221,7 @@ test('streams commentary and a final answer around two tool rounds within one us
       yield { type: 'tool_call', id: 'fast', name: 'InspectTool', args: '{"target":"fast"}' };
     } else if (round === 2) {
       expect(messages.filter(m => m.role === 'tool').map(m => m.tool_call_id)).toEqual(['slow', 'fast']);
+      expect(messages.filter(m => m.content === 'I’ll inspect both inputs.')).toHaveLength(1);
       yield { type: 'token', text: 'Superseded partial draft. ' };
       yield { type: 'error', message: 'fixture connection reset', kind: 'transient', recoverable: true, retryAfterSecs: 0 };
       return;
@@ -246,6 +273,23 @@ test('streams commentary and a final answer around two tool rounds within one us
   expect(JSON.stringify(events)).not.toContain('private provider reasoning');
   expect(round).toBe(4);
   expect(session.isBusy).toBe(false);
+});
+
+test.each([true, false])('an explained loop stop is distinct from an empty provider reply (%s)', async stopped => {
+  const persona = { messages: [], execute: async () => {
+    if (stopped) {
+      engineEvents.emit('turn_failure', { kind: 'loop_limit' });
+      engineEvents.emit('message', { role: 'system', content: 'Stopped repeated attempts.' });
+    }
+    return '';
+  } };
+  const session = new HeadlessSession({ personas: { bimax: persona as any }, options: { llmAdapter: {} }, graphStore: {} as any });
+  const seen: string[] = [];
+  const onMessage = (m: {content: string}) => seen.push(m.content);
+  engineEvents.on('message', onMessage);
+  try { await expect(session.dispatchAutonomous('Check the project.')).resolves.toBe('failed'); }
+  finally { engineEvents.off('message', onMessage); }
+  expect(seen.some(s => s.includes('empty response'))).toBe(!stopped);
 });
 
 test('Stop preserves already delivered commentary and marks the unfinished response as interrupted', async () => {
@@ -522,7 +566,7 @@ test('composer rules change real project approvals, including after leaving a re
   const governor = new Governor(new EventBus());
   const session = new HeadlessSession({ personas: {}, options: { governor }, graphStore: {} as any });
   const prompts = jest.spyOn(GlobalPrompter, 'ask').mockResolvedValue('Deny');
-  const diff = jest.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const diff = jest.fn();
   const tool = createWriteFileTool(governor);
   const file = path.join(root, 'note.txt');
   registerDiffApprover(diff);
@@ -534,41 +578,47 @@ test('composer rules change real project approvals, including after leaving a re
     session.applyControls({ autonomy: 'ask' });
     expect(getAgentMode()).toBe('general');
     expect(governor.mode).toBe('interactive');
-    await tool.execute({ path: file, content: 'ask\n' }, { cwd: root });
+    await expect(tool.execute({ path: file, content: 'ask\n' }, { cwd: root })).rejects.toThrow('Action declined');
     expect(existsSync(file)).toBe(false);
+    prompts.mockResolvedValueOnce('Allow');
     await tool.execute({ path: file, content: 'ask\n' }, { cwd: root });
     expect(readFileSync(file, 'utf8')).toBe('ask\n');
-    expect(diff).toHaveBeenCalledTimes(2);
+    expect(prompts).toHaveBeenCalledTimes(2);
+    expect(diff).not.toHaveBeenCalled();
+    prompts.mockClear();
 
     session.applyControls({ mode: 'code', autonomy: 'auto' });
     const routine = path.join(root, 'routine.txt');
-    await governor.approveTaskExecution('FILE_WRITE', { targetPath: routine, context: { cwd: root } });
     await tool.execute({ path: routine, content: 'auto\n' }, { cwd: root });
     expect(readFileSync(routine, 'utf8')).toBe('auto\n');
-    expect(diff).toHaveBeenCalledTimes(2);
-    await expect(governor.approveTaskExecution('FILE_WRITE', { targetPath: file, context: { cwd: root } })).rejects.toThrow('Action declined');
-    expect(readFileSync(file, 'utf8')).toBe('ask\n');
-    expect(prompts).toHaveBeenCalledTimes(1);
-
     const edit = createEditFileTool(governor);
-    writeFileSync(file, 'ask\nkeep\n');
-    await edit.execute({ path: file, oldString: 'ask', newString: 'automatic' }, { cwd: root });
-    expect(readFileSync(file, 'utf8')).toBe('automatic\nkeep\n');
-    expect(prompts).toHaveBeenCalledTimes(1);
-    expect(diff).toHaveBeenCalledTimes(2);
+    writeFileSync(file, 'ask\nkeep\ntail\n');
+    await edit.execute({ path: file, oldString: 'ask\nkeep', newString: 'two\nlines' }, { cwd: root });
+    expect(readFileSync(file, 'utf8')).toBe('two\nlines\ntail\n');
+    await createMultiEditTool(governor).execute({ edits: [
+      { path: file, oldString: 'two', newString: 'three' },
+      { path: file, oldString: 'tail', newString: 'end' },
+    ] }, { cwd: root });
+    expect(readFileSync(file, 'utf8')).toBe('three\nlines\nend\n');
+    expect(prompts).not.toHaveBeenCalled();
+    await expect(tool.execute({ path: file, content: 'replace' }, { cwd: root })).rejects.toThrow('Action declined');
     for (const args of [
-      { oldString: 'automatic\nkeep', newString: 'two\nlines' },
-      { oldString: 'automatic', newString: 'all', replaceAll: true },
+      { oldString: 'three\nlines\nend', newString: 'all' },
+      { oldString: 'three', newString: 'all', replaceAll: true },
+      { oldString: 'three', newString: '' },
     ]) {
       await expect(edit.execute({ path: file, ...args }, { cwd: root })).rejects.toThrow('Action declined');
-      expect(readFileSync(file, 'utf8')).toBe('automatic\nkeep\n');
     }
+    await expect(governor.approveTaskExecution('FILE_DELETE', { targetPath: file, context: { cwd: root }, isDestructive: true })).rejects.toThrow('Action declined');
     session.applyControls({ autonomy: 'ask' });
+    prompts.mockClear();
     prompts.mockResolvedValueOnce('Allow');
-    diff.mockResolvedValueOnce(false);
-    await edit.execute({ path: file, oldString: 'automatic', newString: 'confirmed' }, { cwd: root });
-    expect(readFileSync(file, 'utf8')).toBe('automatic\nkeep\n');
-    expect(diff).toHaveBeenCalledTimes(3);
+    await edit.execute({ path: file, oldString: 'three', newString: 'confirmed' }, { cwd: root });
+    expect(readFileSync(file, 'utf8')).toBe('confirmed\nlines\nend\n');
+    expect(prompts).toHaveBeenCalledTimes(1);
+    expect(prompts).toHaveBeenCalledWith(expect.any(String), expect.any(Array),
+      expect.objectContaining({ body: expect.stringContaining('+confirmed') }));
+    expect(diff).not.toHaveBeenCalled();
 
     session.applyControls({ autonomy: 'full' });
     expect(governor.budget.enabled).toBe(false);
@@ -585,4 +635,39 @@ test('composer rules change real project approvals, including after leaving a re
     prompts.mockRestore();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('silent tool rounds create ordered public progress without extra provider messages or requests', async () => {
+  const registry = new ToolRegistry();
+  registry.register({ name: 'InspectTool', description: 'Inspect a fixture', isDestructive: false,
+    isConcurrencySafe: true, schema: { type: 'object', properties: { target: { type: 'number' } } },
+    execute: async ({ target }) => 'Observed ' + target,
+  });
+  let round = 0;
+  const provider: LLMProvider = { chat: async function* (messages) {
+    expect(JSON.stringify(messages)).not.toContain('Completed 5 tool calls');
+    round++;
+    if (round <= 10) yield { type: 'tool_call', id: 'r' + round, name: 'InspectTool', args: JSON.stringify({ target: round }) };
+    else yield { type: 'token', text: 'All inputs inspected.' };
+    yield { type: 'done' };
+  } };
+  const loop = new AgentLoop(provider, registry);
+  const persona = { messages: [], execute: async (query: string, onToken: (text: string) => void, options: any) => {
+    for await (const token of loop.execute([{ role: 'user', content: query }], '', { ...options, maxToolIterations: 15 })) onToken(token);
+  } };
+  const session = new HeadlessSession({ personas: { bimax: persona as any },
+    options: { llmAdapter: provider, maxToolIterations: 15 }, graphStore: {} as any });
+  const events: string[] = [];
+  const host = new ProtocolHost(event => {
+    if (event.t !== 'event') return;
+    const arg = event.args[0] as any;
+    if (event.name === 'tool_call_result') events.push(arg.id);
+    if (event.name === 'message' && arg.role === 'assistant') events.push(arg.segment + ':' + arg.content);
+  });
+  host.attach(engineEvents);
+  try { await session.dispatch('Inspect the ten inputs.', { names: ['InspectTool'] }, undefined, 'silent-fixture'); }
+  finally { host.detach(); }
+  expect(events).toEqual(['r1','r2','r3','r4','r5','commentary:Completed 5 tool calls.',
+    'r6','r7','r8','r9','r10','commentary:Completed 5 tool calls.','response:All inputs inspected.']);
+  expect(round).toBe(11);
 });

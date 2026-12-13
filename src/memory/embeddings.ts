@@ -34,6 +34,7 @@
  *    two spaces produces similarity scores that look plausible and mean nothing.
  */
 
+import type { RetrievalCredentials, RetrievalWait } from './retrieval.credentials';
 import { LOCAL_PLACEHOLDER_KEY } from '../engine/provider';
 import { meterRetrieval } from '../core/token.usage';
 import { GovernorVetoError } from '../core/errors';
@@ -57,19 +58,16 @@ export interface EmbeddingBackend {
 }
 
 /** Credentials for the OpenAI-compatible endpoint. Injected so this module owns no key policy. */
-export interface EmbeddingCredentials {
-  apiKey: string;
-  baseURL: string;
-}
+export type EmbeddingCredentials = RetrievalCredentials;
 
 /** The HTTP call, injected. Tests grade batching, roles and normalization without a network. */
 export type EmbeddingTransport = (
   url: string,
   init: { headers: Record<string, string>; body: string; signal?: AbortSignal },
-) => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>;
+) => Promise<{ ok: boolean; status: number; headers?: Headers; json: () => Promise<unknown> }>;
 
 export interface RemoteEmbeddingOptions {
-  resolve: () => Promise<EmbeddingCredentials | null>;
+  resolve: () => Promise<EmbeddingCredentials | RetrievalWait | null>;
   statusId?: string;
   model?: string;
   /**
@@ -133,7 +131,7 @@ export class RemoteEmbeddingBackend implements EmbeddingBackend {
     return `${this.model}@${this.dimensions}`;
   }
 
-  private readonly resolve: () => Promise<EmbeddingCredentials | null>;
+  private readonly resolve: () => Promise<EmbeddingCredentials | RetrievalWait | null>;
   private readonly model: string;
   private readonly batchSize: number;
   private readonly timeoutMs: number;
@@ -174,19 +172,28 @@ export class RemoteEmbeddingBackend implements EmbeddingBackend {
     if (!texts.length) return [];
     if (Date.now() < this.retryAt) return null;
 
-    const credentials = await capabilityDeadline(() => this.resolve(), this.timeoutMs).catch(() => null);
-    if (!credentials?.apiKey) {
-      // Named, not hedged: this reason is printed by /retrieval when semantic search is off, and
-      // "credentials are unavailable" does not tell anyone what to do about it.
-      return this.fail('no API key for embeddings — set one for the configured provider.', true);
-    }
-
-    if (credentials.apiKey === LOCAL_PLACEHOLDER_KEY && this.model === DEFAULT_EMBEDDING_MODEL) {
-      return this.fail('No local embedding model configured for this chat runtime.', true);
-    }
-
     const out: number[][] = [];
     for (let i = 0; i < texts.length; i += this.batchSize) {
+      // Each HTTP batch needs its own reservation. Never return partial vectors.
+      const credentials = await capabilityDeadline(() => this.resolve(), this.timeoutMs).catch(() => null);
+      if (credentials && 'waitTimeSecs' in credentials) {
+        this.retryAt = Date.now() + credentials.waitTimeSecs * 1000;
+        this.unavailable = null;
+        reportCapability({ id: this.statusId, label: 'Semantic retrieval', state: 'degraded',
+          reason: 'Waiting for provider capacity.', impact: 'Search is using keywords only.',
+          action: 'A later search will retry automatically.' });
+        return null;
+      }
+      if (!credentials?.apiKey) {
+        // Named, not hedged: this reason is printed by /retrieval when semantic search is off, and
+        // "credentials are unavailable" does not tell anyone what to do about it.
+        return this.fail('no API key for embeddings — set one for the configured provider.', true);
+      }
+
+      if (credentials.apiKey === LOCAL_PLACEHOLDER_KEY && this.model === DEFAULT_EMBEDDING_MODEL) {
+        return this.fail('No local embedding model configured for this chat runtime.', true);
+      }
+
       const batch = await this.embedBatch(texts.slice(i, i + this.batchSize), role, credentials);
       if (!batch) return null;
       out.push(...batch);
@@ -242,6 +249,7 @@ export class RemoteEmbeddingBackend implements EmbeddingBackend {
         body: serialized,
         signal,
       });
+        if (response.status === 429) credentials.onRateLimit?.(response.headers);
         return { ok: response.ok, status: response.status, payload: response.ok ? await response.json() : null };
       }, this.timeoutMs));
 
@@ -287,7 +295,7 @@ export class RemoteEmbeddingBackend implements EmbeddingBackend {
 
 const defaultTransport: EmbeddingTransport = async (url, init) => {
   const response = await fetch(url, { method: 'POST', ...init });
-  return { ok: response.ok, status: response.status, json: () => response.json() };
+  return { ok: response.ok, status: response.status, headers: response.headers, json: () => response.json() };
 };
 
 function trimSlash(url: string): string {

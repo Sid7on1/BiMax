@@ -12,7 +12,7 @@ import * as session from '../../engine/session';
 import * as sessionRecorder from '../../engine/session.recorder';
 import { ReviewManager } from '../../review/review.manager';
 import { observeToolOutcome } from '../../core/tool.outcome.observers';
-import { freshTestReport } from '../../review/review.verdict';
+import { freshTestReport, verificationState } from '../../review/review.verdict';
 import type { TypedOutcome } from '../../tools/outcome';
 
 function capture(id: string) {
@@ -34,6 +34,15 @@ describe('reachable command outcome sensor', () => {
   afterEach(() => {
     ledger.saveNow(); __setEpistemicLedger(null); __setEventLedger(null);
     jest.restoreAllMocks(); fs.rmSync(root, { recursive: true, force: true });
+  });
+  it('uses measured execution scope even for a passing project test', () => {
+    ledger.openClaim('ts', 0.8, 'src/a.ts');
+    ledger.openClaim('ts', 0.8, 'src/b.ts');
+    const result = observeCommandOutcome(capture('measured').span, {
+      command: 'npm test', result: 'passed', exitCode: 0, background: false, cwd: root, checkedFiles: ['src/a.ts'],
+    });
+    expect(result).toMatchObject({ settled: 1, repoWide: false, checkedFiles: ['src/a.ts'] });
+    expect(ledger.stats().open).toBe(1);
   });
   it('decodes Bash JSON output, persists an exact-file refutation and records the transition', () => {
     observeClaim(capture('edit').span, 'WriteFileTool', 'ts', 0.8, 'src/a.ts', root);
@@ -69,6 +78,24 @@ describe('reachable command outcome sensor', () => {
     expect(check.attributes['bimax.evidence.output_files']).toEqual(['src/a.ts']);
     expect(check.attributes['bimax.evidence.files']).toEqual([]);
   });
+  it.each(['fail', 'cancelled', 'skipped', 'todo'])('does not certify a zero-exit report with only %s tests', field => {
+    const stdout = '# tests 1\n# suites 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 3'
+      .replace(field + ' 0', field + ' 1');
+    const check = capture('check');
+    const result = observeCommandOutcome(check.span, {
+      command: 'npm test', result: JSON.stringify({ stdout }), exitCode: 0, background: false, cwd: root,
+    });
+    expect(result).toMatchObject({ ok: false, problem: ['fail', 'cancelled'].includes(field) ? 'failed' : 'empty' });
+    expect(check.attributes['bimax.evidence.exit_code']).toBe(0);
+  });
+  it('a successful wrapper retry clears its own failure without granting file coverage', () => {
+    const changes = [{ file: 'source.cjs', lastAt: 1 }];
+    const command = 'node wrapper.cjs';
+    const failed = { command, at: 2, ok: false };
+    const passed = { command, at: 3, ok: true, reportedPasses: 3 };
+    expect(verificationState(changes, [failed, { ...passed, command: 'node other.cjs' }])).toBe('verification_failed');
+    expect(verificationState(changes, [failed, passed])).toBe('unverified');
+  });
   it('keeps a nested test failure until the same command reports a passing rerun', async () => {
     const { trackTurnEvidence } = await import('../../protocol/turn.evidence');
     const evidence = trackTurnEvidence(Date.now(), ['source.cjs']);
@@ -99,13 +126,17 @@ describe('reachable command outcome sensor', () => {
       ? ['--test', '--experimental-test-coverage', '--test-reporter=spec', '--test-reporter-destination=stdout', '--test-reporter=lcov', '--test-reporter-destination=stdout', '--test-coverage-exclude=*.test.cjs', 'probe.test.cjs']
       : ['--test', 'probe.test.cjs'];
     fs.writeFileSync(path.join(root, 'run-jest.cjs'), `require('node:child_process').execFileSync(process.execPath, ${JSON.stringify(args)}, { stdio: 'inherit' });`);
-    jest.spyOn(session, 'sessionDir').mockReturnValue(root);
+    // Use the actual session layout. A delayed review save at the project
+    // root would itself change the workspace while the wrapper was running.
+    jest.spyOn(session, 'sessionDir').mockReturnValue(path.join(root, '.breakglass', 'sessions'));
     jest.spyOn(sessionRecorder, 'getSessionRecorder').mockReturnValue({ currentId: () => 'wrapper' } as ReturnType<typeof sessionRecorder.getSessionRecorder>);
     const review = new ReviewManager();
     review.syncSession();
     review.onChange({ tool: 'EditFileTool', file: 'source.cjs' });
     ledger.openClaim('js', 0.8, 'source.cjs');
     const onReport = (report: Parameters<ReviewManager['onReportedTests']>[0]) => review.onReportedTests(report);
+    const flush = () => review.saveNow();
+    engineEvents.once('verification_started', flush);
     engineEvents.on('review_test_report', onReport);
     try {
       let typed: TypedOutcome | undefined;
@@ -113,6 +144,7 @@ describe('reachable command outcome sensor', () => {
       const result = await createBashTool({ approveTaskExecution: async () => undefined } as any)
         .execute({ command }, { cwd: root, reportOutcome: (report: TypedOutcome) => { typed = report; } });
       expect(typed?.exitCode).toBe(0);
+      expect(typed?.workspaceRevision).toEqual(expect.any(String));
       const outcome = { call: { id: 'wrap', name: 'BashTool', args: JSON.stringify({ command }) },
         result: String(result), typed, isError: false, span: capture('wrap').span, durationMs: 1, cwd: root, background: false };
       observeToolOutcome(outcome);
@@ -136,6 +168,7 @@ describe('reachable command outcome sensor', () => {
       expect(reportedNodeTests(command, JSON.stringify({ stdout: '# tests 0\n# suites 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 1' }), root)).toBeUndefined();
       expect(reportedNodeTests(command, String(result), root + '-other')).toBeUndefined();
     } finally {
+      engineEvents.off('verification_started', flush);
       engineEvents.off('review_test_report', onReport);
       review.shutdown();
     }

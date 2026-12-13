@@ -91,6 +91,8 @@ describe('the setting reaches the page', () => {
 
 test('the Settings window and the app both apply it', () => {
   const read = (rel: string): string => fs.readFileSync(path.resolve(__dirname, '..', rel), 'utf8');
-  expect(read('renderer/src/components/SettingsDialog.tsx')).toContain("if (key === 'reducedMotion') applyMotionPreference(Boolean(value));");
+  const settings = read('renderer/src/components/SettingsDialog.tsx');
+  expect(settings).toContain('applyMotionPreference(value.reducedMotion)');
+  expect(settings).toContain("if (key === 'reducedMotion') applyMotionPreference(Boolean(canonical[key]));");
   expect(read('renderer/src/main.tsx')).toContain("document.documentElement.toggleAttribute('data-reduce-motion', savedMotionPreference());");
 });

@@ -411,6 +411,8 @@ export interface ResumeMsg {
  */
 export interface ControlsMsg {
   t: 'controls';
+  /** Main validates the current card's token before forwarding this id. */
+  reconsiderId?: number;
   mode?: 'general' | 'explore' | 'sketch' | 'code' | 'beast';
   tier?: 'auto' | 'lite' | 'heavy';
   autonomy?: 'ask' | 'auto' | 'plan' | 'full';

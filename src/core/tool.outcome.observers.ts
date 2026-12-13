@@ -5,12 +5,14 @@ import { getSelfModel, domainOf, pathOf, labelOutcome, currentModelKey } from '.
 import { getEventLedger } from '../mind/event.ledger';
 import { markToolTaint } from '../mind/taint';
 import { getHabitMiner } from '../mind/habit.compiler';
-import { failedTestReport, observeClaim, observeCommandOutcome, reportedNodeTests } from '../mind/outcome.sensor';
+import { testReportProblem } from '../utils/test.report';
+import { NODE_SCRIPT_COMMAND, observeClaim, observeCommandOutcome, reportedNodeTests } from '../mind/outcome.sensor';
 import { isReplayActive } from '../mind/episode.recorder';
 import { requiresBuildVerification } from '../review/verification.scope';
 import { changesFiles, getCompletionChecks } from '../outcome/completion.check';
 import type { TypedOutcome } from '../tools/outcome';
 import { reviewGeneration } from '../review/review.generation';
+import { checkpointVerificationCommand } from './run.verification';
 
 /** The mutating tools whose success opens a correctness claim and a Review entry. */
 export const CLAIMING_TOOLS = new Set(['EditFileTool', 'WriteFileTool', 'MultiEditTool', 'SymbolEditTool']);
@@ -137,19 +139,33 @@ export function observeToolOutcome(o: ToolOutcome): string {
       const script = /^\/[\w./-]+$/.test(cwd) && bashCmd.startsWith(prefix) ? bashCmd.slice(prefix.length) : bashCmd;
       const resolution = observeCommandOutcome(span, {
         command: bashCmd, result: evidenceOutput, exitCode: typed?.exitCode,
-        background: o.background,
+        background: o.background, checkedFiles: typed?.checkedFiles,
         cwd,
       });
       if (resolution) {
         if (typeof typed?.exitCode === 'number') getCompletionChecks()?.noteVerification(bashCmd, cwd, typed.exitCode, evidenceOutput);
-        engineEvents.emit('review_evidence', { command: bashCmd, ...resolution, generation, workspaceRevision });
-      } else if (!o.background && typed?.exitCode != null && typed.exitCode > 0 && failedTestReport(script, evidenceOutput)) {
-        engineEvents.emit('review_evidence', { command: script, ok: false, generation, workspaceRevision });
-      } else if (!o.background && !isError && typed?.status === 'ok' && typed.exitCode === 0) {
+        engineEvents.emit('review_evidence', { command: bashCmd, ...resolution, generation, workspaceRevision, executionGaps: typed?.executionGaps });
+      } else if (!o.background && typed?.exitCode != null && Number.isInteger(typed.exitCode) &&
+        typed.exitCode >= 0 && NODE_SCRIPT_COMMAND.test(script.trim())) {
+        const problem = testReportProblem(evidenceOutput);
+        // A failed standalone check can exit before its runner prints a
+        // summary. Keep the failure available for correction in that case.
+        if (problem || (typed.exitCode > 0 && checkpointVerificationCommand(script))) {
+          getCompletionChecks()?.noteVerification(bashCmd, cwd, typed.exitCode, evidenceOutput);
+          engineEvents.emit('review_evidence', { command: script, ok: false, problem, generation, workspaceRevision });
+          return result;
+        }
+        if (isError || typed.status !== 'ok' || typed.exitCode !== 0) return result;
         const report = reportedNodeTests(script, evidenceOutput, cwd);
         if (report) {
           getCompletionChecks()?.noteVerification(bashCmd, cwd, typed.exitCode, evidenceOutput);
-          engineEvents.emit('review_test_report', { command: script, ...report, generation, workspaceRevision });
+          engineEvents.emit('review_test_report', { command: script, ...report, generation, workspaceRevision, executionGaps: typed.executionGaps });
+        } else if (checkpointVerificationCommand(script) && workspaceRevision && cwd === process.env.BIMAX_THREAD_ROOT) {
+          // A standalone assertion script may never print a test count. Its
+          // exit resolves this command only, without claiming project coverage.
+          getCompletionChecks()?.noteVerification(bashCmd, cwd, typed.exitCode, evidenceOutput);
+          engineEvents.emit('review_evidence', { command: script, ok: true, repoWide: false, settled: 0,
+            generation, workspaceRevision, executionGaps: typed.executionGaps });
         }
       }
     }

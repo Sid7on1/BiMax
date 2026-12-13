@@ -397,11 +397,27 @@ export class ReplayProvider implements LLMProvider {
     this.consumed.add(rec.idx);
     this.served++;
     const r = rec.response;
+    const following = this.peekNext();
+    // A complete prose draft followed by a changed request with no appended
+    // messages was replaced before publication. No tool output to consume.
+    if (isReplayActive() && r.text && !r.error && !r.incomplete && !r.toolCalls.length &&
+        following && following.idx === rec.idx + 1 && !following.reset && !following.newMessages.length &&
+        following.msgCount === rec.msgCount && following.reqHash !== rec.reqHash) {
+      yield { type: 'done', replayDiscard: true };
+      return;
+    }
     if (r.thinking) yield { type: 'thinking', text: r.thinking };
     if (r.text) yield { type: 'token', text: r.text };
     for (const tc of r.toolCalls || []) yield { type: 'tool_call', id: tc.id, name: tc.name, args: tc.args };
     if (r.usage) yield { type: 'usage', prompt: r.usage.prompt, completion: r.usage.completion };
-    if (r.error) yield { type: 'error', message: r.error, recoverable: false };
+    if (r.error) {
+      // A legacy bundle stores only the error text. The next identical
+      // request proves a retry actually occurred, independent of wording.
+      const next = this.peekNext();
+      if (isReplayActive() && r.incomplete && next && next.idx === rec.idx + 1 && next.reqHash === rec.reqHash) {
+        yield { type: 'error', message: r.error, recoverable: true, kind: 'transient', retryAfterSecs: 0 };
+      } else yield { type: 'error', message: r.error, recoverable: false };
+    }
     yield { type: 'done' };
   }
 }

@@ -1,21 +1,28 @@
+import { compareCheck, entryRevision, type CheckBaseline } from './check.comparison';
+import { commandOutput, testReportProblem } from '../utils/test.report';
+import { hashFileText } from '../memory/file-state-cache';
 import { checkpointVerificationCommand, normalizeVerificationCommand } from './run.verification';
 import { lintInputs, verificationInputs, verificationInputTarget, type VerificationInputs } from './verification.inputs';
 
 interface Failure {
+  baseline?: CheckBaseline;
   inputs?: VerificationInputs;
   editGeneration: number;
   retries: number;
-  exitCode: number;
-  output: string;
 }
 
 interface CheckRefusal {
-  exitCode: number;
   message: string;
 }
 
 export interface VerificationAttempt {
   refusal?: CheckRefusal;
+  /** Files changed by this run, for measuring the scope of a Node check. */
+  editedSources?(): ReadonlyMap<string, string> | undefined;
+  /** A progress identity only. Never authorizes a retry or a receipt. */
+  inputRevision?(): string | undefined;
+  baseline?: CheckBaseline;
+  observedInputs?(): VerificationInputs | undefined;
   beforeLaunch(): Promise<CheckRefusal | undefined>;
   record(exitCode: number | undefined, output: string): void;
 }
@@ -26,6 +33,9 @@ const RETRY_USED = 'This check already used its retry on the same inputs. Review
 
 export class FailedVerificationCache {
   private readonly failures = new Map<string, Failure>();
+  // A passing repair releases the retry guard. Keep only its case
+  // identities so a later change cannot silently drop that regression.
+  private readonly repaired = new Map<string, CheckBaseline>();
   private readonly ownEdits = new Map<string, { hash: string; generation: number }>();
   private editGeneration = 0;
 
@@ -33,40 +43,58 @@ export class FailedVerificationCache {
     for (const edit of edits) this.ownEdits.set(edit.path, { hash: edit.hash, generation: ++this.editGeneration });
   }
 
+  hasEdit(file: string, hash: string) {
+    return this.ownEdits.get(file)?.hash === hash;
+  }
+
   async inspect(command: string, cwd: string, signal?: AbortSignal): Promise<VerificationAttempt | undefined> {
     if (!checkpointVerificationCommand(normalizeVerificationCommand(command))) return undefined;
     const target = verificationInputTarget(command);
     const key = JSON.stringify([cwd, target.key]);
-    const capture = () => target.entry || target.key === 'npm test' || target.key === 'npm run test'
-      ? verificationInputs(cwd, target.entry, signal)
+    const nodeCheck = !!target.entries || target.key === 'npm test' || target.key === 'npm run test';
+    const capture = () => nodeCheck
+      ? verificationInputs(cwd, target.entries, signal, target.packageDir)
       : target.key === 'npm run lint' ? lintInputs(cwd, signal) : Promise.resolve(undefined);
     const compare = (previous: Failure, current: VerificationInputs | undefined) => {
-      const refuse = (message: string) => ({ exitCode: previous.exitCode, message: message + '\nPrevious check output:\n' + previous.output });
-      if (!previous.inputs) return { refusal: refuse(UNKNOWN_INPUTS), fresh: false };
-      if (!current) return { refusal: refuse(CHANGED_INPUTS), fresh: false };
-      if (previous.inputs.size !== current.size) return { refusal: refuse(CHANGED_INPUTS), fresh: false };
+      // Nothing ran. Replaying diagnostics from a different revision makes
+      // the model try to fix assertions that may already have been resolved.
+      if (!previous.inputs) return { refusal: { message: UNKNOWN_INPUTS }, fresh: false };
+      if (!current) return { refusal: { message: CHANGED_INPUTS }, fresh: false };
+      if (previous.inputs.size !== current.size) return { refusal: { message: CHANGED_INPUTS }, fresh: false };
       let fresh = false;
       for (const [file, after] of current) {
         const before = previous.inputs.get(file);
-        if (!before || before.mode !== after.mode) return { refusal: refuse(CHANGED_INPUTS), fresh: false };
+        if (!before || before.mode !== after.mode) return { refusal: { message: CHANGED_INPUTS }, fresh: false };
         if (before.hash === after.hash) continue;
-        if (!target.entry && file.endsWith('/package.json')) return { refusal: refuse(CHANGED_INPUTS), fresh: false };
+        if (!target.entries && file.endsWith('/package.json')) return { refusal: { message: CHANGED_INPUTS }, fresh: false };
         const edit = this.ownEdits.get(file);
         if (edit?.hash !== after.hash || edit.generation <= previous.editGeneration)
-          return { refusal: refuse(CHANGED_INPUTS), fresh: false };
+          return { refusal: { message: CHANGED_INPUTS }, fresh: false };
         fresh = true;
       }
-      return { refusal: !fresh && previous.retries > 0 ? refuse(RETRY_USED) : undefined, fresh };
+      return { refusal: !fresh && previous.retries > 0 ? { message: RETRY_USED } : undefined, fresh };
     };
     const previous = this.failures.get(key);
     const observed = previous && await capture();
     const preflight = previous && compare(previous, observed);
+    let baseline = previous?.baseline;
     let launched = false;
     let inputs: VerificationInputs | undefined;
     let retries = 0;
     let editGeneration = this.editGeneration;
     return {
+      get baseline() { return baseline; },
       refusal: preflight?.refusal,
+      observedInputs: () => launched && nodeCheck ? inputs : undefined,
+      inputRevision: () => launched && inputs
+        ? hashFileText(JSON.stringify([...inputs].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)))
+        : undefined,
+      editedSources: () => {
+        // Runtime observation does not depend on knowing the full static
+        // import graph. Retry authorization still requires that graph.
+        if (!launched || !nodeCheck || !this.ownEdits.size) return undefined;
+        return new Map([...this.ownEdits].map(([file, edit]) => [file, edit.hash]));
+      },
       beforeLaunch: async () => {
         inputs = await capture();
         signal?.throwIfAborted();
@@ -76,17 +104,25 @@ export class FailedVerificationCache {
           if (!observed || !inputs || observed.size !== inputs.size || [...observed].some(([file, before]) => {
             const after = inputs?.get(file);
             return before.hash !== after?.hash || before.mode !== after.mode;
-          })) return { exitCode: previous.exitCode, message: CHANGED_INPUTS };
+          })) return { message: CHANGED_INPUTS };
           if (!fresh) retries = ++previous.retries;
         }
+        const repaired = this.repaired.get(key);
+        if (!previous && repaired?.entries && repaired.entries === entryRevision(inputs)) baseline = repaired;
         editGeneration = this.editGeneration;
         launched = true;
         return undefined;
       },
       record: (exitCode, output) => {
         if (!launched || exitCode === undefined) return;
-        if (exitCode > 0) this.failures.set(key, { inputs, editGeneration, retries, exitCode, output: output.slice(-2048) });
-        else if (exitCode === 0) this.failures.delete(key);
+        const evidence = nodeCheck ? compareCheck(baseline, entryRevision(inputs), commandOutput(output)) : undefined;
+        if (exitCode > 0 || (exitCode === 0 && (testReportProblem(output) || evidence?.missing || evidence?.changed))) {
+          this.failures.set(key, { inputs, editGeneration, retries, baseline: evidence?.baseline });
+        } else if (exitCode === 0) {
+          this.failures.delete(key);
+          if (evidence?.baseline.required.length && evidence.baseline.entries) this.repaired.set(key, evidence.baseline);
+          else this.repaired.delete(key);
+        }
       },
     };
   }

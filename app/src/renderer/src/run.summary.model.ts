@@ -69,6 +69,8 @@ export function runSummary(items: TranscriptItem[], review: ReviewSnapshot | nul
   const failed = current.findLast(run => !run.ok);
   const covered = state === 'verified' ? current.findLast(run => verificationCovers(changes, [run])) : undefined;
   const reported = freshTestReport(changes, checks);
+  const reportLabel = reported === undefined ? undefined
+    : `${reported} ${reported === 1 ? 'test' : 'tests'} reported passing`;
   const verdict: RunVerdict = inProgress ? 'in-progress' : interrupted ? 'stopped'
     : state === 'verification_failed' ? 'failed' : pendingCheck ? 'unchecked'
     : state === 'verified' ? 'verified'
@@ -112,7 +114,7 @@ export function runSummary(items: TranscriptItem[], review: ReviewSnapshot | nul
     verified: `${what} · ${checkResult}`,
     failed: `${what} · ${checkResult}`,
     unchecked: pendingCheck ? `${what} · requested check pending`
-      : reported !== undefined ? `${what} · passing tests reported`
+      : reportLabel ? `${what} · ${reportLabel}`
       : commandFailure ? `${what} · ${commandFailure}`
       : outdated ? `${what} · ${outdatedLabel}`
       : partial ? `${what} · ${shortCommand(partial.command)} passed` : `${what} · not checked yet`,
@@ -128,10 +130,10 @@ export function runSummary(items: TranscriptItem[], review: ReviewSnapshot | nul
       : outdated ? outdatedNote
       : reported === undefined ? partial ? 'Coverage of these edits is unconfirmed.' : 'No current build or test result recorded.'
       : checks.at(-1)?.reportedCoverageFiles?.length ? 'The test runner reported file paths, but coverage of these edits is unconfirmed.'
-        : 'No coverage evidence was recorded for the changed files.',
+        : changes.length ? 'The runner did not say which changed files it tested.' : 'The runner did not report which files it tested.',
     'no-check-needed': '',
     stopped: [
-      state === 'verified' || failed ? checkResult + '.' : reported !== undefined ? 'Passing tests reported. Coverage unconfirmed.'
+      state === 'verified' || failed ? checkResult + '.' : reportLabel ? reportLabel + '. Coverage unconfirmed.'
         : commandFailure ? commandFailure + '. Coverage unconfirmed.'
         : outdated ? 'No current check. ' + outdatedNote : partial ? shortCommand(partial.command) + ' passed. Coverage unconfirmed.' : 'No current check recorded.',
       state === 'verified' && scope,

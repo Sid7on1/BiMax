@@ -28,7 +28,7 @@
     }
   },
   {
-    "expectLastToolContains": "Edited src/order-summary.mjs",
+    "expectLastToolContains": "Number(data.total.toFixed(2))",
     "tool": "BashTool",
     "args": { "command": "npm test", "timeout": 30000 }
   },
@@ -38,7 +38,7 @@
     "args": { "path": "src/order-summary.mjs" }
   },
   {
-    "expectLastToolContains": "Number(data.total.toFixed(2))",
+    "expectLastToolContains": "current.total += orderTotal;",
     "text": "Fixed the aggregation logic and verified the focused fixture test passes."
   }
 ]

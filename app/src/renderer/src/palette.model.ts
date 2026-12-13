@@ -3,7 +3,7 @@ export const PALETTE_COMMANDS = [
   { id: 'new-thread', label: 'Start a new task', group: 'Task', shortcut: '⌘N' },
   { id: 'open-project', label: 'Open another project', group: 'Project', shortcut: '⌘O' },
   { id: 'workspace', label: 'Open workspace activity', group: 'Project', shortcut: '⌘⇧H' },
-  { id: 'review', label: 'Review approvals and tools', group: 'Evidence' },
+  { id: 'review', label: 'Tool calls and approvals', group: 'Evidence' },
   { id: 'git', label: 'Git changes and history', group: 'Evidence' },
   { id: 'files', label: 'Browse files', group: 'Workspace' },
   { id: 'terminal', label: 'Open terminal', group: 'Workspace', shortcut: '⌘T' },

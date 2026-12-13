@@ -1,0 +1,8 @@
+[
+  { "tool": "ReadFileTool", "args": { "path": "src/home.cjs" } },
+  { "tool": "EditFileTool", "args": { "path": "src/home.cjs", "oldString": "matches(items, input);", "newString": "matches(items, input).slice(0, 1);" } },
+  { "tool": "ReadFileTool", "args": { "path": "src/drawer.cjs" } },
+  { "tool": "EditFileTool", "args": { "path": "src/drawer.cjs", "oldString": "open: false", "newString": "open: false, query: ''" } },
+  { "tool": "BashTool", "args": { "command": "npm test" } },
+  { "expectLastToolContains": "drawer tests passed", "text": "Updated Home and the drawer. The drawer tests passed." }
+]

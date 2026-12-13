@@ -314,6 +314,7 @@ async function runTask(
   const workspace = await fsp.mkdtemp(path.join(os.tmpdir(), `bimax-autonomy-${manifest.id}-`));
   const originalCwd = process.cwd();
   const oldFloor = process.env.BIMAX_SANDBOX_FLOOR;
+  const oldThreadRoot = process.env.BIMAX_THREAD_ROOT;
   let contextRecoveryFired = false;
   let agentError: string | undefined;
 
@@ -321,7 +322,9 @@ async function runTask(
     await fsp.cp(path.join(taskDir, manifest.fixture), workspace, { recursive: true });
     const originalSource = await sourceSnapshot(workspace);
     process.chdir(workspace);
-    // BashTool's existing autonomy floor denies network and confines writes to this temp workspace.
+    // Direct file tools use the normal thread boundary. The shell has a
+    // separate OS sandbox with network denied and workspace/temp writes.
+    process.env.BIMAX_THREAD_ROOT = workspace;
     process.env.BIMAX_SANDBOX_FLOOR = workspace;
 
     // Dynamic imports happen after chdir so cwd-anchored production helpers (backups, ledgers,
@@ -351,8 +354,10 @@ async function runTask(
     const onStatus = (text: unknown): void => {
       if (/Context overflow/i.test(String(text || ''))) contextRecoveryFired = true;
     };
-    engineEvents.on('log', onLog);
-    engineEvents.on('status', onStatus);
+    // A clean last provider stream can still leave the engine at a limit or
+    // without a final answer. A passing fixture alone cannot prove completion.
+    let stopped: string | undefined;
+    const onStop = ({ kind }: { kind: string }) => { stopped ??= kind; };
 
     const governor = { approveTaskExecution: async (): Promise<void> => {} };
     const registry = new ToolRegistry();
@@ -372,6 +377,10 @@ async function runTask(
     const provider = new RecordingProvider(innerProvider, writer);
     const loop = new AgentLoop(provider, registry, undefined, contextWindowTokens);
 
+    engineEvents.on('log', onLog);
+    engineEvents.on('status', onStatus);
+    engineEvents.on('turn_failure', onStop);
+    engineEvents.on('turn_limit', onStop);
     try {
       for await (const _ of loop.execute(
         [{ role: 'user', content: prompt }],
@@ -384,6 +393,8 @@ async function runTask(
     } finally {
       engineEvents.off('log', onLog);
       engineEvents.off('status', onStatus);
+      engineEvents.off('turn_failure', onStop);
+      engineEvents.off('turn_limit', onStop);
     }
 
     if (innerProvider instanceof OfflineTrajectoryProvider && !innerProvider.complete) {
@@ -396,6 +407,7 @@ async function runTask(
     const terminal = episode.calls.at(-1)?.response;
     if (terminal?.error) agentError ??= 'Provider failure: ' + terminal.error;
     else if (!terminal || terminal.incomplete) agentError ??= 'Provider stream did not finish.';
+    if (stopped) agentError ??= 'Engine stopped before completion: ' + stopped;
     const persistedEpisodeDir = path.join(
       AUTONOMY_ROOT,
       'results',
@@ -456,6 +468,8 @@ async function runTask(
     process.chdir(originalCwd);
     if (oldFloor === undefined) delete process.env.BIMAX_SANDBOX_FLOOR;
     else process.env.BIMAX_SANDBOX_FLOOR = oldFloor;
+    if (oldThreadRoot === undefined) delete process.env.BIMAX_THREAD_ROOT;
+    else process.env.BIMAX_THREAD_ROOT = oldThreadRoot;
     await fsp.rm(workspace, { recursive: true, force: true });
   }
 }
@@ -529,7 +543,7 @@ async function readSourceReport(sourceRunId: string): Promise<SourceReport | und
     return JSON.parse(await fsp.readFile(reportFile, 'utf8')) as SourceReport;
   } catch (error: any) {
     if (error?.code === 'ENOENT') return undefined;
-    throw new Error(`Could not read source report ${reportFile}: ${error?.message || String(error)}`);
+    throw new Error(`Could not read source report ${reportFile}: ${error?.message || String(error)}`, { cause: error });
   }
 }
 

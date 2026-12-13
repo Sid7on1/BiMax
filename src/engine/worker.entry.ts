@@ -4,6 +4,7 @@ import { inheritTokenRun } from '../core/token.usage';
 // security/egress.perimeter.ts for why the guard lives beneath the code rather than beside it.
 import { installEgressPerimeter } from '../security/egress.perimeter';
 installEgressPerimeter();
+import { reserveRetrieval } from '../memory/retrieval.credentials';
 import { workerData, parentPort } from 'worker_threads';
 import { createInterface } from 'node:readline';
 import * as path from 'path';
@@ -189,11 +190,7 @@ async function runSubAgentCore(
       const retrieval = createMemoryRetrieval({
         ...(botRun ? { store: { storePath: botPolicy!.botMemoryFile(botRun) } }
           : config.projectMemoryRoot ? { store: { storePath: path.join(stateDir('.breakglass', config.projectMemoryRoot), 'memory', 'vectors.json') } } : {}),
-        resolveChat: async () => {
-          const key = await apiKeyManager.getNextKey();
-          if (!key.keyStr) return null;
-          return { apiKey: key.keyStr, baseURL: key.baseURL || 'https://integrate.api.nvidia.com/v1' };
-        },
+        resolveChat: () => reserveRetrieval(apiKeyManager),
       });
       globalProjectMemory.useStore(retrieval.store);
       if (botRun || config.team) toolRegistry.register(createMemoryQueryTool(governor, retrieval.store));

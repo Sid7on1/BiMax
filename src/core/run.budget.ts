@@ -8,6 +8,13 @@ const current = new AsyncLocalStorage<SharedArrayBuffer>();
 let inherited: SharedArrayBuffer | undefined;
 export function inheritRunBudget(buffer?: SharedArrayBuffer): void { inherited = buffer; }
 export function activeRunBudget(): SharedArrayBuffer | undefined { return isReplayActive() ? undefined : current.getStore() ?? inherited; }
+/** A sizing hint only. Every request still needs the atomic reservation below. */
+export function remainingRunTokens(): number | undefined {
+  const buffer = activeRunBudget();
+  if (!buffer) return undefined;
+  const counters = new BigInt64Array(buffer);
+  return Math.max(0, Number(Atomics.load(counters, 2) - Atomics.load(counters, 0)));
+}
 function positive(value: string | undefined, fallback: number, ceiling: number): number {
   const n = Number(value);
   return Number.isFinite(n) && n > 0 && n <= ceiling ? n : fallback;

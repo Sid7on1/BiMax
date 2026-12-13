@@ -130,3 +130,13 @@ test('a read after a real revision change is progress even when the requested li
     expect(d.record('ReadFileTool', '{"path":"a"}', 'same line', false, 'revision-' + i)).toBeNull();
   }
 });
+
+test('consecutive verification failures on repaired inputs do not count as a stuck loop', () => {
+  const detector = new LoopDetector();
+  for (let i = 0; i < 6; i++) {
+    expect(detector.record('BashTool', '{"command":"npm test"}', 'same failure', true, 'revision-' + i)).toBeNull();
+  }
+  detector.record('BashTool', '{"command":"npm test"}', 'same failure', true, 'revision-5');
+  expect(detector.record('BashTool', '{"command":"npm test"}', 'same failure', true, 'revision-5'))
+    .toMatchObject({ type: 'generic_repeat', severity: 'soft' });
+});

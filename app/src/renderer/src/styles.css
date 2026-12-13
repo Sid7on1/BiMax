@@ -1811,6 +1811,32 @@
 .chat-transcript { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .chat-scroll-region { position: relative; flex: 1 1 0; min-height: 0; min-width: 0; }
 .chat-row { padding: 0 var(--chat-gutter) 13px; }
+.chat-row.chat-progress { padding-block-end: 0; }
+.chat-progress > .reading-column {
+  position: relative;
+  padding-block: 3px;
+  padding-inline-start: 19px;
+}
+.chat-progress > .reading-column::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 5px;
+  width: 1px;
+  background: color-mix(in srgb, var(--color-dim) 32%, transparent);
+  pointer-events: none;
+}
+.chat-progress[data-assistant-segment="commentary"] > .reading-column::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: 3px;
+  top: 13px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--color-dim);
+  pointer-events: none;
+}
 .chat-opening-preview { padding-inline: var(--chat-gutter); }
 .chat-scroll-actions {
   position: absolute;
@@ -1940,6 +1966,25 @@
 }
 .chat-canvas :is(.reading-column, .composer-column) { max-width: var(--chat-reading-width); }
 .chat-canvas .conversation-message-assistant .md :is(p, ul, ol, blockquote, .md-h, .md-text) { max-width: 100%; }
+.chat-canvas .conversation-message-assistant .md > p + p { margin-block-start: .68em; }
+/* Anchor the caret to the last line of prose without adding a line to the scroll height. */
+[data-message-id="live-response"] .md:has(+ .conversation-cursor) > p:last-child::after {
+  content: "";
+  position: absolute;
+  margin: .34em 0 0 .14em;
+  width: 2px;
+  height: .95em;
+  border-radius: 1px;
+  background: var(--color-ember);
+}
+[data-message-id="live-response"] .md:has(> p:last-child) + .conversation-cursor {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  animation: none;
+}
+:root:is([data-reduce-motion], [data-render-mode="quiet"]) .conversation-cursor { animation: none; }
 .chat-canvas .conversation-thought-content { margin-bottom: 8px; padding: 0 0 0 15px; border: 0; background: transparent; }
 .composer-dock { position: relative; flex: 0 0 auto; min-width: 0; padding: 5px var(--chat-gutter) 13px; }
 .composer-column { container-type: inline-size; }
@@ -2042,6 +2087,7 @@
   }
 }
 /* The actual panel clips its full-size contents as it slides. Chat takes up the difference. */
+[data-opening-sidebar] #sidebar { flex: 0 0 var(--sidebar-default) !important; }
 [data-flight-sidebar] :is([data-panel][id="sidebar"], [data-panel="sidebar"], [data-panel-id="sidebar"]) { flex: 0 0 var(--flight-sidebar) !important; overflow: hidden !important; }
 [data-flight-sidebar] :is([data-panel][id="sidebar"], [data-panel="sidebar"], [data-panel-id="sidebar"]) .docked-pane { width: var(--flight-start-sidebar); }
 [data-flight-sidebar]:not([data-flight-inspector]) :is([data-panel][id="inspector"], [data-panel="inspector"], [data-panel-id="inspector"]) { flex: 0 0 var(--hold-inspector) !important; }
@@ -2493,3 +2539,39 @@ html.aux-surface, html.aux-surface body, html.aux-surface #root { background: tr
 .mobile-pairing details {width:100%;}
 .mobile-pairing textarea {width:100%;height:100px;padding:8px;resize:vertical;background:var(--color-raise);border:1px solid var(--color-line);border-radius:8px;font-size:11px;margin:8px 0;}
 .mobile-help {color:var(--color-dim);font-size:11px;}
+
+/* Keep action and status colors local to the controls and receipts that use them. */
+.settings-shell, .tool-call-panel, [data-chat-transcript], [aria-label="Approval required"], .approval-pending, .workspace-problem {
+  --color-moss: light-dark(#146c51, #73d6ad);
+  --color-amber: light-dark(#8c5109, #f6c379);
+  --color-rust: light-dark(#ac3633, #ff9993);
+}
+
+.approval-prompt:focus-visible { outline: 2px solid var(--color-ember); outline-offset: -2px; }
+.approval-pending:focus-visible,
+:is(.approval-prompt, .workspace-problem, [data-tool-activity], .run-summary) button:focus-visible {
+  outline: 2px solid var(--color-ember);
+  outline-offset: 1px;
+}
+[aria-label="Project activity"] li:is(:hover, :focus-within) {
+  background-color: color-mix(in srgb, var(--color-hover) 55%, transparent);
+}
+@keyframes surface-enter {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion]):not([data-render-mode='quiet']) {
+    & [data-message-id="live-response"] .md:has(+ .conversation-cursor) > p:last-child::after {
+      animation: conversation-blink 1.1s ease-in-out infinite;
+    }
+    & :is(.settings-page, [aria-labelledby="workspace-heading"] > div, .approval-prompt,
+          .approval-pending, .workspace-problem, .activity-details:not(.activity-details *)) {
+      animation: surface-enter 155ms cubic-bezier(.2, .75, .25, 1);
+    }
+    & :is(.settings-nav-item, .settings-subnav-item, .settings-toggle, .settings-close,
+          .approval-pending, .approval-prompt button, .workspace-problem button, [aria-label="Project activity"] li) {
+      transition: background-color 130ms ease-out, color 130ms ease-out, border-color 130ms ease-out;
+    }
+  }
+}

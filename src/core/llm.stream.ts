@@ -1,3 +1,4 @@
+import { retryAfterSecs } from './llm.errors';
 import OpenAI from 'openai';
 import type { ModelCapabilities } from './capabilities';
 
@@ -184,6 +185,9 @@ export function finalizeToolCalls(
  */
 export function classifyStreamError(e: any): { status: number; recoverable: boolean; kind?: 'context' | 'transient'; retryAfterSecs?: number } {
   const msg = String(e?.message ?? '');
+  if (e?.status === 429) {
+    return { status: 429, recoverable: true, kind: 'transient', retryAfterSecs: retryAfterSecs(e) ?? undefined };
+  }
   let status = 500;
   if (e?.status === 401 || e?.status === 403) {
     return { status: e.status, recoverable: false };
@@ -197,14 +201,6 @@ export function classifyStreamError(e: any): { status: number; recoverable: bool
   // Context overflow: recoverable by compaction.
   if (/maximum context length/i.test(msg) || e?.code === 'context_length_exceeded' || status === 413) {
     return { status, recoverable: true, kind: 'context' };
-  }
-
-  // Rate limited (429): recoverable, but the loop must BACK OFF before retrying (honor Retry-After
-  // if the provider sent one) — retrying immediately just deepens the limit.
-  if (status === 429) {
-    const ra = e?.headers?.['retry-after'] ?? e?.retryAfterSecs;
-    const n = ra != null ? parseFloat(String(ra)) : NaN;
-    return { status, recoverable: true, kind: 'transient', retryAfterSecs: isNaN(n) ? undefined : n };
   }
 
   // Transient: stalled streams, server errors, or a one-off bad model emission the

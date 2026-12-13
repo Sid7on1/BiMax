@@ -4,8 +4,12 @@
  * enabling dependency injection and testability.
  */
 
-/** Internal evidence from EditFileTool after resolving a unique, one-line replacement. */
-export const EXACT_SINGLE_LINE_EDIT = Symbol('exactSingleLineEdit');
+/** Internal evidence from the exact patch executor. Cannot be supplied by JSON tool arguments. */
+export const EXACT_PROJECT_EDIT = Symbol('exactProjectEdit');
+export const PATCH_PREVIEW = Symbol('patchPreview');
+
+/** Only the foreground Bash implementation can accept an offline, read-only launch. */
+export const OFFLINE_CHECK = Symbol('offlineCheck');
 
 export interface IGovernor {
   approveTaskExecution(taskType: string, payload: any): Promise<void>;

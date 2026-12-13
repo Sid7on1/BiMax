@@ -1,9 +1,11 @@
+import { CheckExamples } from './check.scope';
 import { FailedVerificationCache } from './failed.verification';
 import { hashFileText } from '../memory/file-state-cache';
 import type { LLMProvider, Message } from './llm.provider';
 import { GeneratedSourceNavigator } from './generated.source';
 import { ComponentNavigation } from './component.navigation';
 import type { EditEvidence } from '../tools/edit.evidence';
+import { isHumanRequest } from '../context/history';
 
 /**
  * The bookkeeping of one AgentLoop run: its limits, and the counters and flags that bound every retry and nudge so no
@@ -18,6 +20,21 @@ export class RunState {
   get checkpointBlocked(): boolean { return !!this.checkpointError; }
   discovery: 'reading' | 'edited' | 'settled' = 'reading';
   readonly revisitedFiles = new Set<string>();
+  readonly checkExamples: CheckExamples;
+  private previousScope?: { revision: string; message: Message; content: string; receipt: string };
+
+  // Retain the command's actual output. Only a superseded static annotation
+  // is redundant, and only while that exact message is still in context.
+  replaceCheckScope(history: Message[], message: Message, revision: string, receipt: string): void {
+    const previous = this.previousScope;
+    if (previous?.revision === revision && previous.message.content === previous.content &&
+        previous.receipt.length < previous.content.length) {
+      const index = history.lastIndexOf(previous.message);
+      if (index >= 0) history[index] = { ...previous.message, content: previous.receipt };
+    }
+    this.previousScope = typeof message.content === 'string'
+      ? { revision, message, content: message.content, receipt } : undefined;
+  }
   readonly failedChecks = new FailedVerificationCache();
   readonly editEvidence = new Map<string, EditEvidence[]>();
   private readonly resultHashes = new WeakMap<Message, { content: string; hash: string }>();
@@ -30,6 +47,48 @@ export class RunState {
     const hash = hashFileText(content);
     this.resultHashes.set(message, { content, hash });
     return hash;
+  }
+
+  // Project overlapping single and grouped reads only after fitting. If a
+  // prior copy goes away the next one automatically carries its full text.
+  // Reconstruct exact sections from the call, never parse headers in a file.
+  shareReadOutput(messages: Message[]): Message[] {
+    const seen = new Map<string, string>();
+    const reads = new Map<string, string>();
+    let projected = messages;
+    for (const [index, m] of messages.entries()) {
+      if (isHumanRequest(m)) { seen.clear(); reads.clear(); }
+      for (const call of m.tool_calls ?? []) {
+        if (call.function.name === 'ReadFileTool') reads.set(call.id, call.function.arguments);
+      }
+      const id = m.tool_call_id;
+      if (m.role !== 'tool' || !id || !reads.has(id) || typeof m.content !== 'string') continue;
+      const parts = this.editEvidence.get(id);
+      if (!parts?.length || parts.some(p => p.firstLine || p.lineage || p.visibleDiff || p.writtenPath ||
+        !p.resultHash || p.resultHash !== this.resultHash(m))) continue;
+      let args;
+      try { args = JSON.parse(reads.get(id)!); } catch { continue; }
+      if (!args || args.startLine !== undefined || args.endLine !== undefined) continue;
+      const paths = Array.isArray(args.paths) ? args.paths
+        : Array.isArray(args.relatedPaths) ? [args.path, ...args.relatedPaths] : [args.path];
+      const grouped = paths.length > 1 || Array.isArray(args.relatedPaths);
+      if (paths.length !== parts.length) continue;
+      const render = (replace: boolean) => parts.map((p, i) => {
+        const header = grouped ? '--- ' + paths[i] + ' ---\n' : '';
+        const note = '[Unchanged since the identical read above.]';
+        return header + (replace && seen.get(p.file) === p.hash && p.text.length > note.length ? note : p.text);
+      }).join('\n\n');
+      const full = render(false);
+      // Never shorten a partial read, a diagnostic, or a navigation hint.
+      if (!m.content.startsWith('<untrusted source="') || m.content.slice(m.content.indexOf('\n')) !== '\n' + full + '\n</untrusted>') continue;
+      const shortened = render(true);
+      if (shortened !== full) {
+        if (projected === messages) projected = messages.slice();
+        projected[index] = { ...m, content: m.content.slice(0, m.content.indexOf('\n') + 1) + shortened + '\n</untrusted>' };
+      }
+      for (const p of parts) seen.set(p.file, p.hash);
+    }
+    return projected;
   }
 
   // Compaction can replace a result in place, or remove a read that a later
@@ -102,8 +161,6 @@ export class RunState {
   emptyTurnRetried = false;
   /** Bounds the re-ask for a reply that was only a stray fragment (isStrayFragment) to one per run. */
   strayFragmentRetried = false;
-  /** Whether any visible text has been streamed across the whole run; if not, the loop says so instead of going silent. */
-  anyTextYielded = false;
   /** Re-asks spent on transient errors, counted CONSECUTIVELY: a clean round resets it. */
   transientRetries = 0;
   contextRecoveries = 0;
@@ -135,10 +192,15 @@ export class RunState {
   operationTerminalBlocker: string | null = null;
   terminalBlockerNudged = false;
   llmRounds = 0;
+  gapReview?: { id: string; revision: string; evidence: string; hasExamples: boolean;
+    command?: string; retry?: string; probe?: 'unknown' | 'observed' };
+  previousProbe?: { command: string; revision: string; request: string };
+  gapReviewUsed = false;
   /** Hard-loop rounds without abandoning the offending pattern; circuit breaker stops immediately. */
   hardLoopRounds = 0;
 
-  constructor(llm: LLMProvider, maxIterations: number | undefined, env: NodeJS.ProcessEnv = process.env) {
+  constructor(llm: LLMProvider, maxIterations: number | undefined, env: NodeJS.ProcessEnv = process.env, session?: object) {
+    this.checkExamples = session ? CheckExamples.forTurn(session) : new CheckExamples();
     this.maxIter = maxIterations ?? (parseInt(env.BIMAX_MAX_ITERATIONS || '', 10) || 500);
     this.MAX_TRANSIENT_RETRIES = String(env.BIMAX_DESKTOP_STRICT_MODEL || '').trim() ? 0 : 2;
     this.MAX_TRUNCATION_CONTINUES = parseInt(env.BIMAX_MAX_CONTINUES || '', 10) || 12;
@@ -166,6 +228,7 @@ export class RoundState {
   replayableReasoning = '';
   /** The partial round must be discarded and re-asked (after context recovery or a transient-error retry). */
   discardTurn = false;
+  retryingProvider = false;
   /** The model hit the output-token ceiling (finish_reason: length); handled after the stream ends. */
   turnTruncated = false;
   /** The opening of the reply, held until it contains a space or outgrows a word, so a stray fragment never shows. */

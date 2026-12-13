@@ -103,3 +103,42 @@ test('folds completed approvals into the ordered tool activity while keeping the
   ]);
   expect(buildRows([remove, approval('refused', 'declined')]).map(row => row.kind)).toEqual(['tool', 'msg']);
 });
+
+test('only the answering turn folds, with intact tool details and reversible progress', () => {
+  const message = (id: string, turnId: string, segment: 'commentary' | 'response' | 'interrupted'): TranscriptItem =>
+    ({ kind: 'msg', msg: { id, role: 'assistant', turnId, segment, content: id, timestamp: '' } });
+  const tool = (id: string): TranscriptItem => ({ kind: 'tool', call: {
+    id, toolName: 'ReadFileTool', status: 'success', input: '', output: id, startTime: '',
+  } });
+  const first = message('progress', 'one', 'commentary');
+  const second = message('update', 'one', 'commentary');
+  const a = tool('a');
+  const b = tool('b');
+  const active = [first, a, second, b];
+  const before = buildRows(active);
+  expect(before.map(row => row.kind)).toEqual(['msg', 'tool', 'msg', 'tool']);
+  const compact = { kind: 'group', kindOf: 'turn', key: 'calls-one', entries: [a, b] };
+  const more = [...active, message('more', 'one', 'commentary'), tool('c')];
+  expect(buildRows(more).map(row => row.kind)).toEqual(['msg', 'tool', 'msg', 'tool', 'msg', 'tool']);
+  expect(buildRows([...active, message('other', 'two', 'response')]).slice(0, 4)).toEqual(before);
+  expect(buildRows(active)).toEqual(before);
+  expect(buildRows([...active, message('partial', 'one', 'interrupted')]).slice(0, 4)).toEqual(before);
+  const saved = [...active, message('answer', 'one', 'response'), message('next', 'two', 'commentary')];
+  expect(buildRows(saved)).toEqual([compact, expect.objectContaining({ key: 'answer' }), expect.objectContaining({ key: 'next' })]);
+  expect(buildRows([first, message('done', 'one', 'response')]).map(row => row.key)).toEqual(['done']);
+});
+
+test('folding keeps errors, pending decisions and interrupted turns visible across user boundaries', () => {
+  const pending: TranscriptItem = { kind: 'msg', msg: { id: 'wait', role: 'system', uiComponent: 'approval-activity',
+    content: 'Approve?', payload: { state: 'waiting' }, timestamp: '' } };
+  const rows = buildRows([
+    { kind: 'msg', msg: { id: 'past', role: 'assistant', segment: 'commentary', turnId: 'old', content: 'Look', timestamp: '' } },
+    { kind: 'msg', msg: { id: 'ask', role: 'user', content: 'Next', timestamp: '' } },
+    { kind: 'tool', call: { id: 'a', toolName: 'BashTool', input: '', output: '', startTime: '', status: 'error', exitCode: 2 } },
+    pending,
+    { kind: 'msg', msg: { id: 'warning', role: 'system', level: 'warn', content: 'Blocked', timestamp: '' } },
+    { kind: 'msg', msg: { id: 'final', role: 'assistant', segment: 'response', turnId: 'new', content: 'Done', timestamp: '' } },
+  ]);
+  expect(rows.map(row => row.key)).toEqual(['past', 'ask', 'calls-new', 'wait', 'warning', 'final']);
+  expect(rows[2]).toMatchObject({ entries: [{ call: { exitCode: 2 } }] });
+});

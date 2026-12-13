@@ -81,3 +81,29 @@ describe('daily spend cap', () => {
     }
   });
 });
+
+test('Mac threads opt in to spending limits and never waive an explicit cap on a full disk', async () => {
+  const { SpendLedger } = await import('../governor/spend.ledger');
+  const reserve = jest.spyOn(SpendLedger.prototype, 'reserve').mockImplementation(() => {
+    throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+  });
+  const saved = { ...process.env };
+  try {
+    process.env.BIMAX_THREAD_ROOT = process.cwd();
+    delete process.env.MAX_DAILY_SPEND;
+    delete process.env.BIMAX_SPEND_SCOPE_CAP;
+    const budget = new BudgetVeto();
+    expect(SafetyPolicy.maxDailySpendUsd).toBe(0);
+    expect(() => budget.reserveProviderSpend('free', 0, 'fixture').dispatch()).not.toThrow();
+    process.env.MAX_DAILY_SPEND = '500';
+    expect(() => budget.reserveProviderSpend('capped', 0, 'fixture')).toThrow(/spend ledger/);
+    delete process.env.MAX_DAILY_SPEND;
+    process.env.BIMAX_SPEND_SCOPE_CAP = '10';
+    expect(() => budget.reserveProviderSpend('task', 0, 'fixture')).toThrow(/spend ledger/);
+  } finally {
+    for (const key of ['BIMAX_THREAD_ROOT', 'MAX_DAILY_SPEND', 'BIMAX_SPEND_SCOPE_CAP']) {
+      if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
+    }
+    reserve.mockRestore();
+  }
+});

@@ -225,3 +225,22 @@ describe('Replay harness (v2 Phase 4 — re-run recorded episodes, divergence re
     } finally { __setCompletionChecks(null); getTaintTracker().clear('cleanup'); }
   });
 });
+
+test('offline replay follows a recorded retry and discarded draft, never retries a terminal failure', async () => {
+  const { ReplayProvider } = await import('../mind/episode.recorder');
+  const calls = ['a', 'a', 'b'].map((reqHash, idx) => ({
+    idx, reqHash, ts: idx, msgCount: 2, toolNames: [], newMessages: [],
+    response: {toolCalls: [], text: idx === 1 ? 'provisional' : '', ...(idx !== 1 && {error: 'offline', incomplete: true})},
+  }));
+  const replay = new ReplayProvider(calls);
+  async function next() {
+    const events = [];
+    for await (const event of replay.chat([], {})) events.push(event);
+    return events;
+  }
+  await inReplayScope(async () => {
+    expect((await next())[0]).toMatchObject({type: 'error', recoverable: true, retryAfterSecs: 0});
+    expect(await next()).toEqual([{type: 'done', replayDiscard: true}]);
+    expect((await next())[0]).toMatchObject({type: 'error', recoverable: false});
+  });
+});

@@ -1,6 +1,6 @@
 import { AgentLoop } from '../core/agent.loop';
 import { ToolRegistry } from '../tools/tool.registry';
-import type { ChatEvent, LLMProvider } from '../core/llm.provider';
+import type { ChatEvent, LLMProvider, Message } from '../core/llm.provider';
 import { engineEvents } from '../engine/events';
 import { HeadlessSession } from '../protocol/headless.session';
 import { clearSteer, drainSteer, hasSteer, pushSteer, steerMessage } from '../core/steering';
@@ -116,4 +116,44 @@ describe('the engine session', () => {
     release();
     await turn;
   });
+});
+
+test('steering while a tool proposal streams discards the outdated action before dispatch', async () => {
+  const ran = jest.fn();
+  const { llm, seen } = recording([{ tool: 'ReadFileTool', args: { path: 'parser.ts' } }, 'No files opened.'],
+    round => { if (round === 1) pushSteer('Leave all files alone.'); });
+  await drain(new AgentLoop(llm, tools(ran)));
+  expect(ran).not.toHaveBeenCalled();
+  expect(seen[1]).toEqual([
+    { role: 'user', content: 'Refactor the parser.' },
+    { role: 'user', content: steerMessage('Leave all files alone.') },
+  ]);
+});
+
+test('a correction between a read and a write preserves the read and stops the pending write', async () => {
+  const registry = tools(() => pushSteer('Just explain the parser. Do not edit it.'));
+  const write = jest.fn(async () => 'written');
+  registry.register({ name: 'WriteFileTool', description: 'write', schema: { type: 'object', properties: {} },
+    isDestructive: true, isConcurrencySafe: false, execute: write });
+  let count = 0;
+  let second: Message[] = [];
+  const model: LLMProvider = {
+    async *chat(messages) {
+      if (++count === 1) {
+        yield { type: 'tool_call', name: 'ReadFileTool', id: 'read', args: '{"path":"parser.ts"}' };
+        yield { type: 'tool_call', name: 'WriteFileTool', id: 'write', args: '{}' };
+      } else {
+        second = messages.slice();
+        yield { type: 'token', text: 'The parser reads expressions.' };
+      }
+      yield { type: 'done' };
+    },
+  };
+  await drain(new AgentLoop(model, registry));
+  expect(count).toBe(2);
+  expect(write).not.toHaveBeenCalled();
+  expect(second.filter(m => m.role === 'tool').map(m => [m.tool_call_id, m.content])).toEqual([
+    ['read', expect.stringContaining('file contents')], ['write', expect.stringContaining('interrupted before it ran')],
+  ]);
+  expect(second.at(-1)).toMatchObject({ origin: 'steering', humanText: 'Just explain the parser. Do not edit it.' });
 });

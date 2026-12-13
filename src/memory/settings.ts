@@ -35,18 +35,7 @@ export interface MemoryModelSettings {
  * These are deployable defaults, not a quality claim. Provider availability and retrieval quality
  * must be revalidated with the evidence-producing live journey before a release is called Measured.
  */
-/**
- * Measured 2026-09-12 against the live provider, because the previous default had silently died:
- * `nvidia/llama-nemotron-embed-1b-v2` answers **410 Gone** and is absent from the provider's
- * 81-model catalogue entirely. Retrieval does not fail loudly when that happens — the backend
- * latches `unavailable` and every search quietly degrades to BM25 alone, which measured
- * recall@3 0.80 / MRR 0.767 on the labelled set against 1.00 / 0.844 with a live embedder.
- *
- * Of the seven embedding models the catalogue advertises, only this one actually serves (200 OK,
- * 2048 dims); the other probed four answer 404. A default is a claim that it works, so it is now
- * the one that was measured working rather than the one that was shipped first.
- */
-export const DEFAULT_EMBEDDING_MODEL = 'nvidia/nemotron-3-embed-1b';
+export const DEFAULT_EMBEDDING_MODEL = 'nvidia/nemotron-3.5-embed-1b';
 export const DEFAULT_EMBEDDING_DIMENSIONS = 2048;
 /**
  * Kept, but known-unavailable on at least one live account: every rerank model returns 404 with

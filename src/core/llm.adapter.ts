@@ -56,6 +56,14 @@ export function selectRequestModel(
   return primary;
 }
 
+// The local pool ran out of wait time. No HTTP request was made, so
+// neither the provider's breaker nor the key's error ledger owns this.
+class CapacityWait extends Error {
+  constructor(readonly seconds: number) {
+    super(`Provider capacity unavailable. Retry in ${Math.ceil(seconds)}s.`);
+  }
+}
+
 export class LlmAdapter implements LLMProvider {
   public readonly strictModel = String(process.env.BIMAX_DESKTOP_STRICT_MODEL || '').trim();
   private readonly oneModel = process.env.BIMAX_DESKTOP_ONE_MODEL === '1';
@@ -241,7 +249,7 @@ export class LlmAdapter implements LLMProvider {
     if (this.liveModelsCache && !refresh) return this.liveModelsCache.filter(id => !this.unservable.has(id));
     try {
       const keyResult = await this.apiKeyManager.getNextKey();
-      if (!keyResult.keyStr) return [];
+      if (!keyResult.keyStr || keyResult.waitTimeSecs > 0) return [];
       const client = this.createClient(keyResult);
       // A catalogue is setup UI, not a model turn. It must fail quickly and explicitly when a
       // provider is offline or an endpoint black-holes the request; otherwise the model window is
@@ -318,11 +326,7 @@ export class LlmAdapter implements LLMProvider {
     const served = new Set(ids);
 
     // The key's own provider default, if the provider genuinely serves it.
-    let keyDefault: string | undefined;
-    try {
-      const kr = await this.apiKeyManager.getNextKey();
-      if (kr.model && served.has(kr.model)) keyDefault = kr.model;
-    } catch { /* optional */ }
+    const keyDefault = this.apiKeyManager.servedDefault?.(served);
 
     // Ranking policy lives with the catalog (models.ts:autoSelectCandidates) — it is catalog
     // knowledge, not adapter knowledge, and is unit-tested there. The key's own default is
@@ -493,7 +497,7 @@ export class LlmAdapter implements LLMProvider {
     const kr = await this.apiKeyManager.acquire({
       signal,
       onWait: (waitSecs) => {
-        Logger.warn(`[LlmAdapter] All keys cooling down (rate limit / transient). Sleeping ${waitSecs.toFixed(1)}s...`);
+        Logger.warn(`[LlmAdapter] Waiting for provider capacity. Sleeping ${waitSecs.toFixed(1)}s...`);
         // Say so where the person is looking, at most every 5s: a turn waiting on a rate limit
         // otherwise looks exactly like a turn that hung.
         if (Date.now() - lastNotice > 5_000) {
@@ -519,6 +523,10 @@ export class LlmAdapter implements LLMProvider {
         `The key is expired or invalid — update it in Settings → Models → Providers, then retry.`,
       );
     }
+    if (kr.waitTimeSecs > 0) {
+      // acquire reached its wait budget. This is an estimate, never a reservation.
+      throw new CapacityWait(kr.waitTimeSecs);
+    }
     return kr;
   }
 
@@ -536,8 +544,8 @@ export class LlmAdapter implements LLMProvider {
   }
 
   /** Conservative admission estimate includes the prompt, tool schemas, and requested output. */
-  private requestInputTokens(request: any): number {
-    return Buffer.byteLength(JSON.stringify(request), 'utf8') + 64;
+  private requestInputTokens(serialized: string): number {
+    return Buffer.byteLength(serialized, 'utf8') + 64;
   }
 
   private admitRequest(kr: KeyResult, model: string, activity: 'conversation' | 'support', input: number, output: number,
@@ -658,7 +666,7 @@ export class LlmAdapter implements LLMProvider {
     const client = this.createClient(kr);
     const request = build(kr);
     if (request.max_tokens === undefined && request.max_completion_tokens === undefined) request.max_tokens = this.maxTokens;
-    const inputTokens = this.requestInputTokens(request);
+    const inputTokens = this.requestInputTokens(JSON.stringify(request));
     const outputTokens = Number(request.max_tokens ?? request.max_completion_tokens ?? estimatedTokens);
     const admission = this.admitRequest(kr, request.model, 'support', inputTokens, outputTokens);
     let keySettled = false;
@@ -791,8 +799,14 @@ export class LlmAdapter implements LLMProvider {
     // `let`: a hedged request (openStream) can be answered first on a second key, which then owns the stream.
     const krAttempt = await this.getKey(options.signal).catch(error => {
       try { options.requestObserver?.({ id: randomUUID(), phase: 'denied' }); } catch { /* observational */ }
+      if (error instanceof CapacityWait && !options.signal?.aborted) return error;
       throw error;
     });
+    if (krAttempt instanceof CapacityWait) {
+      yield { type: 'error', message: krAttempt.message, recoverable: true, kind: 'transient',
+        capacityWait: true, retryAfterSecs: krAttempt.seconds };
+      return;
+    }
     let kr = krAttempt;
     const client = this.createClient(kr);
     let attemptedModel: string | undefined;
@@ -801,8 +815,17 @@ export class LlmAdapter implements LLMProvider {
     const nativeTurn = request.requestOptions.chat_template_kwargs ? options.toolTurn : undefined;
     const previous = nativeTurn && this.continuations.get(nativeTurn);
     const wire: Message[] = request.requestOptions.messages;
-    const exceedsBudget = () => options.contextLimit && !LlmAdapter.messagesHaveImages(wire) &&
-      countTokens(JSON.stringify(request.requestOptions)) + outputTokens + options.contextLimit.margin > options.contextLimit.window;
+    // The byte count already used for admission upper-bounds byte-pair tokens.
+    // Tokenize the whole wire payload only when that bound cannot prove it fits.
+    let inputTokens = 0;
+    const exceedsBudget = () => {
+      const serialized = JSON.stringify(request.requestOptions);
+      inputTokens = this.requestInputTokens(serialized);
+      const limit = options.contextLimit;
+      if (!limit || LlmAdapter.messagesHaveImages(wire)) return false;
+      const room = limit.window - outputTokens - limit.margin;
+      return inputTokens > room && countTokens(serialized) > room;
+    };
     let budgetChecked = false;
     if (previous && previous.client === client && previous.model === request.model) {
       const i = wire.length - previous.ids.length - 1;
@@ -822,7 +845,6 @@ export class LlmAdapter implements LLMProvider {
       yield { type: 'error', kind: 'context', recoverable: true, message: 'The serialized provider request exceeded the model context budget before dispatch.' };
       return;
     }
-    const inputTokens = this.requestInputTokens(request.requestOptions);
     const admission = this.admitRequest(kr, request.model, 'conversation', inputTokens, outputTokens, options.requestObserver);
     let usageRecorded = false;
     let reportedTokens: ReturnType<typeof readTokenUsage>;
@@ -959,14 +981,17 @@ export class LlmAdapter implements LLMProvider {
       // The provider is holding THIS KEY's request (no headers, or no first token) — bench it so rotation stops feeding
       // the dead lane (reportKeyResult alone gives it a 2s cooldown, which put it right back in the mix).
       if (e instanceof ProviderStallError && e.keyIsHeld) this.apiKeyManager.reportKeyHang(kr.idx!);
-      this.apiKeyManager.reportKeyResult(kr.idx!, status, retryAfterSecs ?? null);
+      // Key rotation alone cannot clear a shared quota. Pace retries of
+      // this same turn using the pool's existing fallback when the server
+      // omits Retry-After. Other work still has access to available keys.
+      const cooldown = this.apiKeyManager.reportKeyResult(kr.idx!, status, retryAfterSecs ?? null);
       // Feed the provider breaker: count only provider-side faults (5xx/429/timeouts), so a client
       // error (400 bad request, 401 auth) — the provider responding fine — never trips the breaker.
       // USER CANCELLATION is not a provider fault at all: an aborted request (Ctrl+C/esc) has no
       // status and would otherwise count as a timeout — a user interrupting three long streams
       // must never open the breaker. Record nothing for aborts.
       if (!isUserAbort(e, options.signal)) this.providerBreaker.record(isProviderFault(status) ? Outcome.Failure : Outcome.Success);
-      yield { type: 'error', message: e.message, status, recoverable, kind, retryAfterSecs,
+      yield { type: 'error', message: e.message, status, recoverable, kind, retryAfterSecs: retryAfterSecs ?? cooldown,
         ...(e instanceof ProviderStallError ? { stallPhase: e.phase } : {}) };
     } finally {
       // Consumers may return from this generator while it is paused at a yielded
@@ -1154,7 +1179,7 @@ export class LlmAdapter implements LLMProvider {
           // Outraced, not failed: teach the picker this key was slow without benching it — the
           // queue is per request, so the same key often answers the next one at once.
           if (error === undefined) this.apiKeyManager.reportKeyLatency(loser.idx, waitedMs);
-          else if (loser !== startedKey && !isUserAbort(error, options.signal)) this.apiKeyManager.reportKeyResult(loser.idx, classifyStreamError(error).status);
+          else if (loser !== startedKey && !isUserAbort(error, options.signal)) this.apiKeyManager.reportKeyResult(loser.idx, classifyStreamError(error).status, retryAfterSecs(error));
         },
       });
       return hedge.key !== startedKey

@@ -2,7 +2,7 @@ import type { EditEvidence } from '../tools/edit.evidence';
 import { LLMProvider, Message } from '../core/llm.provider';
 import { contentToText } from '../core/multimodal';
 import { Logger } from '../utils/logger';
-import { fileStateCache } from './file-state-cache';
+import { fileStateCache, hashFileText } from './file-state-cache';
 import { RECALL_PREFIX } from './recall';
 import { archiveOutput } from '../context/output.archive';
 import { ContextEvidence, evidenceSpan, fileEvidence, fileVersion, versionOfText } from '../context/evidence';
@@ -13,7 +13,7 @@ import { IGraphStore } from '../graph/models';
 import { crossRepoMapSync } from '../graph/cross.repo';
 import { compressBacklog, proxyCompress, recordCompression, looksLikeCode } from './headroom.compress';
 import { engineEvents } from '../engine/events';
-import { activeHumanMessages, latestHumanRequest, retainRecentHistory } from '../context/history';
+import { activeHumanMessages, activeRequestText, latestHumanRequest, retainRecentHistory } from '../context/history';
 import { withRequestDeadline } from '../utils/request.deadline';
 import { types } from 'node:util';
 
@@ -55,8 +55,8 @@ export function getContextManagerGraphStore(): IGraphStore | null { return _grap
 // Prose is matched against whole symbol components, never used to select actions.
 const filler = new Set('about after again also before could from have into just please should that their there these they this when where which with would your'.split(' '));
 export function focusTermsFromMessages(msgs: Message[]): string[] {
-  const lastUser = latestHumanRequest(msgs);
-  const text = lastUser ? lastUser.humanText ?? contentToText(lastUser.content) : '';
+  // Rank the correction before a long request can fill all the focus slots.
+  const text = activeRequestText(msgs, 'newest-first');
   const names = new Set<string>();
   const words = new Set<string>();
   for (const raw of text.match(/[A-Za-z_][A-Za-z0-9_./-]{2,}/g) ?? []) {
@@ -262,7 +262,8 @@ export class ContextManager {
    * still recovers on a 413). In SMART mode it applies the cheap passes always, then summarizes
    * only if still over the token threshold.
    */
-  async checkAndCompact(messages: Message[], mode: ContextMode = 'smart', signal?: AbortSignal, messageBudget?: number): Promise<Message[]> {
+  async checkAndCompact(messages: Message[], mode: ContextMode = 'smart', signal?: AbortSignal, messageBudget?: number,
+    omitOutline?: (history: Message[]) => boolean, evidence?: ReadonlyMap<string, EditEvidence[]>): Promise<Message[]> {
     signal?.throwIfAborted();
     if (mode === 'full') {
       // Even with no compaction, record what we're sending so updateTokens can calibrate overhead.
@@ -336,7 +337,7 @@ export class ContextManager {
     const usable = this.lastRequest && Math.min(this.lastRequest.messageBudget, this.MAX_TOKENS - this.overheadTokens);
     if (this.effectiveTokens(msgs) / this.MAX_TOKENS >= this.WARN_THRESHOLD &&
         (!usable || this.requestTokens(msgs) >= usable * this.WARN_THRESHOLD)) {
-      msgs = this.microCompact(msgs);
+      msgs = this.microCompact(msgs, undefined, undefined, evidence);
     }
     msgs = this.snip(msgs);
 
@@ -350,8 +351,8 @@ export class ContextManager {
     // that made long sessions slow and expensive. Near the tail, only the last few messages are
     // uncached; everything earlier stays a byte-stable, cacheable prefix. (Within one agent-loop
     // turn the position is stable too — tool rounds append after it.)
-    if (process.env.BIMAX_REPO_MAP === '0') msgs = injectRepoMap(msgs, '');
-    if (_graphStore && process.env.BIMAX_REPO_MAP !== '0') {
+    if (process.env.BIMAX_REPO_MAP === '0' || omitOutline?.(msgs)) msgs = injectRepoMap(msgs, '');
+    else if (_graphStore) {
       try {
         // Cross-repo (PR3): merges every indexed repo in a multi-repo workspace into one map; with a
         // single repo it returns exactly the old single-repo outline. Sync — never blocks on disk.
@@ -442,31 +443,74 @@ export class ContextManager {
     return out;
   }
 
-  // Once implementation begins, stop carrying every exploratory file through
-  // every edit. Do this once, not on each round (which would churn the KV cache).
-  // Only retire standalone reads. Preserve edit ancestry, revisits, the most
-  // recent result, command receipts, and every call/result pair.
-  releaseDiscovery(messages: Message[], evidence: ReadonlyMap<string, EditEvidence[]>, revisited: ReadonlySet<string>): Message[] {
-    const request = latestHumanRequest(messages);
-    if (!request || evidence.size <= this.KEEP_RECENT_TOOL_RESULTS) return messages;
+  // A context window can fit a large discovery backlog while replaying it on
+  // every round exhausts the run budget. Retire cold reads in batches, at the
+  // first edit or when the backlog exceeds the recent-results allowance.
+  releaseDiscovery(messages: Message[], evidence: ReadonlyMap<string, EditEvidence[]>, revisited: ReadonlySet<string>,
+    firstEdit = true): Message[] {
+    const request = activeHumanMessages(messages)[0];
+    if (!request) return messages;
     const start = messages.lastIndexOf(request);
+    let chars = 0;
+    const latest = new Set<string>();
+    for (let i = messages.length - 1; i > start; i--) {
+      const calls = messages[i].tool_calls;
+      if (!calls?.length) continue;
+      for (const call of calls) latest.add(call.id);
+      break;
+    }
+    // A successful full replacement already carries the new source. Retire
+    // older reads only if the complete replacement is still visible, and
+    // never break a chain of incremental patches that depends on a read.
+    const needed = new Set<string>();
+    const replacements = new Map<string, string>();
+    const obsolete = new Set<Message>();
+    const results = new Map<string, Message>();
+    for (const items of evidence.values()) for (const item of items)
+      for (const link of item.lineage ?? []) needed.add(link.id);
+    for (let i = messages.length - 1; i > start; i--) {
+      const m = messages[i];
+      if (m.role === 'tool' && m.tool_call_id) results.set(m.tool_call_id, m);
+      for (const call of m.tool_calls ?? []) {
+        const result = results.get(call.id);
+        const items = evidence.get(call.id);
+        if (!result || !items?.length || typeof result.content !== 'string') continue;
+        if (call.function.name === 'WriteFileTool') {
+          const item = items[0];
+          if (!item.writtenPath || !item.resultHash || hashFileText(result.content) !== item.resultHash) continue;
+          try {
+            const args = JSON.parse(call.function.arguments);
+            if (args.path === item.writtenPath && args.content === item.text) replacements.set(item.file, item.hash);
+          } catch { /* Incomplete call. */ }
+        } else if (call.function.name === 'ReadFileTool' && !needed.has(call.id) && !latest.has(call.id) &&
+            items.every(e => replacements.has(e.file) && replacements.get(e.file) !== e.hash)) obsolete.add(result);
+      }
+    }
+    if (obsolete.size) messages = this.microCompact(messages, 0, obsolete);
+    if (evidence.size <= this.KEEP_RECENT_TOOL_RESULTS) return messages;
     const reads = new Set<string>();
     const pinned = new Set(revisited);
-    for (const items of evidence.values()) for (const item of items) {
-      if (item.visibleDiff || item.writtenPath || item.lineage) pinned.add(item.file);
+    for (const [id, items] of evidence) for (const item of items) {
+      if (item.visibleDiff || item.writtenPath) pinned.add(item.file);
+      if (latest.has(id)) for (const link of item.lineage ?? []) latest.add(link.id);
     }
     const groups = new Map<string, Message[]>();
     for (const m of messages.slice(start + 1)) {
       for (const call of m.tool_calls ?? []) if (call.function.name === 'ReadFileTool') reads.add(call.id);
       if (m.role !== 'tool' || !m.tool_call_id || !reads.has(m.tool_call_id)) continue;
       const items = evidence.get(m.tool_call_id);
-      if (items?.length !== 1 || pinned.has(items[0].file)) continue;
-      const file = items[0].file;
+      // A grouped read is one indivisible receipt. Pin it if any member is
+      // needed, otherwise count it against discovery just like a single read.
+      if (!items?.length || latest.has(m.tool_call_id) || items.some(item => pinned.has(item.file))) continue;
+      if (typeof m.content !== 'string' || m.content.startsWith('[tool result cleared')) continue;
+      chars += m.content.length;
+      const file = [...new Set(items.map(item => item.file))].sort().join('\0');
       const group = groups.get(file) ?? [];
       group.push(m);
       groups.set(file, group);
     }
-    if (groups.size <= this.KEEP_RECENT_TOOL_RESULTS) return messages;
+    if (!groups.size ||
+        (!firstEdit && chars <= this.TOOL_RESULT_MAX_CHARS * this.KEEP_RECENT_TOOL_RESULTS)) return messages;
     const terms = focusTermsFromMessages(messages).map(t => t.toLowerCase());
     const ranked = [...groups].map(([file, group]) => {
       const words = new Set(group.flatMap(m => (String(m.content).replace(/([a-z])([A-Z])/g, '$1 $2')
@@ -474,9 +518,20 @@ export class ContextManager {
       const score = terms.filter(t => words.has(t) || file.toLowerCase().includes(t)).length;
       return { group, score, last: messages.lastIndexOf(group[group.length - 1]) };
     }).sort((a, b) => b.score - a.score || b.last - a.last);
-    const latest = Math.max(...ranked.map(item => item.last));
-    const retire = new Set(ranked.slice(this.KEEP_RECENT_TOOL_RESULTS)
-      .filter(item => item.last !== latest).flatMap(item => item.group));
+    // Count results, not paths. One large file can account for dozens of ranges.
+    const ordered = ranked.flatMap(item => item.group.slice().reverse());
+    let retained = 0;
+    let budget = this.TOOL_RESULT_MAX_CHARS * this.KEEP_RECENT_TOOL_RESULTS;
+    while (retained < Math.min(this.KEEP_RECENT_TOOL_RESULTS, ordered.length)) {
+      const size = (ordered[retained].content as string).length;
+      if (retained && size > budget) break;
+      budget -= size;
+      retained++;
+    }
+    const dependencies = new Set(ordered.slice(0, retained).flatMap(m =>
+      evidence.get(m.tool_call_id!)!.flatMap(item => item.lineage?.map(link => link.id) ?? [])));
+    const retire = new Set(ordered.slice(retained).filter(m => !dependencies.has(m.tool_call_id!)));
+    if (!retire.size) return messages;
     return this.microCompact(messages, 0, retire);
   }
 
@@ -504,13 +559,28 @@ export class ContextManager {
     return archived.handle;
   }
 
-  private microCompact(messages: Message[], keep = this.KEEP_RECENT_TOOL_RESULTS, selected?: ReadonlySet<Message>): Message[] {
+  private microCompact(messages: Message[], keep = this.KEEP_RECENT_TOOL_RESULTS, selected?: ReadonlySet<Message>,
+    evidence?: ReadonlyMap<string, EditEvidence[]>): Message[] {
     const toolIdx = messages.map((m, i) => (m.role === 'tool' ? i : -1)).filter(i => i >= 0);
     if (toolIdx.length <= keep) return messages;
 
-    const clearBefore = keep ? toolIdx[toolIdx.length - keep] : messages.length;
+    let clearBefore = keep ? toolIdx[toolIdx.length - keep] : messages.length;
+    // Never split a parallel result group at the retention boundary. Explicit
+    // selections (discovery cleanup) already pin the latest batch by call ID.
+    if (keep) while (clearBefore > 0 && messages[clearBefore - 1].role === 'tool') clearBefore--;
+    // A recent patch can be used for a correction only while its base
+    // read and intervening diffs remain visible. Keep those dependencies
+    // on the cheap pass. Hard overflow recovery may still evict the chain.
+    const parents = new Set<string>();
+    if (evidence?.size) for (let i = clearBefore; i < messages.length; i++) {
+      const result = messages[i];
+      if (result.role !== 'tool' || !result.tool_call_id) continue;
+      for (const e of evidence.get(result.tool_call_id) ?? [])
+        for (const link of e.lineage ?? []) parents.add(link.id);
+    }
     let cleared = 0;
     const out = messages.map((m, i) => {
+      if (m.tool_call_id && parents.has(m.tool_call_id)) return m;
       if (m.role !== 'tool' || i >= clearBefore || (selected && !selected.has(m))) return m;
       if (typeof m.content === 'string' && m.content.startsWith('[tool result cleared')) return m; // already stubbed
       // An overflow retry must buy real space, even for short code or highly compressible logs.
@@ -562,8 +632,8 @@ export class ContextManager {
    * provider has already told us the request is too large. Tool-call/result structure remains
    * intact because microCompact only replaces old result bodies by message id.
    */
-  reactiveDrain(messages: Message[]): { messages: Message[]; changed: boolean } {
-    const drained = this.microCompact(messages);
+  reactiveDrain(messages: Message[], evidence?: ReadonlyMap<string, EditEvidence[]>): { messages: Message[]; changed: boolean } {
+    const drained = this.microCompact(messages, undefined, undefined, evidence);
     return {
       messages: drained,
       changed: drained.some((message, index) => message !== messages[index]),
@@ -689,13 +759,12 @@ export class ContextManager {
     // Flatten any multimodal (image) content to text before serializing: a base64 data URL can be
     // megabytes, and embedding it in the summary prompt would blow up tokens/cost and likely 400 the
     // very summarizer meant to SHRINK context. contentToText replaces image parts with "[image]".
-    // The previous compaction's summary leads the input so its goal/decisions/progress carry forward
-    // into the NEW summary instead of being silently dropped with the transient strip above.
+    // Carry the previous summary forward behind the active request.
     const olderForSummary = [
-      ...priorSummaries.map(m => ({ role: 'system' as const, content: contentToText(m.content) })),
       // The active request stays verbatim in the main window, but the summarizer also needs its
       // goal: it may otherwise see only tool activity or a summary of a previous request.
-      ...(latestHumanRequest(messages) ? [{ role: 'user' as const, content: contentToText(latestHumanRequest(messages)!.content) }] : []),
+      ...activeHumanMessages(messages).map(m => ({ role: 'user' as const, content: m.humanText ?? contentToText(m.content) })),
+      ...priorSummaries.map(m => ({ role: 'system' as const, content: contentToText(m.content) })),
       ...olderMessages.map(m => ({ ...m, content: contentToText(m.content) })),
     ];
 

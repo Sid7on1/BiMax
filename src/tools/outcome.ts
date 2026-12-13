@@ -48,6 +48,10 @@ export interface TypedOutcome {
   workspaceRevision?: string | null;
   /** Captured command output for receipt parsers. Never put this on the tool event. */
   verificationOutput?: string;
+  verificationProblem?: 'failed' | 'empty' | 'missing' | 'changed';
+  /** Optional upper bound on files covered by a green check. */
+  checkedFiles?: string[];
+  executionGaps?: string[];
   moduleExports?: ModuleExportChange[];
   /** Exact output identities for checkpointing successful patches. */
   editedFiles?: Array<{ path: string; hash: string }>;
@@ -61,7 +65,7 @@ export function isTypedOutcome(v: any): v is TypedOutcome {
   return !!v && typeof v === 'object' && v.__typedOutcome === true && typeof v.text === 'string';
 }
 
-export function outcomeOk(text: string, opts?: Pick<TypedOutcome, 'exitCode' | 'moduleExports' | 'commandRunning' | 'verificationGeneration' | 'verificationOutput' | 'workspaceRevision' | 'editedFiles' | 'removedPath'>): TypedOutcome {
+export function outcomeOk(text: string, opts?: Pick<TypedOutcome, 'exitCode' | 'moduleExports' | 'commandRunning' | 'verificationGeneration' | 'verificationOutput' | 'verificationProblem' | 'checkedFiles' | 'executionGaps' | 'workspaceRevision' | 'editedFiles' | 'removedPath'>): TypedOutcome {
   return { __typedOutcome: true, status: 'ok', text, confidence: 'high', ...opts };
 }
 

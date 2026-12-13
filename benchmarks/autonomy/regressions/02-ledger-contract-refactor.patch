@@ -1,0 +1,119 @@
+diff --git a/src/ledger.mjs b/src/ledger.mjs
+index 7091a86..c3053e0 100644
+--- a/src/ledger.mjs
++++ b/src/ledger.mjs
+@@ -1,7 +1,12 @@
+ export function buildBalances(transactions) {
+   const balances = new Map();
++  const seenIds = new Set();
+ 
+   for (const transaction of transactions) {
++    if (seenIds.has(transaction.id)) {
++      continue;
++    }
++    seenIds.add(transaction.id);
+     balances.set(
+       transaction.account,
+       (balances.get(transaction.account) ?? 0) + transaction.cents,
+@@ -9,4 +14,4 @@ export function buildBalances(transactions) {
+   }
+ 
+   return balances;
+-}
++}
+\ No newline at end of file
+diff --git a/src/normalizer.mjs b/src/normalizer.mjs
+index 991ef9b..5edd230 100644
+--- a/src/normalizer.mjs
++++ b/src/normalizer.mjs
+@@ -1,7 +1,29 @@
+ export function normalizeTransaction(transaction) {
+-  return {
+-    id: transaction.id,
+-    account: transaction.account,
+-    cents: Math.round(Number(transaction.amount) * 100),
+-  };
+-}
++  const id = transaction.id;
++  const account = transaction.account;
++  const kind = transaction.kind;
++  const amount = transaction.amount;
++
++  if (typeof id !== 'string' || id === '') {
++    throw new TypeError(`Invalid transaction ${String(id)}`);
++  }
++  if (typeof account !== 'string' || account === '') {
++    throw new TypeError(`Invalid transaction ${String(id)}`);
++  }
++  if (kind !== 'credit' && kind !== 'debit') {
++    throw new TypeError(`Invalid transaction ${String(id)}`);
++  }
++  if (typeof amount !== 'string' || amount === '') {
++    throw new TypeError(`Invalid transaction ${String(id)}`);
++  }
++
++  const amountMatch = amount.match(/^\d+(\.\d{1,2})?$/);
++  if (!amountMatch) {
++    throw new TypeError(`Invalid transaction ${String(id)}`);
++  }
++
++  const cents = parseInt(amount.replace('.', ''), 10);
++  const sign = kind === 'credit' ? 1 : -1;
++
++  return { id, account, cents: sign * cents };
++}
+\ No newline at end of file
+diff --git a/src/parser.mjs b/src/parser.mjs
+index 6c29e0a..a6a0ea8 100644
+--- a/src/parser.mjs
++++ b/src/parser.mjs
+@@ -1,8 +1,19 @@
+ export function parseTransactions(lines) {
+-  return lines
+-    .filter(Boolean)
+-    .map(line => {
+-      const [id, account, kind, amount] = line.split('|');
+-      return { id, account, kind, amount };
+-    });
+-}
++  const result = [];
++  for (let i = 0; i < lines.length; i++) {
++    const line = lines[i];
++    if (line.trim() === '') {
++      continue;
++    }
++    const parts = line.split('|');
++    if (parts.length !== 4) {
++      throw new TypeError(`Invalid ledger line at index ${i}`);
++    }
++    const [id, account, kind, amount] = parts.map(p => p.trim());
++    if (id === '' || account === '' || kind === '' || amount === '') {
++      throw new TypeError(`Invalid ledger line at index ${i}`);
++    }
++    result.push({ id, account, kind, amount });
++  }
++  return result;
++}
+\ No newline at end of file
+diff --git a/src/report.mjs b/src/report.mjs
+index d954556..23a0a36 100644
+--- a/src/report.mjs
++++ b/src/report.mjs
+@@ -1,5 +1,13 @@
+ export function formatReport(balances) {
+   return [...balances.entries()]
+-    .map(([account, cents]) => ({ account, balance: cents / 100 }))
+-    .sort((left, right) => left.account.localeCompare(right.account));
+-}
++    .map(([account, cents]) => ({
++      account,
++      balance: Math.round(cents) / 100,
++    }))
++    .sort((left, right) => {
++      if (right.balance !== left.balance) {
++        return right.balance - left.balance;
++      }
++      return left.account.localeCompare(right.account);
++    });
++}
+\ No newline at end of file

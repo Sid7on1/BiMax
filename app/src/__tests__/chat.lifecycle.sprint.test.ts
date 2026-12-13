@@ -93,16 +93,17 @@ test('attachment requests share one owner subscription, and settle without retai
 test.each(['Thread changed', 'Project changed', 'Engine exited', 'Engine failed', 'Engine restarting', 'Engine stopping', 'Renderer closed'])(
   '%s settles every pending request and removes all request timers/listeners', async reason => {
     const config = owner.configGet(); const catalog = owner.catalogGet(); const attachment = owner.ingestAttachment('/fixture/report.txt');
-    const done = jest.fn(); const configDone = jest.fn(); const catalogDone = jest.fn();
-    void attachment.then(done); void config.then(configDone); void catalog.then(catalogDone);
+    const done = jest.fn(); const catalogDone = jest.fn();
+    const cancelled = expect(config).rejects.toThrow(reason);
+    void attachment.then(done); void catalog.then(catalogDone);
     if (reason === 'Thread changed') select('B');
     if (reason === 'Project changed') emit('app:project', '/fixture/B', 2);
     if (reason.startsWith('Engine ')) emit('engine:state', reason.slice(7), 'fixture lifecycle', 'A');
     if (reason === 'Renderer closed') cleanup();
     await Promise.resolve();
     expect(done).toHaveBeenCalled();
-    expect(configDone).toHaveBeenCalled(); expect(catalogDone).toHaveBeenCalled();
-    expect(await config).toEqual({});
+    expect(catalogDone).toHaveBeenCalled();
+    await cancelled;
     expect((await catalog).error).toContain(reason);
     expect(await attachment).toEqual({ ok: false, chunks: 0, reason });
     expect(jest.getTimerCount()).toBe(0);

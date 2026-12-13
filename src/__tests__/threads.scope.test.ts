@@ -102,3 +102,110 @@ test('an item protected by the folder rules is refused before any approval card,
     expect(ask).not.toHaveBeenCalled();
   } finally { delete process.env.BIMAX_THREAD_PROTECTED; }
 });
+
+(process.platform === 'darwin' ? test : test.skip)('automatic checks use the OS read-only profile and still ask for other commands', async () => {
+  const { createBashTool } = await import('../tools/implementations/bash.tool');
+  const governor = new Governor({ emit:jest.fn() } as any);
+  const ask = jest.spyOn(GlobalPrompter,'ask').mockResolvedValue('Deny');
+  const shell = createBashTool(governor);
+  fs.writeFileSync(path.join(root,'test.js'), `
+    const fs = require('node:fs'), net = require('node:net');
+    require('node:assert').throws(() => fs.writeFileSync('changed', 'bad'), /EPERM|EACCES/);
+    const s = net.createServer();
+    s.on('error', e => { if (!['EACCES','EPERM'].includes(e.code)) throw e; console.log('sandbox verified'); });
+    s.listen(0, '127.0.0.1', () => { s.close(); throw Error('unexpected bind'); });
+  `);
+  const run = (command: string, background = false) => shell.execute({command, background}, {cwd:root});
+  await expect(run('node --test')).rejects.toThrow('declined');
+  governor.mode = 'auto';
+  expect(await run('node --test')).toContain('sandbox verified');
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ scripts: { lint: 'node test.js' } }));
+  expect(await run('npm run lint')).toContain('sandbox verified');
+  expect(fs.existsSync(path.join(root, 'changed'))).toBe(false);
+  expect(ask).toHaveBeenCalledTimes(1);
+  await expect(run('node --test', true)).rejects.toThrow('declined');
+  await expect(run('npm run deploy')).rejects.toThrow('declined');
+  await expect(run('node --test && echo hi > changed')).rejects.toThrow('declined');
+});
+
+test('changing mode during a turn rechecks only routine work and Ask revokes earlier task grants', async () => {
+  const { ProtocolHost } = await import('../protocol/host');
+  const { HeadlessSession } = await import('../protocol/headless.session');
+  const { engineEvents } = await import('../engine/events');
+  const { taskGrants } = await import('../governor/task.grants');
+  const governor = new Governor({ emit: jest.fn() } as any);
+  const session = new HeadlessSession({ personas: {}, options: { governor }, graphStore: {} as any });
+  let received!: (id: number) => void;
+  const next = () => new Promise<number>(resolve => { received = resolve; });
+  const closed: unknown[] = [];
+  const host = new ProtocolHost(msg => {
+    if (msg.t === 'request') received(msg.id);
+    if (msg.t === 'event' && msg.name === 'request_closed') closed.push(msg.args[0]);
+  }, { onControls: controls => session.applyControls(controls) });
+  host.attach(engineEvents);
+  const change = { tool: 'WriteFileTool', targetPath: path.join(root, 'new.txt'), context: { cwd: root }, isDestructive: true };
+  try {
+    host.ingest({ t: 'controls', autonomy: 'ask' });
+    const first = next();
+    const { createEditFileTool } = await import('../tools/implementations/edit.tool');
+    const edit = createEditFileTool(governor);
+    const file = path.join(root, 'existing.txt');
+    fs.writeFileSync(file, 'keep\noriginal\n');
+    const update = edit.execute({ path: file, oldString: 'original', newString: 'updated' }, { cwd: root });
+    const id = await first;
+    host.ingest({ t: 'controls', autonomy: 'auto', reconsiderId: id });
+    await update;
+    expect(fs.readFileSync(file, 'utf8')).toBe('keep\nupdated\n');
+    expect(closed).toEqual([{ id }]);
+    expect(host.pendingCount()).toBe(0);
+    taskGrants.add({ key: 'edit', label: 'Edit file' });
+    host.ingest({ t: 'controls', autonomy: 'ask' });
+    expect(taskGrants.list()).toHaveLength(0);
+    const approval = next();
+    const nextEdit = edit.execute({ path: file, oldString: 'updated', newString: 'unapproved' }, { cwd: root });
+    host.ingest({ t: 'reply', id: await approval, value: 'Deny' });
+    await expect(nextEdit).rejects.toThrow('declined');
+    expect(fs.readFileSync(file, 'utf8')).toBe('keep\nupdated\n');
+    const second = next();
+    const stale = governor.approveTaskExecution('FILE_WRITE', change);
+    const staleId = await second;
+    fs.writeFileSync(change.targetPath, 'external');
+    const third = next();
+    host.ingest({ t: 'controls', autonomy: 'auto', reconsiderId: staleId });
+    const overwriteId = await third;
+    host.ingest({ t: 'controls', autonomy: 'auto', reconsiderId: overwriteId });
+    await Promise.resolve();
+    expect(host.pendingCount()).toBe(1);
+    host.ingest({ t: 'reply', id: overwriteId, value: 'Deny' });
+    await expect(stale).rejects.toThrow('declined');
+    expect(fs.readFileSync(change.targetPath, 'utf8')).toBe('external');
+    const sensitive = next();
+    const deletion = governor.approveTaskExecution('FILE_DELETE', { ...change, tool: 'DeleteTool' });
+    const deleteId = await sensitive;
+    host.ingest({ t: 'controls', autonomy: 'auto', reconsiderId: deleteId });
+    await Promise.resolve();
+    expect(host.pendingCount()).toBe(1);
+    host.ingest({ t: 'reply', id: deleteId, value: 'Deny' });
+    await expect(deletion).rejects.toThrow('declined');
+  } finally { host.detach(); taskGrants.clear(); }
+});
+
+(process.platform === 'darwin' ? test : test.skip)('a project Node pin picks an installed matching runtime without sourcing project files', async () => {
+  const { floorChildEnv } = await import('../sandbox/exec.sandbox');
+  const previous = process.env.PATH;
+  const pin = path.join(root, '.nvmrc');
+  try {
+    process.env.PATH = '/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin';
+    fs.writeFileSync(pin, '$(touch unsafe)');
+    expect(floorChildEnv().PATH).toBe(process.env.PATH);
+    const binary = '/opt/homebrew/bin/node';
+    if (fs.existsSync(binary) && fs.realpathSync(binary).startsWith('/opt/homebrew/Cellar/node')) {
+      const version = execFileSync(binary, ['--version'], { encoding: 'utf8' });
+      fs.writeFileSync(pin, version);
+      expect(execFileSync('/usr/bin/env', ['node', '--version'], { env: floorChildEnv(), encoding: 'utf8' })).toBe(version);
+      fs.renameSync(pin, pin + '.real');
+      fs.symlinkSync(pin + '.real', pin);
+      expect(floorChildEnv().PATH).toBe(process.env.PATH);
+    }
+  } finally { process.env.PATH = previous; }
+});

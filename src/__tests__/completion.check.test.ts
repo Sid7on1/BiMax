@@ -408,3 +408,20 @@ describe('through the agent loop', () => {
     expect(out).toBe('charge.ts rounds half-up.');
   });
 });
+
+test('a cached shell success with a failing runner summary uses the existing correction path without executing twice', async () => {
+  const checks = checksFor();
+  checks.beginTurn();
+  checks.set([{ kind: 'command', command: 'npm test' }]);
+  checks.noteChange();
+  const stderr = '# tests 2\n# suites 0\n# pass 1\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 12';
+  checks.noteVerification('npm test', dir, 0, JSON.stringify({ stdout: '', stderr }));
+  const run = runner([0]);
+  expect(await checks.settle(run, dir)).toHaveProperty('continue');
+  expect(run.calls).toEqual([]);
+  expect(checks.snapshot().results[0]).toMatchObject({ ok: false, detail: expect.stringContaining('exit 0') });
+  checks.noteChange();
+  await checks.settle(run, dir);
+  expect(run.calls).toEqual(['npm test']);
+  expect(checks.snapshot().state).toBe('passed');
+});

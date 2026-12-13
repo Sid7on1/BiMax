@@ -1,4 +1,5 @@
 import { engineEvents, MessageEntry } from '../engine/events';
+import { taskGrants } from '../governor/task.grants';
 import { GlobalPrompter } from '../engine/prompter';
 import { AgentPersona } from '../engine/personas/base.persona';
 import { routeQuery } from '../engine/agentRouter';
@@ -132,7 +133,9 @@ export class HeadlessSession {
         if (!mode && (nextMode === 'explore' || nextMode === 'sketch')) nextMode = 'general';
         if (governor) governor.mode = autonomy === 'full' ? 'bypass'
           : autonomy === 'auto' && process.env.BIMAX_THREAD_ROOT ? 'auto' : 'interactive';
-        setDiffApprovalEnabled(autonomy === 'ask');
+        if (autonomy === 'ask' && process.env.BIMAX_THREAD_ROOT) taskGrants.clear();
+        // Thread writes already pause on their scoped approval card.
+        setDiffApprovalEnabled(autonomy === 'ask' && !process.env.BIMAX_THREAD_ROOT);
       }
       applyAgentMode(nextMode, governor);
       if (autonomy === 'plan' && governor) governor.mode = 'plan';
@@ -320,7 +323,7 @@ export class HeadlessSession {
     let pendingCheck: string | undefined;
     const evidence = trackTurnEvidence(Date.now(), opts.recoveredFiles, requestedCheck);
     const enforceEvidence = !conversational && !opts.autonomous && !opts.toolScope && this.deps.options.governor?.mode !== 'plan';
-    const onCheck = (event: { command: string; ok: boolean }) => opts.run?.verification(event.command, event.ok);
+    const onCheck = (event: { command: string; ok: boolean; passes?: number }) => opts.run?.verification(event.command, event.ok, event.passes);
     const onReport = (event: { command: string; passes: number; reportedCoverageFiles?: string[] }) =>
       opts.run?.verification(event.command, true, event.passes, event.reportedCoverageFiles);
     if (opts.run) {
@@ -421,7 +424,7 @@ export class HeadlessSession {
       if (opts.run?.verificationInterrupted) {
         engineEvents.emit('turn_failure', { kind: 'incomplete' });
         engineEvents.emit('message', this.msg('system', opts.run.staged
-          ? 'A staged verification stopped before finishing. Open Review to inspect its last recorded effect.'
+          ? 'A staged verification stopped before finishing. Open Tool calls to inspect its last recorded effect.'
           : 'The verification process stopped before finishing. Choose Resume to retry the saved check.', 'warn'));
         result = 'interrupted';
         return result;
@@ -436,8 +439,13 @@ export class HeadlessSession {
       const report = staged ? { text: staged.note, incomplete: !staged.complete, pendingCheck: undefined }
         : enforceEvidence && !this.turnAbort.signal.aborted && evidence.canReport ? evidence.report() : undefined;
       pendingCheck = report?.pendingCheck;
-      const content = staged || requestedCheck || report?.incomplete
-        ? report?.text ?? observedText : observedText || report?.text;
+      // When the check missed code, keep the actual edits and command result
+      // together with the limitation, independently of the assistant's claims.
+      // An incidental check can fail during read-only analysis. Keep the
+      // streamed answer alongside the receipt and retain the failed status.
+      const content = staged || requestedCheck || (report?.incomplete && evidence.hasRecordedChanges) || !observedText
+        ? report?.text ?? observedText
+        : [observedText, (report?.incomplete || report?.coverageNote || report?.commandNote) && report.text].filter(Boolean).join('\n\n');
       settleText(this.turnAbort.signal.aborted ? 'interrupted' : 'response', content);
       const access = process.env.BIMAX_DESKTOP_ONE_MODEL === '1' ? evidence.providerAccess : undefined;
       if (access && !this.turnAbort.signal.aborted) {
@@ -447,7 +455,7 @@ export class HeadlessSession {
       // A turn that ends with NOTHING is the worst failure mode there is: the UI returns to Ready and
       // the user cannot tell whether the agent ignored them, crashed, or is still working. Every path
       // that produces no text and no error must still say something actionable.
-      else if (!content && !this.turnAbort.signal.aborted) {
+      else if (!content && !evidence.loopStopped && !this.turnAbort.signal.aborted) {
         engineEvents.emit('message', this.msg('system',
           '⚠ The model returned an empty response. Retry or choose a supported chat model in Settings → Models.', 'error'));
       }
@@ -462,38 +470,43 @@ export class HeadlessSession {
         : evidence.failed || incomplete ? 'failed' : 'completed';
     } catch (e: any) {
       if (streamed) settleText('interrupted', this.cleanTurnText(streamed));
-      const detail = e?.message ?? String(e);
-      // A governor veto (budget cap, denied permission, plan mode) otherwise looked like a silent
-      // "no response" — only a dim log line. Surface it as a visible system message with the fix.
-      if (e?.name === 'GovernorVetoError' || /budget|veto|plan mode/i.test(detail)) {
-        engineEvents.emit('message', this.msg('system', `⚠ ${detail}`, 'error'));
-      } else if (/No API keys configured/i.test(detail)) {
-        // First-run / dismissed onboarding: a keyless turn must say so in the transcript, not die
-        // into the hidden log view. Name the exact next step.
-        const strictKimiK3 = /kimi-k3/i.test(String(process.env.BIMAX_DESKTOP_STRICT_MODEL || ''));
-        engineEvents.emit('message', this.msg('system', strictKimiK3
-          ? '⚠ Kimi K3 needs an NVIDIA provider key. Open Bimax Settings → Models → Providers and add or select NVIDIA.'
-          : '⚠ No API key configured. Open Bimax Settings → Models → Providers and add a key for the selected provider.', 'error'));
-      } else if (/rejected the API key|unauthorized/i.test(detail)) {
-        // Auth-dead pool (expired key): the adapter fails fast now; make the failure actionable.
-        engineEvents.emit('message', this.msg('system', `⚠ ${detail}`, 'error'));
-      } else if (/is not served by provider|model.{0,20}(not found|not available|does not exist)/i.test(detail)) {
-        // A stale model pin. The adapter already writes the actionable form of this ("run /model to
-        // pick an id <provider> serves"), but it only reached the hidden log view, so the turn looked
-        // like an unexplained silence. This is THE failure the user actually hits after a provider
-        // rotates its catalog — it belongs in the transcript.
-        engineEvents.emit('message', this.msg('system', `⚠ ${detail}`, 'error'));
-        // Startup healing trusts /models, which can list an id the provider then 404s. THIS is the
-        // moment we learn the truth, so re-heal now that the adapter has marked the id unservable.
-        // The turn is not replayed: it may already have run tools, and re-running those to recover
-        // from a model error is not a trade the user agreed to. Repair, then say it's safe to retry.
-        void this.healAfterModelFailure();
+      const detail = String(e?.message ?? e).replace(/^GOVERNOR_VETO:\s*/, '');
+      if (this.turnAbort.signal.aborted || e?.name === 'AbortError' || /^Request cancel(?:l)?ed[.!]?$/i.test(detail)) {
+        result = 'interrupted';
+        engineEvents.emit('message', this.msg('system', 'Turn interrupted.'));
       } else {
-        // Anything else still ends the turn with no reply. Surface a short form rather than leaving
-        // the transcript blank; the full text stays in the log line emitted below.
-        engineEvents.emit('message', this.msg('system', `⚠ Turn failed: ${detail}`, 'error'));
+        // A governor veto (budget cap, denied permission, plan mode) otherwise looked like a silent
+        // "no response" — only a dim log line. Surface it as a visible system message with the fix.
+        if (e?.name === 'GovernorVetoError' || /budget|veto|plan mode/i.test(detail)) {
+          engineEvents.emit('message', this.msg('system', `⚠ ${detail}`, 'error'));
+        } else if (/No API keys configured/i.test(detail)) {
+          // First-run / dismissed onboarding: a keyless turn must say so in the transcript, not die
+          // into the hidden log view. Name the exact next step.
+          const strictKimiK3 = /kimi-k3/i.test(String(process.env.BIMAX_DESKTOP_STRICT_MODEL || ''));
+          engineEvents.emit('message', this.msg('system', strictKimiK3
+            ? '⚠ Kimi K3 needs an NVIDIA provider key. Open Bimax Settings → Models → Providers and add or select NVIDIA.'
+            : '⚠ No API key configured. Open Bimax Settings → Models → Providers and add a key for the selected provider.', 'error'));
+        } else if (/rejected the API key|unauthorized/i.test(detail)) {
+          // Auth-dead pool (expired key): the adapter fails fast now; make the failure actionable.
+          engineEvents.emit('message', this.msg('system', `⚠ ${detail}`, 'error'));
+        } else if (/is not served by provider|model.{0,20}(not found|not available|does not exist)/i.test(detail)) {
+          // A stale model pin. The adapter already writes the actionable form of this ("run /model to
+          // pick an id <provider> serves"), but it only reached the hidden log view, so the turn looked
+          // like an unexplained silence. This is THE failure the user actually hits after a provider
+          // rotates its catalog — it belongs in the transcript.
+          engineEvents.emit('message', this.msg('system', `⚠ ${detail}`, 'error'));
+          // Startup healing trusts /models, which can list an id the provider then 404s. THIS is the
+          // moment we learn the truth, so re-heal now that the adapter has marked the id unservable.
+          // The turn is not replayed: it may already have run tools, and re-running those to recover
+          // from a model error is not a trade the user agreed to. Repair, then say it's safe to retry.
+          void this.healAfterModelFailure();
+        } else {
+          // Anything else still ends the turn with no reply. Surface a short form rather than leaving
+          // the transcript blank; the full text stays in the log line emitted below.
+          engineEvents.emit('message', this.msg('system', `⚠ Turn failed: ${detail}`, 'error'));
+        }
+        engineEvents.emit('log', { id: Date.now(), level: 'error', text: `Agent error: ${detail}`, timestamp: new Date() });
       }
-      engineEvents.emit('log', { id: Date.now(), level: 'error', text: `Agent error: ${detail}`, timestamp: new Date() });
     } finally {
       engineEvents.off('night_shift_finish_requested', onNightFinish);
       if (nightFinish && result === 'completed' && !this.turnAbort.signal.aborted && !evidence.failed) {

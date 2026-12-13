@@ -2,7 +2,7 @@ import { BudgetVeto } from './budget.veto';
 import { FileSystemVeto } from './fs.veto';
 import { Logger } from '../utils';
 import { GovernorVetoError } from '../core/errors';
-import { EXACT_SINGLE_LINE_EDIT, IGovernor, IEventBus } from '../core/interfaces';
+import { EXACT_PROJECT_EDIT, PATCH_PREVIEW, OFFLINE_CHECK, IGovernor, IEventBus } from '../core/interfaces';
 import { GlobalPrompter } from '../engine/prompter';
 import { YoloClassifier } from '../security/yolo.classifier';
 import { engineEvents } from '../engine/events';
@@ -108,9 +108,7 @@ export class Governor implements IGovernor {
     }
 
     // Folder-bound Bimax threads (BIMAX_THREAD_ROOT) cannot inherit bypass or persistent blanket grants.
-    // Creating a new file, proven read-only commands, and exact one-line edits in auto mode are routine.
-    // Larger replacements, deletes, shell mutations and other destructive actions need one fresh answer for
-    // that exact action, which the app shows in the thread's approval popup.
+    // Automatic work is scoped to routine changes the patch executor has validated.
     if (process.env.BIMAX_THREAD_ROOT && taskType !== 'API_CALL') {
       await enforceThreadScope(payload, payload.context?.cwd || process.cwd());
       // The workspace floor (forbidden paths, sensitive names and extensions) still applies inside the
@@ -125,15 +123,29 @@ export class Governor implements IGovernor {
       if (taskType === 'OS_COMMAND' && deletesOutsideBin(String(payload.command || ''), threadCwd)) {
         throw new GovernorVetoError(THREAD_DELETE_GUIDANCE);
       }
+      let automatic = false;
       let routine = payload.isDestructive === false;
       if (taskType === 'OS_COMMAND') routine = isApprovalReadOnlyShellCommand(payload.command) && !taintCut;
       if (taskType === 'FILE_WRITE' && typeof payload.targetPath === 'string') {
+        routine = false;
         try {
           const target = await fsp.lstat(payload.targetPath);
-          routine = this.mode === 'auto' && payload.tool === 'EditFileTool'
-            && payload[EXACT_SINGLE_LINE_EDIT] === true && target.isFile() && target.nlink === 1;
+          automatic = (payload.tool === 'EditFileTool' || payload.tool === 'MultiEditTool')
+            && payload[EXACT_PROJECT_EDIT] === true && target.isFile() && target.nlink === 1;
         }
-        catch (error: any) { if (error.code === 'ENOENT') routine = true; else throw error; }
+        catch (error: any) {
+          if (error.code !== 'ENOENT') throw error;
+          automatic = true;
+          routine = this.mode === 'unattended' || this.mode === 'bypass';
+        }
+      }
+      if (taskType === 'FILE_DELETE' || payload.requireExplicitApproval) routine = false;
+      if (taskType === 'OS_COMMAND' && !routine && !taintCut)
+        automatic = typeof payload[OFFLINE_CHECK] === 'function';
+      if (payload.requireExplicitApproval) automatic = false;
+      if (automatic && this.mode === 'auto') {
+        if (taskType === 'OS_COMMAND') payload[OFFLINE_CHECK]();
+        routine = true;
       }
       // Say what will happen in words, list every affected item, and say whether it can be undone. The raw
       // command is still on the card, but it is no longer the whole question.
@@ -144,15 +156,30 @@ export class Governor implements IGovernor {
       if (!routine) {
         // N13: every floor above has already run. A change the user allowed for this task — the same file, the same
         // command, or an undoable change inside the folder — is not asked about again; anything else is.
-        const grant = grantFor(taskType, change, payload, process.env.BIMAX_THREAD_ROOT, threadCwd);
+        const grant = !payload.requireExplicitApproval && grantFor(taskType, change, payload, process.env.BIMAX_THREAD_ROOT, threadCwd);
         const granted = grant && !taintCut ? taskGrants.use(grant.key) : null;
         if (granted) {
           engineEvents.emit('status', `Allowed for this task: ${granted.label}`);
         } else {
           const card = approvalCard(change, taskType, payload);
+          if (taskType === 'FILE_WRITE') {
+            // The single scoped card also shows what is about to change.
+            const preview = payload[PATCH_PREVIEW]?.() ??
+              (payload.tool === 'WriteFileTool' && typeof payload.content === 'string' ? payload.content : '');
+            if (preview) card.body += '\n\n' + (preview.length > 8000 ? preview.slice(0, 8000) + '\n… Preview shortened' : preview);
+          }
           const options = grant && !taintCut ? ['Allow', TASK_GRANT_OPTION, 'Deny'] : ['Allow', 'Deny'];
           const body = grant && !taintCut ? `${card.body}\n\n“${TASK_GRANT_OPTION}” also allows ${grant.label} until this task ends, without asking again.` : card.body;
-          const answer = await GlobalPrompter.ask(taintCut ? `TAINTED CONTEXT — ${taintCut.reason}\n${card.question}` : card.question, options, { body });
+          const answer = await GlobalPrompter.ask(taintCut ? `TAINTED CONTEXT — ${taintCut.reason}\n${card.question}` : card.question, options, {
+            body,
+            // Changing mode is not an Allow reply. Recheck scope, the target
+            // and any offline sandbox requirement before proceeding.
+            ...(automatic && { canResumeAutomatically: () => this.mode === 'auto' }),
+          });
+          if (automatic && answer === 'Recheck') {
+            await this.approveTaskExecution(taskType, payload);
+            return;
+          }
           if (answer === TASK_GRANT_OPTION && grant && !taintCut) {
             taskGrants.add(grant);
             engineEvents.emit('message', { id: `grant-${Date.now()}`, role: 'system', level: 'info', content: `For the rest of this task Bimax will not ask again about ${grant.label}. Run /grants clear to be asked again.`, timestamp: new Date() });

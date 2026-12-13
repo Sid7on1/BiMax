@@ -63,7 +63,7 @@ async function exercise({ project, reply, route, reduced }) {
     await until(() => !primary.disabled);
     cancelled = {
       welcome: primary.isConnected && calls.some(call => call.name === 'pickFolder'),
-      sidebar: Boolean(document.querySelector('#sidebar')),
+      sidebar: document.querySelector('#sidebar').getBoundingClientRect().width > 0,
       animations: document.querySelector('.chat-canvas').getAnimations().length,
     };
     window.bimax.pickFolder = async () => { open('fresh'); return project; };
@@ -77,7 +77,7 @@ async function exercise({ project, reply, route, reduced }) {
       x: style.transform === 'none' ? 0 : new DOMMatrix(style.transform).m41 };
   };
   primary.click();
-  await until(() => document.querySelector('#sidebar'));
+  await until(() => document.querySelector('.chat-canvas[data-sidebar-joined]'));
   const frames = [];
   await until(() => {
     frames.push(readFrame());
@@ -101,7 +101,8 @@ async function exercise({ project, reply, route, reduced }) {
         question: 'Edit checkout.cjs?', body: 'Change one line', options: ['Allow', 'Allow for this task', 'Deny'] }, 'fresh'));
       const card = await until(() => document.querySelector('.chat-content ' + selector));
       const button = [...card.querySelectorAll('button')].find(b => b.textContent === label);
-      if (!button || document.querySelectorAll(selector).length !== 1 || document.querySelector('#inspector'))
+      // The resizable panel stays mounted at zero width while closed.
+      if (!button || document.querySelectorAll(selector).length !== 1 || document.querySelector('.chat-canvas[data-inspector-joined]'))
         throw new Error('Expected one permission in chat with no panel switch');
       if (!card.textContent.includes('Edit checkout.cjs?') || !card.textContent.includes('Change one line'))
         throw new Error('Missing action details');
@@ -112,7 +113,12 @@ async function exercise({ project, reply, route, reduced }) {
           else popup.querySelector('[aria-label="Dismiss approval"]').click();
           const reopen = await until(() => [...document.querySelectorAll('button')].find(b => b.textContent === 'Approval pending'));
           if (sent.length || document.querySelector(selector)) throw new Error('Dismissal answered the request');
+          if (document.activeElement !== reopen) throw new Error('Pending approval lost keyboard focus');
+          const escape = new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+          reopen.dispatchEvent(escape);
+          if (escape.defaultPrevented || sent.length) throw new Error('Collapsed approval captured Escape');
           reopen.click();
+          await until(() => document.activeElement?.matches(selector));
         }
       }
       const reopened = await until(() => document.querySelector('.chat-content ' + selector));
@@ -129,12 +135,50 @@ async function exercise({ project, reply, route, reduced }) {
     const popup = await until(() => document.querySelector('.chat-content ' + selector));
     [...popup.querySelectorAll('button')].find(b => b.textContent === 'View details').click();
     const focused = await until(() => document.activeElement?.matches(selector) && document.activeElement);
-    if (!focused.textContent.includes('Apply the new label?') || sent.length !== 2 || !document.body.textContent.includes('Recent tool calls')
+    if (document.querySelectorAll(selector).length !== 1 || !focused.closest('#inspector'))
+      throw new Error('View details left an approval in chat');
+    if (!focused.textContent.includes('Apply the new label?') || sent.length !== 2 || document.querySelector('#inspector h2')?.textContent.trim() !== 'Tool calls'
       || document.body.textContent.includes('not a git repository') || document.querySelector('[role="tab"][title="Git"]'))
       throw new Error('Incorrect non-Git approval details');
     [...focused.querySelectorAll('button')].find(b => b.textContent === 'Reject').click();
     await until(() => sent.length === 3 && !document.querySelector(selector));
     if (JSON.stringify(sent.at(-1)) !== JSON.stringify(['fresh', 3, 'Reject', 'grant-3'])) throw new Error('Wrong diff decision');
+    callbacks.msg.forEach(cb => cb({ t: 'request', kind: 'prompt', id: 4, approvalToken: 'grant-4',
+      question: 'Change title?', options: ['Allow', 'Deny'] }, 'fresh'));
+    const single = async area => {
+      const card = await until(() => document.querySelector(area + ' ' + selector));
+      if (document.querySelectorAll(selector).length !== 1 || sent.length !== 3 || !card.textContent.includes('Change title?'))
+        throw new Error('Moving the pending approval duplicated or answered it');
+      return card;
+    };
+    await single('#inspector');
+    document.querySelector('[aria-label="Right panel pages"] button[aria-label="Files"]').click();
+    await single('.chat-content');
+    document.querySelector('[aria-label="Right panel pages"] button[aria-label="Tool calls"]').click();
+    await single('#inspector');
+    callbacks.menu.forEach(cb => cb('toggle-panel'));
+    const moved = await single('.chat-content');
+    for (const [label, autonomy] of [['Work automatically in this project', 'auto'], ['Ask before changes', 'ask']]) {
+      const start = calls.length;
+      document.querySelector('button[aria-label="Permission level"]').click();
+      const option = await until(() => [...document.querySelectorAll('[role="menuitemradio"]')].find(b => b.textContent === label));
+      option.click();
+      const frame = await until(() => calls.slice(start).find(c => c.name === 'send' && c.payload?.t === 'controls')?.payload);
+      if (frame.autonomy !== autonomy || (autonomy === 'auto'
+          ? frame.reconsiderId !== 4 || frame.approvalToken !== 'grant-4'
+          : 'reconsiderId' in frame || 'approvalToken' in frame)) throw new Error('Wrong in-flight permission change');
+      await until(() => !option.isConnected);
+      await single('.chat-content');
+    }
+    [...moved.querySelectorAll('button')].find(b => b.textContent === 'Deny').click();
+    await until(() => sent.length === 4 && !document.querySelector(selector));
+    if (JSON.stringify(sent.at(-1)) !== JSON.stringify(['fresh', 4, 'Deny', 'grant-4'])) throw new Error('Wrong pending decision');
+    callbacks.msg.forEach(cb => cb({ t: 'request', kind: 'prompt', id: 5, approvalToken: 'grant-5',
+      question: 'Allow network access?', options: ['Yes', 'No'] }, 'fresh'));
+    const network = await until(() => document.querySelector('.chat-content ' + selector));
+    if (document.querySelectorAll(selector).length !== 1) throw new Error('Duplicate network approval');
+    [...network.querySelectorAll('button')].find(b => b.textContent === 'No').click();
+    await until(() => sent.length === 5 && !document.querySelector(selector));
     const clean = { project, generation: 1, branch: 'main', files: [], ahead: 0, behind: 0 };
     window.bimax.git.status = async () => clean;
     window.bimax.git.browse = async ({ worktree, commit, branch }) => ({

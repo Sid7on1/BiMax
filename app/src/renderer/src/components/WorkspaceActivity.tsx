@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, CircleAlert, Clock3, Folder, GitCompareArrows, Play, Timer } from 'lucide-react';
+import { ArrowUpRight, CircleAlert, Clock3, Folder, Terminal, Play, Timer } from 'lucide-react';
 import type { ThreadList } from '../../../shared/threads';
 import { workspaceRuns, type WorkspaceGroup, type WorkspaceRun } from '../workspace.activity';
 import { Button } from './ui/button';
@@ -13,7 +13,7 @@ const SECTIONS = [
 const ACTIONS = {
   approval: { label: 'View approval', icon: ArrowUpRight },
   resume: { label: 'Resume', icon: Play },
-  review: { label: 'Review', icon: GitCompareArrows },
+  review: { label: 'Tool calls', icon: Terminal },
   open: { label: 'Open chat', icon: ArrowUpRight },
 };
 

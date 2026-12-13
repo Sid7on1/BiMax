@@ -408,3 +408,16 @@ button.settings-action-card:hover { background: var(--color-hover); border-color
 .settings-extension-form { display: grid; gap: 12px; padding: 14px; }
 .settings-extension-form label { display: grid; gap: 4px; font-size: 12px; font-weight: 550; }
 .settings-extension-form :is(input, textarea) { width: 100%; font-weight: 400; }
+
+/* The same category tint follows the selected page across both themes. */
+[data-category="general"] { --category-tint: light-dark(#2467bc, #82b6ff); }
+[data-category="model"] { --category-tint: light-dark(#7150bd, #bda5ff); }
+[data-category="safety"] { --category-tint: light-dark(#127862, #63d8ae); }
+[data-category="mcp"] { --category-tint: light-dark(#b95125, #ffab77); }
+[data-category="account"] { --category-tint: light-dark(#a53d77, #f49ccb); }
+[data-category="support"] { --category-tint: light-dark(#087389, #5fd2e3); }
+.settings-nav-item[data-category] svg, .settings-page-icon[data-category] svg { color: var(--category-tint); }
+.settings-nav-item[aria-current][data-category], .settings-page-icon[data-category] {
+  background: color-mix(in srgb, var(--category-tint) 13%, var(--settings-panel));
+  border-color: color-mix(in srgb, var(--category-tint) 24%, transparent);
+}

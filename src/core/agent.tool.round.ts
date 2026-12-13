@@ -1,5 +1,5 @@
-import { sliceLineRange } from '../tools/file-range';
-import { checkpointFailure, checkpointRead, currentRun, RunReplayRefusal, type RunStep, type VerificationRetry } from './run.checkpoint';
+import path from 'node:path';
+import { checkFile, checkpointFailure, checkpointRead, currentRun, RunReplayRefusal, type RunStep, type VerificationRetry } from './run.checkpoint';
 import { resolvePath } from '../tools/path.util';
 import { randomUUID } from 'node:crypto';
 import type { Message, LLMProvider } from './llm.provider';
@@ -18,7 +18,7 @@ import { getContextManagerGraphStore } from '../memory/context.manager';
 import { type ScreenshotObservationContext, screenshotFromToolResult, buildScreenshotObservation, appendScreenshotObservation, pruneScreenshotObservations } from './multimodal';
 import { checkToolArgs, argsViolationMessage } from '../tools/args.validate';
 import { canonicalToolArgs, describeJsonError, type CanonicalToolArgsOptions } from './tool.args';
-import { planToolBatches, runWithConcurrencyLimit, maxParallelToolCalls } from './tool.schedule';
+import { batchSlots, planToolBatches, runWithConcurrencyLimit, maxParallelToolCalls } from './tool.schedule';
 import { LoopDetector, LoopSignal } from './loop-detector';
 import { reportedNodeTests } from '../mind/outcome.sensor';
 import { observeToolOutcome } from './tool.outcome.observers';
@@ -28,7 +28,11 @@ import { reviewGeneration } from '../review/review.generation';
 import { normalizePatchArguments } from '../tools/edit.arguments';
 import { hashFileText } from '../memory/file-state-cache';
 import type { EditEvidence } from '../tools/edit.evidence';
-import { latestHumanRequest } from '../context/history';
+import { activeRequestText } from '../context/history';
+import { hasSteer } from './steering';
+import { entryRevision } from './check.comparison';
+import { probeCommand, type Example } from './behavior.probe';
+import { checkScope, contrastCases, passingCheckScope } from './check.scope';
 
 export const PUBLIC_PROGRESS_TOOL = 'ReportProgress';
 
@@ -92,6 +96,15 @@ export function terminalCapabilityBlocker(result: string): string | null {
 }
 
 /** Mutating tools whose success is an implicit "this change is correct" claim. */
+export function parallelCall(tools: ToolRegistry, call: RoundState['toolCalls'][number]): boolean {
+  const tool = tools.getTool(call.name);
+  if (!tool || call.truncated) return false;
+  try {
+    const args = JSON.parse(call.args || '{}');
+    return typeof tool.concurrencySafeFor === 'function' ? tool.concurrencySafeFor(args) : tool.isConcurrencySafe === true;
+  } catch { return false; }
+}
+
 /**
  * Coerce a model-emitted tool-call arguments string to VALID JSON before it enters the message
  * history. The OpenAI tool-call contract requires `function.arguments` to be a JSON string, and many
@@ -126,12 +139,15 @@ function visibleEditEvidence(messages: Message[], state: RunState): EditEvidence
       if (!args || !item.resultHash) continue;
       try {
         const original = JSON.parse(args);
-        if (original.path === item.writtenPath && original.content === item.text) result.push(item);
+        if (original.path === item.writtenPath && original.content === item.text) {
+          result.push({ ...item, lineage: [{ id, hash: item.resultHash, writeArgsHash: hashFileText(args) }] });
+        }
       } catch { /* A partial call carries no evidence. */ }
       continue;
     }
     if (item.visibleDiff && !content.includes(item.visibleDiff)) continue;
-    if (item.lineage?.some(link => !visible.has(link.id) || digest(link.id) !== link.hash)) continue;
+    if (item.lineage?.some(link => !visible.has(link.id) || digest(link.id) !== link.hash ||
+      (link.writeArgsHash && (!writes.has(link.id) || hashFileText(writes.get(link.id)!) !== link.writeArgsHash)))) continue;
     const complete = item.lineage || (!item.visibleDiff && content.includes(item.text) && hashFileText(item.text) === item.hash);
     result.push(complete ? { ...item, lineage: [...(item.lineage ?? []), { id, hash: digest(id) }] } : item);
   }
@@ -147,7 +163,7 @@ async function executeToolCall(
   host: ToolRoundHost, st: RunState, tc: { id: string, name: string, args: string, truncated?: boolean }, options: AgentLoopOptions | undefined,
   context: any, signal: AbortSignal | undefined, rootSpan: ReturnType<ReturnType<typeof getTracer>['startSpan']>,
   strike: string | null = null,
-): Promise<{ id: string; result: string; isError: boolean; rejected?: boolean; readRevision?: string; preciseEdit?: boolean; modelResult?: string; redirected?: boolean; commandResult?: Message['commandResult'] }> {
+): Promise<{ id: string; result: string; isError: boolean; rejected?: boolean; progressRevision?: string; preciseEdit?: boolean; scopeRevision?: string; gapReview?: RunState['gapReview']; modelResult?: string; redirected?: boolean; commandResult?: Message['commandResult'] }> {
   const tracer = getTracer();
   if (options?.requireTool && tc.name === options.requireTool) {
     st.requiredToolUsed = true;
@@ -197,7 +213,7 @@ async function executeToolCall(
       call: tc, result, isError, typed, durationMs, span: toolSpan,
       cwd: context?.cwd || process.cwd(), background: argsObj?.background === true,
     });
-    engineEvents.emit('tool_call_result', {
+    const completed: ToolCallEntry = {
       ...entry,
       output: result,
       status: isError ? 'error' : 'success',
@@ -207,10 +223,19 @@ async function executeToolCall(
       ...(typed?.exitCode !== undefined ? { exitCode: typed.exitCode } : {}),
       ...(typed?.commandRunning ? { commandRunning: true } : {}),
       ...(typed?.presentation ? { parts: typed.presentation } : {}),
-    } as ToolCallEntry);
+      ...(typed?.workspaceRevision === null ? { verificationProblem: 'changed' } :
+        typed?.verificationProblem && { verificationProblem: typed.verificationProblem }),
+    } as ToolCallEntry;
+    engineEvents.emit('tool_call_result', completed);
+    options?.activityProgress?.record(completed);
     if (typed?.errorClass) toolSpan.setAttribute('bimax.tool.error_class', typed.errorClass);
     toolSpan.end(isError ? 'error' : 'ok', isError ? result.slice(0, 200) : undefined);
-    return { id: tc.id, result, isError, ...(tc.name === 'BashTool' ? { commandResult: { exitCode: typed?.exitCode, running: typed?.commandRunning, failedToStart: isError && typed?.status === 'blocked' } } : {}) };
+    const commandResult = tc.name === 'BashTool' ? {
+      exitCode: typed?.exitCode, running: typed?.commandRunning, failedToStart: isError && typed?.status === 'blocked',
+      verificationProblem: typed?.verificationProblem, unexercisedFiles: typed?.executionGaps?.length,
+      stale: typed?.workspaceRevision === null,
+    } : undefined;
+    return { id: tc.id, result, isError, commandResult };
   };
 
   let argsObj: any;
@@ -319,9 +344,21 @@ async function executeToolCall(
     if (st.checkpointError) return finish(st.checkpointError, true);
     const cwd = context?.cwd || process.cwd();
     const root = process.env.BIMAX_THREAD_ROOT || cwd;
-    const request = latestHumanRequest(host.messages);
     let generatedRead: Awaited<ReturnType<typeof st.components.forTrace>>;
-    const humanText = request?.humanText ?? (typeof request?.content === 'string' ? request.content : '');
+    // A completed write can be repeated after context compaction. Reuse only
+    // our own exact result, never a guessed match against an unread file.
+    if (!isReplayActive() && !checkpoint?.staged && tool.name === 'WriteFileTool'
+      && typeof argsObj.path === 'string' && typeof argsObj.content === 'string' && argsObj.expectedWords === undefined) {
+      const file = resolvePath(argsObj.path, cwd);
+      const hash = hashFileText(argsObj.content);
+      if (st.failedChecks.hasEdit(file, hash)) {
+        const unchanged = await checkFile(root, path.relative(root, file), hash);
+        const result = unchanged ? 'Unchanged. The previous write is already on disk.'
+          : 'The previous write no longer matches the file on disk. Nothing was written.';
+        return { ...finish(result, !unchanged, undefined, true), redirected: true };
+      }
+    }
+    const humanText = activeRequestText(host.messages);
     if (!isReplayActive()) {
       const navigation = tool.name === 'ReadFileTool' && argsObj.relatedPaths !== undefined
         ? undefined : await st.generatedSource.inspect(tool.name, argsObj, cwd, root, humanText, signal);
@@ -342,6 +379,7 @@ async function executeToolCall(
     const check = !isReplayActive() && tool.name === 'BashTool' && !argsObj.background && typeof argsObj.command === 'string'
       ? await st.failedChecks.inspect(argsObj.command, cwd, signal) : undefined;
     if (check?.refusal) {
+      engineEvents.emit('verification_retry_blocked', { command: argsObj.command, reason: check.refusal.message });
       return finish(check.refusal.message, true, undefined, true);
     }
     signal?.throwIfAborted();
@@ -350,6 +388,7 @@ async function executeToolCall(
     phase = 'tool';
     const result = await tool.execute(argsObj, {
       ...toolContext, runCheckpointStep: step, verificationAttempt: check, generatedRead,
+      visibleCheckInputs: check ? () => visibleEditEvidence(host.messages, st) : undefined,
       inspectRelatedRead: tool.name === 'ReadFileTool' && !isReplayActive()
         ? (file: string) => st.generatedSource.inspect(tool.name, { path: file }, cwd, root, humanText, signal)
         : undefined,
@@ -367,11 +406,17 @@ async function executeToolCall(
       if (cached?.text === resultStr) st.generatedSource.remember(file, tc.id, generatedRead.hint, resultStr, cached.stamp);
     }
     let readResult: string | undefined;
-    if (excerpts.length && !isError && !signal?.aborted) {
+    // Each related read runs through its own guards. A missing sibling
+    // must not invalidate the successful, visible excerpts of the batch.
+    // Keep the failure itself visible and never promote a denied operation.
+    const partialRead = tool.name === 'ReadFileTool' && Array.isArray(argsObj.relatedPaths) &&
+      typed?.status === 'error' && typed.errorClass === 'not_found';
+    if (excerpts.length && (!isError || partialRead) && !signal?.aborted) {
       // A targeted read may already be present in a wider numbered range.
       // Compare complete lines and the same revision, never the disk cache alone.
       let repeated = false;
       let contained = false;
+      let shared: { lines: number; id: string; hash: string } | undefined;
       if (!isReplayActive() && tool.name === 'ReadFileTool' && argsObj.relatedPaths === undefined && resultStr.length > 512) {
         const fenced = fenceUntrusted(tc.name, tc.args, resultStr, tool.outputSource);
         const [read] = excerpts;
@@ -386,10 +431,24 @@ async function executeToolCall(
           if (!prior?.resultHash || prior.visibleDiff || prior.resultHash !== st.resultHash(m)) continue;
           repeated = prior.text === read.text && (m.content === fenced || m.content.startsWith(body + '\n\nSource navigation'));
           contained = ranged && prior.text.includes(read.text) && m.content.includes('\n' + resultStr + '\n');
-          if (!contained && ranged && (prior.firstLine === 1 || hashFileText(prior.text) === read.hash) && m.content.includes(prior.text)) {
-            repeated = sliceLineRange(prior.text, argsObj.startLine, argsObj.endLine).text === resultStr;
-          }
+          // An unnumbered file does not answer a later line-number query.
+          // Suppress only a range already displayed with those exact offsets.
           if (repeated || contained) break;
+          // Only share an exact, numbered prefix of the new range. Do not
+          // infer offsets from repeated source text or a diff. Keep the full
+          // tool transcript and tie cross-boundary edits to both results.
+          if (ranged && read.firstLine && prior.firstLine && !prior.lineage &&
+              prior.firstLine < read.firstLine && toolContext.compactReads) {
+            const priorEnd = prior.firstLine + prior.text.split('\n').length - 1;
+            const count = priorEnd - read.firstLine + 1;
+            if (count <= (shared?.lines ?? 0)) continue;
+            const rows = resultStr.split('\n');
+            if (count >= rows.length) continue;
+            const prefix = rows.slice(0, count).join('\n');
+            if (prefix.length > 512 && m.content.includes('\n' + prefix + '\n')) {
+              shared = { lines: count, id: m.tool_call_id, hash: prior.resultHash };
+            }
+          }
         }
       }
       // A full reread of a file just written or patched can be answered from
@@ -399,8 +458,14 @@ async function executeToolCall(
           !argsObj.relatedPaths && argsObj.startLine === undefined && argsObj.endLine === undefined &&
           excerpts.length === 1 && resultStr === excerpts[0].text && resultStr.length > 512) {
         const [read] = excerpts;
-        contained = visibleEditEvidence(host.messages, st).some(e =>
-          (e.writtenPath || e.visibleDiff) && e.file === read.file && e.hash === read.hash && e.text === read.text);
+        // Only collapse an immediate echo. A later explicit read needs its own
+        // evidence, independent of the old read and patch surviving compaction.
+        const last = host.messages.at(-1);
+        const previous = (last?.role === 'assistant' ? host.messages.at(-2) : last)?.tool_call_id;
+        const prior = previous && st.editEvidence.get(previous);
+        contained = !!prior && prior.some(e => e.file === read.file && (e.writtenPath || e.visibleDiff)) &&
+          visibleEditEvidence(host.messages, st).some(e =>
+            (e.writtenPath || e.visibleDiff) && e.file === read.file && e.hash === read.hash && e.text === read.text);
         if (contained) readResult = 'File matches the visible edit exactly.';
       }
       if (st.discovery === 'reading' && (repeated || contained)) st.revisitedFiles.add(excerpts[0].file);
@@ -409,13 +474,22 @@ async function executeToolCall(
       } else if (contained) {
         readResult ??= 'These lines are unchanged and visible in the earlier numbered excerpt.';
       } else {
+        if (shared) {
+          const read = excerpts[0];
+          const firstLine = read.firstLine!;
+          const suffix = resultStr.split('\n').slice(shared.lines).join('\n');
+          readResult = `[Lines ${firstLine}–${firstLine + shared.lines - 1} unchanged in the earlier excerpt.]\n${suffix}`;
+          // The new suffix stands on its own if compaction drops the prefix.
+          excerpts[0] = { ...read, firstLine: firstLine + shared.lines, text: suffix.replace(/^\d+: /gm, '') };
+          excerpts.push({ ...read, lineage: [{ id: shared.id, hash: shared.hash }] });
+        }
         st.editEvidence.set(tc.id, excerpts);
         while (st.editEvidence.size > 64) st.editEvidence.delete(st.editEvidence.keys().next().value!);
         if (!isReplayActive() && (tool.name === 'ReadFileTool' || tool.name === 'GrepTool')) {
           const guide = await st.generatedSource.fromExcerpts(excerpts, root, humanText, signal);
           if (guide) {
             const route = await st.components.forTrace(guide, root);
-            readResult = resultStr + '\n\n' + (route?.hint ?? guide);
+            readResult = (readResult ?? resultStr) + '\n\n' + (route?.hint ?? guide);
           }
         }
       }
@@ -437,7 +511,9 @@ async function executeToolCall(
     const revisedPlan = step && typed?.editedFiles && !isError && !signal?.aborted
       ? await checkpoint!.observePlanEdits(step, typed.editedFiles, signal) : undefined;
     if (step) checkpoint!.finish(step, !isError && !signal?.aborted && currentGeneration, typed?.exitCode, typed?.verificationOutput ?? resultStr,
-      !signal?.aborted && typed?.editValidationRejected === true, typed?.editedFiles, revisedPlan);
+      !signal?.aborted && typed?.editValidationRejected === true, typed?.editedFiles, revisedPlan, typed?.executionGaps,
+      !!context?.probeRevision && typed?.workspaceRevision === context.probeRevision &&
+        !typed?.verificationProblem && !!typed?.verificationOutput?.includes('Examples checked'));
     if (step?.kind === 'edit' && step.state === 'failed') st.editEvidence.delete(tc.id);
     if (step?.kind === 'edit' && step.state === 'failed' && !isError && typed?.editedFiles && !checkpoint?.staged)
       return finish('The edited files could not be confirmed on disk. Inspect the current diff before retrying.', true);
@@ -445,9 +521,46 @@ async function executeToolCall(
       return finish('Review this patch before continuing. Bimax could not confirm that only the approved files changed.', true, typed);
     // Send a concise receipt back to the model. The full runner output goes through finish()
     // into the tool transcript and the actual coverage event, including the checkpoint.
-    const report = currentGeneration && options?.focusedRepair && tool.name === 'BashTool' && typed?.exitCode === 0
+    const report = currentGeneration && !typed?.verificationProblem && options?.focusedRepair && tool.name === 'BashTool' && typed?.exitCode === 0
       && !argsObj.background && !isError && resultStr.length >= 2000 && !isReplayActive()
       ? reportedNodeTests(argsObj.command, typed?.verificationOutput ?? resultStr, cwd) : undefined;
+    let scopeRevision: string | undefined;
+    let gapReview: RunState['gapReview'];
+    // The first failure is often the only time the implementation is still
+    // undecided. Include the visible examples then as well as on the rerun.
+    if (check && currentGeneration && typed?.workspaceRevision && Number.isInteger(typed.exitCode) &&
+        !isError && !checkpoint?.staged && !signal?.aborted) {
+      const inputs = check.observedInputs?.();
+      const edits = check.editedSources?.();
+      if (edits?.size || typed.exitCode || typed.verificationProblem) {
+        try {
+          const controls: Example[] = [];
+          const scope = inputs && checkScope(cwd, inputs, edits ?? new Map(), visibleEditEvidence(host.messages, st), humanText, st.checkExamples, controls);
+          const { exitCode, ...details } = JSON.parse(resultStr);
+          const passed = typed.exitCode === 0 && !typed.verificationProblem;
+          const annotated = passed ? passingCheckScope(scope) : scope;
+          if (annotated) {
+            scopeRevision = entryRevision(inputs);
+            readResult = JSON.stringify({ exitCode, staticCheckInputs: annotated, ...details });
+          }
+          const ordinary = passed && edits?.size && !options?.focusedRepair && !options?.requireTool && !isReplayActive();
+          const eligible = ordinary && inputs && !options?.toolNames && !options?.askForCompletionCheck &&
+            !context?.workflowEvidence && !context?.probeRevision && options?.onTextBoundary;
+          const command = eligible && !st.gapReviewUsed && inputs ? probeCommand(cwd, inputs, controls) : undefined;
+          // Repeat observations at most once, after the agent chose to
+          // verify a new revision. Never loop over the same passing suite.
+          const retry = eligible && st.previousProbe?.request === humanText && st.previousProbe.revision !== typed.workspaceRevision
+            ? st.previousProbe.command : undefined;
+          if (retry || (ordinary && !st.gapReviewUsed && (command ||
+              (typed.executionGaps?.length && Array.isArray(details.executionGaps))))) {
+            const focused = JSON.stringify({ executionGaps: details.executionGaps,
+              assertionExamples: contrastCases(scope), namedSources: scope?.namedSources, exitCode });
+            gapReview = { id: tc.id, revision: typed.workspaceRevision, command, retry, hasExamples: !!(retry || command || scope?.assertionExamples?.length),
+              evidence: fenceUntrusted(tc.name, tc.args, focused, tool.outputSource) };
+          }
+        } catch { /* Optional source context must never invalidate a completed check. */ }
+      }
+    }
     const modelResult = checkpoint?.approvedCompactRepair && (step?.passedTests || step?.checkConfirmed)
       ? JSON.stringify({ exitCode: 0, passed: step.passedTests, detail: 'Stage check verified. Continue with the next approved stage if pending.' })
       : step?.rejectedEditFingerprint
@@ -456,15 +569,25 @@ async function executeToolCall(
       ? JSON.stringify({ exitCode: 0, passed: report.passes, coveredFiles: report.reportedCoverageFiles,
         detail: 'The full runner output is available in the verification tool result.' })
       : readResult;
-    return { ...finish(resultStr, isError, typed), modelResult,
-      readRevision: !isError && tool.name === 'ReadFileTool' && excerpts.length
-        ? hashFileText(JSON.stringify(excerpts.map(e => [e.file, e.hash]))) : undefined,
+    // Exact-match refusals depend on both the file and the visible evidence.
+    // A fresh read can make identical arguments valid. Count repeated misses
+    // on the same proven revision without blocking validation after a reread.
+    const rejectedRevision = step?.rejectedEditFingerprint ??
+      (step?.rejectedEdits?.length ? hashFileText(JSON.stringify(step.rejectedEdits.map(e => e.fingerprint).sort())) : undefined);
+    return { ...finish(resultStr, isError, typed), modelResult, gapReview, scopeRevision: modelResult === readResult ? scopeRevision : undefined,
+      progressRevision: !isError && tool.name === 'ReadFileTool' && excerpts.length
+        ? hashFileText(JSON.stringify(excerpts.map(e => [e.file, e.hash])))
+        : check && currentGeneration && typed?.workspaceRevision && Number.isInteger(typed.exitCode)
+          ? check.inputRevision?.() ?? typed.workspaceRevision : rejectedRevision,
       preciseEdit: !isError && !!typed?.editedFiles?.length,
-      rejected: typed?.errorClass === 'invalid_args' || !!step?.rejectedEditFingerprint };
+      rejected: typed?.errorClass === 'invalid_args' };
   } catch (e: any) {
     if (checkpoint && !(e instanceof RunReplayRefusal)) {
       if (checkpointRead(tool.name, tool.workflowReadOnly) || (phase === 'tool' && toolDidNotRun)) {
-        try { if (step) checkpoint.finish(step, false); }
+        try {
+          if (step?.kind === 'command' && toolDidNotRun) checkpoint.commandNotStarted(step);
+          else if (step) checkpoint.finish(step, false);
+        }
         catch (failure) { st.checkpointError ??= checkpointFailure(failure, false); }
       } else if (phase !== 'preflight') {
         // Distinguish a failure before dispatch from a possibly completed effect.
@@ -592,11 +715,25 @@ export async function runToolRound(
     });
   }
   
-  // Replace the plain assistant message with the one containing tool_calls
-  if (round.currentContent) {
-      host.messages.pop(); 
-  }
+  // The stream has shown this prose to the UI but has not appended it to
+  // history. The preceding message belongs to the user or a prior exchange.
   host.messages.push(asstMsg);
+
+  // Keep the provider's exact list in history. Convert only at dispatch,
+  // before batching, validation, approvals, recording and per-file hooks.
+  // Never drop an ambiguous path or run just a prefix of an oversized list.
+  for (const tc of round.toolCalls) {
+    if (tc.name !== 'ReadFileTool' || tc.truncated || !host.tools.getTool(tc.name)?.schema?.properties?.relatedPaths) continue;
+    const args = canonicalToolArgs(tc.args)?.value;
+    if (!args || !('paths' in args)) continue;
+    const { paths, ...rest } = args;
+    if ('path' in rest || 'relatedPaths' in rest || !Array.isArray(paths) ||
+        !paths.length || paths.some(p => typeof p !== 'string' || !p.trim())) {
+      tc.args = '{}'; // Missing required path, rejected before tool execution.
+      continue;
+    }
+    tc.args = JSON.stringify({ path: paths[0], ...(paths.length > 1 && { relatedPaths: paths.slice(1) }), ...rest });
+  }
 
   const progressCalls = options?.onTextBoundary ? round.toolCalls.filter(call => call.name === PUBLIC_PROGRESS_TOOL) : [];
   const executableCalls = progressCalls.length ? round.toolCalls.filter(call => call.name !== PUBLIC_PROGRESS_TOOL) : round.toolCalls;
@@ -606,15 +743,13 @@ export async function runToolRound(
   // "all safe calls first, then the rest", which reordered the model's intent — a turn of
   // [EditFileTool(x), ReadFileTool(x)] ran the read FIRST and verified the pre-edit file.
   // Safety is decided per CALL, so a read-only Bash joins the pool while a mutating one does not.
+  const groupedReads = new Set<typeof executableCalls[number]>();
   const batches = planToolBatches(executableCalls, tc => {
-    const tool = host.tools.getTool(tc.name);
-    if (!tool) return false; // an unknown tool is answered with an error; never overlap it
-    let parsed: any;
-    try { parsed = JSON.parse(tc.args || '{}'); } catch { return false; }
-    // `concurrencySafeFor` is the per-call answer; a registry entry that predates it (or a
-    // test double) still has the static flag, and either way an absent answer means exclusive.
-    if (typeof tool.concurrencySafeFor === 'function') return tool.concurrencySafeFor(parsed);
-    return tool.isConcurrencySafe === true;
+    const safe = parallelCall(host.tools, tc);
+    const parsed = safe && tc.name === 'ReadFileTool' ? JSON.parse(tc.args || '{}') : null;
+    if (safe && tc.name === 'ReadFileTool' && Array.isArray(parsed?.relatedPaths) && parsed.relatedPaths.length)
+      groupedReads.add(tc);
+    return safe;
   });
 
   const resultById = new Map<string, Omit<Awaited<ReturnType<typeof executeToolCall>>, 'id'>>();
@@ -623,17 +758,33 @@ export async function runToolRound(
     resultById.set(call.id, { result: text ? 'Progress message acknowledged. Continue the task.' : 'Provide a short public message alongside the next real action.', isError: !text });
   }
   let interrupted = false;
+  // Finish work already in flight. Leave unstarted calls paired with their
+  // interruption receipts so the next round can act on the new instruction.
+  const steeringPending = () => !isReplayActive() && hasSteer();
   const limit = maxParallelToolCalls();
   for (const batch of batches) {
     // Interrupted between batches: stop before starting the next one so esc halts a continuous
     // run of tool calls promptly, instead of waiting out the whole turn + another model call.
     if (signal?.aborted) { interrupted = true; break; }
+    if (steeringPending()) break;
+    // A fast sibling can release capacity to a slower group. Never multiply
+    // the cap for nested reads or share I/O across a write.
+    const stop = () => signal?.aborted === true || st.checkpointBlocked || steeringPending();
+    const runInSlot = batchSlots(limit);
+    const pendingReads = new Map<string, Promise<Buffer>>();
     // Calls already dispatched inside a batch are DRAINED rather than abandoned — an
     // interrupt stops replenishment, and every un-run call still gets an explicit stub below.
     const settled = await runWithConcurrencyLimit(
       batch.calls, limit,
-      tc => executeToolCall(host, st, tc, options, context, signal, rootSpan, repeatRejection(tc.name, loopDetector.rejectedCount(tc.name, tc.args))),
-      () => signal?.aborted === true || st.checkpointBlocked,
+      tc => {
+        const ctx = tc.name === 'ReadFileTool' && batch.kind === 'parallel'
+          ? { ...(context ?? { cwd: process.cwd() }), pendingReads, readConcurrency: limit, runInSlot, stopReads: stop }
+          : context;
+        const execute = () => executeToolCall(host, st, tc, options, ctx, signal, rootSpan,
+          repeatRejection(tc.name, loopDetector.rejectedCount(tc.name, tc.args)));
+        return groupedReads.has(tc) ? execute() : runInSlot(execute, stop);
+      },
+      stop,
     );
     for (const res of settled) {
       if (!res) continue;
@@ -673,6 +824,15 @@ export async function runToolRound(
   }> = [];
   for (const tc of round.toolCalls) {
     const ran = resultById.get(tc.id);
+    // A successful supplemental command without coverage cannot resolve
+    // observed gaps. Keep only the diagnostic, never grant verification
+    // credit. The loop rechecks the workspace revision before using it.
+    const command = ran?.commandResult;
+    const supersedes = command && (command.exitCode !== 0 || command.running || command.stale ||
+      command.failedToStart || command.verificationProblem || command.unexercisedFiles !== undefined);
+    if (!ran || ran.isError || ran.rejected || ran.preciseEdit || supersedes || ran.gapReview) {
+      st.gapReview = ran?.gapReview;
+    }
     const result = ran ? ran.result : 'Tool call interrupted before it ran.';
     if (progressCalls.includes(tc)) {
       host.messages.push({ role: 'tool', tool_call_id: tc.id, content: result });
@@ -696,8 +856,15 @@ export async function runToolRound(
       visible = fenceUntrusted(tc.name, tc.args || '{}', visible, host.tools.getTool(tc.name)?.outputSource);
     }
     const message: Message = { role: 'tool', tool_call_id: tc.id, commandResult: ran?.commandResult, content: visible };
+    if (ran?.scopeRevision && !isReplayActive()) {
+      st.replaceCheckScope(host.messages, message, ran.scopeRevision,
+        fenceUntrusted(tc.name, tc.args || '{}', result, host.tools.getTool(tc.name)?.outputSource));
+    }
     const excerpts = ran && !isReplayActive() ? st.editEvidence.get(tc.id) : undefined;
     if (excerpts?.length) {
+      if (tc.name === 'ReadFileTool' && options?.onTextBoundary) {
+        try { st.checkExamples.remember(excerpts); } catch { /* not usable as independent examples */ }
+      }
       const resultHash = st.resultHash(message);
       for (const excerpt of excerpts) excerpt.resultHash = resultHash;
     }
@@ -705,7 +872,9 @@ export async function runToolRound(
     if (ran) {
       let structuredFailure = false;
       try { structuredFailure = JSON.parse(result)?.ok === false; } catch { /* text result */ }
-      const sig = loopDetector.record(tc.name, tc.args, result, ran.isError || structuredFailure, ran.readRevision);
+      const sig = loopDetector.record(tc.name, tc.args, result,
+        ran.isError || structuredFailure || !!ran.commandResult?.verificationProblem ||
+          (!!ran.progressRevision && !!ran.commandResult?.exitCode), ran.progressRevision);
       if (sig) loopSignals.push(sig);
       if (!st.operationTerminalBlocker && ((options?.requireTool && tc.name === options.requireTool) || host.tools.getTool(tc.name)?.outputSource === 'screen')) {
         st.operationTerminalBlocker = terminalCapabilityBlocker(result);
@@ -759,7 +928,10 @@ export async function runToolRound(
   // No-signal gaps include detector cooldowns, so they cannot erase prior hard strikes.
   if (hard) st.hardLoopRounds++;
   if (loopSignals.some(signal => signal.type === 'circuit_breaker') || st.hardLoopRounds >= 3) {
-    const reason = 'Stopped: repeated hard loop signals exhausted this run’s recovery allowance.';
+    const reason = loopSignals.some(signal => signal.type === 'circuit_breaker')
+      ? 'Bimax reached the tool call limit. Inspect the last result in Tool calls before continuing.'
+      : 'Bimax stopped after repeated attempts. The task is unfinished. Check the last result in Tool calls before retrying.';
+    engineEvents.emit('turn_failure', { kind: 'loop_limit' });
     engineEvents.emit('status', reason);
     engineEvents.emit('message', { id: `loop-stop-${Date.now()}`, role: 'system', level: 'warn', content: reason, timestamp: new Date() });
     return 'stop';

@@ -7,12 +7,31 @@ import { checkpointVerificationCommand } from './run.verification';
 
 // A model often asks the shell to truncate a compiler report. The foreground
 // tool already bounds output without losing the producer's exit code. Only
-// simplify an unrequested numeric display filter, before recording or approval.
-export function directCheck(command: string, request: string): string {
-  if (!request || command.length > 2048 || /[|]|\b(?:head|tail)\b/i.test(request) || /[\r\n]/.test(command)) return command;
-  const match = /^((?:cd +[\w./@+-]+ +&& +)?)([\w./@+=:-]+(?: +[\w./@+=:-]+)*)(?: +2>&1)? *\| *(?:head|tail) +-(?:n +)?[1-9]\d{0,4} *$/.exec(command);
+// simplify unrequested display formatting before recording or approval.
+export function directCheck(command: string, request: string, cwd?: string): string {
+  const proposed = withoutDisplayFilter(command, request);
+  // Keep one command identity for admission, approval, retries and receipts.
+  // A literal change to the current directory is redundant. Preserve explicit
+  // user commands, real directory changes and any additional shell syntax.
+  if (!request || !cwd || request.includes(command) || !/^\/[\w./@+-]+$/.test(cwd)) return proposed;
+  const prefix = 'cd ' + cwd + ' && ';
+  if (!proposed.startsWith(prefix)) return proposed;
+  const invocation = proposed.slice(prefix.length);
+  return /^[\w./@+=: -]+$/.test(invocation) && checkpointVerificationCommand(invocation) ? invocation : proposed;
+}
+
+function withoutDisplayFilter(command: string, request: string): string {
+  if (!request || command.length > 2048 || /2>&1|\b(?:head|tail)\b/i.test(request) || /[\r\n]/.test(command)) return command;
+  // Foreground checks already collect both streams. A display-only merge
+  // must not disconnect a retry from the original failed check.
+  const producer = command.replace(/ *\| *(?:head|tail) +-(?:n +)?[1-9]\d{0,4} *$/, '').replace(/ +2>&1 *$/, '');
+  if (producer === command) return command;
+  const match = /^((?:cd +[\w./@+-]+ +&& +)?)([\w./@+=:-]+(?: +[\w./@+=:-]+)*)$/.exec(producer);
   if (!match) return command;
   const [, prefix, check] = match;
+  // A pipe in a data example or Markdown table doesn't ask for a shell
+  // pipeline. Preserve pipes attached to the requested check itself.
+  if (request.includes('|') && request.split('|').slice(0, -1).some(part => part.trimEnd().endsWith(check))) return command;
   if (!/^(?:(?:npx +|(?:\.\/)?node_modules\/\.bin\/)?(?:tsc|jest|vitest|eslint)|(?:npm|yarn|pnpm) +(?:run +)?(?:lint|test|typecheck|build)|node +--test|pytest|go +test|cargo +(?:test|check))(?: |$)/.test(check)) return command;
   if (!checkpointVerificationCommand(check) || /(?:^| )(-w|--watch\S*|--ui|--interactive)(?: |$)/.test(check)) return command;
   return prefix + check;

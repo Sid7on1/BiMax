@@ -74,10 +74,11 @@ export function verificationCovers(changes: VerdictChange[], runs: VerdictRun[])
 export function currentChecks<T extends VerdictRun>(changes: VerdictChange[], runs: T[]): T[] {
   const latest = new Map<string, T>();
   for (const run of runs) {
-    if (run.reportedPasses !== undefined || !describesCurrentChanges(changes, run)) continue;
+    if (!describesCurrentChanges(changes, run)) continue;
     const key = run.commandHash ? 'hash:' + run.commandHash : 'text:' + (run.command?.trim() ?? '');
     latest.delete(key);
-    latest.set(key, run);
+    // A successful wrapper retry resolves its own failure without granting coverage.
+    if (run.reportedPasses === undefined) latest.set(key, run);
   }
   return [...latest.values()];
 }

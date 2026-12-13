@@ -91,3 +91,54 @@ it('migrates existing usage and reports only the current run’s model calls by 
     expect(reopened.dashboard('chat-a').runs[0]).toMatchObject({ input: 18, output: 6 });
   } finally { reopened.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+it('continues on storage pressure only after confirming both limits are off', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'bimax-token-storage-'));
+  const file = path.join(dir, 'tokens.sqlite3');
+  const db = new TokenLedger(file);
+  const previous = process.env.BIMAX_TOKEN_LEDGER_PATH;
+  process.env.BIMAX_TOKEN_LEDGER_PATH = file;
+  const { reserveTokens } = await import('../core/token.usage');
+  const { engineEvents } = await import('../engine/events');
+  const warn = jest.fn();
+  engineEvents.on('message', warn);
+  const full = Object.assign(new Error('sensitive local path'), { errcode: 13 });
+  const fail = () => { throw full; };
+  const reserve = jest.spyOn(TokenLedger.prototype, 'reserve').mockImplementation(fail);
+  const attempt = () => reserveTokens('test', 'fixture', 'conversation', 2, 3);
+  try {
+    expect(attempt()).toBeUndefined();
+    expect(attempt()).toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ level: 'warn', content: expect.stringContaining('disk is full') }));
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('sensitive local path');
+    db.setLimits({ daily: 10, perRun: 0 });
+    expect(attempt).toThrow(/disk is full/);
+    db.setLimits({ daily: 0, perRun: 10 });
+    expect(attempt).toThrow(/disk is full/);
+    db.setLimits({ daily: 0, perRun: 0 });
+    jest.spyOn(TokenLedger.prototype, 'limits').mockImplementationOnce(fail);
+    expect(attempt).toThrow(/stopped before/);
+    reserve.mockImplementationOnce(() => { throw new Error('Unexpected'); });
+    expect(attempt).toThrow(/stopped before/);
+    reserve.mockRestore();
+    const dispatch = jest.spyOn(TokenLedger.prototype, 'dispatch').mockImplementation(fail);
+    const offline = reserveTokens('test', 'fixture', 'conversation', 2, 3, 'offline');
+    expect(() => offline!.dispatch()).not.toThrow();
+    db.setLimits({ daily: 100, perRun: 0 });
+    const capped = reserveTokens('test', 'fixture', 'conversation', 2, 3, 'capped');
+    expect(() => capped!.dispatch()).toThrow(/disk is full/);
+    dispatch.mockRestore();
+    const receipt = attempt();
+    expect(receipt).toBeDefined();
+    receipt!.settle({ input: 1, output: 2 });
+    expect(db.dashboard('').total).toMatchObject({ input: 1, output: 2 });
+  } finally {
+    engineEvents.off('message', warn);
+    jest.restoreAllMocks();
+    if (previous === undefined) delete process.env.BIMAX_TOKEN_LEDGER_PATH;
+    else process.env.BIMAX_TOKEN_LEDGER_PATH = previous;
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

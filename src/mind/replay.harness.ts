@@ -112,6 +112,8 @@ export async function replayEpisode(
   }
 
   const caveats: string[] = [];
+  if (ep.calls.some((c, i) => i && !c.reset && !c.newMessages.length && c.reqHash !== ep.calls[i - 1].reqHash))
+    caveats.push('a request changed without a message delta; its projected context cannot be reconstructed exactly');
   if (ep.calls.some(c => c.reset)) caveats.push('recording spans a compaction — the snapshot tail is approximate');
   if (ep.calls.some(c => c.newMessages.some(m => typeof m.content === 'string' && m.content.startsWith('[multimodal content:')))) {
     caveats.push('recording contains multimodal content (stored as markers) — those requests diverge by construction');

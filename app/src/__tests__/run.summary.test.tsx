@@ -96,8 +96,10 @@ describe('the end of a run (item 41)', () => {
     });
     const summary = runSummary(run, r, false)!;
     expect(summary.verdict).toBe('unchecked');
-    expect(summary.headline).toBe('Changed a.ts · passing tests reported');
-    expect(summary.next).toContain('coverage evidence');
+    expect(summary.headline).toBe('Changed a.ts · 3 tests reported passing');
+    expect(summary.next).toContain('which changed files it tested');
+    expect(runSummary(run, r, false, undefined, undefined, true)?.next).toContain('3 tests reported passing');
+    expect(runSummary(run, reviewAtRevision(r, null), false)?.headline).not.toContain('reported passing');
     const html = renderToStaticMarkup(<GitPanel
       project="/fixtures/project"
       status={{ branch: 'main', files: [], ahead: 0, behind: 0 }}
@@ -262,11 +264,11 @@ describe('the end of a run (item 41)', () => {
     const html = renderToStaticMarkup(<RunSummaryRow summary={s} onReview={() => {}} />);
     expect(html).toContain('data-verdict="failed"');
     expect(html).toContain('Changed a.ts · npm test failed');
-    expect(html).toContain('>Review</button>');
+    expect(html).toContain('>Tool calls</button>');
     expect(html).toContain('Check the failure details');
     expect(html).toContain('class="run-summary ');
     // Without a way to open Review, no dead button.
-    expect(renderToStaticMarkup(<RunSummaryRow summary={s} />)).not.toContain('>Review</button>');
+    expect(renderToStaticMarkup(<RunSummaryRow summary={s} />)).not.toContain('>Tool calls</button>');
   });
 
   test('the app ends the conversation on it', () => {

@@ -138,3 +138,10 @@ describe('exact edits and actionable near-miss hints', () => {
     expect(closestRegion('const a = 1;\nconst b = 2;\n', 'completely unrelated zzzzz qqqqq')).toBeNull();
   });
 });
+
+it('anchors a unique multiline excerpt to its actual block even when its opening line repeats', () => {
+  const target = '  return {\n    key: current,\n  };';
+  const content = 'if (prior) {\n  return {\n    key: prior,\n  };\n}\n' + target;
+  expect(closestRegion(content, target)).toContain('7      key: current,');
+  expect(closestRegion(content, target)).not.toContain('key: prior');
+});

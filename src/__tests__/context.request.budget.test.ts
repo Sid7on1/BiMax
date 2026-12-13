@@ -217,3 +217,65 @@ test('summary preserves a complete parallel group behind a correction even when 
   expect(fit.messages).toContainEqual(request);
   expect(fit.messages.slice(-4)).toEqual([...last, correction]);
 });
+
+test('discovery and summary keep the active task with steering and omit injected attachment text', async () => {
+  const { focusTermsFromMessages } = await import('../memory/context.manager');
+  const chat = jest.fn(async function* (_messages: Message[]) { yield { type: 'token' as const, text: 'Summary.' }; });
+  const manager = new ContextManager({ chat }, 4000);
+  const original: Message = { role: 'user', origin: 'human', humanText: 'Preserve InvoiceCard', content: 'Preserve InvoiceCard\nInjectedAttachment' };
+  const steering: Message = { role: 'user', origin: 'steering', content: 'Update CheckoutPanel' };
+  const history: Message[] = [{ role: 'user', origin: 'human', content: 'OlderTask' }, original,
+    ...Array.from({ length: 30 }, (): Message => ({ role: 'assistant', content: 'Working' })), steering];
+  const terms = focusTermsFromMessages(history);
+  expect(terms).toEqual(expect.arrayContaining(['InvoiceCard', 'CheckoutPanel']));
+  expect(terms).not.toContain('OlderTask');
+  const longRequest = Array.from({ length: 60 }, (_, i) => 'InvoiceField' + i).join(' ');
+  expect(focusTermsFromMessages([{ ...original, humanText: longRequest }, steering])).toContain('CheckoutPanel');
+  const compacted = await manager.compact(history, undefined, false);
+  const payload = String(chat.mock.calls[0][0][1].content);
+  expect(payload).toContain('InvoiceCard');
+  expect(payload).toContain('CheckoutPanel');
+  expect(payload).not.toContain('InjectedAttachment');
+  expect(compacted.filter(m => m.role === 'user')).toEqual([original, steering]);
+});
+
+test('a constrained run releases old output without spending a summary call or splitting the latest batch', async () => {
+  const { createRunBudget, inRunBudget, remainingRunTokens, reserveRun } = await import('../core/run.budget');
+  const tools = new ToolRegistry();
+  tools.register(buildTool({
+    name: 'InspectTool', description: 'Inspect records', isDestructive: false,
+    schema: { type: 'object', properties: { index: { type: 'number' } } },
+    execute: async ({ index }) => 'recent record ' + index + prose(750),
+  }, governor));
+  const budget = createRunBudget({ BIMAX_RUN_MAX_TOKENS: '50000' });
+  const history: Message[] = [{ role: 'user', origin: 'human', content: QUESTION }];
+  history.push({ role: 'assistant', tool_calls: [{ id: 'old', type: 'function', function: { name: 'InspectTool', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'old', content: prose(12000) });
+  let rounds = 0;
+  let last: Message[] = [];
+  const provider: import('../core/llm.provider').LLMProvider = {
+    async *chat(messages, options) {
+      expect(options.system).toBeDefined();
+      if (!rounds++) {
+        options.requestObserver?.({ id: 'budget', phase: 'dispatched', inputEstimate: 15000 });
+        reserveRun(20000, 0).settle();
+        for (let index = 0; index < 8; index++)
+          yield { type: 'tool_call', name: 'InspectTool', id: 'new-' + index, args: JSON.stringify({ index }) };
+      } else {
+        last = messages.slice();
+        yield { type: 'token', text: 'All records inspected.' };
+      }
+      yield { type: 'done' };
+    },
+  };
+  await inRunBudget(budget, async () => {
+    const loop = new AgentLoop(provider, tools, undefined, 128000);
+    for await (const _ of loop.execute(history, 'sys', { maxIterations: 3 })) { /* drain */ }
+    expect(remainingRunTokens()).toBe(30000);
+    expect(() => reserveRun(30001, 0)).toThrow(/token ceiling/);
+  });
+  expect(rounds).toBe(2);
+  expect(last.find(m => m.tool_call_id === 'old')?.content).toContain('archive:');
+  for (let i = 0; i < 8; i++)
+    expect(last.find(m => m.tool_call_id === 'new-' + i)?.content).toContain('recent record ' + i);
+});

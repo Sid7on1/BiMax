@@ -15,7 +15,7 @@
  *
  *   1. **int8 quantization.** A unit vector's ranking survives 8-bit quantization easily
  *      (cosine error ~0.5%, monotone for ranking purposes); 768 dims drop from 6 KB (boxed JS
- *      numbers) to 768 bytes on disk, dequantized into a reused scratch buffer per row.
+ *      numbers) to 768 bytes on disk, dequantized during scoring.
  *   2. **No ANN.** A streamed scan touches every vector but materializes none of them: ~100 ms
  *      at 100k chunks on an agent tool-call budget (not autocomplete), for ZERO resident index.
  *      HNSW would buy milliseconds and cost 80–800 MB — the exact trade this store exists to
@@ -63,7 +63,6 @@ export class SqliteCodeVectorStore {
   private readonly minDenseScore: number;
   /** id → tags: the ONLY resident per-document state (~100 bytes/doc; texts/vectors stay on disk). */
   private tagsById = new Map<string, string[]>();
-  private scratch = new Float32Array(0);
   private queryScratch = new Float32Array(0);
   private mode: SearchMode = { lexical: true, dense: false, reranked: false };
 
@@ -198,9 +197,7 @@ export class SqliteCodeVectorStore {
         // Replace semantics: drop the previous fts row (INSERT OR REPLACE on docs keeps the id,
         // but FTS5 has no upsert) and any stale embedding before writing fresh ones.
         delFts.run(input.id);
-        if (vectors?.[i]) {
-          delEmb.run(input.id);
-        }
+        delEmb.run(input.id);
         insDoc.run(input.id, JSON.stringify(input.tags), now);
         insFts.run(input.id, input.text);
         if (space && vectors?.[i]) {
@@ -260,10 +257,6 @@ export class SqliteCodeVectorStore {
     if (!this.db || !query.trim()) return [];
     const mode = options.mode ?? 'hybrid';
 
-    const queryVector = this.embeddings && mode !== 'lexical'
-      ? (await this.embeddings.embed([query], 'query').catch(() => null))?.[0] ?? null
-      : null;
-
     const tagSet = options.tags?.length ? new Set(options.tags) : null;
     const exclSet = options.excludeTags?.length ? new Set(options.excludeTags) : null;
     const allowed = (id: string): boolean => {
@@ -275,19 +268,27 @@ export class SqliteCodeVectorStore {
       return true;
     };
 
+    if (!this.tagsById.size || ((tagSet || exclSet || options.where) && !this.hasEligibleChunk(allowed))) {
+      this.mode = { lexical: true, dense: false, reranked: false };
+      return [];
+    }
+    const queryVector = this.embeddings && mode !== 'lexical'
+      ? (await this.embeddings.embed([query], 'query').catch(() => null))?.[0] ?? null
+      : null;
+
     const depth = Math.max(limit * 8, 64);
 
     // Lexical half: FTS5 bm25. Tokens are quoted so punctuation in a chunk id can never become
     // FTS query syntax; OR keeps every term a candidate and bm25() does the ranking.
     let lexicalIds: string[] = [];
     if (mode !== 'dense') {
-      const terms = tokenize(query).map((t) => `"${t.replace(/"/g, '')}"`).slice(0, 24);
+      const terms = this.searchTerms(query).map((t) => `"${t.replace(/"/g, '')}"`);
       if (terms.length) {
         try {
           // A `where` scope can exclude most of the corpus, so a fixed window of the best rows may
           // hold no in-scope chunk at all (record 47, A02). A scoped search reads every matching id
           // instead: ids are short, and bm25() scores every match either way.
-          const rows = options.where
+          const rows = tagSet || exclSet || options.where
             ? this.db.prepare('SELECT id FROM fts WHERE fts MATCH ? ORDER BY bm25(fts)').all(terms.join(' OR '))
             : this.db.prepare('SELECT id FROM fts WHERE fts MATCH ? ORDER BY bm25(fts) LIMIT ?').all(terms.join(' OR '), depth * 2);
           lexicalIds = rows.map((row) => String(row.id)).filter(allowed).slice(0, depth);
@@ -312,10 +313,10 @@ export class SqliteCodeVectorStore {
         const id = String(row.chunk_id);
         if (!allowed(id)) continue;
         const blob: Uint8Array = row.vec;
-        if (this.scratch.length !== blob.length) this.scratch = new Float32Array(blob.length);
+        if (blob.length !== this.queryScratch.length) continue;
         const scale = Number(row.scale);
         let dot = 0;
-        for (let i = 0; i < this.queryScratch.length && i < this.scratch.length; i++) {
+        for (let i = 0; i < this.queryScratch.length; i++) {
           // Encode is q = v/scale + 127 (0..254); decode is exactly its inverse. Getting this
           // wrong by even a constant per-dim offset silently reranks everything — the failure is
           // confident garbage, not an error.
@@ -390,25 +391,28 @@ export class SqliteCodeVectorStore {
   /** Re-embed chunks stored without vectors (keyless first sync) — bounded batches, SQL updates. */
   async backfillPending(batch: number = 64): Promise<{ embedded: number; pending: number }> {
     if (!this.db || !this.embeddings) return { embedded: 0, pending: 0 };
-    const space = this.embeddings.id;
     const rows: { id: string; text: string }[] = [];
     const stmt = this.db.prepare(
       `SELECT f.id AS id, f.content AS text FROM fts f
        LEFT JOIN embs e ON e.chunk_id = f.id AND e.space = ?
        WHERE e.chunk_id IS NULL LIMIT ?`,
     );
-    for (const row of stmt.iterate(space, batch)) rows.push({ id: String(row.id), text: String(row.text) });
+    for (const row of stmt.iterate(this.embeddings.id, batch)) rows.push({ id: String(row.id), text: String(row.text) });
     if (!rows.length) return { embedded: 0, pending: 0 };
 
     const vectors = await this.embeddings.embed(rows.map((r) => r.text), 'passage').catch(() => null);
     if (!vectors) return { embedded: 0, pending: rows.length };
 
+    // The first response can establish the actual vector width. Text can also
+    // be replaced or removed during the network call.
+    const space = this.embeddings.id;
+    const current = this.db.prepare('SELECT content FROM fts WHERE id = ?');
     const ins = this.db.prepare('INSERT OR REPLACE INTO embs (chunk_id, space, scale, vec) VALUES (?, ?, ?, ?)');
     let embedded = 0;
     this.db.exec('BEGIN');
     try {
       rows.forEach((row, i) => {
-        if (!vectors[i]) return;
+        if (!vectors[i] || current.get(row.id)?.content !== row.text) return;
         const { blob, scale } = quantizeInt8(vectors[i]);
         ins.run(row.id, space, scale, blob);
         embedded++;
@@ -424,6 +428,30 @@ export class SqliteCodeVectorStore {
       ).get(space)?.n ?? 0,
     );
     return { embedded, pending };
+  }
+
+  private hasEligibleChunk(allowed: (id: string) => boolean): boolean {
+    for (const id of this.tagsById.keys()) if (allowed(id)) return true;
+    return false;
+  }
+
+  private searchTerms(query: string): string[] {
+    const terms = [...new Set(tokenize(query))];
+    const limit = 24;
+    if (terms.length <= limit) return terms;
+
+    // Use document frequency across the request, so identifiers at the end
+    // compete with the introduction. Bound SQL parameters even on pasted logs.
+    const candidates = terms.length > 512 ? [...terms.slice(0, 256), ...terms.slice(-256)] : terms;
+    try {
+      this.db!.exec("CREATE VIRTUAL TABLE IF NOT EXISTS temp.code_terms USING fts5vocab(main, fts, 'row')");
+      const params = candidates.map(() => '?').join(',');
+      const rows = this.db!.prepare(
+        `SELECT term FROM code_terms WHERE term IN (${params}) ORDER BY doc, term LIMIT ?`,
+      ).all(...candidates, limit);
+      if (rows.length) return rows.map(row => String(row.term));
+    } catch { /* Some SQLite builds omit the vocabulary module. */ }
+    return terms.slice(0, limit);
   }
 
   private textsFor(ids: string[]): Map<string, string> {

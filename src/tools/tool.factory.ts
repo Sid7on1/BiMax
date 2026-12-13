@@ -1,4 +1,4 @@
-import { IGovernor } from '../core/interfaces';
+import { IGovernor, OFFLINE_CHECK } from '../core/interfaces';
 import { Logger } from '../utils/logger';
 import { engineEvents } from '../engine/events';
 import { runPreHooks, runPostHooks } from './hooks';
@@ -36,6 +36,8 @@ export interface ToolDef<TArgs = any> {
   isConcurrencySafe?: boolean | ((args: any) => boolean);
   /** The implementation performs a richer, resolved-target Governor check before mutation. */
   approvalHandledInternally?: boolean;
+  /** If approved via OFFLINE_CHECK, execute must enforce the restricted launch or refuse. */
+  canRunOfflineCheck?: (args: TArgs) => boolean;
   requireExplicitApproval?: boolean;
   /**
    * A refusal that needs no one's answer, checked before the Governor raises any card: return the reason (an Error is
@@ -133,14 +135,18 @@ export function buildTool(def: ToolDef, governor: IGovernor): BuiltTool {
         const refusal = def.refuseBeforeApproval?.(args ?? {});
         if (refusal) throw classifiedError(refusal, 'permission', 'blocked');
         await enforceThreadScope(args, context?.cwd || process.cwd());
+        let offlineCommand: string | undefined;
         const payload = taskType === 'OS_COMMAND'
-          ? { tool: def.name, command: args.command, context, isDestructive }
+          ? { tool: def.name, command: args.command, context, isDestructive,
+              ...(process.env.BIMAX_THREAD_ROOT && def.canRunOfflineCheck?.(args)
+                ? { [OFFLINE_CHECK]: () => { offlineCommand = args.command; } } : {}) }
           : { tool: def.name, ...args, targetPath: typeof args.path === 'string' ? resolvePath(args.path, context?.cwd || process.cwd()) : args.path, isDestructive };
 
         // WS5 step 3: time each guard phase so a slow guard is visible before it's blamed (see /perf).
         if (!def.approvalHandledInternally) {
           const tApprove = Date.now();
           await governor.approveTaskExecution(taskType, def.requireExplicitApproval ? { ...payload, requireExplicitApproval: true } : payload);
+          if (offlineCommand !== undefined) context = { ...context, [OFFLINE_CHECK]: offlineCommand };
           recordGuard('governor:approve', Date.now() - tApprove);
           context?.signal?.throwIfAborted();
         }

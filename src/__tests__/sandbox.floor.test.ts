@@ -33,6 +33,16 @@ describe('sandbox floor (v2) — pure', () => {
     expect(floorRoot()).toBe('/work/episode');
   });
 
+  it('only forces offline package resolution when the autonomous sandbox is active', () => {
+    _setSandboxAvailableForTests(true);
+    delete process.env[FLOOR_ENV];
+    expect(floorChildEnv().npm_config_offline).toBeUndefined();
+    process.env[FLOOR_ENV] = '/work/episode';
+    expect(floorChildEnv().npm_config_offline).toBe('true');
+    _setSandboxAvailableForTests(false);
+    expect(floorChildEnv().npm_config_offline).toBeUndefined();
+  });
+
   it('floorChildEnv strips everything but the toolchain allowlist (no API keys reach children)', () => {
     process.env.BGW_FAKE_SECRET_KEY = 'sk-super-secret';
     try {

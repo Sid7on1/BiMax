@@ -106,7 +106,14 @@ function commandOutcome(content: string, result?: Message['commandResult']): { s
   if (result) {
     const status = result.running ? 'background launch; exit unknown' : Number.isInteger(result.exitCode)
       ? `exit ${result.exitCode}` : result.failedToStart ? 'failed to run' : 'exit unknown';
-    return { status, lastLine: commandOutcome(content).lastLine };
+    const evidence = [status];
+    if (result.verificationProblem === 'failed') evidence.push('failed or cancelled tests');
+    if (result.verificationProblem === 'changed') evidence.push('test files changed since failure');
+    if (result.verificationProblem === 'missing') evidence.push('previously failing tests unconfirmed');
+    if (result.verificationProblem === 'empty') evidence.push('no passing tests');
+    if (result.stale) evidence.push('workspace revision unconfirmed');
+    else if (result.unexercisedFiles) evidence.push(`files with unexercised code: ${result.unexercisedFiles}`);
+    return { status: evidence.join(', '), lastLine: commandOutcome(content).lastLine };
   }
   if (content.startsWith('Tool Error:')) return { status: 'failed to run', lastLine: normalize(content.split('\n')[0]).slice(0, 200) };
   let body = content;

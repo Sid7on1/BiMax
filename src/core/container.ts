@@ -1,3 +1,4 @@
+import { reserveRetrieval } from '../memory/retrieval.credentials';
 import { registerEmbeddedHostTools } from '../tools/embedded.host';
 /**
  * Dependency Injection container for Bimax.
@@ -241,11 +242,7 @@ export async function createContainer(config?: Partial<EngineConfig>): Promise<{
   const memorySettings = resolveMemorySettings(cfg);
   const { embeddings, reranker, localReranker, store: vectorStore } = createMemoryRetrieval({
     settings: memorySettings,
-    resolveChat: async () => {
-      const key = await apiKeyManager.getNextKey();
-      if (!key.keyStr) return null;
-      return { apiKey: key.keyStr, baseURL: key.baseURL || 'https://integrate.api.nvidia.com/v1' };
-    },
+    resolveChat: () => reserveRetrieval(apiKeyManager),
   });
   // One store process-wide. Without this, globalProjectMemory searches with a bare BM25-only
   // VectorStore (no embeddings backend) even when keys exist, and its whole-file writes race

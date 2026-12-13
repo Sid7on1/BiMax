@@ -90,6 +90,7 @@ export function isLocalNetworkError(e: any): boolean {
  * a timeout or stall → 408, otherwise the API-reported status, else 500.
  */
 export function errorStatus(e: any): number {
+  if (e?.status === 429) return 429;
   if (isLocalNetworkError(e)) return 0;
   if (e instanceof ProviderStallError || isRequestTimeout(e)) return 408;
   // Text only as the last resort: some OpenAI-compatible servers answer a timeout with a body and no status.
@@ -99,10 +100,17 @@ export function errorStatus(e: any): number {
 
 /** The provider's Retry-After in seconds, when it sent one. */
 export function retryAfterSecs(e: any): number | null {
-  const raw = e?.headers?.['retry-after'];
-  if (raw == null) return null;
-  const secs = parseFloat(String(raw));
-  return Number.isFinite(secs) ? secs : null;
+  const h = e?.headers;
+  const raw = h?.get?.('retry-after') ?? h?.['retry-after'] ?? h?.['Retry-After'] ?? e?.retryAfterSecs;
+  if (typeof raw !== 'string' && typeof raw !== 'number') return null;
+  const value = String(raw).trim();
+  if (/^\d+(?:\.\d+)?$/.test(value)) {
+    const seconds = Number(value);
+    return Number.isFinite(seconds * 1000) ? seconds : null;
+  }
+  // Date.parse also accepts bare signed numbers as dates. HTTP dates include a time.
+  const until = value.includes(':') ? Date.parse(value) : NaN;
+  return Number.isFinite(until) ? Math.max(0, (until - Date.now()) / 1000) : null;
 }
 
 // Provider-fault classification for the LLM circuit breaker. The per-key ApiKeyManager already

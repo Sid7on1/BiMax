@@ -245,3 +245,76 @@ describe('per-provider request limits', () => {
     }
   });
 });
+
+test('a throttled key without a deadline waits one configured slot across workers, leaving siblings usable', async () => {
+  const c = clock();
+  const store = new MemoryKeyUsageStore();
+  const pool = new ApiKeyManager(keys(2, 2), { store, now: c.now });
+  const worker = new ApiKeyManager(keys(1, 2), { store, now: c.now });
+  pool.reportKeyResult(0, 429);
+  expect((await pool.getNextKey()).idx).toBe(1);
+  expect((await worker.getNextKey()).waitTimeSecs).toBeGreaterThanOrEqual(30);
+  c.advance(31_000);
+  expect((await worker.getNextKey()).waitTimeSecs).toBe(0);
+});
+
+test('a shorter failure or overlapping success cannot cancel a local cooldown without the ledger', async () => {
+  const c = clock();
+  const store = { reserve: () => { throw new Error('busy'); }, cooldown: () => {} };
+  const pool = new ApiKeyManager(keys(2, 0), { store, now: c.now });
+  pool.reportKeyHang(0);
+  pool.reportKeyResult(0, 408);
+  pool.reportKeyResult(1, 429, 90);
+  pool.reportKeyResult(1, 429, 2);
+  pool.reportKeyResult(1, 200);
+  expect((await pool.getNextKey()).waitTimeSecs).toBe(45);
+  c.advance(45_000);
+  expect((await pool.getNextKey()).idx).toBe(0);
+});
+
+describe('shared pool pacing', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  test('one aggregate schedule across workers, including preferred keys and hedges', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, BIMAX_POOL_RPM: '2' });
+    const c = clock();
+    const store = new MemoryKeyUsageStore();
+    const pool = keys(3, 1);
+    const workers = pool.map(k => new ApiKeyManager(pool, { store, now: c.now, preferredKeyId: keyId(k.keyStr) }));
+    const attempts = await Promise.all(workers.map(worker => worker.getNextKey()));
+    expect(attempts.map(k => k.waitTimeSecs)).toEqual([0, 30, 30]);
+    expect((await workers[0].getNextKey({ exclude: attempts[0].idx! })).waitTimeSecs).toBe(30);
+    c.advance(30_000);
+    expect((await workers[1].getNextKey()).waitTimeSecs).toBe(0);
+    expect((await workers[2].getNextKey()).waitTimeSecs).toBe(30);
+    expect(workers.flatMap(m => m.getStates()).reduce((sum, k) => sum + k.lastMinute, 0)).toBe(2);
+  });
+
+  test('slows sibling bursts on a shared cooldown, then restores normal capacity', async () => {
+    const c = clock();
+    const store = new MemoryKeyUsageStore();
+    const a = new ApiKeyManager(keys(3, 1), { store, now: c.now });
+    const b = new ApiKeyManager(keys(3, 1), { store, now: c.now });
+    const first = await a.getNextKey();
+    expect(a.reportKeyResult(first.idx!, 429)).toBe(30);
+    const pauses: number[] = [];
+    const second = await b.acquire({ sleep: async ms => { pauses.push(ms); c.advance(ms); } });
+    expect(pauses).toEqual([30_000]);
+    expect(second.idx).not.toBe(first.idx);
+    expect((await a.getNextKey()).waitTimeSecs).toBe(30);
+    c.advance(61_000);
+    for (let i = 0; i < 3; i++) expect((await b.getNextKey()).waitTimeSecs).toBe(0);
+  });
+
+  test('aggregate spacing also holds in local fallback and never increases per-key limits', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, BIMAX_POOL_RPM: '6' });
+    const c = clock();
+    const broken = { reserve: () => { throw new Error('busy'); }, cooldown: () => {} };
+    const pool = new ApiKeyManager(keys(2, 1), { store: broken, now: c.now });
+    expect((await pool.getNextKey()).waitTimeSecs).toBe(0);
+    expect((await pool.getNextKey()).waitTimeSecs).toBe(10);
+    c.advance(10_000);
+    expect((await pool.getNextKey()).waitTimeSecs).toBe(0);
+    expect((await pool.getNextKey()).waitTimeSecs).toBe(50);
+  });
+});

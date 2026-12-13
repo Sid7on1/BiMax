@@ -58,6 +58,7 @@ export class ProtocolHost {
   private emitter: EventEmitter | null = null;
   private listeners: Array<{ event: string; fn: (...a: any[]) => void }> = [];
   private pending = new Map<number, (answer: string) => void>();
+  private automatic = new Map<number, () => boolean>();
   // Request kind per pending id — resolution announcements skip kind 'input' (may carry secrets).
   private pendingKind = new Map<number, string>();
   private approvalActivity = new Map<number, { id: string; question: string; timestamp: Date }>();
@@ -67,6 +68,7 @@ export class ProtocolHost {
   private announceResolved(id: number, value: string, interrupted?: boolean): void {
     const kind = this.pendingKind.get(id);
     this.pendingKind.delete(id);
+    this.automatic.delete(id);
     if (!kind || kind === 'input' || !this.emitter) return;
     const activity = this.approvalActivity.get(id);
     this.approvalActivity.delete(id);
@@ -121,9 +123,10 @@ export class ProtocolHost {
     // veto_prompt(question, options, resolve, isAsk?) — the one event carrying a callback.
     // `body`: an approval card's detail (tools/thread.changes.ts approvalCard) — every affected item, whether it
     // can be undone, and the command itself.
-    const promptFn = (question: string, options: string[], resolve: (a: string) => void, isAsk?: boolean, isMultiSelect?: boolean, body?: string) => {
+    const promptFn = (question: string, options: string[], resolve: (a: string) => void, isAsk?: boolean, isMultiSelect?: boolean, body?: string, canResumeAutomatically?: () => boolean) => {
       const id = this.nextRequestId++;
       this.pending.set(id, resolve);
+      if (typeof canResumeAutomatically === 'function' && !isAsk && !isMultiSelect) this.automatic.set(id, canResumeAutomatically);
       announcePending(id, 'prompt', question, isAsk);
       this.write({ t: 'request', id, kind: 'prompt', question, options: options || [], isAsk: !!isAsk, isMulti: !!isMultiSelect, ...(body ? { body } : {}) });
     };
@@ -242,7 +245,19 @@ export class ProtocolHost {
         const mode = ['general', 'explore', 'sketch', 'code', 'beast'].includes(String(msg.mode)) ? msg.mode : undefined;
         const tier = ['auto', 'lite', 'heavy'].includes(String(msg.tier)) ? msg.tier : undefined;
         const autonomy = ['ask', 'auto', 'plan', 'full'].includes(String(msg.autonomy)) ? msg.autonomy : undefined;
-        if (mode || tier || autonomy) void this.handlers.onControls?.({ mode, tier, autonomy });
+        if (!mode && !tier && !autonomy) return;
+        const applied = this.handlers.onControls?.({ mode, tier, autonomy });
+        const id = msg.reconsiderId;
+        if (autonomy === 'auto' && typeof id === 'number' && this.automatic.has(id)) {
+          void Promise.resolve(applied).then(() => {
+            const resolve = this.pending.get(id);
+            if (!resolve || !this.automatic.get(id)?.()) return;
+            this.pending.delete(id);
+            this.announceResolved(id, 'Allow automatically');
+            this.write({ t: 'event', name: 'request_closed', args: [{ id }] });
+            resolve('Recheck');
+          }, () => { /* If the mode change failed, keep the original card. */ });
+        }
         return;
       }
       case 'configSet': {

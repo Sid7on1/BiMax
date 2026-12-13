@@ -1,0 +1,126 @@
+diff --git a/src/migrator.mjs b/src/migrator.mjs
+index 4faf184..8363d4e 100644
+--- a/src/migrator.mjs
++++ b/src/migrator.mjs
+@@ -2,22 +2,67 @@ function invalid(message) {
+   throw new Error(`Invalid session record: ${message}`);
+ }
+ 
++function isPlainObject(value) {
++  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
++  const prototype = Object.getPrototypeOf(value);
++  return prototype === Object.prototype || prototype === null;
++}
++
++// Deep copy of caller-owned data so no migration mutates the input record or
++// any value nested inside it. Non-plain objects (Date, class instances, ...)
++// are passed through by reference: they are not JSON record data.
++function cloneValue(value) {
++  if (Array.isArray(value)) return value.map(item => cloneValue(item));
++  if (isPlainObject(value)) {
++    const copy = {};
++    for (const key of Object.keys(value)) copy[key] = cloneValue(value[key]);
++    return copy;
++  }
++  return value;
++}
++
++const REPLACED_V1_FIELDS = new Set(['version', 'user', 'startedAt', 'turns']);
++
++function migrateTurn(turn) {
++  if (!isPlainObject(turn)) invalid('each turn must be an object');
++  if (!('role' in turn) || !('text' in turn)) invalid('each turn requires role and text');
++  const message = { role: cloneValue(turn.role), content: cloneValue(turn.text) };
++  for (const key of Object.keys(turn)) {
++    if (key === 'role' || key === 'text') continue;
++    message[key] = cloneValue(turn[key]);
++  }
++  return message;
++}
++
++function assertV2Shape(record) {
++  if (!record.id) invalid('missing required v2 field: id');
++  if (!isPlainObject(record.owner) || !record.owner.id) invalid('missing required v2 field: owner');
++  if (!record.createdAt) invalid('missing required v2 field: createdAt');
++  if (!Array.isArray(record.messages)) invalid('missing required v2 field: messages');
++}
++
+ export function migrateSession(record) {
+-  if (!record || typeof record !== 'object') invalid('expected an object');
+-  if (record.version === 2) return record;
++  if (!isPlainObject(record)) invalid('expected an object');
++
++  if (record.version === 2) {
++    assertV2Shape(record);
++    return cloneValue(record);
++  }
+   if (record.version !== 1) invalid('unsupported version');
+   if (!record.id || !record.user || !record.startedAt || !Array.isArray(record.turns)) {
+     invalid('missing required v1 fields');
+   }
+ 
+-  // BUG: this mutates the caller and discards metadata while translating the schema.
+-  record.version = 2;
+-  record.owner = { id: record.user };
+-  record.createdAt = record.startedAt;
+-  record.messages = record.turns.map(turn => ({ role: turn.role, content: turn.text }));
+-  record.metadata = {};
+-  delete record.user;
+-  delete record.startedAt;
+-  delete record.turns;
+-  return record;
+-}
++  // Keep every field the v2 schema does not replace (metadata and unknown
++  // top-level fields) and drop only version/user/startedAt/turns.
++  const migrated = {};
++  for (const key of Object.keys(record)) {
++    if (REPLACED_V1_FIELDS.has(key)) continue;
++    migrated[key] = cloneValue(record[key]);
++  }
++  migrated.version = 2;
++  migrated.owner = { id: cloneValue(record.user) };
++  migrated.createdAt = cloneValue(record.startedAt);
++  migrated.messages = record.turns.map(migrateTurn);
++  return migrated;
++}
+\ No newline at end of file
+diff --git a/src/summary.mjs b/src/summary.mjs
+index 36edd27..9884650 100644
+--- a/src/summary.mjs
++++ b/src/summary.mjs
+@@ -1,14 +1,23 @@
+ import { migrateSession } from './migrator.mjs';
+ 
+ export function summarizeSessions(records) {
+-  // BUG: sorting the caller's array violates the public purity contract.
+-  return records.sort((a, b) => a.startedAt.localeCompare(b.startedAt)).map(record => {
+-    const session = migrateSession(record);
+-    return {
+-      id: session.id,
+-      ownerId: session.owner.id,
+-      createdAt: session.createdAt,
+-      messageCount: session.messages.length,
+-    };
+-  });
+-}
++  if (!Array.isArray(records)) {
++    throw new Error('Invalid session record: expected an array of records');
++  }
++  // Copy first: the caller's array must keep its original order and identity.
++  return records
++    .map(record => {
++      const session = migrateSession(record);
++      return {
++        id: session.id,
++        ownerId: session.owner.id,
++        createdAt: session.createdAt,
++        messageCount: session.messages.length,
++      };
++    })
++    .sort((a, b) => {
++      if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? -1 : 1;
++      if (a.id !== b.id) return a.id < b.id ? -1 : 1;
++      return 0;
++    });
++}
+\ No newline at end of file

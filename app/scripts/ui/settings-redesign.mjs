@@ -174,7 +174,11 @@ try {
       await clickLabel(page, '.welcome-actions button', 'Set up a model');
       await page.waitForFunction(() => [...document.querySelectorAll('[role="dialog"] button')].some(button =>
         button.textContent.trim() === 'Use' && button.disabled));
-      await clickLabel(page, '[aria-label="NVIDIA NIM keys"]', 'Add key');
+      const provider = '[aria-label="NVIDIA NIM keys"]';
+      await page.waitForSelector(provider, { visible: true });
+      await page.focus(provider);
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('textarea[placeholder="NVIDIA_API_KEY"]', { visible: true });
       await page.type('textarea[placeholder="NVIDIA_API_KEY"]', 'fixture-key');
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => [...document.querySelectorAll('[role="dialog"] [role="status"]')].some(status =>

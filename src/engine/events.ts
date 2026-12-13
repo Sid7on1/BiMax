@@ -89,6 +89,7 @@ export interface LogEntry {
 }
 
 export interface ToolCallEntry {
+  verificationProblem?: 'failed' | 'empty' | 'missing' | 'changed';
   outcome?: import('../tools/outcome').OutcomeStatus;
   exitCode?: number;
   commandRunning?: true;

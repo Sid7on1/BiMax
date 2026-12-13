@@ -1,12 +1,11 @@
 import { guiAutomationRefusal } from '../tools/gui.automation.guard';
 import { createBashTool } from '../tools/implementations/bash.tool';
-import { exec, execFile } from 'child_process';
+import { spawn } from 'child_process';
 
 // Fault injection must never execute the GUI command when the very guard under test is disabled.
 jest.mock('child_process', () => ({
   ...jest.requireActual('child_process'),
-  exec: jest.fn((_command, _options, callback) => callback(null, { stdout: '', stderr: '' })),
-  execFile: jest.fn((_binary, _argv, _options, callback) => callback(null, { stdout: '', stderr: '' })),
+  spawn: jest.fn(() => { throw new Error('Unexpected shell execution'); }),
 }));
 
 describe('app-owned Computer Use has no coding shell fallback', () => {
@@ -40,7 +39,6 @@ describe('app-owned Computer Use has no coding shell fallback', () => {
     await expect(tool.execute({ command }, { cwd: process.cwd() }))
       .rejects.toThrow('GUI control is unavailable through the coding shell');
     expect(governor.approveTaskExecution).not.toHaveBeenCalled();
-    expect(exec).not.toHaveBeenCalled();
-    expect(execFile).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
   });
 });

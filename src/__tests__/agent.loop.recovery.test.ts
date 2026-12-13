@@ -166,6 +166,35 @@ describe('AgentLoop — live tool-arg streaming (tool_call_partial)', () => {
  * spinner. The loop nudges once for a direct answer; bounded so it can't spin.
  */
 describe('AgentLoop — recovers from a silent empty turn', () => {
+  it('does not count tool commentary as a final answer after the retry stays empty', async () => {
+    const tools = new ToolRegistry();
+    tools.register({ name: 'InspectTool', description: 'inspect', schema: {}, isDestructive: false,
+      isConcurrencySafe: true, execute: async () => 'inspected' });
+    let calls = 0;
+    const provider: LLMProvider = {
+      async *chat() {
+        if (++calls === 1) {
+          yield { type: 'token', text: 'Checking the file.' };
+          yield { type: 'tool_call', name: 'InspectTool', id: 'inspect', args: '{}' };
+        }
+        yield { type: 'done' };
+      },
+    };
+    const failure = jest.fn();
+    engineEvents.on('turn_failure', failure);
+    let output = '';
+    try {
+      const loop = new AgentLoop(provider, tools);
+      for await (const token of loop.execute([{ role: 'user', content: 'inspect' }], 'sys', { maxIterations: 4 })) output += token;
+    } finally {
+      engineEvents.off('turn_failure', failure);
+    }
+    expect(calls).toBe(3);
+    expect(output).toContain('Checking the file.');
+    expect(output).toContain('No response was produced');
+    expect(failure).toHaveBeenCalledWith({ kind: 'empty_response' });
+  });
+
   it('nudges once when a turn is completely empty, then completes', async () => {
     let call = 0;
     const mockLlm: LLMProvider = {
@@ -468,6 +497,25 @@ describe('AgentLoop — retries transient errors then gives up', () => {
     expect(out).toContain('The provider returned an error');
   });
 
+  it('does not spend work rounds on rate limits or repeat the previous tool', async () => {
+    const registry = new ToolRegistry();
+    const execute = jest.fn(async () => 'ok');
+    registry.register({ name: 'noop', description: 'no-op', schema: {},
+      isDestructive: false, isConcurrencySafe: true, execute } as any);
+    let calls = 0;
+    const loop = new AgentLoop({ async *chat(): AsyncGenerator<ChatEvent> {
+      const index = ++calls;
+      if (index === 2) yield { type: 'tool_call', id: 'once', name: 'noop', args: '{}' };
+      else if (index === 4) yield { type: 'token', text: 'Work completed.' };
+      else yield { type: 'error', message: 'rate limited', status: 429, kind: 'transient', recoverable: true, retryAfterSecs: 0 };
+    } }, registry);
+    let answer = '';
+    for await (const token of loop.execute([{ role: 'user', content: 'go' }], 'sys', { maxIterations: 2 })) answer += token;
+    expect(answer).toContain('Work completed.');
+    expect(calls).toBe(4);
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
   it('resets the transient budget after a clean turn — survives blips across a long run', async () => {
     // A noop tool keeps the loop iterating (a content-only turn would end execute()).
     const registry = new ToolRegistry();
@@ -528,3 +576,54 @@ it('interrupts a 30-second provider backoff without another model request', asyn
     expect(calls).toBe(1);
   } finally { engineEvents.off('status', onStatus); }
 }, 1500);
+
+it('retries a pre-header stall on desktop with the same request and no tool replay', async () => {
+  const env = jest.replaceProperty(process, 'env', { ...process.env, BIMAX_DESKTOP_ONE_MODEL: '1' });
+  const requests: unknown[] = [];
+  const loop = new AgentLoop({
+    async *chat(messages): AsyncGenerator<ChatEvent> {
+      requests.push(messages.slice());
+      if (requests.length === 1) {
+        yield { type: 'error', message: 'no headers', recoverable: true, kind: 'transient', stallPhase: 'response headers', retryAfterSecs: 0 };
+        return;
+      }
+      yield { type: 'token', text: 'Recovered.' };
+      yield { type: 'done' };
+    },
+  }, new ToolRegistry());
+  try {
+    let reply = '';
+    for await (const token of loop.execute([{ role: 'user', content: 'hello' }], 'sys', { maxIterations: 5 })) reply += token;
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toEqual(requests[0]);
+    expect(reply).toContain('Recovered.');
+  } finally { env.restore(); }
+});
+
+it('preserves a long 429 deadline instead of shortening it when rotating keys', async () => {
+  const stop = new AbortController();
+  const waits: string[] = [];
+  const listen = (status: string) => {
+    if (status.includes('retrying in')) { waits.push(status); stop.abort(); }
+  };
+  engineEvents.on('status', listen);
+  try {
+    const loop = new AgentLoop({ async *chat(): AsyncGenerator<ChatEvent> {
+      yield { type: 'error', message: 'limited', status: 429, recoverable: true, kind: 'transient', retryAfterSecs: 60 };
+    } }, new ToolRegistry());
+    for await (const _ of loop.execute([{ role: 'user', content: 'go' }], 'sys', { signal: stop.signal })) { /* drain */ }
+    expect(waits).toEqual([expect.stringContaining('retrying in 60s')]);
+  } finally { engineEvents.off('status', listen); }
+}, 2000);
+
+it('stops rather than dispatching early when Retry-After exceeds the wait budget', async () => {
+  let requests = 0;
+  const loop = new AgentLoop({ async *chat(): AsyncGenerator<ChatEvent> {
+    requests++;
+    yield { type: 'error', message: 'limited', status: 429, recoverable: true, kind: 'transient', retryAfterSecs: 600 };
+  } }, new ToolRegistry());
+  let out = '';
+  for await (const token of loop.execute([{ role: 'user', content: 'go' }], 'sys')) out += token;
+  expect(requests).toBe(1);
+  expect(out).toContain('600 seconds');
+}, 2000);

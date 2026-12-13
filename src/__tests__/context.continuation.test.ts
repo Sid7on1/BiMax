@@ -180,3 +180,19 @@ test('short replies like "ok" and "go on" never push an earlier instruction out 
   expect(answeredText).toContain('"yes"');
   expect(answeredText).not.toContain('"Rule 1: keep file 1 unchanged."');
 });
+
+test('compaction retains nested failures and coverage limits even after tool text is drained', () => {
+  const state = new ContinuationState();
+  state.absorb([
+    bashCall('wrapper', 'npm test'),
+    { role: 'tool', tool_call_id: 'wrapper', content: '[archived]', commandResult: { exitCode: 0, verificationProblem: 'failed' } },
+    bashCall('partial', 'npm run check'),
+    { role: 'tool', tool_call_id: 'partial', content: '[archived]', commandResult: { exitCode: 0, unexercisedFiles: 2 } },
+    bashCall('stale', 'npm run lint'),
+    { role: 'tool', tool_call_id: 'stale', content: '[archived]', commandResult: { exitCode: 0, stale: true } },
+  ] as any, () => null);
+  const block = state.render(() => null);
+  expect(block).toContain('exit 0, failed or cancelled tests');
+  expect(block).toContain('exit 0, files with unexercised code: 2');
+  expect(block).toContain('exit 0, workspace revision unconfirmed');
+});

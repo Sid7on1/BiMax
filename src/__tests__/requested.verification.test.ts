@@ -38,6 +38,31 @@ test.each([
   expect(requestedVerificationCommand(input)).toBe(command);
 });
 
+test('a green suite cannot hide a separate nonzero exit or expose inline command text', () => {
+  const evidence = trackTurnEvidence(Date.now());
+  const command = 'node -e "/* private fixture */ process.exit(1)"';
+  const emit = (script: string, exitCode: number, extra: object = {}) => engineEvents.emit('tool_call_result',
+    { toolName: 'BashTool', input: JSON.stringify({ command: script }), status: 'success', exitCode, ...extra });
+  try {
+    emit('before edit', 2);
+    engineEvents.emit('review_change', { file: 'calc.cjs' });
+    emit('background', 2, { commandRunning: true });
+    emit('worker', 2, { parentId: 'worker' });
+    emit(command, 1);
+    emit('node -e "process.exit(0)"', 0);
+    emit(smoke, 0);
+    engineEvents.emit('review_evidence', { command: smoke, ok: true });
+    const report = evidence.report()!;
+    expect(report.text).toContain('exited with code 1');
+    expect(report.text).not.toContain('private fixture');
+    expect(report.text).toContain(smoke);
+    expect(report.incomplete).toBe(false);
+    expect(evidence.verificationContinuation()).toBeUndefined();
+    emit(command, 0);
+    expect(evidence.report()?.text).not.toContain('Tool calls');
+  } finally { evidence.dispose(); }
+});
+
 test('a requested check without an edit gets one reminder and requires a result', () => {
   const evidence = trackTurnEvidence(Date.now(), [], requested);
   try {
@@ -173,6 +198,9 @@ test.each([
   ['receipt', 'Fix the bug in calc.cjs. Run `node verify.cjs` and report the result.'],
   ['no coverage', 'Fix the bug in calc.cjs. Run `node verify.cjs` and report the result.'],
   ['vague', 'Fix the incorrect total.'],
+  ['partial coverage', 'Fix the incorrect total.'],
+  ['supplement', 'Fix the incorrect total.'],
+  ['supplement with external edit', 'Fix the incorrect total.'],
   ['vague', 'The total seems off. Can you sort it out?'],
   ['vague', 'Could you take a look? We are charging one too many.'],
 ])(
@@ -185,10 +213,18 @@ test.each([
     const root = path.join(scratch, 'repo');
     mkdirSync(root);
     const checkpointFile = path.join(scratch, 'run.json');
+    const supplemental = profile.startsWith('supplement');
+    const external = profile === 'supplement with external edit';
+    const extra = 'node -e "console.log(123)"';
+    const partial = profile === 'partial coverage' || supplemental;
+    const vague = partial || profile === 'vague';
+    const isolated = partial ? jest.replaceProperty(process, 'env', { ...process.env, BIMAX_ISOLATED_PROJECT: '1' }) : undefined;
+    if (partial) mkdirSync(path.join(scratch, 'scratch'));
+    const prefix = partial ? 'function unused() { return 7; }\n' : '';
     const receiptRequest = profile === 'receipt' || profile === 'no coverage';
     const command = receiptRequest ? 'node verify.cjs'
-      : profile === 'vague' ? 'node --test --test-reporter=tap verification.cjs' : requested;
-    const firstPass = profile === 'first pass' || profile === 'vague' || receiptRequest;
+      : vague ? 'node --test --test-reporter=tap verification.cjs' : requested;
+    const firstPass = profile === 'first pass' || vague || receiptRequest;
     const fixture = (name: string) => path.join(root, name);
     const getMindRoot = jest.spyOn(selfModel, 'mindSingletonRoot').mockReturnValue(root);
     const reviewPlan = jest.spyOn(GlobalPrompter, 'ask').mockResolvedValue('Approve plan');
@@ -204,7 +240,7 @@ test.each([
       __setCompletionChecks(new CompletionChecks({ sessionId: () => 'repair', directory: () => scratch }));
       __setOutcomeManager(new OutcomeManager());
       execFileSync('git', ['init', '-q']);
-      writeFileSync(fixture('calc.cjs'), 'module.exports = 1 + 1 + 1;\n');
+      writeFileSync(fixture('calc.cjs'), prefix + 'module.exports = 1 + 1 + 1;\n');
       writeFileSync(fixture('user.txt'), 'starting work\n');
       writeFileSync(fixture('verification.cjs'), "require('node:test')('sum', () => require('node:assert/strict').equal(require('./calc.cjs'), 2));");
       if (receiptRequest) {
@@ -235,8 +271,10 @@ test.each([
         call('ReadFileTool', { path: 'calc.cjs' }),
         call('EditFileTool', { path: 'calc.cjs', oldString: '1 + 1 + 1', newString: '1 + 1' }),
         ...(profile === 'omitted check' ? [] : [firstPass ? namedCheck : call('BashTool', { command: smoke }, 'smoke')]),
+        ...(supplemental ? [call('BashTool', {command: extra}, 'extra')]
+          : partial ? [call('ReadFileTool', { path: 'calc.cjs' }, 'confirm')] : []),
         reply,
-        profile === 'ignored' ? reply : namedCheck,
+        profile === 'ignored' || partial ? reply : namedCheck,
         reply,
       ];
       let round = 0;
@@ -244,6 +282,13 @@ test.each([
         userModel: 'selected-model', liteModel: 'selected-model',
         async *chat(_messages, options) {
           expect(options.tools?.map(tool => tool.name)).toContain('EditFileTool');
+          if (external && round === 4) writeFileSync(fixture('calc.cjs'), 'module.exports = 3;');
+          if (partial && round === 5) {
+            expect(options.system).toContain('counterexample');
+            expect(_messages.filter(m => m.role === 'user')).toHaveLength(1);
+            expect(_messages.at(-3)).toMatchObject({ role: 'tool', content: expect.stringContaining('executionGaps') });
+            expect(_messages.at(-3)?.content).not.toContain('stdout');
+          }
           yield rounds[round++] ?? reply;
           yield { type: 'done' };
         },
@@ -264,21 +309,35 @@ test.each([
       const checkpoint = readRunCheckpoint(checkpointFile, root)!;
       const commands = checkpoint.steps.filter(step => step.kind === 'command');
       expect(checkpoint.steps.filter(step => step.kind === 'edit')).toHaveLength(1);
-      expect(readFileSync(fixture('calc.cjs'), 'utf8')).toBe('module.exports = 1 + 1;\n');
+      expect(readFileSync(fixture('calc.cjs'), 'utf8')).toBe(external ? 'module.exports = 3;' : prefix + 'module.exports = 1 + 1;\n');
       expect(readFileSync(fixture('user.txt'), 'utf8')).toBe('uncommitted user work\n');
       expect(readFileSync(fixture('scratch.txt'), 'utf8')).toBe('an untracked user file\n');
       expect(reviewPlan).not.toHaveBeenCalled();
       expect(checkpoint.planApproval).toBeUndefined();
+      if (supplemental) {
+        expect(commands.map(step => step.label)).toEqual([command, extra]);
+        expect(commands[0].executionGaps).toEqual(['calc.cjs']);
+        expect(commands[1].executionGaps).toBeUndefined();
+        expect(checkpoint.verification?.command).not.toBe(extra);
+        expect(round).toBe(external ? 5 : 6);
+        return;
+      }
       expect(commands.map(step => step.label)).toEqual(firstPass || profile === 'omitted check' ? [command]
         : profile === 'ignored' ? [smoke] : [smoke, command]);
       expect(commands.every(step => step.exitCode === 0)).toBe(true);
       if (profile === 'receipt') expect(checkpoint.verification?.files).toContain('calc.cjs');
       expect(messages.at(-1)).toContain(profile === 'ignored' ? 'has no result after the latest work'
-        : profile === 'vague' ? reply.text : `\`${command}\``);
+        : vague ? reply.text : `\`${command}\``);
       expect(checkpoint.status).toBe(profile === 'ignored' ? 'failed' : 'completed');
       expect(checkpoint.pendingCheck).toBe(profile === 'ignored' ? command : undefined);
-      if (profile === 'vague') {
-        expect(round).toBe(4);
+      if (vague) {
+        expect(round).toBe(partial ? 6 : 4);
+        if (partial) {
+          expect(messages.at(-1)).toContain('Changed `calc.cjs`.');
+          expect(messages.at(-1)).toContain('reported 1 passing test.');
+          expect(messages.at(-1)).toContain('left code unexercised in `calc.cjs`');
+          expect(commands.at(-1)?.executionGaps).toEqual(['calc.cjs']);
+        }
         expect(checkpoint.verification).toMatchObject({ command, passes: 1 });
         expect(execFileSync('git', ['diff', '--name-only'], { encoding: 'utf8' }).trim().split('\n')).toEqual(['calc.cjs', 'user.txt']);
         expect(execFileSync(process.execPath, ['--test', '--test-reporter=tap', 'verification.cjs'], { encoding: 'utf8' })).toContain('# pass 1');
@@ -294,6 +353,7 @@ test.each([
       else process.env.BIMAX_DESKTOP_RUN_CHECKPOINT = previousCheckpoint;
       if (previousRoot === undefined) delete process.env.BIMAX_THREAD_ROOT;
       else process.env.BIMAX_THREAD_ROOT = previousRoot;
+      isolated?.restore();
       rmSync(scratch, { recursive: true, force: true });
     }
   },
@@ -352,6 +412,128 @@ test('repeated scoped checks keep file coverage independently of claim settlemen
     span.end();
     __setEpistemicLedger(null);
     mind.mockRestore();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a failed explicit check after an edit can trigger one correction and needs fresh proof', () => {
+  const evidence = trackTurnEvidence(Date.now(), [], requested);
+  try {
+    engineEvents.emit('review_change', { file: 'calc.cjs' });
+    engineEvents.emit('verification_started', { command: requested });
+    engineEvents.emit('review_evidence', { command: requested, ok: false });
+    expect(evidence.verificationContinuation()).toContain('failed');
+    expect(evidence.verificationContinuation()).toBeUndefined();
+    engineEvents.emit('review_change', { file: 'calc.cjs' });
+    engineEvents.emit('review_evidence', { command: smoke, ok: true });
+    expect(evidence.report()).toMatchObject({ incomplete: true, pendingCheck: requested });
+    engineEvents.emit('review_evidence', { command: requested, ok: true });
+    expect(evidence.report()?.incomplete).toBe(false);
+  } finally { evidence.dispose(); }
+});
+
+test('the requested result cannot hide an unrelated failed check, including after another edit', () => {
+  const evidence = trackTurnEvidence(Date.now(), ['calc.cjs'], requested);
+  try {
+    engineEvents.emit('review_evidence', { command: smoke, ok: false });
+    engineEvents.emit('review_change', { file: 'calc.cjs' });
+    engineEvents.emit('review_evidence', { command: requested, ok: true });
+    expect(evidence.report()).toMatchObject({ incomplete: true, text: expect.stringContaining(smoke) });
+    expect(evidence.verificationContinuation()).toContain('failed');
+    expect(evidence.verificationContinuation()).toBeUndefined();
+    engineEvents.emit('review_evidence', { command: smoke, ok: true });
+    expect(evidence.report()?.incomplete).toBe(false);
+  } finally { evidence.dispose(); }
+});
+
+test('a failed result after the missing-check reminder still gets one correction', () => {
+  const evidence = trackTurnEvidence(Date.now(), ['calc.cjs'], requested);
+  try {
+    expect(evidence.verificationContinuation()).toContain(requested);
+    engineEvents.emit('review_evidence', { command: requested, ok: false });
+    expect(evidence.verificationContinuation()).toContain('failed');
+    expect(evidence.verificationContinuation()).toBeUndefined();
+  } finally { evidence.dispose(); }
+});
+
+test('a newer completion failure supersedes a green check and old snapshots cannot clear it', () => {
+  const start = Date.now();
+  const evidence = trackTurnEvidence(start, ['calc.cjs'], requested);
+  const snapshot = (ok: boolean, offset: number) => engineEvents.emit('completion_check', {
+    checkedAt: start + offset, state: ok ? 'passed' : 'failed',
+    results: [{ check: { kind: 'command', command: requested }, ok }],
+  });
+  try {
+    engineEvents.emit('review_evidence', { command: requested, ok: true });
+    snapshot(false, 2);
+    snapshot(true, 1);
+    expect(evidence.report()?.incomplete).toBe(true);
+    snapshot(true, 3);
+    expect(evidence.report()?.incomplete).toBe(false);
+  } finally { evidence.dispose(); }
+});
+
+test('an opaque retry refused after an edit survives other successful checks without exposing past output', async () => {
+  const { FailedVerificationCache } = await import('../core/failed.verification');
+  const cwd = mkdtempSync(path.join(tmpdir(), 'bimax-wrapper-'));
+  const command = 'npm test';
+  const evidence = trackTurnEvidence(Date.now());
+  try {
+    writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ scripts: { test: 'node scripts/check.mjs' } }));
+    mkdirSync(path.join(cwd, 'scripts'));
+    writeFileSync(path.join(cwd, 'scripts/check.mjs'), "import {spawnSync} from 'node:child_process'; spawnSync(process.execPath);");
+    const cache = new FailedVerificationCache();
+    const first = (await cache.inspect(command, cwd))!;
+    await first.beforeLaunch();
+    first.record(0, JSON.stringify({ stdout: 'private detail\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 1' }));
+    engineEvents.emit('review_evidence', { command, ok: false });
+    engineEvents.emit('review_change', { file: 'src/migrator.mjs' });
+    const retry = (await cache.inspect(command, cwd))!;
+    expect(retry.refusal?.message).toMatch(/could not confirm/);
+    expect(retry.refusal?.message).not.toContain('private detail');
+    engineEvents.emit('verification_retry_blocked', { command, reason: retry.refusal!.message });
+    engineEvents.emit('review_evidence', { command: 'node scripts/check.mjs', ok: true });
+    expect(evidence.verificationContinuation()).toBeUndefined();
+    expect(evidence.report()).toMatchObject({ incomplete: true, text: expect.stringContaining('was blocked') });
+    expect(evidence.report()?.text).not.toContain('private detail');
+    engineEvents.emit('review_evidence', { command, ok: true });
+    expect(evidence.report()?.incomplete).toBe(false);
+  } finally {
+    evidence.dispose();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('a standalone check that exits before producing a report can be corrected without claiming coverage', async () => {
+  const { observeToolOutcome } = await import('../core/tool.outcome.observers');
+  const { outcomeOk } = await import('../tools/outcome');
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'bimax-assertions-')));
+  const env = jest.replaceProperty(process, 'env', { ...process.env, BIMAX_THREAD_ROOT: root });
+  const command = 'node verify.cjs';
+  const span = getTracer().startSpan('assertion_result');
+  const evidence = trackTurnEvidence(Date.now(), ['unit.cjs'], command);
+  const observed = jest.fn();
+  engineEvents.on('review_evidence', observed);
+  const record = (exitCode: number) => {
+    const result = JSON.stringify({ stdout: '', stderr: exitCode ? 'AssertionError' : '' });
+    observeToolOutcome({ call: { name: 'BashTool', args: JSON.stringify({ command }), id: String(exitCode) },
+      typed: outcomeOk(result, { exitCode, workspaceRevision: 'revision-' + exitCode }), result,
+      isError: false, span, durationMs: 1, cwd: root, background: false });
+  };
+  try {
+    record(1);
+    expect(evidence.report()?.text).toContain('failed');
+    expect(evidence.verificationContinuation()).toContain('failed');
+    engineEvents.emit('review_change', { file: 'unit.cjs' });
+    record(0);
+    expect(observed).toHaveBeenLastCalledWith(expect.objectContaining({ command, ok: true, repoWide: false, settled: 0 }));
+    expect(evidence.report()).toMatchObject({ incomplete: false, text: expect.stringContaining('exit code 0') });
+    expect(evidence.report()?.text).not.toContain('passing test');
+  } finally {
+    engineEvents.off('review_evidence', observed);
+    evidence.dispose();
+    span.end();
+    env.restore();
     rmSync(root, { recursive: true, force: true });
   }
 });

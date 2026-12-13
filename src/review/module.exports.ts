@@ -21,7 +21,7 @@ function member(node: ts.Expression): { object: string; name: string } | undefin
   return undefined;
 }
 
-function exportNames(file: string, text: string): Set<string> {
+export function exportNames(file: string, text: string): Set<string> {
   const ast = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const named = new Set<string>();
   let common = new Set<string>();

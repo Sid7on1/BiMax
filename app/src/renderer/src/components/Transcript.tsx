@@ -1,10 +1,11 @@
+import { readPaths, toolProblem } from '../../../../../src/protocol/tool.activity';
 import type {} from '../global';
 import {ConversationMessage} from './ConversationMessage';
 import { ThinkingIndicator } from './ThinkingIndicator';
-import React, { createContext, memo, startTransition, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, memo, useCallback, useContext, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Virtuoso } from 'react-virtuoso';
 import {
-  Loader, CircleCheck, CircleX, CircleAlert, CircleStop, ChevronRight, ChevronDown, Pencil, SearchCode, ArrowDown,
+  Loader, CircleCheck, CircleX, CircleAlert, CircleStop, ChevronRight, Pencil, SearchCode, ArrowDown,
   Copy, Check, X, Volume2, ThumbsUp, ThumbsDown, ShieldCheck,
 } from 'lucide-react';
 import { isVisibleTranscriptItem, transcriptItemKey, type TranscriptItem } from '../engine.state';
@@ -28,7 +29,7 @@ import { prefersReducedMotion } from './ui/motion';
  * "Thought for Ns" expander holding the turn's actual reasoning text.
  */
 
-type ActivityKind = 'edit' | 'explore' | 'command' | 'mixed';
+type ActivityKind = 'edit' | 'explore' | 'command' | 'mixed' | 'turn';
 type ActivityRun = { kindOf: ActivityKind; parent: string; first: ToolCallEntry; entries: TranscriptItem[] };
 
 type Row =
@@ -47,8 +48,56 @@ function classify(name: string): ActivityKind {
   return 'mixed';
 }
 
-/** Group adjacent calls from one agent, leaving rich results directly accessible. */
+/** A stream position identifies a turn, not its final answer. Only the
+ * engine's response boundary can fold activity, including on history replay. */
 export function buildRows(items: TranscriptItem[]): Row[] {
+  const rows: Row[] = [];
+  let start = 0;
+  let commentaryTurn: string | undefined;
+  const append = (end: number, answer?: string) => {
+    if (start === end) return;
+    if (commentaryTurn && commentaryTurn !== answer) answer = undefined;
+    const section = items.slice(start, end);
+    start = end;
+    if (!answer) {
+      rows.push(...activityRows(section));
+      return;
+    }
+    const entries: TranscriptItem[] = [];
+    const hasTools = section.some(item => item.kind === 'tool');
+    for (const item of section) {
+      if (item.kind === 'msg') {
+        const { msg } = item;
+        if (!isVisibleTranscriptItem(item)) continue;
+        if (msg.role === 'assistant' && msg.segment === 'commentary' && msg.turnId === answer) continue;
+        if (!hasTools || msg.uiComponent !== 'approval-activity' || msg.payload?.state !== 'approved') {
+          rows.push({ kind: 'msg', key: msg.id, item });
+          continue;
+        }
+      }
+      if (!entries.length) rows.push({ kind: 'group', key: 'calls-' + answer, kindOf: 'turn', entries });
+      entries.push(item);
+    }
+  };
+  items.forEach((item, index) => {
+    if (item.kind !== 'msg' || item.msg.role === 'system') return;
+    const { msg } = item;
+    if (msg.role === 'assistant' && msg.segment === 'commentary') {
+      if (commentaryTurn && commentaryTurn !== msg.turnId) append(index);
+      commentaryTurn = msg.turnId;
+      return;
+    }
+    append(index, msg.segment === 'response' ? msg.turnId : undefined);
+    commentaryTurn = undefined;
+    start = index + 1;
+    rows.push({ kind: 'msg', key: msg.id, item });
+  });
+  append(items.length);
+  return rows;
+}
+
+/** Group adjacent calls from one agent, leaving rich results directly accessible. */
+function activityRows(items: TranscriptItem[]): Row[] {
   const rows: Row[] = [];
   let run: ActivityRun | null = null;
 
@@ -141,6 +190,8 @@ function toolVerb(name: string): string {
 /** The one argument worth reading: a path, a command, or a query. */
 function toolSubject(call: ToolCallEntry): string {
   if (call.toolName === 'BimaxCuTool') return computerUseActivity(call.input || '');
+  const paths = readPaths(call);
+  if (paths.length) return paths.length === 1 ? paths[0] : paths[0] + ' + ' + (paths.length - 1) + ' more';
   const raw = call.input || '';
   let parsed: Record<string, unknown> | null;
   try {
@@ -158,77 +209,38 @@ function toolSubject(call: ToolCallEntry): string {
 const TranscriptEngine = createContext<EngineStore | null>(null);
 
 const LONG_STREAM_CHARACTERS = 8192;
-const LONG_STREAM_PAINT_INTERVAL_MS = 48;
-const STREAM_PAINT_INTERVAL_MS = 12;
-const STREAM_CATCH_UP_MS = 144;
-const STREAM_STEP_CHARACTERS = 16;
+const OPENING_BURST = 96;
+const OPENING_FRAME = 32;
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 function visibleStreamEnd(text: string, end: number): number {
-  // Keep UTF-16 surrogate pairs together when a visual step lands inside one.
-  const next = text.charCodeAt(end);
-  return next >= 0xdc00 && next <= 0xdfff ? end + 1 : end;
+  if (end >= text.length) return text.length;
+  // ASCII boundaries need no segmentation. Avoid splitting emoji, marks or joined scripts.
+  if (text.charCodeAt(end) < 128 && text.charCodeAt(end - 1) < 128) return end;
+  const part = graphemes.segment(text).containing(end - 1);
+  return part ? part.index + part.segment.length : end;
 }
 
 const LiveResponse = memo(function LiveResponse({ text }: { text: string }): React.ReactElement {
-  const [rendered, setRendered] = useState(() => prefersReducedMotion()
-    ? text : text.slice(0, visibleStreamEnd(text, STREAM_STEP_CHARACTERS)));
-  const latest = useRef(text);
-  const displayed = useRef(rendered);
-  const frame = useRef<number>();
-  const lastPaint = useRef(0);
-  const deadline = useRef<number>();
+  if (/[\uD800-\uDBFF]$/.test(text)) text = text.slice(0, -1);
+  // Deltas are already coalesced once per frame. Only soften a large first
+  // packet. A second packet immediately takes over, with no typing backlog.
+  const [opening] = useState(text);
+  const reduced = prefersReducedMotion();
+  const [limit, setLimit] = useState(OPENING_FRAME);
+  const pacing = !reduced && text === opening && text.length >= OPENING_BURST
+    && text.length < LONG_STREAM_CHARACTERS && limit < text.length;
+  useEffect(() => {
+    if (!pacing) return undefined;
+    const frame = requestAnimationFrame(() => setLimit(n => n + Math.ceil(text.length / 3)));
+    return () => cancelAnimationFrame(frame);
+  }, [pacing, limit, text.length]);
 
-  // The engine already coalesces deltas once per frame. Only pace bursts
-  // and expensive long replies. Keep the current paint for ordinary typing.
-  const immediate = prefersReducedMotion() ||
-    (text.length < LONG_STREAM_CHARACTERS && text.length <= rendered.length + STREAM_STEP_CHARACTERS);
-  if (immediate && rendered !== text) setRendered(text);
-
-  useLayoutEffect(() => {
-    latest.current = text;
-    if (immediate) {
-      if (frame.current !== undefined) cancelAnimationFrame(frame.current);
-      frame.current = undefined;
-      deadline.current = undefined;
-      displayed.current = text;
-      return;
-    }
-    if (frame.current !== undefined || text === displayed.current) return;
-
-    function paint(now: number) {
-      const available = latest.current;
-      const long = available.length >= LONG_STREAM_CHARACTERS;
-      const interval = long ? LONG_STREAM_PAINT_INTERVAL_MS : STREAM_PAINT_INTERVAL_MS;
-      deadline.current ??= now + STREAM_CATCH_UP_MS;
-      if (now - lastPaint.current >= interval) {
-        const shown = displayed.current;
-        const remaining = Math.max(1, Math.ceil((deadline.current - now) / interval));
-        const step = Math.max(STREAM_STEP_CHARACTERS, Math.ceil((available.length - shown.length) / remaining));
-        const next = prefersReducedMotion() || !available.startsWith(shown) ? available
-          : available.slice(0, visibleStreamEnd(available, shown.length + step));
-        displayed.current = next;
-        lastPaint.current = now;
-        if (long) startTransition(() => setRendered(next));
-        else setRendered(next);
-      }
-
-      if (displayed.current === available) {
-        frame.current = undefined;
-        deadline.current = undefined;
-      } else {
-        frame.current = requestAnimationFrame(paint);
-      }
-    }
-
-    frame.current = requestAnimationFrame(paint);
-  }, [text, immediate]);
-
-  useLayoutEffect(() => () => {
-    if (frame.current !== undefined) cancelAnimationFrame(frame.current);
-    frame.current = undefined;
-  }, []);
-
-  // Input can arrive faster than a long Markdown response can be painted.
+  // Let large Markdown parses yield to input and tool updates. Ordinary
+  // responses render in the same commit as the incoming coalesced delta.
+  const large = !reduced && text.length >= LONG_STREAM_CHARACTERS ? text : '';
+  const deferred = useDeferredValue(large);
+  const rendered = pacing ? text.slice(0, visibleStreamEnd(text, limit)) : (large && deferred) || text;
   return useMemo(() => <ConversationMessage id="live-response" role="assistant" content={rendered} streaming />, [rendered]);
 });
 
@@ -279,12 +291,20 @@ function assembleRows(pages: TranscriptItem[][], items: TranscriptItem[]) {
   // A live update to an older tool stays at its original transcript position when that page arrives.
   const live = new Map(items.map(item => [transcriptItemKey(item), item]));
   const paged = new Set<string>();
-  const older = pages.flatMap(page => buildRows(page.map(item => {
+  const older = pages.flatMap(page => page.map(item => {
     const key = transcriptItemKey(item);
     paged.add(key);
     return live.get(key) ?? item;
-  })));
-  return { older, recent: buildRows(items.filter(item => !paged.has(transcriptItemKey(item)))) };
+  }));
+  const recent = items.filter(item => !paged.has(transcriptItemKey(item)));
+  // Compact across page boundaries. Anchor a merged row to its newest item.
+  const rows = buildRows([...older, ...recent]);
+  const split = rows.findIndex(row => {
+    if (row.kind === 'tool') return !paged.has(transcriptItemKey({ kind: 'tool', call: row.call }));
+    if (row.kind === 'group') return !paged.has(transcriptItemKey(row.entries[row.entries.length - 1]));
+    return row.kind === 'msg' && !paged.has(transcriptItemKey(row.item));
+  });
+  return split < 0 ? { older: rows, recent: [] } : { older: rows.slice(0, split), recent: rows.slice(split) };
 }
 
 export function Transcript({
@@ -496,11 +516,13 @@ function RowView({ row, onMenuSelect, onReview, onProviders, onModels }: {
   onProviders?: () => void;
   onModels?: () => void;
 }): React.ReactElement {
-  // The gap lives here, once, so every row type is spaced identically — a message, a tool card and
-  // a folded activity group used to each carry their own margin and none of them agreed.
+  // Each virtual row draws its own piece of the line so it survives recycling
+  // and follows the actual height of expanded tools and wrapped commentary.
+  const progress = row.kind === 'tool' || (row.kind === 'group' && row.kindOf !== 'turn')
+    || (row.kind === 'msg' && (row.item.msg.segment === 'commentary' || row.item.msg.uiComponent === 'approval-activity'));
   return (
     <div data-transcript-row data-artifact-text={row.kind === 'msg' ? '' : undefined}
-      data-assistant-segment={row.kind === 'msg' ? row.item.msg.segment : undefined} className="chat-row">
+      data-assistant-segment={row.kind === 'msg' ? row.item.msg.segment : undefined} className={progress ? 'chat-row chat-progress' : 'chat-row'}>
       {row.kind === 'msg' && <Message item={row.item} onMenuSelect={onMenuSelect} onProviders={onProviders} onModels={onModels} />}
       {row.kind === 'tool' && <ToolCard call={row.call} />}
       {row.kind === 'group' && <ActivityGroup kindOf={row.kindOf} entries={row.entries} />}
@@ -554,7 +576,7 @@ function Message({
   }
   const reply = <ConversationMessage key={threadId} id={msg.id} role={msg.role} content={msg.content} reasoning={thought}
     loadReasoning={item.deferredThought && threadId ? () => window.bimax.threads.reasoning(threadId, msg.id) : undefined}
-    thoughtMs={msg.thoughtMs} level={msg.level} actions={msg.role==='system'?undefined:<MessageActions text={msg.content} id={msg.id} align={msg.role==='user'?'right':'left'} rate={msg.role!=='user'}/>}/>;
+    thoughtMs={msg.thoughtMs} level={msg.level} actions={msg.role === 'system' || msg.segment === 'commentary' ? undefined : <MessageActions text={msg.content} id={msg.id} align={msg.role==='user'?'right':'left'} rate={msg.role!=='user'}/>}/>;
   return msg.segment === 'interrupted' ? <>
     <div className="reading-column mx-auto mb-1 text-xs text-dim">Partial reply</div>
     {reply}
@@ -731,7 +753,7 @@ export function RunSummaryRow({ summary, onReview }: { summary: RunSummary; onRe
           className="-ml-1 flex min-h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left text-[12px] text-dim transition-colors hover:bg-hover/55 hover:text-ink"
         >
           <span className="inline-flex shrink-0">{VERDICT_ICON[summary.verdict]}</span>
-          <span className="min-w-0 truncate text-ink/90">{summary.headline}</span>
+          <span className="min-w-0 [overflow-wrap:anywhere] text-ink/90">{summary.headline}</span>
           <ChevronRight size={12} className={cn('shrink-0 text-faint transition-transform', open && 'rotate-90')} />
         </button>
         {onReview ? (
@@ -740,24 +762,30 @@ export function RunSummaryRow({ summary, onReview }: { summary: RunSummary; onRe
             onClick={onReview}
             className="min-h-7 shrink-0 cursor-pointer rounded-md px-2 text-[11.5px] text-dim transition-colors hover:bg-hover/55 hover:text-ink"
           >
-            Review
+            Tool calls
           </button>
         ) : null}
       </div>
       {summary.next ? <p className="mt-0.5 pl-[22px] text-[11.5px] text-faint">{summary.next}</p> : null}
       {open ? (
-        <div className="mt-1.5 ml-[7px] space-y-0.5 border-l border-line/70 pl-3 text-[11.5px] text-dim">
+        <div className="activity-details mt-1.5 ml-[7px] space-y-0.5 border-l border-line/70 pl-3 text-[11.5px] text-dim">
           {summary.files.map((f) => (
             <div key={f.file} className="flex min-w-0 items-baseline gap-2">
-              <span className="min-w-0 truncate font-mono text-[11px] text-ink/85">{f.file}</span>
+              <span className="min-w-0 [overflow-wrap:anywhere] font-mono text-[11px] text-ink/85">{f.file}</span>
               <span className="shrink-0 text-faint tabular-nums">{f.edits} edit{f.edits === 1 ? '' : 's'}</span>
             </div>
           ))}
           {summary.checks.length ? summary.checks.map((c, i) => (
             <div key={`${i}-${c.command}`} className="flex min-w-0 items-center gap-1.5">
-              {c.stale ? null : c.ok ? <Check size={11} className="shrink-0 text-moss" /> : <X size={11} className="shrink-0 text-rust" />}
-              <span className="min-w-0 truncate font-mono text-[11px]">{c.command}</span>
-              <span className={cn('shrink-0', c.stale || c.ok ? 'text-faint' : 'text-rust')}>{c.revisionUnknown ? 'unconfirmed' : c.stale ? 'out of date' : c.reportedPasses !== undefined ? 'reported ' + c.reportedPasses + ' passed' : c.ok ? 'passed' : 'failed'}</span>
+              {c.stale ? null : !c.ok ? <X size={11} className="shrink-0 text-rust" />
+                : c.reportedPasses !== undefined ? <CircleAlert size={11} className="shrink-0 text-amber" />
+                : <Check size={11} className="shrink-0 text-moss" />}
+              <span className="min-w-0 [overflow-wrap:anywhere] font-mono text-[11px]">{c.command}</span>
+              <span className={cn('ml-auto shrink-0 tabular-nums', c.stale ? 'text-faint' : !c.ok ? 'text-rust'
+                : c.reportedPasses !== undefined ? 'text-amber' : 'text-moss')}>
+                {c.revisionUnknown ? 'unconfirmed' : c.stale ? 'out of date' : !c.ok ? 'failed'
+                  : c.reportedPasses !== undefined ? `${c.reportedPasses} passed · reported` : 'passed'}
+              </span>
             </div>
           )) : <div className="text-faint">No build or test result recorded.</div>}
         </div>
@@ -766,24 +794,31 @@ export function RunSummaryRow({ summary, onReview }: { summary: RunSummary; onRe
   );
 }
 
-function ActivityGroup({ kindOf, entries }: { kindOf: ActivityKind; entries: TranscriptItem[] }): React.ReactElement {
+const ActivityGroup = memo(function ActivityGroup({ kindOf, entries }: { kindOf: ActivityKind; entries: TranscriptItem[] }): React.ReactElement {
   const [open, setOpen] = useState(false);
   const detailsId = useId();
   const calls = entries.flatMap(item => item.kind === 'tool' ? [item.call] : []);
   const runningCount = calls.filter((c) => c.status === 'running').length;
   const running = runningCount > 0;
-  const failed = calls.filter((c) => c.status === 'error').length;
-  const files = new Set(calls.map((c) => fileOf(c.input)).filter(Boolean));
+  const failures = calls.filter(c => toolProblem(c));
+  const failed = failures.length;
+  const background = calls.filter(c => c.commandRunning).length;
+  const active = calls.find(c => c.status === 'running');
+  const files = new Set(calls.flatMap(c => c.toolName === 'ReadFileTool' ? readPaths(c) : [fileOf(c.input)]).filter(Boolean));
   const locations = files.size || calls.length;
-  const nested = !!calls[0].parentId;
+  const nested = kindOf !== 'turn' && !!calls[0].parentId;
   const settled = useJustFinished(running);
-  const allSucceeded = calls.every(c => c.status === 'success' && !c.commandRunning);
+  const allSucceeded = !failed && !running && !background;
 
   let label = `${calls.length} tool calls`;
   if (kindOf === 'command') label = allSucceeded ? `Ran ${calls.length} commands` : `${calls.length} commands`;
   if (allSucceeded && kindOf === 'edit') label = `Edited ${locations} file${locations === 1 ? '' : 's'} · ${calls.length} edits`;
   if (allSucceeded && kindOf === 'explore') label = `Explored ${locations} ${files.size ? 'file' : 'location'}${locations === 1 ? '' : 's'}`;
-  if (allSucceeded && calls.length === 1) label = `${toolVerb(calls[0].toolName)} ${toolSubject(calls[0])}`.trim();
+  if (kindOf === 'turn') label = calls.length === 1 ? '1 tool call' : label;
+  else if (calls.length === 1) {
+    const [call] = calls;
+    label = `${allSucceeded ? toolVerb(call.toolName) : toolDisplayName(call.toolName)} ${toolSubject(call)}`.trim();
+  } else if (active) label = `${calls.length - runningCount}/${calls.length} · ${toolDisplayName(active.toolName)} ${toolSubject(active)}`.trim();
 
   return (
     <div data-tool-activity className={cn('reading-column mx-auto', nested && 'pl-[22px]')}>
@@ -792,29 +827,32 @@ function ActivityGroup({ kindOf, entries }: { kindOf: ActivityKind; entries: Tra
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         aria-controls={detailsId}
-        className="-ml-1 flex min-h-7 cursor-pointer flex-wrap items-center gap-x-2 rounded-md px-1.5 py-1 text-left text-[12px] text-dim transition-colors hover:bg-hover/55 hover:text-ink"
+        className="-ml-1 flex min-h-7 max-w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left text-[12px] text-dim tabular-nums transition-colors hover:bg-hover/55 hover:text-ink"
       >
         <span className={cn('inline-flex shrink-0', settled && 'status-settle')}>
           {running
             ? <Loader size={12} className="animate-spin text-amber" />
             : failed
               ? <CircleX size={12} className="text-rust" />
+              : background ? <Loader size={12} className="text-amber" />
               : kindOf === 'edit' ? <Pencil size={12} className="text-moss" />
                 : kindOf === 'explore' ? <SearchCode size={12} /> : <CircleCheck size={12} />}
         </span>
-        <span>{label}</span>
-        {failed > 0 && <span className="text-rust">{failed} failed</span>}
-        {running && <span className="text-faint">{runningCount} running</span>}
-        {open ? <ChevronDown size={12} className="shrink-0 text-faint" /> : <ChevronRight size={12} className="shrink-0 text-faint" />}
+        <span className="min-w-0 truncate" title={label}>{label}</span>
+        {failed > 0 && <span className="shrink-0 text-rust">{failed === 1 ? toolProblem(failures[0]) : failed + ' issues'}</span>}
+        {background > 0 && <span className="shrink-0 text-amber">{background} in background</span>}
+        {running && <span className="shrink-0 text-amber">{runningCount} running</span>}
+        <ChevronRight size={12} className={cn('shrink-0 text-faint transition-transform', open && 'rotate-90')} />
       </button>
-      <div id={detailsId} hidden={!open} className="mt-1 border-l border-line/70 pl-3">
+      <div id={detailsId} hidden={!open} className="activity-details mt-1 border-l border-line/70 pl-3">
         {open && entries.map(item => item.kind === 'tool'
-          ? <ToolCard key={transcriptItemKey(item)} call={item.call} inGroup />
+          ? <ToolCard key={transcriptItemKey(item)} call={item.call} inGroup initialOpen={calls.length === 1} />
           : <ApprovalActivity key={transcriptItemKey(item)} msg={item.msg} />)}
       </div>
     </div>
   );
-}
+}, (before, after) => before.kindOf === after.kindOf && before.entries.length === after.entries.length
+  && before.entries.every((item, index) => item === after.entries[index]));
 
 function MenuCard({
   msg, chosen, onSelect,
@@ -871,18 +909,22 @@ function MenuCard({
   );
 }
 
-export function ToolCard({ call, inGroup }: { call: ToolCallEntry; inGroup?: boolean }): React.ReactElement {
-  const [open, setOpen] = useState(false);
-  const visualStatus = call.status;
+export function ToolCard({ call, inGroup, initialOpen = false }: { call: ToolCallEntry; inGroup?: boolean; initialOpen?: boolean }): React.ReactElement {
+  const [open, setOpen] = useState(initialOpen);
+  const issue = toolProblem(call);
+  const visualStatus = issue ? 'error' : call.commandRunning ? 'background' : call.status;
   const settled = useJustFinished(visualStatus === 'running');
   const icon =
     visualStatus === 'running' ? <Loader size={13} className="animate-spin text-amber" />
+    : visualStatus === 'background' ? <Loader size={13} className="text-amber" />
     : visualStatus === 'success' ? <CircleCheck size={13} className="text-moss" />
     : <CircleX size={13} className="text-rust" />;
   const secs = call.endTime
     ? Math.max(0, (new Date(call.endTime).getTime() - new Date(call.startTime).getTime()) / 1000)
     : null;
   const subject = toolSubject(call);
+  const label = issue ? `${toolDisplayName(call.toolName)} · ${issue}`
+    : call.commandRunning ? 'Background' : call.status === 'success' ? toolVerb(call.toolName) : toolDisplayName(call.toolName);
   return (
     <div className={cn(inGroup && 'mb-1.5', !inGroup && 'reading-column mx-auto', !inGroup && call.parentId && 'pl-[22px]')}>
       <button
@@ -896,8 +938,8 @@ export function ToolCard({ call, inGroup }: { call: ToolCallEntry; inGroup?: boo
       >
         <span className={cn('inline-flex shrink-0', settled && 'status-settle')}>{icon}</span>
         <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-          <span className="shrink-0 text-dim">{call.status === 'error' ? `${toolDisplayName(call.toolName)} failed` : call.status !== 'success' || call.commandRunning ? toolDisplayName(call.toolName) : toolVerb(call.toolName)}</span>
-          {subject ? <span className="min-w-0 truncate font-mono text-[11px] text-ink/85">{subject}</span> : null}
+          <span className={cn('max-w-[65%] truncate', issue ? 'text-rust' : 'text-dim')}>{label}</span>
+          {subject ? <span title={subject} className="min-w-0 truncate font-mono text-[11px] text-ink/85">{subject}</span> : null}
         </span>
         {call.agentLabel ? (
           <span className="shrink-0 text-[10px] text-faint">
@@ -914,7 +956,7 @@ export function ToolCard({ call, inGroup }: { call: ToolCallEntry; inGroup?: boo
           table and an output dump used to render unconditionally, so a single tool call could take
           over the conversation before you had decided you cared about it. */}
       {open && (
-        <div className="anim-fade-up mt-1 ml-4 space-y-1 border-l border-line/70 pl-3">
+        <div className="activity-details mt-1 ml-4 space-y-1 border-l border-line/70 pl-3">
           <pre className="max-h-[280px] overflow-auto rounded-md bg-well/70 px-3 py-2.5 font-mono text-[11px] leading-normal whitespace-pre-wrap text-dim">
             {call.input ? `» ${call.input}\n\n` : ''}
             {call.output || (call.status === 'running' ? 'running…' : '(no output)')}

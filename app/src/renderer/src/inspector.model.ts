@@ -37,7 +37,7 @@ export function inspectorTabs(input: InspectorInput): InspectorTab[] {
     },
     {
       id: 'review',
-      label: 'Review',
+      label: 'Tool calls',
       available: input.hasProject,
       emptyReason: 'Open a project to review approvals and tools.',
       count: pending || null,

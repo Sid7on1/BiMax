@@ -40,7 +40,7 @@ export interface AppSettings {
   quickShortcut?: string;
   /**
    * The most one Bimax Thread may spend in a day, in USD (backlog F5). Absent means a Thread is
-   * bounded only by the Mac's daily cap (`MAX_DAILY_SPEND`, default $5) — which is now genuinely
+   * bounded only by the Mac's daily cap (`MAX_DAILY_SPEND`, off by default) — which is now genuinely
    * Mac-wide rather than per-folder, see spendLedgerEnvironment in thread.environment.ts.
    *
    * The point of a per-Thread share is unattended work: without it, one overnight task that loops

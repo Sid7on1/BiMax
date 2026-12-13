@@ -1,13 +1,16 @@
+import { compareCheck, entryRevision } from '../../core/check.comparison';
+import { hashFileText } from '../../memory/file-state-cache';
+import { startCheckCoverage } from '../../core/check.coverage';
+import { testFailureDetails, testReportProblem } from '../../utils/test.report';
 import { prepareTestLoopback } from '../../sandbox/test.loopback';
 import { commandPreview } from '../../utils/command.output';
 import { currentRun, RunReplayRefusal, type RunStep } from '../../core/run.checkpoint';
 import { checkpointVerificationCommand, javascriptRepairCheck, packageRepairDirectory, runCheckpointVerification, verificationBootId } from '../../core/run.verification';
-import { exec, execFile, type ChildProcess } from 'child_process';
-import { promisify } from 'util';
+import { spawn, type ChildProcess } from 'child_process';
 import * as os from 'os';
-import { IGovernor } from '../../core/interfaces';
+import { IGovernor, OFFLINE_CHECK } from '../../core/interfaces';
 import { buildTool } from '../tool.factory';
-import { sandboxArgv, sandboxBin, floorRoot, floorArgv, floorChildEnv, floorBlockedReason, sovereignShellBlockedReason } from '../../sandbox/exec.sandbox';
+import { offlineCheckArgv, sandboxBackend, sandboxArgv, sandboxBin, floorRoot, floorArgv, floorChildEnv, floorBlockedReason, sovereignShellBlockedReason } from '../../sandbox/exec.sandbox';
 import { outcomeError, outcomeOk, classifiedError } from '../outcome';
 import { guiAutomationRefusal } from '../gui.automation.guard';
 import { hasUncertainPipelineExit, isReadOnlyShellCommand } from '../shell.readonly';
@@ -20,11 +23,8 @@ import { TOOL_PROGRESS_LIMIT } from '../../protocol/protocol';
 import { engineEvents } from '../../engine/events';
 import { reviewGeneration } from '../../review/review.generation';
 import { captureWorkspaceRevision } from '../../review/workspace.revision';
-import { isEvidenceCommand } from '../../mind/epistemic.ledger';
+import { isEvidenceCommand, isRepoWideEvidenceCommand } from '../../mind/epistemic.ledger';
 import type { VerificationAttempt } from '../../core/failed.verification';
-
-const execAsync = promisify(exec);
-const execFileAsync = promisify(execFile);
 
 /**
  * A terminal escape sequence — colour, cursor moves, the lot. Matched with the ESC byte REQUIRED,
@@ -95,6 +95,74 @@ function watchOutput(child: ChildProcess, publish: (text: string) => void): () =
   return () => { stop.forEach(remove => remove()); flush(); };
 }
 
+// A foreground shell can start a whole pipeline. Killing just the shell leaves
+// its children writing after cancellation and holding the output pipes open.
+async function runForeground(command: string, sandbox: string[] | null,
+  options: { cwd: string; env: NodeJS.ProcessEnv; timeout: number; maxBuffer: number; signal?: AbortSignal },
+  progress?: (text: string) => void,
+): Promise<{ stdout: string; stderr: string }> {
+  const { cwd, env, signal, timeout, maxBuffer } = options;
+  signal?.throwIfAborted();
+  const grouped = process.platform !== 'win32';
+  const [bin, ...argv] = sandbox ?? (grouped ? ['/bin/sh', '-c', command] : [command]);
+  const child = spawn(bin, argv, { cwd, env, detached: grouped, shell: !grouped && !sandbox, stdio: ['ignore', 'pipe', 'pipe'] });
+  const flush = progress && watchOutput(child, progress);
+  let failure: Error | undefined;
+  let force: ReturnType<typeof setTimeout> | undefined;
+  const send = (name: NodeJS.Signals) => {
+    if (!child.pid) return;
+    try {
+      if (grouped) process.kill(-child.pid, name);
+      else child.kill(name);
+    } catch { /* group already exited */ }
+  };
+  const stop = (error: Error) => {
+    if (failure) return;
+    failure = error;
+    send('SIGTERM');
+    force = setTimeout(() => {
+      send('SIGKILL');
+      // A process that detached itself can still hold a copy of the pipes.
+      child.stdout.destroy();
+      child.stderr.destroy();
+    }, 1000);
+  };
+  const abort = () => stop(new Error('Command interrupted'));
+  const timer = timeout ? setTimeout(() => stop(Object.assign(new Error('Command timed out'), { killed: true })), timeout) : undefined;
+  signal?.addEventListener('abort', abort, { once: true });
+  const collect = (stream: NodeJS.ReadableStream) => {
+    let bytes = 0;
+    const chunks: string[] = [];
+    stream.setEncoding('utf8');
+    stream.on('data', (chunk: string) => {
+      if (failure) return;
+      bytes += Buffer.byteLength(chunk);
+      if (bytes > maxBuffer) stop(new Error('Command output exceeded the buffer limit.'));
+      else chunks.push(chunk);
+    });
+    return () => chunks.join('');
+  };
+  const stdout = collect(child.stdout);
+  const stderr = collect(child.stderr);
+  try {
+    const code = await new Promise<number | null>((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', resolve);
+    });
+    if (failure) throw failure;
+    if (code === null) throw new Error('Command stopped without a confirmed exit.');
+    const output = { stdout: stdout(), stderr: stderr() };
+    if (code) throw Object.assign(new Error('Command exited with code ' + code), { code, ...output });
+    return output;
+  } finally {
+    clearTimeout(timer);
+    clearTimeout(force);
+    signal?.removeEventListener('abort', abort);
+    if (failure) send('SIGKILL');
+    flush?.();
+  }
+}
+
 export const createBashTool = (governor: IGovernor) => buildTool({
   name: 'BashTool',
   description: `Executes a bash command and returns stdout/stderr.
@@ -124,6 +192,10 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
    * FOREGROUND command overlaps; `isReadOnlyShellCommand` fails closed on every ambiguity, and the
    * Governor, sandbox and task guard still run for the call either way.
    */
+  canRunOfflineCheck: (args: any) => !args.background && typeof args.command === 'string' &&
+    !floorRoot() && (isRepoWideEvidenceCommand(args.command) || !!javascriptRepairCheck(args.command) ||
+      /^(?:npm|pnpm|yarn) run (?:lint|typecheck)$/.test(args.command.trim())) &&
+    !args.command.includes('build') && sandboxBackend() === 'seatbelt',
   isConcurrencySafe: (args: any) => args?.background !== true && isReadOnlyShellCommand(args?.command),
   schema: {
     type: 'object',
@@ -151,6 +223,9 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
     if (guiRefusal.refused) {
       throw classifiedError(`Command blocked: ${guiRefusal.reason}`, 'permission', 'blocked');
     }
+    const offline = context?.[OFFLINE_CHECK] !== undefined;
+    if (offline && (args.background || args.command !== context[OFFLINE_CHECK]))
+      throw classifiedError('The check changed after approval.', 'permission', 'blocked');
     // In a desktop thread a plain `rm`/`rmdir` sends the items to the Bin through the Bimax app instead of deleting
     // them, and records where each one went so the thread can undo it (thread.changes.ts, thread.journal.ts).
     if (process.env.BIMAX_THREAD_ROOT) {
@@ -169,6 +244,7 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
     const timeoutMs = Number.isFinite(rawTimeout)
       ? Math.min(Math.max(0, Math.floor(rawTimeout)), 600_000)
       : 30_000;
+    let coverage: Awaited<ReturnType<typeof startCheckCoverage>>;
     let loopback: ReturnType<typeof prepareTestLoopback>;
     let verificationGeneration: number | undefined;
     let workspaceRevision: string | null | undefined;
@@ -210,11 +286,11 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       }
       const flArgv = floorArgv(cmd);
       // When sandboxing is on (B3), run the command under the OS sandbox binary (sandbox-exec on
-      // macOS, bwrap on Linux) via execFile so the profile + the command pass as discrete argv (no
+      // macOS, bwrap on Linux) via spawn so the profile + the command pass as discrete argv (no
       // shell re-quoting). Otherwise run it through the shell exactly as before.
-      loopback = prepareTestLoopback(cmd, checkCwd);
-      const sbArgv = flArgv ?? sandboxArgv(cmd, checkCwd, loopback?.dir);
-      const sbBin = sbArgv ? sandboxBin() : null;
+      if (!offline) loopback = prepareTestLoopback(cmd, checkCwd);
+      let sbArgv = offline ? null : flArgv ?? sandboxArgv(cmd, checkCwd, loopback?.dir);
+      const sbBin = offline ? '/usr/bin/sandbox-exec' : sbArgv ? sandboxBin() : null;
       // signal: when the user hits esc mid-turn, the agent loop aborts it and Node kills this child
       // process immediately instead of waiting out the command / its timeout.
       const execOpts = {
@@ -228,10 +304,12 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
         && currentCwd === process.env.BIMAX_THREAD_ROOT;
       if (step?.retryOf && !durable) throw classifiedError('The saved verification no longer meets the conditions for a tracked retry.', 'interrupted');
       if (general && !durable) throw classifiedError('An approved check needs a tracked foreground execution with a positive timeout.', 'invalid_args');
-      if (general || checkpointVerificationCommand(command) || isEvidenceCommand(command)
+      if (context?.probeRevision || general || checkpointVerificationCommand(command) || isEvidenceCommand(command)
         || /^node (?:[\w./-]+)\.(?:js|cjs|mjs)$/.test(command.trim())) {
         revisionRoot = currentCwd;
         workspaceRevision = await captureWorkspaceRevision(currentCwd, execOpts.signal);
+        if (context?.probeRevision && workspaceRevision !== context.probeRevision)
+          throw classifiedError('The workspace changed before the independent check.', 'permission', 'blocked');
         if (step) step.workspaceRevision = workspaceRevision;
       }
       execOpts.signal?.throwIfAborted();
@@ -239,7 +317,31 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       if (durable && step.retryOf) await recorder.confirmRetry(step);
       const verificationAttempt: VerificationAttempt | undefined = context?.verificationAttempt;
       const refusal = await verificationAttempt?.beforeLaunch();
-      if (refusal) return outcomeError('interrupted', refusal.message);
+      if (refusal) {
+        engineEvents.emit('verification_retry_blocked', { command, reason: refusal.message });
+        return outcomeError('interrupted', refusal.message);
+      }
+      const entries = entryRevision(verificationAttempt?.observedInputs?.());
+      if (step && entries) step.checkEntries = entries;
+      const previous = verificationAttempt?.baseline ?? (step && recorder?.previousFailure(step));
+      const edits = verificationAttempt?.editedSources?.();
+      if (edits && !floorRoot() && !execOpts.env.NODE_V8_COVERAGE && checkCwd === currentCwd) {
+        const tests = new Map<string, string>();
+        const inputs = verificationAttempt?.observedInputs?.();
+        if (inputs) {
+          for (const { file, hash, text } of context?.visibleCheckInputs?.() ?? []) {
+            const input = inputs.get(file);
+            if (input?.entry && input.hash === hash && hashFileText(text) === hash) tests.set(file, hash);
+            if (tests.size === 12) break;
+          }
+        }
+        coverage = await startCheckCoverage(currentCwd, edits, tests);
+        if (coverage) execOpts.env.NODE_V8_COVERAGE = coverage.dir;
+      }
+      if (offline) {
+        execOpts.env.npm_config_offline = 'true';
+        sbArgv = offlineCheckArgv(cmd, coverage?.dir);
+      }
       await recorder?.assertPlanRevision(execOpts.signal);
       execOpts.signal?.throwIfAborted();
       const started = () => {
@@ -262,10 +364,7 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
         if (receipt.code !== 0) throw Object.assign(new Error('Verification exited with errors'), receipt);
       } else {
         started();
-        const childRun = sbArgv && sbBin ? execFileAsync(sbBin, sbArgv, execOpts) : execAsync(cmd, execOpts);
-        const flush = context?.reportProgress ? watchOutput(childRun.child, context.reportProgress) : undefined;
-        try { ({ stdout, stderr } = await childRun); }
-        finally { flush?.(); }
+        ({ stdout, stderr } = await runForeground(cmd, sbArgv && sbBin ? [sbBin, ...sbArgv] : null, execOpts, context?.reportProgress));
       }
       const out = stripAnsi(stdout).trim();
       const err = stripAnsi(stderr).trim();
@@ -274,22 +373,30 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       if (/git\s+clone\s/.test(cmd)) {
         try { require('../../core/workspace.manager').tryGetWorkspace()?.noticeCommand(cmd, currentCwd); } catch { /* best-effort */ }
       }
+      const evidence = previous ? compareCheck(previous, entries, out + '\n' + err) : undefined;
+      const verificationOutput = JSON.stringify({ stdout: out, stderr: err,
+        ...(evidence?.missing && { missingTestCases: true }), ...(evidence?.changed && { changedCheckEntries: true }) });
+      const verificationProblem = testReportProblem(verificationOutput);
+      const revision = await checkedRevision();
+      const measured = revision != null ? await coverage?.read() : undefined;
       const payload = {
         exitCode: 0,
+        ...(evidence?.comparison && { comparedWithFailure: evidence.comparison }),
+        ...(verificationProblem && { verificationProblem, testFailures: testFailureDetails(out + '\n' + err) }),
+        ...(measured?.gaps.length && { executionGaps: measured.gaps }),
         stdout: commandPreview(out),
         stderr: commandPreview(err),
         ...(binNote ? { note: binNote } : {}),
       };
-      // Typed outcome: text matches the old JSON.stringify wire format exactly; exitCode 0 is
-      // ground truth for the epistemic ledger's green evidence flag.
-      const revision = await checkedRevision();
+      // Preserve the actual process status even if the nested test runner disagrees.
       if (revision === null) payload.note = 'The check exited, but the workspace changed or its revision could not be confirmed. Run the check again on a stable workspace.';
       if (hasUncertainPipelineExit(command)) {
         payload.note = [payload.note, 'The shell exited 0. An earlier command may have failed. Run checks directly to verify their exit codes.'].filter(Boolean).join(' ');
       }
       execOpts.signal?.throwIfAborted();
       return outcomeOk(JSON.stringify(payload, null, 2), { exitCode: 0, verificationGeneration, workspaceRevision: revision,
-        verificationOutput: JSON.stringify({ stdout: out, stderr: err }) });
+        verificationProblem,
+        ...(coverage && { checkedFiles: measured?.files ?? [], executionGaps: measured?.gaps.map(gap => gap.file) }), verificationOutput });
     } catch (e: any) {
       if (e instanceof RunReplayRefusal) return outcomeError('interrupted', e.message);
       // Interrupted by esc (signal abort) — also sets e.killed, so check it BEFORE the timeout case.
@@ -300,7 +407,7 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
         throw classifiedError(`Command timed out after ${timeoutMs}ms: ${args.command}${binNote ? `\n${binNote}` : ''}`, 'timeout');
       }
       // A NON-ZERO exit is normal and useful for many commands — `tsc` with type errors, a failing
-      // `npm test`, `grep` with no match. Node's exec rejects in that case but attaches the captured
+      // `npm test`, `grep` with no match. The runner rejects in that case but attaches the captured
       // output (e.stdout / e.stderr) and exit code. Return THAT instead of discarding it as a bare
       // "Command failed", so the model sees the actual errors and can act — no more redirecting to a
       // temp file just to read tsc/test output.
@@ -308,8 +415,12 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       const err = stripAnsi(String(e.stderr || '')).trim();
       if (out || err || verificationGeneration !== undefined && typeof e.code === 'number') {
         const tag = e.code != null ? `\n[command exited with code ${e.code}]` : '';
+        const revision = await checkedRevision();
+        const measured = revision != null ? await coverage?.read() : undefined;
         const payload = {
           ...(typeof e.code === 'number' ? { exitCode: e.code } : {}),
+          testFailures: testFailureDetails(out + '\n' + err),
+          ...(measured?.gaps.length && { executionGaps: measured.gaps }),
           stdout: commandPreview(out),
           stderr: commandPreview(err + tag),
           ...(binNote ? { note: binNote } : {}),
@@ -317,12 +428,13 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
         // Still status 'ok' — a failing tsc/test run is a useful result, not a tool failure —
         // but the non-zero exitCode makes the ledger's red evidence flag exact.
         return outcomeOk(JSON.stringify(payload, null, 2), { exitCode: typeof e.code === 'number' ? e.code : undefined,
-          verificationGeneration, workspaceRevision: await checkedRevision(), verificationOutput: JSON.stringify({ stdout: out, stderr: err }) });
+          verificationGeneration, workspaceRevision: revision, verificationOutput: JSON.stringify({ stdout: out, stderr: err }) });
       }
       const wrapped: any = classifiedError(`Bash execution failed: ${e.message}${binNote ? `\n${binNote}` : ''}`, 'external');
       wrapped.cause = e;
       throw wrapped;
     } finally {
+      await coverage?.dispose();
       loopback?.dispose();
     }
   }

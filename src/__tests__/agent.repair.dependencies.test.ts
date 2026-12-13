@@ -13,9 +13,45 @@ import type { IGovernor } from '../core/interfaces';
 import { hashFileText } from '../memory/file-state-cache';
 import { GovernorVetoError } from '../core/errors';
 import { readRunCheckpoint, RunRecorder } from '../core/run.checkpoint';
-import { createReadFileTool } from '../tools/implementations/file.tool';
+import { createReadFileTool, createWriteFileTool } from '../tools/implementations/file.tool';
 import { createGlobTool } from '../tools/implementations/search.tool';
 import { createEditFileTool } from '../tools/implementations/edit.tool';
+
+test.each([false, true])('replayed whole-file writes recheck disk without a second approval or checkpoint (external edit %s)', async changed => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'bimax-write-retry-')));
+  const oldRoot = process.env.BIMAX_THREAD_ROOT;
+  process.env.BIMAX_THREAD_ROOT = root;
+  const file = path.join(root, 'source.txt');
+  const checkpoint = path.join(root, 'run.json');
+  try {
+    const approveTaskExecution = jest.fn(async () => undefined);
+    const tools = new ToolRegistry();
+    tools.register(createWriteFileTool({ approveTaskExecution } as unknown as IGovernor));
+    let round = 0;
+    const llm = { userModel: 'scripted', applyConfig() {}, async *chat() {
+      if (++round === 2 && changed) writeFileSync(file, 'external');
+      if (round <= 2) yield { type: 'tool_call', id: 'write' + round, name: 'WriteFileTool',
+        args: JSON.stringify({ path: round === 1 ? 'source.txt' : './source.txt', content: 'first' }) };
+      else yield { type: 'token', text: 'Done.' };
+      yield { type: 'done' };
+    } } as unknown as LLMProvider;
+    const loop = new AgentLoop(llm, tools);
+    const run = new RunRecorder(checkpoint, {
+      version: 1, id: 'write-retry', title: 'Write a file', root, status: 'running', repair: false, verify: false, steps: [],
+    }, false, undefined, undefined, true);
+    await run.within(async () => {
+      for await (const event of loop.execute([{ role: 'user', content: 'Write a file' }], 'sys', { maxIterations: 4 }, { cwd: root })) { void event; }
+    });
+    expect(loop.messages.find(m => m.tool_call_id === 'write2')?.content).toContain(changed ? 'no longer matches' : 'already on disk');
+    expect(approveTaskExecution).toHaveBeenCalledTimes(1);
+    expect(readFileSync(file, 'utf8')).toBe(changed ? 'external' : 'first');
+    expect(readRunCheckpoint(checkpoint, root)?.steps).toHaveLength(1);
+  } finally {
+    if (oldRoot === undefined) delete process.env.BIMAX_THREAD_ROOT;
+    else process.env.BIMAX_THREAD_ROOT = oldRoot;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('scope refusals and a denied command leave an ordinary project run able to read and edit', async () => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'bimax-refused-search-')));
@@ -140,6 +176,45 @@ describe('failed check retry', () => {
     const race = (await checks.inspect(invocation, cwd))!;
     writeFileSync(dependency, 'export const value = 2;');
     expect((await race.beforeLaunch())?.message).toMatch(/Check inputs changed/);
+  });
+
+  test.each(['node --test check.test.mjs other.mjs', 'npm test'])('checks all entries before retrying %s', async invocation => {
+    writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ scripts: { test: 'node runner.mjs' } }));
+    writeFileSync(path.join(cwd, 'runner.mjs'), [
+      "import { spawnSync as run } from 'node:child_process';",
+      "run(process.execPath, ['--test', '--test-reporter=tap', 'check.test.mjs', 'other.mjs'], {stdio:'inherit'});",
+    ].join('\n'));
+    const second = path.join(cwd, 'other.mjs');
+    writeFileSync(second, 'export const other = 1;');
+    const checks = new FailedVerificationCache();
+    const first = (await checks.inspect(invocation, cwd))!;
+    await first.beforeLaunch();
+    first.record(0, '# tests 2\n# suites 0\n# pass 1\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 3');
+    const replacement = 'export const value = 1;';
+    writeFileSync(dependency, replacement);
+    checks.noteEdits([{ path: dependency, hash: hashFileText(replacement) }]);
+    const retry = (await checks.inspect(invocation, cwd))!;
+    expect(retry.refusal).toBeUndefined();
+    expect(await retry.beforeLaunch()).toBeUndefined();
+    const race = (await checks.inspect(invocation, cwd))!;
+    writeFileSync(second, 'export const other = 2;');
+    expect((await race.beforeLaunch())?.message).toMatch(/Check inputs changed/);
+    expect((await checks.inspect(invocation, cwd))?.refusal?.message).toMatch(/Check inputs changed/);
+  });
+
+  test.each([
+    "spawnSync('node', ['check.test.mjs'])",
+    "spawnSync(process.execPath, [process.argv[1]])",
+    "spawnSync(process.execPath, ['check.test.mjs'], {cwd: 'elsewhere'})",
+    "spawnSync(process.execPath, ['check.test.mjs'], {shell: true})",
+    "spawnSync(process.execPath, ['--test', '*.mjs'])",
+    "spawnSync(process.execPath, ['check.test.mjs']); process.exit(1)",
+  ])('does not trust dynamic child inputs or options in %s', async body => {
+    writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ scripts: { test: 'node runner.mjs' } }));
+    writeFileSync(path.join(cwd, 'runner.mjs'), "import { spawnSync } from 'node:child_process';\n" + body);
+    const checks = new FailedVerificationCache();
+    await fail(checks, 'npm test');
+    expect((await checks.inspect('npm test', cwd))?.refusal?.message).toMatch(/could not confirm/);
   });
 
   test.each(['hook', 'config', 'wrapper', 'dynamic'])('does not auto-retry opaque npm tests (%s)', async mode => {

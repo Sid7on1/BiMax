@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { engineEvents } from '../engine/events';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { GovernorVetoError } from './errors';
 import { TokenLedger, type TokenActivity, type TokenCounts, type TokenPhase } from '../governor/token.ledger';
@@ -19,6 +21,31 @@ export interface TokenReceipt {
   cancel(): void;
 }
 
+let warned = false;
+function accountingFailure(error: unknown): void {
+  if (error instanceof GovernorVetoError) throw error;
+  const { code, errcode } = (error ?? {}) as { code?: string; errcode?: number };
+  const primary = (errcode ?? 0) & 255;
+  const full = primary === 13 || code === 'SQLITE_FULL' || code === 'ENOSPC';
+  const busy = [5, 6].includes(primary) || code === 'SQLITE_BUSY' || code === 'SQLITE_LOCKED';
+  const detail = full ? 'The disk is full. Free some space.' : busy
+    ? 'The usage database is busy.' : 'Bimax could not access the usage database.';
+  // Never infer an unlimited budget from a failed read, or bypass a policy/validation error.
+  if (full || busy || primary === 8 || code === 'SQLITE_READONLY') {
+    let limits;
+    try { limits = ledger?.limits(); } catch { /* unknown limits must block dispatch */ }
+    if (limits?.daily === 0 && limits.perRun === 0) {
+      if (!warned) {
+        warned = true;
+        engineEvents.emit('message', { id: randomUUID(), role: 'system', level: 'warn',
+          content: detail + ' Token usage may be incomplete until recording resumes.', timestamp: new Date() });
+      }
+      return;
+    }
+  }
+  throw new GovernorVetoError(detail + ' Bimax stopped before sending the request because it could not enforce usage limits.');
+}
+
 export function reserveTokens(provider: string, model: string, activity: TokenActivity, input: number, output: number, requestId?: string): TokenReceipt | undefined {
   const file = process.env.BIMAX_TOKEN_LEDGER_PATH;
   if (!file) return undefined;
@@ -27,6 +54,7 @@ export function reserveTokens(provider: string, model: string, activity: TokenAc
     const id = db.reserve({ provider, model, activity: workerRun && (activity === 'conversation' || activity === 'support') ? 'worker' : activity,
       scope: process.env.BIMAX_SPEND_SCOPE ?? '', run: activeTokenRun() ?? '', phase: phaseContext.getStore(), estimate: { input, output }, requestId });
     let closed = false;
+    if (!requestId) warned = false;
     const finish = (action: () => void) => {
       if (closed) return;
       closed = true;
@@ -34,11 +62,18 @@ export function reserveTokens(provider: string, model: string, activity: TokenAc
       catch { process.stderr.write('Could not confirm a token reservation. It remains reserved in the usage ledger.\n'); }
     };
     return { dispatch: () => {
-      if (requestId && !db.dispatch(id)) throw new GovernorVetoError('The token reservation expired before dispatch.');
+      if (!requestId) return;
+      try {
+        if (!db.dispatch(id)) throw new GovernorVetoError('The token reservation expired before dispatch.');
+        warned = false;
+      } catch (error) {
+        finish(() => db.cancel(id));
+        accountingFailure(error);
+      }
     }, reject: () => finish(() => db.reject(id)), settle: usage => finish(() => db.settle(id, usage)), cancel: () => finish(() => db.cancel(id)) };
   } catch (error) {
-    if (error instanceof GovernorVetoError) throw error;
-    throw new GovernorVetoError('The token ledger is unavailable. Bimax stopped before calling the provider.');
+    accountingFailure(error);
+    return undefined;
   }
 }
 

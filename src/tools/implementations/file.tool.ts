@@ -14,7 +14,8 @@ import { sliceLineRange } from '../file-range';
 import { detectCorruptWrite } from '../write-guard';
 import { fileStateCache, statStamp, hashFileBytes, hashFileText } from '../../memory/file-state-cache';
 import { globalTransactionManager } from '../../core/transaction.manager';
-import { outcomeOk, outcomeError, outcomeRejected } from '../outcome';
+import { outcomeOk, outcomeError, outcomeRejected, type TypedOutcome } from '../outcome';
+import { type batchSlots, runWithConcurrencyLimit } from '../../core/tool.schedule';
 import { moveToBin, movedToBinText } from '../thread.bin';
 import { pathIsAbsent } from '../../outcome/completion.check';
 import { recordTrash } from '../thread.journal';
@@ -122,9 +123,22 @@ async function generatedReferences(file: string, size: number, route: { hint: st
   return matches.length ? [route.hint, ...rendering, 'Generated property references (excerpts):', matches.join('\n…\n')].join('\n') : route.hint;
 }
 
+// Share only the bytes of an in-flight, same-revision read. Every caller
+// independently passes the guards, chooses its range and reports evidence.
+async function readSnapshot(file: string, stamp: string, signal?: AbortSignal, pending?: Map<string, Promise<Buffer>>) {
+  if (!pending) return fs.readFile(file, { signal });
+  const key = file + '\0' + stamp;
+  const current = pending.get(key);
+  if (current) return current;
+  const read = fs.readFile(file, { signal });
+  pending.set(key, read);
+  try { return await read; }
+  finally { pending.delete(key); }
+}
+
 const singleFileReader = (governor: IGovernor) => buildTool({
   name: 'ReadFileTool',
-  description: 'Read an absolute or project-relative file. Use startLine and endLine for targeted excerpts. For small related files, include up to three relatedPaths in one call. Prefer the source that owns the behavior over generated output.',
+  description: 'Read one file or a group of up to four small files. Use startLine and endLine for a single excerpt. Prefer the source that owns the behavior over generated output.',
   isDestructive: false, // Read-only
   workflowReadOnly: true,
   isConcurrencySafe: true,
@@ -194,13 +208,13 @@ const singleFileReader = (governor: IGovernor) => buildTool({
       if (ranged) {
         const cached = fileStateCache.snapshot(fullPath, mtime, stamp, startLine, endLine);
         if (cached) {
-          await reportEditExcerpt(context, fullPath, cached.fileHash, cached.content.replace(/^\d+: /gm, ''));
+          await reportEditExcerpt(context, fullPath, cached.fileHash, cached.content.replace(/^\d+: /gm, ''), startLine);
           return cached.content;
         }
       }
       let snapshot = fileStateCache.snapshot(fullPath, mtime, stamp);
       if (!snapshot) {
-        const bytes = await fs.readFile(fullPath, { signal: context?.signal });
+        const bytes = await readSnapshot(fullPath, stamp, context?.signal, context?.pendingReads);
         snapshot = { content: bytes.toString('utf8'), fileHash: hashFileBytes(bytes) };
         if (!ranged) fileStateCache.set(fullPath, mtime, snapshot.content, undefined, undefined, { stamp, fileHash: snapshot.fileHash });
       }
@@ -213,7 +227,7 @@ const singleFileReader = (governor: IGovernor) => buildTool({
       if (error) return outcomeError('invalid_args', `Error: ${error}`);
       const sliced = text ?? '';
       fileStateCache.set(fullPath, mtime, sliced, startLine, endLine, { stamp, fileHash });
-      await reportEditExcerpt(context, fullPath, fileHash, sliced.replace(/^\d+: /gm, ''));
+      await reportEditExcerpt(context, fullPath, fileHash, sliced.replace(/^\d+: /gm, ''), startLine);
       return sliced;
     } catch (e: any) {
       if (e.code === 'EISDIR') {
@@ -228,7 +242,7 @@ const singleFileReader = (governor: IGovernor) => buildTool({
 }, governor);
 
 // A provider may emit only one call per round. Run each member through the
-// regular tool (including scope, governor, and hooks) within one scheduler slot.
+// regular tool (including scope, governor, and hooks) under the batch budget.
 export function createReadFileTool(governor: IGovernor) {
   const single = singleFileReader(governor);
   return {
@@ -247,24 +261,52 @@ export function createReadFileTool(governor: IGovernor) {
       if (files.some(f => typeof f !== 'string' || !f.trim() || f.length > 1024 || /[\r\n\0]/.test(f)) ||
           new Set(files.map(f => resolvePath(f, context?.cwd || process.cwd()))).size !== files.length)
         return reject('Supply distinct file paths.');
-      const blocks: string[] = [];
-      for (const file of files) {
+      let blocked = false;
+      const stopped = () => blocked || context?.signal?.aborted || context?.stopReads?.();
+      const read = async (file: string) => {
         context?.signal?.throwIfAborted();
         const guide = await context?.inspectRelatedRead?.(file);
         const excerpts: import('../edit.evidence').EditEvidence[] = [];
+        let outcome: TypedOutcome | undefined;
         const value = guide ?? await single.execute({ path: file }, {
-          ...context, reportEditEvidence: (excerpt: import('../edit.evidence').EditEvidence) => excerpts.push(excerpt),
+          ...context,
+          reportOutcome: (result: TypedOutcome) => {
+            outcome = result;
+            if (result.status === 'blocked' || result.status === 'rejected') blocked = true;
+          },
+          reportEditEvidence: (excerpt: import('../edit.evidence').EditEvidence) => excerpts.push(excerpt),
         });
         const content = String(value);
         const limited = content.length > 6000;
         const shown = limited ? content.slice(0, 6000) : content;
-        blocks.push('--- ' + file + ' ---\n' + shown + (limited ? '\n[Preview only. Use a line range for more.]' : ''));
-        for (const excerpt of excerpts) {
+        return { outcome, excerpts, content, limited, shown };
+      };
+      const results = await runWithConcurrencyLimit(files, context?.readConcurrency ?? 1, file => {
+        if (!context?.runInSlot) return read(file);
+        const run: ReturnType<typeof batchSlots> = context.runInSlot;
+        return run(async () => {
+          try { return await read(file); }
+          catch (error) { blocked = true; throw error; }
+        }, stopped);
+      }, stopped);
+      context?.signal?.throwIfAborted();
+      // Preserve model order even when the last file finished first. A later
+      // missing file must never hide an earlier denial or authorize an edit.
+      const failures = results.flatMap(r => r?.outcome && r.outcome.status !== 'ok' ? [r.outcome] : []);
+      const failure = failures.find(o => o.status === 'blocked' || o.status === 'rejected') ??
+        (results.includes(undefined) ? outcomeError('interrupted', 'Related read interrupted.') : undefined) ??
+        failures.find(o => o.errorClass !== 'not_found') ?? failures[0];
+      if (failure) context?.reportOutcome?.(failure);
+      return results.map((result, index) => {
+        const header = '--- ' + files[index] + ' ---\n';
+        if (!result) return header + '[Read skipped]';
+        const { shown, limited, content, excerpts } = result;
+        if (!failure || failure.errorClass === 'not_found') for (const excerpt of excerpts) {
           if (shown.includes(excerpt.text)) context?.reportEditEvidence?.(excerpt);
           else if (limited && excerpt.text === content) context?.reportEditEvidence?.({ ...excerpt, text: shown });
         }
-      }
-      return blocks.join('\n\n');
+        return header + shown + (limited ? '\n[Preview only. Use a line range for more.]' : '');
+      }).join('\n\n');
     },
   };
 }

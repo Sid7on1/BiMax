@@ -1,3 +1,4 @@
+import { testReportProblem } from '../utils/test.report';
 import * as fs from 'fs';
 import * as path from 'path';
 import { engineEvents } from '../engine/events';
@@ -126,6 +127,10 @@ async function evaluate(check: CompletionCheck, run: CommandRunner, cwd: string)
     const { exitCode, output } = await run(check.command);
     const status = exitCode === null ? 'did not run to an exit code' : `exit ${exitCode}`;
     const text = tail(commandText(output));
+    const problem = testReportProblem(output);
+    if (problem) return { check, ok: false, detail: status + (problem === 'empty'
+      ? ' (no passing tests)' : problem === 'changed' ? ' (test files changed since failure)'
+      : problem === 'missing' ? ' (previously failing tests unconfirmed)' : ' (runner reported failures)') + (text ? ': ' + text : '') };
     return { check, ok: exitCode === 0, detail: text ? `${status}: ${text}` : status };
   }
   const file = path.resolve(cwd, check.path);

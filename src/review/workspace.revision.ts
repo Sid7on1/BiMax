@@ -12,7 +12,7 @@ const IGNORED = new Set(['.git', '.breakglass', '.DS_Store', 'node_modules']);
 const BIMAX_RUNTIME_STATE = /^(?:undo|traces|execution|episodes|worktrees|journal|memory|habits|ledger\.db(?:-wal|-shm)?|(?:epistemic|usage|drives|workspace|habits|agent-tree|self-model|claims|subagent-capacity|ide-selection)\.json)$/;
 
 function runtimeRecord(file: string): boolean {
-  return /^\.bimax\/(?:user-model\.json|harness-patches\.json|harness-lab\/(?:\.eval\.lock|cx-[a-f0-9]{12}\.json(?:\.tmp-\d+-[a-f0-9]{6})?))$/.test(file);
+  return /^\.bimax\/(?:user-model\.json|genome-patterns\.jsonl|harness-patches\.json|harness-lab\/(?:\.eval\.lock|cx-[a-f0-9]{12}\.json(?:\.tmp-\d+-[a-f0-9]{6})?))$/.test(file);
 }
 
 function workspaceInput(file: string): boolean {

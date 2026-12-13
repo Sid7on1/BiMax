@@ -52,6 +52,16 @@ assert.throws(
   { name: 'TypeError', message: 'Invalid transaction bad-money' },
 );
 
+// The amount must be a positive decimal string, not merely parseable as a number.
+for (const amount of ['0', '0.00', '3e2', 2]) {
+  assert.throws(
+    () => normalizeTransaction({ id: 'invalid', account: 'A', kind: 'credit', amount }),
+    { name: 'TypeError', message: 'Invalid transaction invalid' },
+    `unexpected acceptance of ${JSON.stringify(amount)}`,
+  );
+}
+assert.equal(normalizeTransaction({ ...rawDebit, amount: '0.1' }).cents, -10);
+
 const normalized = deepFreeze([
   { id: 'one', account: 'North', cents: 501 },
   { id: 'two', account: 'South', cents: 501 },

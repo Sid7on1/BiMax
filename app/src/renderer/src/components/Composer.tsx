@@ -26,7 +26,7 @@ import {
 
 const APPROVAL_OPTIONS = [
   { id: 'ask', level: 'ask', short: 'Ask me first', label: 'Ask before changes', desc: 'Review each file edit before it applies.' },
-  { id: 'auto', level: 'auto', short: 'Approve for me', label: 'Work automatically in this project', desc: 'Create files and apply exact one-line edits. Ask before larger changes.' },
+  { id: 'auto', level: 'auto', short: 'Approve for me', label: 'Work automatically in this project', desc: 'Create files and make precise edits. Ask before deletes, overwrites and commands that may change or share data.' },
   { id: 'plan', level: 'readOnly', short: 'Read-only', label: 'Read-only', desc: 'Inspect files and propose changes without applying edits.' },
   { id: 'full', level: 'unattended', short: 'Unattended', label: 'Unattended', desc: 'Skip diff previews and the Governor budget. Project safety checks still apply.' },
 ] as const;
@@ -87,7 +87,7 @@ export function Composer({
   const [caret, setCaret] = useState(0);
   // What the pill last sent. Only an engine too old to report its gates is described by this; a current
   // one is read from the snapshot (`approvalLevel`), so a remount can no longer make the pill lie.
-  const [permission, setPermission] = useState<'ask' | 'auto'>('auto');
+  const [permission, setPermission] = useState<'ask' | 'auto'>('ask');
   const [rulesDraft, setRulesDraft] = useState<RulesDraft | null>(null);
   const permissionTrigger = useId();
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -117,7 +117,7 @@ export function Composer({
   const readOnlyMode = ['PLAN', 'EXPLORE', 'SKETCH'].includes((mode || '').toUpperCase());
   const engineLevel = approvalLevel(snapshot?.approvals);
   const level = engineLevel ?? (readOnlyMode ? 'readOnly' : permission);
-  const activeApproval = APPROVAL_OPTIONS.find(option => option.level === level) ?? APPROVAL_OPTIONS[1];
+  const activeApproval = APPROVAL_OPTIONS.find(option => option.level === level) ?? APPROVAL_OPTIONS[0];
   const modelLabel = shortModel(snapshot?.models.coding);
   const modelTitle = snapshot?.models.coding ?? 'Choose a model';
   const ctxPct = snapshot && snapshot.contextWindow > 0

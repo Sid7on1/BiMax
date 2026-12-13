@@ -41,7 +41,7 @@ export function ProjectWelcome({ list, onOpenRun, onOpenWorkspace, onOpenSetting
   const primaryLabel = continuing?.action === 'approval' ? 'Review approval'
     : continuing?.action === 'resume' ? 'Resume mission'
       : continuing?.group === 'active' ? 'View run'
-        : continuing?.group === 'attention' ? continuing.action === 'review' ? 'Open Review' : 'Open chat'
+        : continuing?.group === 'attention' ? continuing.action === 'review' ? 'Open Tool calls' : 'Open chat'
           : recent ? 'Continue project' : 'Open project';
 
   useEffect(() => {

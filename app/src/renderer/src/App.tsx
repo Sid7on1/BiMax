@@ -164,42 +164,25 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
   // left it — so the conversation moves with the edge rather than after it. See pane.flight.ts.
   const groupEl = useRef<HTMLDivElement | null>(null);
   const groupRef = useRef<GroupImperativeHandle | null>(null);
-  const mountedPanes = useRef({ sidebar: false, inspector: false });
   const resizedPanes = useRef<SidePaneWidths>({});
-  const resetPaneLayout = useCallback((layout: Record<string, number>) => {
+  const resetPaneLayout = useCallback((showSidebar: boolean, showInspector: boolean) => {
     const group = groupEl.current;
     const handle = groupRef.current;
     if (!group || !handle) return;
     const width = panelTrackWidth(group);
     if (width <= 0) return;
     const widths = resizedPanes.current;
-    const sidebar = layout.sidebar === undefined ? 0 : widths.sidebar ?? sidebarDefault;
-    const inspector = layout.inspector === undefined ? 0 : widths.inspector ?? inspectorDefault;
+    const sidebar = !showSidebar ? 0 : widths.sidebar ?? sidebarDefault;
+    const inspector = !showInspector ? 0 : widths.inspector ?? inspectorDefault;
     const sideSpace = width * (100 - TASK_MIN_PERCENT) / 100;
     // Keep compact navigation readable when the window shrinks around a widened workbench.
     const sidebarReserve = Math.min(sidebar, sidebarDefault);
     const inspectorWidth = Math.min(inspector, width * INSPECTOR_MAX_PERCENT / 100, sideSpace - sidebarReserve);
     const sidebarWidth = Math.min(sidebar, sideSpace - inspectorWidth);
-    const next = { ...layout };
-    if (next.sidebar !== undefined) next.sidebar = 100 * sidebarWidth / width;
-    if (next.inspector !== undefined) next.inspector = 100 * inspectorWidth / width;
-    next.task = 100 - (next.sidebar ?? 0) - (next.inspector ?? 0);
-    handle.setLayout(next);
+    const left = 100 * sidebarWidth / width;
+    const right = 100 * inspectorWidth / width;
+    handle.setLayout({ sidebar: left, task: 100 - left - right, inspector: right });
   }, [sidebarDefault, inspectorDefault]);
-  const sizeSidePanels = useCallback((layout: Record<string, number>) => {
-    if (layout.task === undefined) return;
-    const sidebar = layout.sidebar !== undefined;
-    const inspector = layout.inspector !== undefined;
-    const previous = mountedPanes.current;
-    if (sidebar === previous.sidebar && inspector === previous.inspector) return;
-    mountedPanes.current = { sidebar, inspector };
-
-    // The group caches widths by pane combination. Reopening starts the arriving pane
-    // at its default and keeps any manual width that still fits.
-    if (!sidebar) delete resizedPanes.current.sidebar;
-    if (!inspector) delete resizedPanes.current.inspector;
-    resetPaneLayout(layout);
-  }, [resetPaneLayout]);
   const recordManualPaneWidths = useCallback((layout: Record<string, number>, change: { isUserInteraction: boolean }) => {
     if (!change.isUserInteraction || !groupEl.current) return;
     const width = panelTrackWidth(groupEl.current);
@@ -210,14 +193,6 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
       inspector: inspector !== undefined && Math.abs(inspector - inspectorDefault) > 1 ? inspector : undefined,
     };
   }, [sidebarDefault, inspectorDefault]);
-  useLayoutEffect(() => {
-    // Let the panel group register its new pixel constraints before applying the new widths.
-    const frame = requestAnimationFrame(() => {
-      const layout = groupRef.current?.getLayout();
-      if (layout?.task !== undefined) resetPaneLayout(layout);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [resetPaneLayout, windowWidth]);
   const [artifactHandoff, setArtifactHandoff] = useState<{ from: DOMRect; toX: number } | null>(null);
   const finishArtifactHandoff = useCallback(() => setArtifactHandoff(null), []);
   /**
@@ -229,10 +204,12 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
   const [requestedTab, setRequestedTab] = useState<WorkbenchTab | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [startSettingsAtSupport, setStartSettingsAtSupport] = useState(false);
   const [startSettingsAtUsage, setStartSettingsAtUsage] = useState(false);
   const closeSettings = (): void => {
     setSettingsOpen(false);
     setStartSettingsAtUsage(false);
+    setStartSettingsAtSupport(false);
   };
   const [workspaceSheet, setWorkspaceSheet] = useState<WorkspaceSheetTab | null>(null);
   const [appearance, setAppearance] = useState<Appearance>(savedAppearance);
@@ -360,7 +337,7 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
     && request.options.length > 0 && (!request.isAsk || request.body) ? request : null;
   const requestKey = JSON.stringify([state.threadId, request?.id, (request as { approvalToken?: string } | null)?.approvalToken]);
   const [detailFocus, setDetailFocus] = useState(0);
-  const chatPermission = reviewRequest && quickApproval(reviewRequest) ? reviewRequest : null;
+  const chatPermission = reviewRequest && !reviewRequest.isAsk ? reviewRequest : null;
 
   React.useEffect(() => {
     const open = (event: Event) => {
@@ -715,9 +692,41 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
       { duration: 250, easing: 'cubic-bezier(.24, .72, .3, 1)' });
     return () => motion.cancel();
   }, [centerComposer, composerOwner, openingChat, view]);
-  const latestProblem = [...state.diagnostics].reverse().find((entry) => entry.level !== 'info');
+  const latestProblem = state.diagnostics.at(-1);
+  const problemText = latestProblem?.text.replace(/engine/gi, 'Bimax').replace(/supervisor/gi, 'app');
+  const [dismissed, setDismissed] = useState<string>();
+  const problemId = latestProblem?.id;
+  const problemAt = Date.parse(latestProblem?.timestamp ?? '');
+  const showProblem = latestProblem?.level === 'error' && dismissed !== problemId &&
+    !/^(?:Agent error:\s*)?Request cancel(?:l)?ed[.!]?$/i.test(latestProblem.text.trim()) &&
+    Date.now() - problemAt < 15_000;
+  useEffect(() => {
+    if (!showProblem) return undefined;
+    const timeout = window.setTimeout(() => setDismissed(problemId), Math.max(0, problemAt + 15_000 - Date.now()));
+    return () => window.clearTimeout(timeout);
+  }, [showProblem, problemId, problemAt]);
   const sidebarInLayout = hasProject && (sidebarPinned || sidebarMounted);
   const inspectorInLayout = (hasProject || activeTab?.kind === 'lane' && activeTab.id === 'outputs') && (inspectorOpen || inspectorMounted);
+  // One panel registry for the lifetime of the workspace. A resize in progress
+  // must never have a different set of pivot indices from the saved layout.
+  useLayoutEffect(() => {
+    if (!sidebarInLayout) delete resizedPanes.current.sidebar;
+    if (!inspectorInLayout) delete resizedPanes.current.inspector;
+    // Without a slide, hold the sidebar at its target while the panel group
+    // registers the new constraints. Otherwise its minimum width flashes first.
+    const opening = wasOnWelcome.current && sidebarInLayout && !inspectorInLayout && prefersReducedMotion()
+      ? groupEl.current : null;
+    opening?.setAttribute('data-opening-sidebar', '');
+    const release = () => opening?.removeAttribute('data-opening-sidebar');
+    let frame = requestAnimationFrame(() => {
+      resetPaneLayout(sidebarInLayout, inspectorInLayout);
+      if (opening) frame = requestAnimationFrame(release);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      release();
+    };
+  }, [resetPaneLayout, windowWidth, sidebarInLayout, inspectorInLayout]);
   useDockedPane(groupEl, groupRef, 'sidebar', sidebarPinned, sidebarInLayout, sidebarDefault, setSidebarMounted);
   useDockedPane(groupEl, groupRef, 'inspector', inspectorOpen, inspectorInLayout, inspectorDefault, setInspectorMounted);
   useLayoutEffect(() => {
@@ -807,16 +816,13 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
           </>
         )}
         <Group orientation="horizontal" className="h-full min-w-0" elementRef={groupEl} groupRef={groupRef}
-          onLayoutChange={sizeSidePanels} onLayoutChanged={recordManualPaneWidths}>
-          {sidebarInLayout && (
-            <>
-              <Panel id="sidebar" defaultSize={sidebarDefault} minSize={SIDEBAR_MIN} maxSize={SIDEBAR_MAX} groupResizeBehavior="preserve-pixel-size">
-                <div className="docked-pane h-full">{sidebarNode}</div>
-              </Panel>
-              {/* The splitter carries the sidebar fill through to the curved chat corners. */}
-              <Separator aria-label="Resize sidebar" className="no-drag w-px bg-[var(--sidebar-surface)] transition-colors hover:bg-ember/40 data-[separator-active]:bg-ember/70" />
-            </>
-          )}
+          onLayoutChanged={recordManualPaneWidths}>
+          <Panel id="sidebar" defaultSize={sidebarInLayout ? sidebarDefault : '0%'} minSize={sidebarInLayout ? SIDEBAR_MIN : '0%'}
+            maxSize={sidebarInLayout ? SIDEBAR_MAX : '0%'} groupResizeBehavior="preserve-pixel-size">
+            {sidebarInLayout && <div className="docked-pane h-full">{sidebarNode}</div>}
+          </Panel>
+          <Separator aria-label="Resize sidebar" disabled={!sidebarInLayout} hidden={!sidebarInLayout}
+            className="no-drag w-px bg-[var(--sidebar-surface)] transition-colors hover:bg-ember/40 data-[separator-active]:bg-ember/70" />
 
           <Panel id="task" minSize={`${TASK_MIN_PERCENT}%`}>
             <div ref={chatCanvas} className="app-surface chat-canvas flex h-full min-w-0 flex-col"
@@ -838,15 +844,17 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
                 onArtifacts={wide ? undefined : openArtifacts}
               />
               {chatOpenError && <p role="alert" className="mx-4 my-1 text-xs text-rust">{chatOpenError}</p>}
-              {hasProject && state.engine.state !== 'exited' && latestProblem?.level === 'error' && (
-                <div className="flex shrink-0 items-center gap-2 border-b border-amber/25 px-4 py-1.5 text-[12px] text-amber">
-                  <span className="min-w-0 flex-1 truncate">
-                    {latestProblem.text.replace(/engine/gi, 'Bimax').replace(/supervisor/gi, 'app')}
+              {hasProject && state.engine.state !== 'exited' && showProblem && latestProblem && (
+                <div role="status" className="workspace-problem flex shrink-0 items-center gap-2 border-b border-amber/25 px-4 py-1.5 text-[12px] text-amber">
+                  <span title={problemText} className="line-clamp-2 min-w-0 flex-1 [overflow-wrap:anywhere]">
+                    {problemText}
                   </span>
-                  <button onClick={() => setSettingsOpen(true)}
-                    className="cursor-pointer rounded-md px-2 py-1 text-[11px] font-medium hover:bg-amber/10 focus-visible:outline-2 focus-visible:outline-ember">
+                  <button onClick={() => { setDismissed(problemId); setStartSettingsAtSupport(true); setSettingsOpen(true); }}
+                    className="shrink-0 cursor-pointer rounded-md px-2 py-1 text-[11px] font-medium hover:bg-amber/10 focus-visible:outline-2 focus-visible:outline-ember">
                     Open support
                   </button>
+                  <button type="button" aria-label="Dismiss error" className="size-6 shrink-0 cursor-pointer rounded-md hover:bg-amber/10"
+                    onClick={() => setDismissed(problemId)}>×</button>
                 </div>
               )}
               {view === 'workspace' ? (
@@ -896,10 +904,12 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
                         />
                       )}
                     </div>
-                    {chatPermission && !state.selectingThread && (
+                    {chatPermission && !reviewVisible && !state.selectingThread && (
                       <div className="reading-column mx-auto max-h-[50vh] w-full shrink-0 overflow-y-auto px-4" aria-live="polite">
-                        <ApprovalPrompt key={requestKey} req={chatPermission} onReply={reply}
-                          onDetails={() => { setDetailFocus(value => value + 1); openInspector('review'); }} />
+                        {quickApproval(chatPermission)
+                          ? <ApprovalPrompt key={requestKey} req={chatPermission} onReply={reply}
+                              onDetails={() => { setDetailFocus(value => value + 1); openInspector('review'); }} />
+                          : <RequestModal key={requestKey} req={chatPermission} onReply={reply} inline />}
                       </div>
                     )}
                     {!state.selectingThread && <div ref={composerSlot} className="chat-composer-slot" hidden={creatingChat}>
@@ -932,51 +942,46 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
             </div>
           </Panel>
 
-          {inspectorInLayout && (
-            <>
-              <Separator aria-label="Resize workbench" className="no-drag w-px bg-[var(--workbench-surface)] transition-colors hover:bg-ember/40 data-[separator-active]:bg-ember/70" />
-              <Panel id="inspector" defaultSize={inspectorDefault} minSize={INSPECTOR_MIN} maxSize={`${INSPECTOR_MAX_PERCENT}%`} groupResizeBehavior="preserve-pixel-size">
-                {/* NO `pane-surface` on this Panel. `Inspector` renders `.evidence-studio`, which
-                    already paints `--pane-veil`, and two translucent layers of the same veil
-                    STACK: 0.68 over 0.68 is 1 - 0.32² = 90% opaque. That is exactly why this one
-                    panel still looked solid while the canvas beside it showed the wallpaper.
-                    One surface, one paint. */}
-                <div className="docked-pane h-full">
-                  <React.Suspense fallback={null}>
-                    <Inspector
-                      threadId={state.threadId}
-                      isolated={!!isIsolated}
-                      outputSelection={outputSelection?.owner===state.threadId ? outputSelection : null}
-                      tabs={tabs}
-                      active={activeTab}
-                      onTab={selectTab}
-                      onArtifacts={wide ? openArtifacts : undefined}
-                      review={freshReview}
-                      pendingCheck={pendingCheck}
-                      recordedCheck={!!currentRunEvidence?.recordedCheck}
-                      items={state.items}
-                      reviewActivity={reviewVisible && reviewRequest && !state.selectingThread &&
-                        <RequestModal key={requestKey + detailFocus} req={reviewRequest} onReply={reply} inline />}
-                      gitStatus={gitStatus}
-                      checkpoints={state.snapshot?.checkpoints}
-                      onRefreshGit={refreshGit}
-                      onCommand={sendCommand}
-                      project={state.project}
-                      onOpenFile={openFile}
-                      lastFile={activeFile}
-                      openFiles={openFiles}
-                      dirtyFiles={dirtyFiles}
-                      onCloseFile={closeFile}
-                      onCloseFiles={(paths) => { void closeFiles(paths); }}
-                      onDirty={markDirty}
-                      wide={wide}
-                      onToggleWide={toggleWide}
-                    />
-                  </React.Suspense>
-                </div>
-              </Panel>
-            </>
-          )}
+          <Separator aria-label="Resize workbench" disabled={!inspectorInLayout} hidden={!inspectorInLayout}
+            className="no-drag w-px bg-[var(--workbench-surface)] transition-colors hover:bg-ember/40 data-[separator-active]:bg-ember/70" />
+          <Panel id="inspector" defaultSize={inspectorInLayout ? inspectorDefault : '0%'} minSize={inspectorInLayout ? INSPECTOR_MIN : '0%'}
+            maxSize={inspectorInLayout ? `${INSPECTOR_MAX_PERCENT}%` : '0%'} groupResizeBehavior="preserve-pixel-size">
+            {inspectorInLayout && (
+              <div className="docked-pane h-full">
+                <React.Suspense fallback={null}>
+                  <Inspector
+                    threadId={state.threadId}
+                    isolated={!!isIsolated}
+                    outputSelection={outputSelection?.owner===state.threadId ? outputSelection : null}
+                    tabs={tabs}
+                    active={activeTab}
+                    onTab={selectTab}
+                    onArtifacts={wide ? openArtifacts : undefined}
+                    review={freshReview}
+                    pendingCheck={pendingCheck}
+                    recordedCheck={!!currentRunEvidence?.recordedCheck}
+                    items={state.items}
+                    reviewActivity={reviewVisible && reviewRequest && !state.selectingThread &&
+                      <RequestModal key={requestKey + detailFocus} req={reviewRequest} onReply={reply} inline />}
+                    gitStatus={gitStatus}
+                    checkpoints={state.snapshot?.checkpoints}
+                    onRefreshGit={refreshGit}
+                    onCommand={sendCommand}
+                    project={state.project}
+                    onOpenFile={openFile}
+                    lastFile={activeFile}
+                    openFiles={openFiles}
+                    dirtyFiles={dirtyFiles}
+                    onCloseFile={closeFile}
+                    onCloseFiles={(paths) => { void closeFiles(paths); }}
+                    onDirty={markDirty}
+                    wide={wide}
+                    onToggleWide={toggleWide}
+                  />
+                </React.Suspense>
+              </div>
+            )}
+          </Panel>
         </Group>
         {hasProject && <SidebarToggle pinned={sidebarPinned} onToggle={togglePinned} />}
         {inspectorToggleVisible && <InspectorToggle open={inspectorOpen} onToggle={toggleInspector} />}
@@ -1006,6 +1011,7 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
           capabilityNotices={Object.values(state.capabilities)}
           open={settingsOpen}
           startAtUsage={startSettingsAtUsage}
+          startAtSupport={startSettingsAtSupport}
           onClose={closeSettings}
           onOpenModels={() => openModelSettings(true)}
           onOpenProviders={() => openModelSettings('providers')}

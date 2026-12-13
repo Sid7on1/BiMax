@@ -6,7 +6,10 @@ export interface Message {
   /** Engine metadata. The provider receives only the wire fields. */
   origin?: 'human' | 'steering' | 'engine';
   humanText?: string;
-  commandResult?: { exitCode?: number; running?: boolean; failedToStart?: boolean };
+  commandResult?: {
+    exitCode?: number; running?: boolean; failedToStart?: boolean;
+    verificationProblem?: 'failed' | 'empty' | 'missing' | 'changed'; unexercisedFiles?: number; stale?: boolean;
+  };
   // String for text turns (the overwhelming common case); an OpenAI content-part array only for a
   // user turn that carries image attachments (see core/multimodal.ts). All text-path transforms
   // guard on `typeof content === 'string'`, so the array form is inert outside the vision flow.
@@ -65,8 +68,8 @@ export type ChatEvent =
   | { type: 'truncated' }
   // `kind` tells the agent loop *how* to recover: 'context' → compact and retry;
   // 'transient' → bounded re-ask (new key / re-sampled output). Absent when fatal.
-  | { type: 'error'; message: string; status?: number; recoverable: boolean; kind?: 'context' | 'transient'; retryAfterSecs?: number; stallPhase?: StallPhase }
-  | { type: 'done' };
+  | { type: 'error'; message: string; status?: number; recoverable: boolean; kind?: 'context' | 'transient'; capacityWait?: boolean; retryAfterSecs?: number; stallPhase?: StallPhase }
+  | { type: 'done'; replayDiscard?: boolean };
 
 export interface LLMProvider {
   chat(messages: Message[], options: ChatOptions): AsyncGenerator<ChatEvent>;

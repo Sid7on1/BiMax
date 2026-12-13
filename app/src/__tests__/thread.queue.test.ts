@@ -288,3 +288,23 @@ test('an echo adopts an earlier pending bubble in a snapshot saved before input 
     item.kind === 'msg' && item.msg.role === 'user' ? [[item.msg.id, item.msg.content]] : []);
   expect(users).toEqual([[`input-${inputId}`, 'first'], ['local-1', 'second']]);
 });
+
+test('live automatic mode can reconsider only the displayed approval with its current token', () => {
+  const f = fixture();
+  const id = f.manager.create('/fixture/live-controls');
+  f.manager.start(id);
+  f.ready(id);
+  f.manager.receive(id, { t: 'request', id: 3, kind: 'prompt', question: 'Create file?', options: ['Allow', 'Deny'] });
+  const approvalToken = (f.manager.get(id).state.request as any).approvalToken;
+  const control = { t: 'controls', autonomy: 'auto', reconsiderId: 3 };
+  const send = f.engines.get(id)!.sendFromRenderer;
+  f.manager.send(id, { ...control, approvalToken: 'expired' });
+  expect(send).toHaveBeenLastCalledWith({ t: 'controls', autonomy: 'auto' });
+  f.manager.send(id, { ...control, approvalToken });
+  expect(send).toHaveBeenLastCalledWith(control);
+  f.manager.receive(id, { t: 'event', name: 'request_closed', args: [{ id: 3 }] });
+  expect(f.manager.get(id).state.request).toBeFalsy();
+  expect(f.manager.get(id).summary.status).toBe('working');
+  expect(() => f.manager.send(id, { t: 'reply', id: 3, approvalToken, value: 'Allow' })).toThrow('expired');
+  f.manager.dispose();
+});

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 
 const sidebar = '.sidebar-chrome-toggle';
 const inspector = '.inspector-chrome-toggle';
-const shortcut = '.canvas-chrome .output-entry';
+const shortcut = '.canvas-chrome [title="Open saved artifacts"]';
 const lane = '[aria-label="Workbench"] h2';
 
 const paneWidth = (page, id) => page.$eval('#' + id, panel => panel.getBoundingClientRect().width);
@@ -217,7 +217,8 @@ export async function checkPanelLayout(page, windowWidth, evidenceScreenshot, re
   const leftMin = 136;
   const rightMin = 180;
   await waitWidth(page, 'sidebar', leftDefault);
-  assert.equal(await page.$('#inspector'), null);
+  assert.equal(await paneWidth(page, 'inspector'), 0);
+  assert.equal(await page.$('#inspector .evidence-studio'), null);
   await page.waitForSelector(shortcut, { visible: true });
   await checkMotion(page, inspector, 'inspector', () => page.click(inspector), () => waitWidth(page, 'inspector', rightDefault), false);
   await waitLane(page, 'Files');
@@ -301,7 +302,7 @@ export async function checkPanelLayout(page, windowWidth, evidenceScreenshot, re
   assert(near(await paneWidth(page, 'task'), 0), 'The explicit enlarged view still fills chat space');
   await page.click('.workbench-strip .output-entry');
   await waitLane(page, 'Artifacts');
-  assert.equal(await page.$('button.output-entry'), null);
+  assert.equal(await page.$('button[title="Open saved artifacts"]'), null);
   await closeAndCheckToggle(page, inspector, 'inspector');
   return { leftDefault, rightDefault, leftMinimum: leftMin, rightMinimum: rightMin,
     maximumRight: Math.round(maxRight), widenedRight: Math.round(rightWidth), chatWidth, leftClosingFrames, rightClosingFrames };

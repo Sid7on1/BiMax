@@ -30,6 +30,7 @@
  * indistinguishable from one that worked, which is the failure mode this codebase keeps producing.
  */
 
+import type { RetrievalCredentials, RetrievalWait } from './retrieval.credentials';
 import { LOCAL_PLACEHOLDER_KEY } from '../engine/provider';
 import { meterRetrieval } from '../core/token.usage';
 import { GovernorVetoError } from '../core/errors';
@@ -38,19 +39,17 @@ import { DEFAULT_RERANK_MODEL, rerankDialectFor } from './settings';
 
 /** `rerankURL` overrides the endpoint when the reranker lives elsewhere than <base>/ranking —
  * on NVIDIA it does: the retrieval host, not the chat host (see settings.rerankURLFor). */
-export interface RerankCredentials {
+export interface RerankCredentials extends RetrievalCredentials {
   rerankURL?: string;
-  apiKey: string;
-  baseURL: string;
 }
 
 export type RerankTransport = (
   url: string,
   init: { headers: Record<string, string>; body: string; signal?: AbortSignal },
-) => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>;
+) => Promise<{ ok: boolean; status: number; headers?: Headers; json: () => Promise<unknown> }>;
 
 export interface RerankOptions {
-  resolve: () => Promise<RerankCredentials | null>;
+  resolve: () => Promise<RerankCredentials | RetrievalWait | null>;
   statusId?: string;
   model?: string;
   /**
@@ -89,7 +88,7 @@ const DEFAULT_TIMEOUT_MS = 20_000;
 
 export class RemoteReranker implements Reranker {
   readonly model: string;
-  private readonly resolve: () => Promise<RerankCredentials | null>;
+  private readonly resolve: () => Promise<RerankCredentials | RetrievalWait | null>;
   private readonly maxCandidates: number;
   private readonly timeoutMs: number;
   private readonly transport: RerankTransport;
@@ -128,6 +127,14 @@ export class RemoteReranker implements Reranker {
     if (Date.now() < this.retryAt || !query.trim()) return null;
 
     const credentials = await capabilityDeadline(() => this.resolve(), this.timeoutMs).catch(() => null);
+    if (credentials && 'waitTimeSecs' in credentials) {
+      this.retryAt = Date.now() + credentials.waitTimeSecs * 1000;
+      this.unavailable = null;
+      reportCapability({ id: this.statusId, label: 'Search reranking', state: 'degraded',
+        reason: 'Waiting for provider capacity.', impact: 'Results keep their initial order.',
+        action: 'A later search will retry automatically.' });
+      return null;
+    }
     if (!credentials?.apiKey) {
       // Same reason as embeddings: /retrieval prints this line, so it names the missing thing.
       return this.fail('no API key for reranking — set one for the configured provider.', true);
@@ -172,6 +179,7 @@ export class RemoteReranker implements Reranker {
         body: serialized,
         signal,
       });
+        if (response.status === 429) credentials.onRateLimit?.(response.headers);
         return { ok: response.ok, status: response.status, payload: response.ok ? await response.json() : null };
       }, this.timeoutMs));
 
@@ -220,7 +228,7 @@ export class RemoteReranker implements Reranker {
 
 const defaultTransport: RerankTransport = async (url, init) => {
   const response = await fetch(url, { method: 'POST', ...init });
-  return { ok: response.ok, status: response.status, json: () => response.json() };
+  return { ok: response.ok, status: response.status, headers: response.headers, json: () => response.json() };
 };
 
 function trimSlash(url: string): string {

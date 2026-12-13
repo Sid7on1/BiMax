@@ -39,6 +39,26 @@ export function maxParallelToolCalls(): number {
   return DEFAULT_MAX_PARALLEL_TOOL_CALLS;
 }
 
+// Each related file occupies one seat in the same pool as ordinary calls.
+// Hand the seat to the oldest waiter before another task can claim it. A
+// group itself never holds a seat while waiting for its children.
+export function batchSlots(limit: number) {
+  let free = Math.max(1, Math.floor(limit));
+  const queue: Array<() => void> = [];
+  return async function run<T>(task: () => Promise<T>, stopped: () => boolean): Promise<T | undefined> {
+    if (free > 0) free--;
+    else await new Promise<void>(resume => queue.push(resume));
+    try {
+      if (!stopped()) return await task();
+      return undefined;
+    } finally {
+      const resume = queue.shift();
+      if (resume) resume();
+      else free++;
+    }
+  };
+}
+
 /**
  * Group calls into model-ordered batches: maximal runs of concurrency-safe calls become one
  * `parallel` batch, and every other call becomes its own `exclusive` batch (a barrier).

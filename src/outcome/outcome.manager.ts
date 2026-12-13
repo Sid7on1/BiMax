@@ -76,6 +76,8 @@ export class OutcomeManager {
     this.publishNow();
   }
 
+  hasContract(): boolean { return this.contract !== null; }
+
   current(): OutcomeContract | null {
     return this.contract ? JSON.parse(JSON.stringify(this.contract)) : null;
   }

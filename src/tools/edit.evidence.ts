@@ -12,8 +12,9 @@ export interface EditEvidence {
   writtenPath?: string;
   /** A post-edit excerpt is usable only while its source diff remains visible. */
   visibleDiff?: string;
-  /** Full read and subsequent patches needed to reconstruct this exact revision. */
-  lineage?: ReadonlyArray<{ id: string; hash: string }>;
+  /** Full read or write and subsequent patches needed to reconstruct this revision.
+   * For writes the original arguments must also remain in the request. */
+  lineage?: ReadonlyArray<{ id: string; hash: string; writeArgsHash?: string }>;
 }
 
 export interface EditEvidenceSink {

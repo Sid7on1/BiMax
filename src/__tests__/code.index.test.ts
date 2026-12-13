@@ -1,3 +1,4 @@
+import { VectorStore } from '../memory/vector.store';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -377,5 +378,62 @@ describe('graph expansion and retrieval modes', () => {
 
     await index.search('rotate the token pool', 3, undefined, 'hybrid');
     expect(embedCalls).toBe(afterSync + 2);
+  });
+});
+
+describe('retrieval during service changes', () => {
+  test('a failed replacement cannot rank newly indexed content with its old vector', async () => {
+    const embeddings = backend();
+    const store = new SqliteCodeVectorStore(embeddings, null, { storePath: path.join(tmp, 'refresh.db') });
+    const replace = (text: string) => store.storeDocuments([{ id: 'a', tags: [], text }]);
+    await replace('rotate credentials');
+    jest.spyOn(embeddings, 'embed').mockResolvedValueOnce(null);
+    await replace('render pixels');
+    expect(store.stats().pending).toBe(1);
+    expect(await store.semanticSearch('pool', 1, 0, { mode: 'dense' })).toEqual([]);
+    expect(await store.semanticSearch('pixels', 1, 0)).toHaveLength(1);
+    expect(await store.backfillPending()).toEqual({ embedded: 1, pending: 0 });
+    expect(await store.semanticSearch('canvas', 1, 0, { mode: 'dense' })).toHaveLength(1);
+  });
+
+  test('backfill uses the observed width and discards responses for replaced or deleted documents', async () => {
+    const storePath = path.join(tmp, 'rebuild.db');
+    await new SqliteCodeVectorStore(null, null, { storePath }).storeDocuments(
+      ['keep', 'change', 'delete'].map(id => ({ id, tags: [], text: 'rotate credentials' })),
+    );
+    const embeddings = new RemoteEmbeddingBackend({ resolve: credentials, transport: axisTransport, model: 'fixture/b', dimensions: 99 });
+    const store = new SqliteCodeVectorStore(embeddings, null, { storePath });
+    const embed = embeddings.embed.bind(embeddings);
+    jest.spyOn(embeddings, 'embed').mockImplementationOnce(async (texts, role) => {
+      await store.deleteWhere(doc => doc.id === 'delete');
+      jest.spyOn(embeddings, 'embed').mockResolvedValueOnce(null);
+      await store.storeDocuments([{ id: 'change', tags: [], text: 'render frame' }]);
+      return embed(texts, role);
+    });
+    expect(await store.backfillPending()).toEqual({ embedded: 1, pending: 1 });
+    expect(embeddings.dimensions).toBe(2);
+    expect((await store.semanticSearch('pool', 5, 0, { mode: 'dense' })).map(item => item.id)).toEqual(['keep']);
+    expect(store.stats()).toMatchObject({ documents: 2, embedded: 1 });
+  });
+
+  test('late corpus terms survive a long request even when embeddings are offline', async () => {
+    const store = new SqliteCodeVectorStore(null, null, { storePath: path.join(tmp, 'late.db') });
+    await store.storeDocuments([{ id: 'a', tags: [], text: 'rotate credentials' }]);
+    const preamble = Array.from({ length: 55 }, (_, i) => 'unknown' + i).join(' ');
+    expect(await store.semanticSearch(preamble + ' credentials', 1, 0)).toHaveLength(1);
+  });
+
+  test('empty and out-of-scope searches send nothing to the provider', async () => {
+    const embeddings = backend();
+    const spy = jest.spyOn(embeddings, 'embed');
+    const code = new SqliteCodeVectorStore(embeddings, null, { storePath: path.join(tmp, 'empty.db') });
+    const memory = new VectorStore(embeddings, null, { storePath: path.join(tmp, 'memory.json') });
+    for (const store of [memory, code]) expect(await store.semanticSearch('rotation')).toEqual([]);
+    expect(spy).not.toHaveBeenCalled();
+    await memory.storeDocument('a', 'rotate credentials', ['other']);
+    await code.storeDocuments([{ id: 'a', tags: ['other'], text: 'rotate credentials' }]);
+    spy.mockClear();
+    for (const store of [memory, code]) expect(await store.semanticSearch('rotation', 1, 0, { excludeTags: ['other'] })).toEqual([]);
+    expect(spy).not.toHaveBeenCalled();
   });
 });

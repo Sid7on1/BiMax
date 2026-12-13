@@ -162,7 +162,8 @@ repair(
   'indent',
   'An explicitly empty indentation still inserts spaces.',
   [edit("typeof options.indent === 'string'", 'Boolean(options.indent)')],
-  [invoke('one two', { indent: '', width: 4 }), invoke('three', { indent: '' }), invoke('one')],
+  [invoke('one two', { indent: '', width: 4 }), invoke('three', { indent: '' }), invoke('one'),
+    invoke('one', { indent: '> ' }), invoke('one', { indent: null }), invoke('one', { indent: false })],
 );
 repair(
   'word-wrap',

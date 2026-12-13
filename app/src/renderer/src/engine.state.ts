@@ -225,7 +225,8 @@ function onEvent(state: EngineUiState, name: string, args: any[]): EngineUiState
       const raw = args[0];
       const text = String(typeof raw === 'object' && raw ? raw.text ?? '' : raw ?? '')
         // Terminal adapters may include ANSI color escapes; the desktop renderer should not.
-        .replace(/\x1b\[[0-9;]*m/g, '')
+        // eslint-disable-next-line no-control-regex
+        .replace(/\u001b\[[0-9;]*m/g, '')
         .trim();
       if (!text) return state;
       const rawLevel = typeof raw === 'object' && raw ? String(raw.level ?? 'info') : 'info';
@@ -368,6 +369,8 @@ function onEvent(state: EngineUiState, name: string, args: any[]): EngineUiState
               input: String(e.input ?? ''),
               output: String(e.output ?? ''),
               status: e.status === 'error' ? 'error' : 'success',
+              ...(['ok', 'error', 'rejected', 'blocked'].includes(e.outcome) ? { outcome: e.outcome } : {}),
+              ...(['empty', 'missing', 'changed', 'failed'].includes(e.verificationProblem) ? { verificationProblem: e.verificationProblem } : {}),
               ...(Number.isInteger(e.exitCode) ? { exitCode: e.exitCode } : {}),
               ...(e.commandRunning === true ? { commandRunning: true as const } : {}),
               startTime: String(e.startTime ?? e.timestamp ?? ''),

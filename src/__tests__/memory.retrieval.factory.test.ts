@@ -78,3 +78,36 @@ test('local reranker stays opt-in and has identical host/worker composition', ()
   expect(disabled.localReranker).toBeNull();
   expect(disabled.reranker).not.toBeInstanceOf(ChainedReranker);
 });
+
+test('each remote embedding batch reserves a slot and a waiting batch returns no partial vectors', async () => {
+  const { reserveRetrieval } = await import('../memory/retrieval.credentials');
+  const { ApiKeyManager } = await import('../credits/api.key.manager');
+  const { MemoryKeyUsageStore } = await import('../credits/key.usage.ledger');
+  const { capabilitySnapshot } = await import('../core/capability.status');
+  const pool = new ApiKeyManager([{ keyStr: 'fixture', rpm: 1 }], { store: new MemoryKeyUsageStore() });
+  const transport = jest.fn(async () => ({ ok: true, status: 200, json: async () => ({ data: [{ index: 0, embedding: [1, 0] }] }) }));
+  const embeddings = new RemoteEmbeddingBackend({
+    resolve: () => reserveRetrieval(pool), transport, batchSize: 1, model: 'fixture', statusId: 'batch-capacity',
+  });
+  expect(await embeddings.embed(['first', 'second'], 'passage')).toBeNull();
+  expect(transport).toHaveBeenCalledTimes(1);
+  expect(capabilitySnapshot().find(e => e.id === 'batch-capacity')?.reason).toContain('capacity');
+  expect(embeddings.unavailableReason()).toBeNull();
+});
+
+test('retrieval throttling reaches the shared pool and defers reranking without sending another request', async () => {
+  const { reserveRetrieval } = await import('../memory/retrieval.credentials');
+  const { ApiKeyManager } = await import('../credits/api.key.manager');
+  const { MemoryKeyUsageStore } = await import('../credits/key.usage.ledger');
+  const store = new MemoryKeyUsageStore();
+  const keys = [{ keyStr: 'fixture', rpm: 0 }];
+  const chat = new ApiKeyManager(keys, { store, now: () => 1000 });
+  const worker = new ApiKeyManager(keys, { store, now: () => 1000 });
+  const transport = jest.fn(async () => ({ ok: false, status: 429, headers: new Headers({ 'Retry-After': '75' }), json: async () => ({}) }));
+  const backend = new RemoteEmbeddingBackend({ resolve: () => reserveRetrieval(worker), transport });
+  expect(await backend.embed(['first'], 'query')).toBeNull();
+  expect((await chat.getNextKey()).waitTimeSecs).toBeGreaterThanOrEqual(75);
+  const reranker = new RemoteReranker({ resolve: () => reserveRetrieval(chat), transport });
+  expect(await reranker.rerank('x', [{ id: 'a', text: 'A' }])).toBeNull();
+  expect(transport).toHaveBeenCalledTimes(1);
+});

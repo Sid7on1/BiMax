@@ -40,14 +40,14 @@ const git = (cwd: string, args: string[]): Promise<string> => new Promise((resol
     if (error) reject(new Error(String(stderr || error.message).trim().split('\n')[0])); else resolve(String(stdout));
   });
 });
-/** The Mac-wide daily cap (N6): Settings wins, then MAX_DAILY_SPEND, then $5; 0 means none. */
+/** The Mac-wide daily cap (N6): Settings wins, then MAX_DAILY_SPEND, then no cap. */
 export function dailyCapUsd(): number {
   try {
     const value = JSON.parse(readFileSync(path.join(os.homedir(), '.breakglass', 'config.json'), 'utf8')).spendDailyCapUsd;
     if (typeof value === 'number' && value >= 0) return value;
   } catch { /* no config yet */ }
   const env = Number(process.env.MAX_DAILY_SPEND);
-  return Number.isFinite(env) && env >= 0 ? env : 5;
+  return Number.isFinite(env) && env >= 0 ? env : 0;
 }
 /** Bimax keeps the Mac awake while any shift runs; the shift cannot work while it sleeps. */
 function keepAwake(on: boolean): void {

@@ -14,16 +14,62 @@ const LOCAL_INPUT = /\.(?:[cm]?js|json)$/;
 const SCOPED_BUILTINS = new Set(['assert', 'assert/strict', 'test', 'test/reporters', 'path', 'path/posix', 'path/win32', 'url', 'util']);
 const DYNAMIC_INPUTS = new Set(['eval', 'Function', 'global', 'globalThis', 'fetch', 'WebSocket', 'Deno', 'Bun', '__non_webpack_require__']);
 
+// Direct, npm and child-process checks share the same static argument parser.
+// No shell expansion, discovery globs, loader hooks or implicit test discovery.
+function nodeEntries(argv: string[]) {
+  const test = argv[0] === '--test';
+  const start = test ? (argv[1] === '--test-reporter=tap' ? 2 : 1) : 0;
+  const files = argv.slice(start);
+  if (!files.length || files.length > MAX_INPUTS || (!test && files.length !== 1)
+    || files.some(file => !SOURCE_FILE.test(file))) return undefined;
+  return files.map(file => file.replace(/^\.\//, ''));
+}
+
 export function verificationInputTarget(command: string) {
   const normalized = normalizeVerificationCommand(command);
   const staged = javascriptRepairCheck(normalized);
   if (staged?.runner === 'node') {
-    return { key: JSON.stringify(['node', staged.packageDir ?? '.', '--test --test-reporter=tap', staged.file]), entry: staged.file };
+    return { key: JSON.stringify(['node', staged.packageDir ?? '.', '--test --test-reporter=tap', staged.file]), entries: [staged.file], packageDir: staged.packageDir };
   }
-  const match = /^node (?:(--test(?: --test-reporter=tap)?) )?(\S+)$/.exec(normalized);
-  if (!match || !SOURCE_FILE.test(match[2])) return { key: normalized };
-  const entry = match[2].replace(/^\.\//, '');
-  return { key: JSON.stringify(['node', '.', match[1] ?? '', entry]), entry };
+  const [bin, ...argv] = normalized.split(' ');
+  const entries = bin === 'node' && nodeEntries(argv);
+  if (!entries) return { key: normalized };
+  const flags = argv.slice(0, argv.length - entries.length).join(' ');
+  return { key: JSON.stringify(['node', '.', flags, ...entries]), entries };
+}
+
+// A forwarding module may run Node itself. Resolve only literal arguments
+// using the inherited working directory. Unrecognized code falls back to
+// normal dependency analysis, which rejects opaque child processes.
+function forwardedEntries(source: ts.SourceFile, root: string): ImportEdge[] | undefined {
+  const [decl, ...body] = source.statements;
+  if (!decl || !ts.isImportDeclaration(decl) || !ts.isStringLiteral(decl.moduleSpecifier)
+    || decl.moduleSpecifier.text !== 'node:child_process' || decl.importClause?.name || !body.length) return undefined;
+  const named = decl.importClause?.namedBindings;
+  if (!named || !ts.isNamedImports(named) || named.elements.length !== 1) return undefined;
+  const binding = named.elements[0];
+  if ((binding.propertyName ?? binding.name).text !== 'spawnSync' || binding.name.text === 'process') return undefined;
+  const imports: ImportEdge[] = [];
+  for (const statement of body) {
+    if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) return undefined;
+    const call = statement.expression;
+    if (!ts.isIdentifier(call.expression) || call.expression.text !== binding.name.text || call.arguments.length > 3) return undefined;
+    const [exe, args, options] = call.arguments;
+    if (!exe || !ts.isPropertyAccessExpression(exe) || !ts.isIdentifier(exe.expression)
+      || exe.expression.text !== 'process' || exe.name.text !== 'execPath' || !args || !ts.isArrayLiteralExpression(args)) return undefined;
+    if (options) {
+      if (!ts.isObjectLiteralExpression(options)) return undefined;
+      for (const prop of options.properties) {
+        if (!ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name) || prop.name.text !== 'stdio'
+          || !ts.isStringLiteral(prop.initializer) || prop.initializer.text !== 'inherit') return undefined;
+      }
+    }
+    const argv = args.elements.map(arg => ts.isStringLiteral(arg) ? arg.text : '');
+    const files = nodeEntries(argv);
+    if (!files || imports.length + files.length > MAX_INPUTS) return undefined;
+    for (const file of files) imports.push({ file: path.resolve(root, file) });
+  }
+  return imports;
 }
 
 interface ImportEdge {
@@ -33,8 +79,10 @@ interface ImportEdge {
   forwards?: string[];
 }
 
-function localImports(file: string, text: string) {
+function localImports(file: string, text: string, root: string, entry: boolean) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const forwarded = entry && forwardedEntries(source, root);
+  if (forwarded) return { imports: forwarded, opaqueBuiltin: false, forwarded: true };
   const imports: ImportEdge[] = [];
   let opaqueBuiltin = false;
   const declarationsOnly = file.endsWith('.mjs') && source.statements.every(statement =>
@@ -87,12 +135,12 @@ function localImports(file: string, text: string) {
 // A module made solely of imports and function declarations cannot invoke its
 // functions during initialization. Only exempt it if every incoming edge is
 // a named re-export and every consumer of that barrel excludes those names.
-function unusedReExport(file: string, entry: string, parents: Map<string, Array<ImportEdge & { from: string }>>): boolean {
-  if (file === entry) return false;
+function unusedReExport(file: string, entries: Set<string>, parents: Map<string, Array<ImportEdge & { from: string }>>): boolean {
+  if (entries.has(file)) return false;
   const links = parents.get(file);
   return !!links?.length && links.every(link => {
     const names = link.forwards;
-    if (!names || link.from === entry || !link.from.endsWith('.mjs')) return false;
+    if (!names || entries.has(link.from) || !link.from.endsWith('.mjs')) return false;
     const consumers = parents.get(link.from);
     return !!consumers?.length && consumers.every(edge =>
       edge.imports && edge.imports.every(name => !names.includes(name)));
@@ -102,6 +150,7 @@ function unusedReExport(file: string, entry: string, parents: Map<string, Array<
 interface Input {
   hash: string;
   mode: number;
+  entry?: boolean;
 }
 export type VerificationInputs = ReadonlyMap<string, Input>;
 
@@ -126,7 +175,7 @@ function stamp(stat: BigIntStats): string {
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mode}:${stat.ctimeNs}:${stat.mtimeNs}`;
 }
 
-export async function verificationInputs(cwd: string, entry: string | undefined, signal?: AbortSignal): Promise<VerificationInputs | undefined> {
+export async function verificationInputs(cwd: string, entries: string[] | undefined, signal?: AbortSignal, packageDir?: string): Promise<VerificationInputs | undefined> {
   try {
     const root = await fs.realpath(cwd);
     const inputs = new Map<string, Input>();
@@ -166,19 +215,19 @@ export async function verificationInputs(cwd: string, entry: string | undefined,
     };
 
     // npm's lifecycle hooks and shell wrappers can change the input set. Follow
-    // only a single Node entry, binding the manifest and local npm config too.
-    if (entry === undefined) {
+    // only explicit Node entries, binding the manifest and local npm config too.
+    if (entries === undefined) {
       const manifest = await observe(path.join(root, 'package.json'));
       const scripts = JSON.parse(manifest ?? '{}').scripts;
       if (!scripts || 'pretest' in scripts || 'posttest' in scripts || typeof scripts.test !== 'string') return undefined;
-      const match = /^node (?:--test )?([^\s]+)$/.exec(scripts.test);
-      if (!match || match[1].startsWith("-") || !SOURCE_FILE.test(match[1])) return undefined;
+      const [bin, ...argv] = scripts.test.split(' ');
+      if (bin !== 'node' || !(entries = nodeEntries(argv))) return undefined;
       if (await observe(path.join(root, '.npmrc'), true) !== undefined) return undefined;
       if (await observe(path.join(root, 'node_modules/.bin/node'), true) !== undefined) return undefined;
-      entry = match[1];
     }
-    const main = path.resolve(root, entry);
-    const pending = [main];
+    const main = new Set(entries.map(entry => path.resolve(root, entry)));
+    const observedEntries = new Set(main);
+    const pending = [...main];
     const parents = new Map<string, Array<ImportEdge & { from: string }>>();
     const opaque = new Set<string>();
     while (pending.length) {
@@ -190,7 +239,8 @@ export async function verificationInputs(cwd: string, entry: string | undefined,
         if (directory === root) break;
       }
       if (file.endsWith('.json')) continue;
-      const { imports, opaqueBuiltin } = localImports(file, text);
+      const { imports, opaqueBuiltin, forwarded } = localImports(file, text, path.resolve(root, packageDir ?? '.'), main.has(file));
+      if (forwarded) for (const edge of imports) observedEntries.add(edge.file);
       if (opaqueBuiltin) opaque.add(file);
       for (const edge of imports) {
         const links = parents.get(edge.file) ?? [];
@@ -199,6 +249,7 @@ export async function verificationInputs(cwd: string, entry: string | undefined,
         pending.push(edge.file);
       }
     }
+    for (const file of observedEntries) inputs.get(file)!.entry = true;
     for (const file of opaque) if (!unusedReExport(file, main, parents)) return undefined;
     for (const [file, previous] of stamps) {
       signal?.throwIfAborted();

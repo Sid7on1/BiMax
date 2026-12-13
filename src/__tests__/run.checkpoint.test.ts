@@ -465,3 +465,112 @@ test('resume checks for target drift between recovery and execution', async () =
   expect(() => resumed.begin('EditFileTool', { path: 'a.ts' })).toThrow(/refused/i);
   expect(fs.readFileSync(target, 'utf8')).toBe('external');
 });
+
+test('a swallowed runner failure survives reload and an unrelated green command until a matching retry', async () => {
+  const state: RunCheckpoint = { version: 1, id: 'input', root, title: 'live',
+    status: 'running', repair: false, verify: true, steps: [] };
+  const run = new RunRecorder(file, state);
+  const command = 'npm test';
+  const stdout = '# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 3';
+  const first = run.begin('BashTool', { command });
+  run.finish(first, true, 0, JSON.stringify({ stdout }));
+  run.verification(command, true);
+  expect(state.verification).toBeUndefined();
+  expect(readRunCheckpoint(file, root)!.steps[0]).toMatchObject({ exitCode: 0, verificationProblem: 'failed' });
+  const other = run.begin('BashTool', { command: 'npm run lint' });
+  run.finish(other, true, 0);
+  run.verification(other.label, true);
+  await expect(reconcileRun(readRunCheckpoint(file, root)!)).resolves.toMatchObject({ complete: false });
+  const retry = run.begin('BashTool', { command });
+  run.finish(retry, true, 0, JSON.stringify({ stdout: stdout.replace('pass 0', 'pass 1').replace('fail 1', 'fail 0') }));
+  run.verification(command, true);
+  await expect(reconcileRun(readRunCheckpoint(file, root)!)).resolves.toMatchObject({ complete: true });
+});
+
+test('restart imports a masked failure without treating it as a pass or launching another command', async () => {
+  const { run, step, job, args } = pendingVerification('node inspect.cjs', 'npm test');
+  run.publishVerificationLaunch(step);
+  const stdout = '# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 1';
+  await runCheckpointVerification(file, job, process.execPath, ['-e', 'console.log(' + JSON.stringify(stdout) + ')'],
+    { cwd: root, env: process.env, timeout: args.timeout });
+  const checkpoint = readRunCheckpoint(file, root)!;
+  await expect(recoverVerification(file, checkpoint, NEW_BOOT)).resolves.toBe('finished');
+  expect(checkpoint.steps.at(-1)).toMatchObject({ state: 'finished', exitCode: 0, verificationProblem: 'failed' });
+  expect(checkpoint.verification).toBeUndefined();
+  const result = await reconcileRun(checkpoint);
+  expect(result.complete).toBe(false);
+  expect(result.retry).toBeUndefined();
+});
+
+test('resume preserves the scope of a passing check without leaking gaps into a later check', async () => {
+  const { run } = verifiedRun();
+  const command = 'npm test';
+  const check = run.begin('BashTool', { command });
+  run.finish(check, true, 0, '{}', false, undefined, undefined, ['fixture.ts']);
+  run.verification(command, true, 1);
+  const result = await reconcileRun(readRunCheckpoint(file, root)!);
+  expect(result.note).toContain('1 test passed');
+  expect(result.note).toContain('left code unexercised in fixture.ts');
+  const next = run.begin('BashTool', { command });
+  run.finish(next, true, 0, '{}');
+  run.verification(command, true, 2);
+  expect((await reconcileRun(readRunCheckpoint(file, root)!)).note).not.toContain('unexercised');
+});
+
+test('a pre-dispatch command refusal preserves only the prior revision-bound result and cannot authorize replay', async () => {
+  file = path.join(root, '.bimax', 'execution', 'run.json');
+  const { run } = verifiedRun();
+  const check = run.begin('BashTool', { command: 'npm test' });
+  check.workspaceRevision = await captureWorkspaceRevision(root);
+  run.finish(check, true, 0, '{}');
+  run.verification('npm test', true, 3);
+  const refused = run.begin('BashTool', { command: 'node extra.cjs' });
+  expect(readRunCheckpoint(file, root)?.verification).toBeUndefined();
+  run.commandNotStarted(refused);
+  const saved = readRunCheckpoint(file, root)!;
+  expect(saved.steps.at(-1)).toMatchObject({ state: 'failed', notStarted: true });
+  expect(saved.verification).toMatchObject({ step: check.id, passes: 3 });
+  const result = await reconcileRun(saved);
+  expect(result.complete).toBe(false);
+  expect(result.note).toContain('3 tests passed');
+  expect(result.note).toContain('later command did not start');
+  expect(result.retry).toBeUndefined();
+  expect(result.resumable).toBeUndefined();
+  fs.writeFileSync(path.join(root, 'dependency.ts'), 'new input');
+  expect((await reconcileRun(saved)).note).toContain('workspace revision changed');
+});
+
+test('a confirmed later check supersedes a refused command but never an uncertain launch', async () => {
+  file = path.join(root, '.bimax', 'execution', 'run.json');
+  const { run } = verifiedRun();
+  run.commandNotStarted(run.begin('BashTool', { command: 'node extra.cjs' }));
+  const check = run.begin('BashTool', { command: 'npm test' });
+  check.workspaceRevision = await captureWorkspaceRevision(root);
+  run.finish(check, true, 0, '{}');
+  run.verification('npm test', true, 4);
+  const saved = readRunCheckpoint(file, root)!;
+  expect((await reconcileRun(saved)).complete).toBe(true);
+  delete saved.steps.at(-2)!.notStarted;
+  expect((await reconcileRun(saved)).note).toContain('may have had an effect');
+});
+
+test('a supplemental check only retains a prior successful receipt at the same revision', async () => {
+  file = path.join(root, '.bimax', 'execution', 'run.json');
+  const { run } = verifiedRun();
+  const project = run.begin('BashTool', {command: 'npm test'});
+  project.workspaceRevision = await captureWorkspaceRevision(root);
+  run.finish(project, true, 0);
+  run.verification('npm test',true,3);
+  const supplement = run.begin('BashTool',{command:'node -e "0"'});
+  supplement.workspaceRevision = project.workspaceRevision;
+  run.finish(supplement,true,0,undefined,false,undefined,undefined,undefined,true);
+  const saved = readRunCheckpoint(file,root)!;
+  expect(saved.verification).toMatchObject({step:project.id,command:'npm test',passes:3});
+  expect((await reconcileRun(saved)).complete).toBe(true);
+  fs.writeFileSync(path.join(root,'outside.txt'),'after');
+  expect((await reconcileRun(saved)).complete).toBe(false);
+  const stale = run.begin('BashTool',{command:'node -e "1"'});
+  stale.workspaceRevision = await captureWorkspaceRevision(root);
+  run.finish(stale,true,0,undefined,false,undefined,undefined,undefined,true);
+  expect(readRunCheckpoint(file,root)!.verification).toBeUndefined();
+});

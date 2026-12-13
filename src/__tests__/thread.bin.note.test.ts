@@ -41,7 +41,7 @@ test('the permission error of a Bin listing carries the note too', async () => {
 test('a command that does not touch the Bin is unchanged', async () => {
   delete process.env.BIMAX_THREAD_ROOT;
   const res = String(await createBashTool(governor).execute({ command: 'echo hello' }, { cwd: process.cwd() }));
-  expect(JSON.parse(res)).toEqual({ stdout: 'hello', stderr: '' });
+  expect(JSON.parse(res)).toEqual({ exitCode: 0, stdout: 'hello', stderr: '' });
 });
 
 test('after a move to the Bin the model is told how the item comes back, and that it cannot do that itself', () => {

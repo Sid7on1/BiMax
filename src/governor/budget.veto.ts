@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { stateDir } from '../utils/state.dir';
 import { Logger } from '../utils';
 import { SafetyPolicy, configuredSpend } from './policy.engine';
@@ -70,6 +71,22 @@ export class BudgetVeto {
     this.loadPersistentSpendSync();
   }
 
+  private warnedStorage = false;
+  private allowUnrecordedSpend(error: unknown): void {
+    if (error instanceof GovernorVetoError) throw error;
+    const caps = this.caps();
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (!process.env.BIMAX_THREAD_ROOT || caps.daily !== 0 || caps.perScope ||
+        !['ENOSPC', 'EDQUOT', 'EROFS'].includes(code ?? '')) {
+      throw new GovernorVetoError('The spend ledger is unavailable. Check free disk space and retry.');
+    }
+    if (!this.warnedStorage) {
+      this.warnedStorage = true;
+      engineEvents.emit('message', { id: randomUUID(), role: 'system', level: 'warn',
+        content: 'Bimax could not save spending data. Check disk space. The total may be incomplete.', timestamp: new Date() });
+    }
+  }
+
   reserveProviderSpend(id: string, estimated: number, model: string): ProviderSpendReservation {
     if (!Number.isFinite(estimated) || estimated < 0) throw new GovernorVetoError('Invalid provider spend estimate.');
     this.rolloverIfNewDay();
@@ -78,12 +95,15 @@ export class BudgetVeto {
       const verdict = this.providerSpend.reserve(id, estimated, this.enabled ? this.caps() : { daily: 0 }, this.scope, model);
       if (!verdict.ok) throw new GovernorVetoError(verdict.reason);
     } catch (error) {
-      if (error instanceof GovernorVetoError) throw error;
-      throw new GovernorVetoError('The spend ledger is unavailable. Bimax stopped before calling the provider.');
+      this.allowUnrecordedSpend(error);
+      return { dispatch() {}, finish() {} };
     }
     return {
       dispatch: () => {
-        if (!this.providerSpend.dispatch(id)) throw new GovernorVetoError('The spend reservation expired before dispatch.');
+        try {
+          if (!this.providerSpend.dispatch(id)) throw new GovernorVetoError('The spend reservation expired before dispatch.');
+          this.warnedStorage = false;
+        } catch (error) { this.allowUnrecordedSpend(error); }
       },
       finish: (actual, uncertain) => {
         try {

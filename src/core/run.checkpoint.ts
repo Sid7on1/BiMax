@@ -8,6 +8,8 @@ import {
   approvedRepairTestPasses, awaitVerification, checkpointVerificationCommand, clearVerification, javascriptRepairCheck, normalizeVerificationCommand, syncCheckpointDirectory,
   verificationFromPreviousBoot, verificationWasStopped, type VerificationJob,
 } from './run.verification';
+import { compareCheck, type CheckBaseline } from './check.comparison';
+import { commandOutput, testReportProblem } from '../utils/test.report';
 import { reportedNodeTests } from '../mind/outcome.sensor';
 import { isEvidenceCommand, isPythonUnittestCommand } from '../mind/epistemic.ledger';
 import { isReplayActive } from './replay.scope';
@@ -34,13 +36,23 @@ export interface RunStep {
   rejectedEditFingerprint?: string;
   exitCode?: number;
   passedTests?: number;
+  /** Edited files with unexecuted code, scoped to this exact command and revision. */
+  executionGaps?: string[];
   checkConfirmed?: true;
+  checkEntries?: string;
+  failedBaseline?: CheckBaseline;
+  repairedCases?: CheckBaseline;
+  verificationProblem?: 'failed' | 'empty' | 'missing' | 'changed';
   workspaceRevision?: string | null;
+  /** A successful supplemental check can preserve an existing project receipt, never create one. */
+  supplementalTo?: string;
   verificationGeneration?: number;
   job?: VerificationJob;
   retryTimeout?: number;
   retryOf?: string;
   background?: true;
+  /** Proven by the tool factory before entering the command implementation. */
+  notStarted?: true;
 }
 export interface RunVerification {
   step: string;
@@ -235,7 +247,7 @@ function stageProgress(checkpoint: RunCheckpoint, stages: RepairStage[]) {
       }
       continue;
     }
-    if (pending.size || step.kind !== 'command' || step.tool !== 'BashTool' || step.exitCode !== 0 || step.background
+    if (pending.size || step.kind !== 'command' || step.tool !== 'BashTool' || step.exitCode !== 0 || step.verificationProblem || step.background
       || normalizeVerificationCommand(step.label) !== stage.command
       || (checkpoint.planApproval === 'approved' && (stage.generalCheck
         ? step.checkConfirmed !== true : !Number.isSafeInteger(step.passedTests) || (step.passedTests ?? 0) < 1))) return undefined;
@@ -261,7 +273,26 @@ function savedGeneralCheck(checkpoint: RunCheckpoint, step: RunStep): GeneralRep
   return stage?.command === step.label ? stage?.generalCheck : undefined;
 }
 
-function recordVerificationOutput(checkpoint: RunCheckpoint, step: RunStep, output: { stdout?: unknown; stderr?: unknown }): void {
+function previousFailure(checkpoint: RunCheckpoint, step: RunStep) {
+  const key = normalizeVerificationCommand(step.label);
+  const previous = checkpoint.steps.slice(0, checkpoint.steps.indexOf(step)).reverse().find(prior =>
+    prior.kind === 'command' && prior.state === 'finished' && !prior.background &&
+    normalizeVerificationCommand(prior.label) === key);
+  return previous?.failedBaseline ?? (step.checkEntries && previous?.repairedCases?.entries === step.checkEntries
+    ? previous.repairedCases : undefined);
+}
+
+function recordVerificationOutput(checkpoint: RunCheckpoint, step: RunStep, output: { stdout?: unknown; stderr?: unknown }, code: number): void {
+  const raw = JSON.stringify(output);
+  const evidence = compareCheck(previousFailure(checkpoint, step), step.checkEntries, commandOutput(raw));
+  const problem = testReportProblem(raw) ?? (evidence.missing ? 'missing' : evidence.changed ? 'changed' : undefined);
+  if (code || problem) step.failedBaseline = evidence.baseline;
+  else if (evidence.baseline.entries && evidence.baseline.required.length) step.repairedCases = evidence.baseline;
+  if (code) return;
+  if (problem) {
+    step.verificationProblem = problem;
+    return;
+  }
   const general = savedGeneralCheck(checkpoint, step);
   const structured = javascriptRepairCheck(step.label) || isPythonUnittestCommand(step.label);
   if (general && !generalRepairOutputMatches(general, output)) return;
@@ -282,7 +313,9 @@ export class RunRecorder {
   private stalePlan = false;
   private blocked = false;
   private stoppedVerification = false;
+  private readonly priorChecks = new WeakMap<RunStep, RunVerification>();
   private readonly editStarts = new WeakMap<RunStep, EditBaseline[]>();
+  previousFailure(step: RunStep) { return previousFailure(this.value, step); }
   get checkpointFile(): string { return this.file; }
   get id(): string { return this.value.id; }
   get tracksVerification(): boolean { return this.value.verify; }
@@ -399,7 +432,7 @@ export class RunRecorder {
       const stage = progress && this.value.stages[progress.checks.length];
       if (!progress || !stage) throw new RunReplayRefusal('There is no pending staged edit or check. Inspect the recorded results.');
       if (rejectedEditDrift(this.value.root, progress.rejectedEdits))
-        throw new RunReplayRefusal('A rejected edit target changed on disk. Inspect the current diff in Review.');
+        throw new RunReplayRefusal('A rejected edit target changed on disk. Inspect the current diff in Git.');
       const { pending } = progress;
       const lastEdits = new Map(progress.effects.flatMap(recordedEdits).map(edit => [edit.path, edit.hash]));
       const allowed = pending.size
@@ -442,6 +475,7 @@ export class RunRecorder {
     this.value.steps.push(step);
     if (editStart.length) this.editStarts.set(step, editStart);
     // A new effect can invalidate a check. Even a command with an unknown result may have written files.
+    if (kind === 'command' && this.value.verification && !this.staged) this.priorChecks.set(step, this.value.verification);
     if (kind !== 'read') delete this.value.verification;
     try { this.save(); }
     catch (error) { this.value.steps.pop(); throw error; }
@@ -482,8 +516,22 @@ export class RunRecorder {
     this.save();
   }
 
+  /** A refusal before dispatch cannot have changed the workspace. Keep the
+   * original check, never credit the refusal or repeat it on resume. */
+  commandNotStarted(step: RunStep): void {
+    if (step.kind !== 'command' || step.state !== 'started' || this.staged || step.job || step.retryOf
+      || this.value.steps.filter(s => s.kind !== 'read').at(-1) !== step) {
+      this.finish(step, false);
+      return;
+    }
+    step.state = 'failed';
+    step.notStarted = true;
+    this.value.verification = this.priorChecks.get(step);
+    this.save();
+  }
+
   finish(step: RunStep, ok: boolean, exitCode?: number, output?: string, editValidationRejected = false,
-    expectedEdits?: Array<{ path: string; hash: string }>, revisedPlan?: string): void {
+    expectedEdits?: Array<{ path: string; hash: string }>, revisedPlan?: string, executionGaps?: string[], supplemental = false): void {
     if (step.state !== 'started') return;
     const before = this.editStarts.get(step) ?? [];
     this.editStarts.delete(step);
@@ -508,14 +556,24 @@ export class RunRecorder {
     }
     const settled = ok && (step.kind !== 'command' || (!step.background && Number.isInteger(exitCode)))
       && (step.kind !== 'edit' || recorded);
-    if (settled && step.kind === 'command' && exitCode === 0 && output) {
-      try { recordVerificationOutput(this.value, step, JSON.parse(output)); }
+    if (settled && step.kind === 'command' && exitCode !== undefined && output) {
+      if (executionGaps?.length) step.executionGaps = executionGaps.slice(0, 24).map(file => redactForLedger(file).slice(0, 512));
+      try { recordVerificationOutput(this.value, step, JSON.parse(output), exitCode); }
       catch { /* An unreadable result cannot supply passing test counts. */ }
     }
     Object.assign(step, { state: settled ? 'finished' : 'failed', exitCode, ...(proof && { path: proof.path, hash: proof.hash }) });
     if ((step.passedTests || step.checkConfirmed) && (!this.value.verificationCommand ||
       normalizeVerificationCommand(step.label) === this.value.verificationCommand)) {
       this.value.verification = { step: step.id, command: step.label, passes: step.passedTests };
+    }
+    if (supplemental && settled && step.kind === 'command' && exitCode === 0 && step.workspaceRevision && !step.verificationProblem) {
+      const prior = this.priorChecks.get(step);
+      const original = prior && this.value.steps.find(s => s.id === prior.step);
+      if (original && original.workspaceRevision === step.workspaceRevision && original.state === 'finished' &&
+          original.exitCode === 0 && !original.verificationProblem) {
+        step.supplementalTo = original.id;
+        this.value.verification = prior;
+      }
     }
     const previousRevision = this.value.planRevision?.current;
     if (settled && step.kind === 'edit' && this.value.planRevision && revisedPlan) this.value.planRevision.current = revisedPlan;
@@ -529,7 +587,12 @@ export class RunRecorder {
       delete step.rejectedEditFingerprint;
       delete step.exitCode;
       delete step.passedTests;
+      delete step.executionGaps;
+      delete step.supplementalTo;
       delete step.checkConfirmed;
+      delete step.failedBaseline;
+      delete step.repairedCases;
+      delete step.verificationProblem;
       if (this.value.verification?.step === step.id) delete this.value.verification;
       throw error;
     }
@@ -539,7 +602,7 @@ export class RunRecorder {
     if (!ok) return;
     if (this.value.verificationCommand && normalizeVerificationCommand(command) !== this.value.verificationCommand) return;
     const recent = this.value.steps.filter(step => step.kind !== 'read').at(-1);
-    if (recent?.kind !== 'command' || recent.state !== 'finished' || recent.exitCode !== 0
+    if (recent?.kind !== 'command' || recent.state !== 'finished' || recent.exitCode !== 0 || recent.verificationProblem
       || (this.value.planApproval === 'approved' && !recent.passedTests && !recent.checkConfirmed)
       || recent.label !== redactForLedger(command).slice(0, 400) || command.length > 400) return;
     this.value.verification = { step: recent.id, command: recent.label, passes: recent.passedTests ?? passes,
@@ -584,11 +647,11 @@ export class RunRecorder {
   }
 }
 
-async function checkFile(root: string, relative: string, expected: string): Promise<boolean> {
+export async function checkFile(root: string, relative: string, expected: string): Promise<boolean> {
   try {
     const canonical = await fsp.realpath(root);
     const target = await fsp.realpath(path.resolve(canonical, relative));
-    if (path.relative(canonical, target) !== relative) return false;
+    if (!target.startsWith(canonical + path.sep) || path.relative(canonical, target) !== relative) return false;
     const handle = await fsp.open(target, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
     try {
       const initial = await handle.stat();
@@ -634,7 +697,8 @@ export async function recoverVerification(file: string, checkpoint: RunCheckpoin
   }
   step.state = 'finished';
   step.exitCode = result.code;
-  if (result.code === 0) recordVerificationOutput(checkpoint, step, result);
+  recordVerificationOutput(checkpoint, step, result, result.code);
+  if (step.verificationProblem) return 'finished';
   const report = result.code === 0
     ? reportedNodeTests(step.label, JSON.stringify({ stdout: result.stdout, stderr: result.stderr }), checkpoint.root, checkpoint.root)
     : undefined;
@@ -656,7 +720,16 @@ export function retireVerification(file: string, checkpoint: RunCheckpoint): voi
 export async function reconcileRun(checkpoint: RunCheckpoint): Promise<{
   complete: boolean; note: string; resumable?: boolean; retry?: VerificationRetry;
 }> {
-  const lastEffect = checkpoint.steps.filter(step => step.kind !== 'read').at(-1);
+  const neverLaunched = (step: RunStep) => !checkpoint.stages && step.kind === 'command' && step.state === 'failed'
+    && step.notStarted === true && !step.job && !step.retryOf && step.exitCode === undefined;
+  const attempts = checkpoint.steps.filter(step => step.kind !== 'read');
+  const supplemental = (step: RunStep) => !checkpoint.stages && step.kind === 'command' && step.state === 'finished'
+    && !step.background && step.exitCode === 0 && !step.verificationProblem && !!step.workspaceRevision && !!step.supplementalTo
+    && checkpoint.verification?.step === step.supplementalTo && checkpoint.steps.some(previous =>
+      previous.id === step.supplementalTo && previous.kind === 'command' && previous.state === 'finished' &&
+      previous.exitCode === 0 && previous.workspaceRevision === step.workspaceRevision && !previous.verificationProblem);
+  const lastEffect = attempts.filter(step => !neverLaunched(step) && !supplemental(step)).at(-1);
+  const refusedLast = attempts.filter(step => !supplemental(step)).at(-1) !== lastEffect;
   if (lastEffect?.kind === 'command' && lastEffect.state === 'finished' && lastEffect.exitCode === 0
     && lastEffect.workspaceRevision !== undefined
     && (!lastEffect.workspaceRevision || await captureWorkspaceRevision(checkpoint.root) !== lastEffect.workspaceRevision)) {
@@ -670,17 +743,17 @@ export async function reconcileRun(checkpoint: RunCheckpoint): Promise<{
       const last = checkpoint.steps.filter(step => step.kind !== 'read').at(-1);
       const check = last && savedGeneralCheck(checkpoint, last);
       if (last && check && last.state === 'finished' && last.exitCode === 0 && !last.checkConfirmed && check.successLine) {
-        return { complete: false, note: `${last.label} exited with code 0. The approved output line ${JSON.stringify(check.successLine)} was not confirmed. Inspect the check in Review.` };
+        return { complete: false, note: `${last.label} exited with code 0. The approved output line ${JSON.stringify(check.successLine)} was not confirmed. Inspect the check in Tool calls.` };
       }
-      return { complete: false, note: 'A stage has an unconfirmed or failed effect. Inspect the recorded steps in Review.' };
+      return { complete: false, note: 'A stage has an unconfirmed or failed effect. Inspect the recorded steps in Tool calls.' };
     }
     const { effects, checks, pending } = progress;
     if (rejectedEditDrift(checkpoint.root, progress.rejectedEdits))
-      return { complete: false, note: 'A rejected edit target changed on disk. Inspect the current diff in Review.' };
+      return { complete: false, note: 'A rejected edit target changed on disk. Inspect the current diff in Git.' };
     const latestEdits = new Map(effects.flatMap(recordedEdits).map(edit => [edit.path, edit.hash]));
     for (const [file, hash] of latestEdits) {
       if (!await checkFile(checkpoint.root, file, hash))
-        return { complete: false, note: 'A completed stage edit changed on disk. Inspect the current diff in Review.' };
+        return { complete: false, note: 'A completed stage edit changed on disk. Inspect the current diff in Git.' };
     }
     const finished = checks.length;
     const done = checkpoint.stages.slice(0, finished).map((stage, index) => {
@@ -705,8 +778,8 @@ export async function reconcileRun(checkpoint: RunCheckpoint): Promise<{
   // effect. Recheck the fingerprint unless a later confirmed edit supersedes
   // it (the latest postimage is independently checked below).
   const rejected = new Map<string, string>();
-  for (const step of checkpoint.steps) {
-    if (step.kind === 'read') continue;
+  for (const step of attempts) {
+    if (neverLaunched(step) || supplemental(step)) continue;
     if (step.kind === 'edit' && step.state === 'failed') {
       const proofs = rejectedTargets(step);
       if (!proofs.length) return uncertain;
@@ -751,13 +824,29 @@ export async function reconcileRun(checkpoint: RunCheckpoint): Promise<{
     if (!await checkFile(checkpoint.root, file, hash))
       return { complete: false, note: 'A recorded edit could not be confirmed on disk. Review the current diff before continuing.' };
   }
+  if (refusedLast && (!lastEffect?.workspaceRevision || lastEffect.id !== checkpoint.verification?.step
+    || lastEffect.kind !== 'command' || lastEffect.exitCode !== 0 || lastEffect.verificationProblem)) {
+    return { complete: false, note: 'The last command did not start. No current check was confirmed.' };
+  }
   if (retry && (!checkpoint.repair || edits.size)) {
     return { complete: false, resumable: true, retry, note: 'The verification process stopped before finishing. Resume will retry the saved check.' };
+  }
+  // A later successful command is not a retry of an earlier failed check.
+  const pendingChecks = new Set<string>();
+  for (const step of effects) {
+    if (step.kind !== 'command' || !checkpointVerificationCommand(step.label)) continue;
+    const key = normalizeVerificationCommand(step.label);
+    if (step.exitCode || step.verificationProblem) pendingChecks.add(key);
+    else if (step.exitCode === 0) pendingChecks.delete(key);
+  }
+  if (pendingChecks.size) {
+    const status = relevant?.kind === 'command' && relevant.exitCode ? 'The last command exited with code ' + relevant.exitCode + '. ' : '';
+    return { complete: false, note: status + 'No successful retry was recorded for ' + [...pendingChecks].join(', ') + '.' };
   }
   const check = checkpoint.verification;
   if (checkpoint.verificationCommand && check && check.step === relevant?.id
     && normalizeVerificationCommand(check.command) !== checkpoint.verificationCommand) {
-    return { complete: false, note: 'The requested verification has no confirmed result. Open Review to inspect the recorded work.' };
+    return { complete: false, note: 'The requested verification has no confirmed result. Open Tool calls to inspect the recorded work.' };
   }
   if (lastEffect !== relevant || (checkpoint.repair && !edits.size) || (checkpoint.verify && (!check || check.step !== relevant?.id)) || !effects.length) {
     const saved = edits.size ? 'Saved edits match the files on disk.' : 'No completed edit was confirmed.';
@@ -768,9 +857,13 @@ export async function reconcileRun(checkpoint: RunCheckpoint): Promise<{
   }
   // Arbitrary commands alone cannot establish that the user's intent was achieved.
   if (!check || check.step !== relevant?.id) {
-    return { complete: false, note: 'The recorded effects are available in Review. A finished verification is needed to close this interrupted run.' };
+    return { complete: false, note: 'The recorded effects are available in Tool calls. A finished verification is needed to close this interrupted run.' };
   }
   const files = [...edits.keys()].map(file => redactForLedger(file)).join(', ');
-  const checked = check.passes ? `${check.passes} tests passed` : 'exit code 0';
-  return { complete: true, note: `Recovered the saved run. ${files ? `Confirmed the recorded changes in ${files}. ` : ''}The saved check ${check.command} reported ${checked}. Resume did not start or repeat any edits or commands.` };
+  const checked = check.passes ? `${check.passes} test${check.passes === 1 ? '' : 's'} passed` : 'exit code 0';
+  const gaps = relevant.executionGaps;
+  const scope = Array.isArray(gaps) && gaps.length
+    ? ` The check left code unexercised in ${gaps.slice(0, 5).join(', ')}${gaps.length > 5 ? ' and other edited files' : ''}.` : '';
+  const refused = refusedLast ? ' The later command did not start.' : '';
+  return { complete: !refusedLast, note: `Recovered the saved run. ${files ? `Confirmed the recorded changes in ${files}. ` : ''}The saved check ${check.command} reported ${checked}.${scope}${refused} Resume did not start or repeat any edits or commands.` };
 }

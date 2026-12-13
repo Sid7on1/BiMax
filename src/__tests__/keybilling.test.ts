@@ -63,3 +63,60 @@ describe('chatCompletion key billing', () => {
     expect(reports).toEqual([{ idx: 0, status: 200 }]);
   });
 });
+
+it('does not dispatch or bill an unreserved key after the bounded wait expires', async () => {
+  const { reports, manager } = keyManagerSpy();
+  manager.acquire = async () => ({ ...await manager.getNextKey(), waitTimeSecs: 10 });
+  const adapter = new LlmAdapter(manager);
+  const create = jest.fn();
+  (adapter as any).createClient = create;
+  await expect(adapter.chatCompletion([{ role: 'user', content: 'x' }])).rejects.toThrow('Retry in 10s');
+  expect(create).not.toHaveBeenCalled();
+  expect(reports).toEqual([]);
+});
+
+it.each([undefined, 7])('propagates the pool cooldown to the turn without overriding Retry-After %s', async delay => {
+  const { ApiKeyManager } = await import('../credits/api.key.manager');
+  const { MemoryKeyUsageStore } = await import('../credits/key.usage.ledger');
+  const pool = new ApiKeyManager(['first', 'second'].map(keyStr => ({
+    keyStr, provider: 'test', model: 'fixture', rpm: 2, baseURL: 'http://127.0.0.1:9',
+  })), { store: new MemoryKeyUsageStore() });
+  const adapter = new LlmAdapter(pool);
+  const error = Object.assign(new Error('rate limit'), {
+    status: 429, headers: delay === undefined ? {} : { 'retry-after': String(delay) },
+  });
+  const create = jest.fn(async () => { throw error; });
+  Object.assign(adapter, { createClient: () => ({ chat: { completions: { create } } }) });
+  const events = [];
+  for await (const event of adapter.chat([{ role: 'user', content: 'test' }], {})) events.push(event);
+  expect(events.at(-1)).toMatchObject({ type: 'error', status: 429, retryAfterSecs: delay ?? 30 });
+  expect(create).toHaveBeenCalledTimes(1);
+});
+
+it('does not spend a slot on model defaults or send a catalog request on a wait estimate', async () => {
+  const { ApiKeyManager } = await import('../credits/api.key.manager');
+  const { MemoryKeyUsageStore } = await import('../credits/key.usage.ledger');
+  const pool = new ApiKeyManager([{ keyStr: 'mock', model: 'fixture', rpm: 1 }], { store: new MemoryKeyUsageStore() });
+  const adapter = new LlmAdapter(pool);
+  const create = jest.fn();
+  Object.assign(adapter, { createClient: create });
+  expect(pool.servedDefault(new Set(['fixture']))).toBe('fixture');
+  expect((await pool.getNextKey()).waitTimeSecs).toBe(0);
+  expect(await adapter.listProviderModels()).toEqual([]);
+  expect(create).not.toHaveBeenCalled();
+});
+
+it('streaming exposes pool contention as a retryable pre-dispatch event, without billing or HTTP', async () => {
+  const { reports, manager } = keyManagerSpy();
+  manager.acquire = async () => ({ ...await manager.getNextKey(), waitTimeSecs: 15 });
+  const create = jest.fn();
+  const adapter = new LlmAdapter(manager);
+  Object.assign(adapter,{createClient:create});
+  const events = [];
+  for await (const event of adapter.chat([{role:'user',content:'test'}],{})) events.push(event);
+  expect(events).toEqual([expect.objectContaining({type:'error',kind:'transient',recoverable:true,capacityWait:true,retryAfterSecs:15})]);
+  expect(reports).toEqual([]);
+  expect(create).not.toHaveBeenCalled();
+  manager.allKeysAuthDead = () => true;
+  await expect(adapter.chat([{role:'user',content:'test'}],{}).next()).rejects.toThrow('unauthorized');
+});

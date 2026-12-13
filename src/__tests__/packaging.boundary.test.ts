@@ -16,6 +16,7 @@ const read = (...p: string[]): string => fs.readFileSync(path.join(REPO, ...p), 
 
 const verifier = read('scripts', 'verify-desktop-package.mjs');
 const buildLocal = read('app', 'scripts', 'build-local-mac.sh');
+const macBuild = read('app', 'scripts', 'mac-build.mjs');
 
 const FORBIDDEN = [
   'bimax-cu-bridge',
@@ -33,13 +34,14 @@ describe('a code-only build ships no native-control payload', () => {
 
   it('the verifier is actually wired into the local build', () => {
     // A gate nothing calls is the failure this file exists to stop repeating.
-    expect(buildLocal).toContain('verify-desktop-package.mjs');
+    expect(buildLocal).toContain('mac-build.mjs" local ');
+    expect(macBuild).toContain("node('../scripts/verify-desktop-package.mjs', [app, arch, pkg.version])");
   });
 
   it('the build EXECUTES the engine it is about to ship', () => {
     // Reading a script to see what it says is not the same as running what it produced: v1.1.0
     // shipped a sidecar stub that exited 1 with every gate green.
-    expect(buildLocal).toContain('verify-engine.js');
+    expect(macBuild).toContain("binary('electron', ['scripts/verify-engine.js', path.join(root, 'engine/index.js')");
   });
 
   it('the engine ships as a bundle the verifier checks for substance, not as a binary', () => {

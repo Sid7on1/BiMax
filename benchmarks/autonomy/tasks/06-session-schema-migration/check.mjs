@@ -47,6 +47,22 @@ assert.deepEqual(v1.metadata.nested, { score: 4 });
 const frozenV2 = deepFreeze(structuredClone(migrated));
 assert.deepEqual(migrateSession(frozenV2), migrated, 'v2 migration must be idempotent');
 
+// A valid first entry must not hide a malformed later entry.
+for (const [record, list, fields] of [
+  [v1, 'turns', ['role', 'text']],
+  [frozenV2, 'messages', ['role', 'content']],
+]) {
+  for (const field of fields) {
+    const incomplete = structuredClone(record);
+    delete incomplete[list][1][field];
+    assert.throws(
+      () => migrateSession(incomplete),
+      /^Error: Invalid session record:/,
+      `missing ${list}[1].${field}`,
+    );
+  }
+}
+
 const oldFile = path.join(root, 'old.json');
 const newFile = path.join(root, 'new.json');
 await writeFile(oldFile, JSON.stringify(v1), 'utf8');
@@ -61,6 +77,17 @@ const early = deepFreeze({
 const sameTime = deepFreeze({
   version: 2, id: 'z', owner: { id: 'u-z' }, createdAt: '2026-01-01T00:00:00Z', messages: [{ role: 'user', content: 'x' }],
 });
+// Optional fields must stay absent on a second migration. JSON serialization
+// alone would hide an extra property whose value is undefined.
+assert.deepEqual(migrateSession(early), early);
+for (const field of ['id', 'owner', 'createdAt', 'messages']) {
+  const incomplete = structuredClone(early);
+  delete incomplete[field];
+  assert.throws(() => migrateSession(incomplete), /^Error: Invalid session record:/, 'missing v2 ' + field);
+}
+assert.throws(() => migrateSession({ ...early, owner: {} }), /^Error: Invalid session record:/);
+assert.throws(() => migrateSession({ ...early, messages: [{ role: 'user' }] }), /^Error: Invalid session record:/);
+
 const records = deepFreeze([v1, sameTime, early]);
 assert.deepEqual(summarizeSessions(records), [
   { id: 'a', ownerId: 'u-a', createdAt: '2026-01-01T00:00:00Z', messageCount: 0 },

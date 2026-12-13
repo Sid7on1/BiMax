@@ -2686,7 +2686,7 @@ app.whenReady().then(async () => {
   const handoffIsIdle = ({ root, source }: HandoffTarget) => !threads.list().some(chat =>
     ['starting', 'working', 'needs-you'].includes(chat.status) && [root, source].some(folder =>
       insideFolder(folder, chat.root) || insideFolder(chat.root, folder)));
-  const unavailableHandoff = { ok: false as const, error: 'Open Review in the isolated chat to hand off its changes.' };
+  const unavailableHandoff = { ok: false as const, error: 'Open Git in the isolated chat to hand off its changes.' };
   const busyHandoff = { ok: false as const, error: 'Finish or stop the active work in both checkouts before handing off changes.' };
   const staleHandoff = { ok: false as const, error: 'This preview is out of date. Review a fresh diff before applying.' };
   secureHandle<HandoffResult<HandoffPreview>>('review:handoff-preview', unavailableHandoff, async (_event, threadId) => {
@@ -2808,7 +2808,7 @@ app.whenReady().then(async () => {
           return { ok: true };
         }
         const note = receipt === 'unconfirmed-after-restart'
-          ? 'The Mac restarted before Bimax could confirm the verification result. Open Review to inspect the saved work.'
+          ? 'The Mac restarted before Bimax could confirm the verification result. Open Tool calls to inspect the saved work.'
           : adopted ? result.note.replace('The saved check', 'The interrupted verification finished. The saved check') : result.note;
         if (!threads.settleRecoveredRun(id, runId, result.complete, note, adopted ? recoveredReview(id, checkpoint, threads.get(id).state.review) : undefined))
           throw new Error('Bimax could not save the recovery result yet. Try again shortly.');

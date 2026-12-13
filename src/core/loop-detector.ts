@@ -18,6 +18,7 @@ export interface LoopSignal {
 
 interface CallRecord {
   tool: string;
+  revision?: string;
   argsHash: string;
   resultHash: string;
   /**
@@ -89,10 +90,11 @@ export class LoopDetector {
    *   it, a light heuristic on the result text is used as a fallback so the error-thrashing detector
    *   still has a signal. Defaults to that heuristic when omitted, keeping older call sites working.
    */
-  record(toolName: string, argsJson: string, resultText: string, isError?: boolean, readRevision?: string): LoopSignal | null {
+  record(toolName: string, argsJson: string, resultText: string, isError?: boolean, revision?: string): LoopSignal | null {
     this.totalCalls++;
-    // Only trust revision evidence from the file tool, never a model-supplied field.
-    const argsHash = sha256Short(JSON.stringify([toolName, canonicalArgs(argsJson), readRevision]));
+    // Only trusted read/check identities. Retesting a repair is progress even
+    // when the invocation and the failing assertion are identical.
+    const argsHash = sha256Short(JSON.stringify([toolName, canonicalArgs(argsJson), revision]));
     const resultHash = sha256Short(resultText);
     const failed = isError ?? /^(tool error|error:|failed to|tool .* not found)/i.test((resultText || '').trimStart());
     // A host-provided visual tool can repeat the same action legitimately while successive frames
@@ -106,7 +108,7 @@ export class LoopDetector {
       if (hasFrameProgressEvidence) progressHash = sha256Short(String(parsed.frameHash));
     } catch { /* ordinary text result */ }
 
-    this.history.push({ tool: toolName, argsHash, resultHash, progressHash, isError: failed });
+    this.history.push({ tool: toolName, revision, argsHash, resultHash, progressHash, isError: failed });
     // Keep a rolling window — only the last 20 calls matter for pattern matching
     if (this.history.length > 20) this.history.shift();
 
@@ -139,7 +141,7 @@ export class LoopDetector {
     // failing call, and cooled down so a genuine retry-with-fix isn't punished. This catches the common
     // "edit fails to match → tweak → fails again → tweak …" spiral that used to eat 5–10 turns.
     if (failed) {
-      const errorsForTool = this.history.filter(c => c.tool === toolName && c.isError).length;
+      const errorsForTool = this.history.filter(c => c.tool === toolName && c.isError && c.revision === revision).length;
       const severity: 'soft' | 'hard' | null =
         errorsForTool >= ERROR_HARD_THRESHOLD ? 'hard' :
         errorsForTool >= ERROR_SOFT_THRESHOLD ? 'soft' : null;

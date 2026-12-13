@@ -86,3 +86,17 @@ describe('normalizeProviderErrorResponse', () => {
     expect(await normalizeProviderErrorResponse(response)).toBe(response);
   });
 });
+
+it('keeps throttling distinct from message text and reads fetch and HTTP-date retry deadlines', () => {
+  const now = jest.spyOn(Date, 'now').mockReturnValue(1700000000000);
+  try {
+    const error = { status: 429, message: 'timeout: maximum context length' };
+    expect(classifyStreamError({ ...error, headers: new Headers({ 'Retry-After': '12.5' }) }))
+      .toMatchObject({ status: 429, kind: 'transient', retryAfterSecs: 12.5 });
+    expect(classifyStreamError({ ...error, headers: { 'Retry-After': new Date(Date.now() + 75000).toUTCString() } })
+      .retryAfterSecs).toBe(75);
+    for (const invalid of ['2seconds', '-1', 'Infinity', '']) {
+      expect(classifyStreamError({ ...error, headers: { 'retry-after': invalid } }).retryAfterSecs).toBeUndefined();
+    }
+  } finally { now.mockRestore(); }
+});

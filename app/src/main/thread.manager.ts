@@ -644,6 +644,10 @@ export class ThreadManager {
     if (msg.t === 'ready') this.engineReady(r);
     if (msg.t === 'request') msg = this.holdApproval(id, r, msg);
     if (msg.t === 'event') {
+      if (msg.name === 'request_closed' && r.state.request) {
+        const closed = (msg.args[0] as { id?: number } | null)?.id;
+        if (closed === r.state.request.id && r.pending.delete(closed)) r.summary.status = 'working';
+      }
       this.noteTurnSignals(r, msg);
       this.noteWakes(id, r, msg);
       this.noteFolderEvents(r, msg);
@@ -923,9 +927,15 @@ export class ThreadManager {
   send(id: string, msg: any): void {
     const r = this.records.get(id);
     if (!r) throw new Error('Thread not found');
-    if (msg.t === 'controls' && (!r.engine || !r.ready)) {
-      r.pendingControls = { ...r.pendingControls, ...msg };
-      return;
+    if (msg.t === 'controls') {
+      const { reconsiderId, approvalToken, ...controls } = msg;
+      if (!r.engine || !r.ready) {
+        r.pendingControls = { ...r.pendingControls, ...controls };
+        return;
+      }
+      const pending = r.state.request?.id === reconsiderId ? r.pending.get(reconsiderId) : undefined;
+      msg = controls.autonomy === 'auto' && pending && pending.token === approvalToken
+        ? { ...controls, reconsiderId } : controls;
     }
     if (msg.t === 'input' && !msg.text.trim().startsWith('/')) { this.submit(id, msg.text, msg.text, false); return; }
     // Publish accepted composer words from main so every view receives the queue identity.

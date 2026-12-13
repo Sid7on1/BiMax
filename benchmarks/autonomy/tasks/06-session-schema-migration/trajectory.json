@@ -8,7 +8,7 @@
     "args": {
       "path": "src/migrator.mjs",
       "oldString": "  if (record.version === 2) return record;",
-      "newString": "  if (record.version === 2) return structuredClone(record);"
+      "newString": "  if (record.version === 2) {\n    if (!record.id || !record.owner?.id || !record.createdAt || !Array.isArray(record.messages) ||\n        record.messages.some(message => !message?.role || typeof message.content !== 'string')) {\n      invalid('missing required v2 fields');\n    }\n    return structuredClone(record);\n  }"
     }
   },
   {
@@ -17,7 +17,7 @@
     "args": {
       "path": "src/migrator.mjs",
       "oldString": "  // BUG: this mutates the caller and discards metadata while translating the schema.\n  record.version = 2;\n  record.owner = { id: record.user };\n  record.createdAt = record.startedAt;\n  record.messages = record.turns.map(turn => ({ role: turn.role, content: turn.text }));\n  record.metadata = {};\n  delete record.user;\n  delete record.startedAt;\n  delete record.turns;\n  return record;",
-      "newString": "  const { user, startedAt, turns, ...rest } = structuredClone(record);\n  return {\n    ...rest,\n    version: 2,\n    owner: { id: user },\n    createdAt: startedAt,\n    messages: turns.map(({ text, ...turn }) => ({ ...turn, content: text })),\n  };"
+      "newString": "  if (record.turns.some(turn => !turn?.role || typeof turn.text !== 'string')) {\n    invalid('missing required turn fields');\n  }\n  const { user, startedAt, turns, ...rest } = structuredClone(record);\n  return {\n    ...rest,\n    version: 2,\n    owner: { id: user },\n    createdAt: startedAt,\n    messages: turns.map(({ text, ...turn }) => ({ ...turn, content: text })),\n  };"
     }
   },
   { "expectLastToolContains": "Edited src/migrator.mjs", "tool": "ReadFileTool", "args": { "path": "src/summary.mjs" } },

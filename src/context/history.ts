@@ -28,6 +28,13 @@ export function activeHumanMessages(messages: readonly Message[]): Message[] {
   return active.reverse();
 }
 
+/** The task and its corrections, without injected attachments or previous tasks. */
+export function activeRequestText(messages: readonly Message[], order: 'chronological' | 'newest-first' = 'chronological'): string {
+  const active = activeHumanMessages(messages);
+  if (order === 'newest-first') active.reverse();
+  return active.map(m => m.humanText ?? contentToText(m.content)).join('\n');
+}
+
 /**
  * Retain a recent non-system suffix, its complete leading tool exchange, and the full active request.
  * The request can precede many tool rounds: preserving all work since it would defeat compaction.
@@ -51,4 +58,34 @@ export function retainRecentHistory(messages: readonly Message[], count: number)
   }
   const tail = history.slice(start);
   return [...activeHumanMessages(history).filter(message => !tail.includes(message)), ...tail];
+}
+
+// Project only the current request. Never cache command executions or erase
+// receipts. The first identical, visible result stays inline, so dropping it
+// in a later compaction automatically brings the next copy back in full.
+export function shareCommandOutput(messages: Message[]): Message[] {
+  const seen = new Map<string, string>();
+  let projected = messages;
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (isHumanRequest(m)) seen.clear();
+    const result = m.commandResult;
+    if (m.role !== 'tool' || !m.tool_call_id || result?.exitCode !== 0 || result.running ||
+        result.failedToStart || result.stale || result.verificationProblem || result.unexercisedFiles) continue;
+    const text = m.content;
+    if (typeof text !== 'string' || !text.startsWith('<untrusted source="shell: ') || !text.endsWith('\n</untrusted>')) continue;
+    const start = text.indexOf('\n') + 1;
+    const body = text.slice(start);
+    const prior = seen.get(body);
+    if (!prior) {
+      seen.set(body, m.tool_call_id);
+      continue;
+    }
+    if (prior === m.tool_call_id || /[<>]/.test(prior)) continue;
+    const reference = JSON.stringify({exitCode: result.exitCode, sameDisplayedResultAs: prior}) + '\n</untrusted>';
+    if (reference.length >= body.length) continue;
+    if (projected === messages) projected = messages.slice();
+    projected[i] = { ...m, content: text.slice(0, start) + reference };
+  }
+  return projected;
 }

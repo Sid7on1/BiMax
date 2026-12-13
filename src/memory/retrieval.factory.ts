@@ -1,3 +1,4 @@
+import type { RetrievalWait } from './retrieval.credentials';
 import { RemoteEmbeddingBackend, type EmbeddingCredentials } from './embeddings';
 import { ChainedReranker, RemoteReranker } from './rerank';
 import { LocalReranker } from './local.rerank';
@@ -6,7 +7,7 @@ import { VectorStore, type VectorStoreOptions } from './vector.store';
 
 export interface MemoryRetrievalOptions {
   /** Embedding and reranking destinations are separate policies, shared by host and workers. */
-  resolveChat: () => Promise<EmbeddingCredentials | null>;
+  resolveChat: () => Promise<EmbeddingCredentials | RetrievalWait | null>;
   settings?: MemoryModelSettings;
   localRerank?: boolean;
   store?: VectorStoreOptions;
@@ -26,7 +27,8 @@ export function createMemoryRetrieval(options: MemoryRetrievalOptions) {
     statusId: 'reranking',
     resolve: async () => {
       const credentials = await options.resolveChat();
-      return credentials ? { ...credentials, rerankURL: rerankURLFor(credentials.baseURL) } : null;
+      if (!credentials || 'waitTimeSecs' in credentials) return credentials;
+      return { ...credentials, rerankURL: rerankURLFor(credentials.baseURL) };
     },
     model: settings.rerankModel,
   });

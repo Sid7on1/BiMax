@@ -37,7 +37,7 @@ type PageId = 'general' | 'providers' | 'model' | 'usage' | 'voice' | 'environme
 interface Page { id: PageId; label: string; icon: React.ReactNode; subtitle: string; items: Item[] }
 
 const SPENDING_ITEMS: Item[] = [
-  { key: 'spendDailyCapUsd', label: 'Daily spending cap', desc: 'Maximum daily model spend on this Mac in US dollars. Zero disables the cap. Leave blank for the $5 default.', control: { kind: 'number', min: 0, step: 1, placeholder: '$5 default', emptyUnset: true } },
+  { key: 'spendDailyCapUsd', label: 'Daily spending cap', desc: 'Maximum daily model spend on this Mac in US dollars. Zero disables the cap. Leave blank to use the environment setting, if any.', control: { kind: 'number', min: 0, step: 1, placeholder: 'Off by default', emptyUnset: true } },
   { key: 'spendTaskShareUsd', label: 'Daily spending cap per task', desc: 'Maximum daily model spend for one task in US dollars. Zero disables this cap.', control: { kind: 'number', min: 0, step: 0.5, placeholder: '0', emptyUnset: true } },
 ];
 
@@ -132,11 +132,12 @@ const SEARCH_TERMS: Partial<Record<PageId, string>> = {
 export function SettingsDialog({
   open, onClose, onOpenModels, onOpenProviders, phase9, configGet, configSet, catalogGet,
   appearance, onAppearance, account, quickShortcut, quickShortcutAvailable = true,
-  notices = [], capabilityNotices = [], engineAvailable = true, startAtUsage = false, projectRoot = '',
+  notices = [], capabilityNotices = [], engineAvailable = true, startAtUsage = false, startAtSupport = false, projectRoot = '',
 }: {
   projectRoot?: string;
   engineAvailable?: boolean;
   startAtUsage?: boolean;
+  startAtSupport?: boolean;
   account?: AccountUser;
   quickShortcut?: string;
   quickShortcutAvailable?: boolean;
@@ -179,13 +180,13 @@ export function SettingsDialog({
   }, [projectRoot, engineAvailable]);
 
   useLayoutEffect(() => {
-    if (open && startAtUsage) {
-      setPage('usage');
+    if (open && (startAtUsage || startAtSupport)) {
+      setPage(startAtSupport ? 'support' : 'usage');
       setSearch('');
       setShowMedia(false);
       setTarget(undefined);
     }
-  }, [open, startAtUsage]);
+  }, [open, startAtUsage, startAtSupport]);
 
   useLayoutEffect(() => {
     if (!target) return;
@@ -195,8 +196,12 @@ export function SettingsDialog({
   }, [page, target]);
 
   useEffect(() => {
-    if (!open) return;
-    if(!engineAvailable){setCfg({});setUnsupported(true);return;}
+    if (!open) return undefined;
+    if (!engineAvailable) {
+      setCfg({});
+      setUnsupported(true);
+      return undefined;
+    }
     let current=true;
     setCfg(null); setUnsupported(false);
     void configGet().then((value) => {
@@ -400,7 +405,7 @@ export function SettingsDialog({
           </div>
           <div className="settings-nav-groups">
             {NAV_GROUPS.map(group => (
-              <button key={group.label} type="button" className="settings-nav-item"
+              <button key={group.label} type="button" className="settings-nav-item" data-category={group.pages[0]}
                 aria-current={!q && group === currentGroup ? 'true' : undefined}
                 onClick={() => showPage(group === currentGroup ? page : group.pages[0])}>
                 <span aria-hidden>{PAGES.find(entry => entry.id === group.pages[0])?.icon}</span>
@@ -412,7 +417,7 @@ export function SettingsDialog({
 
         <div className="settings-content">
           <header className="settings-heading">
-            <span className="settings-page-icon" aria-hidden>{q ? <Search size={21} /> : currentPage.icon}</span>
+            <span className="settings-page-icon" data-category={currentGroup?.pages[0]} aria-hidden>{q ? <Search size={21} /> : currentPage.icon}</span>
             <div className="min-w-0 flex-1">
               <DialogTitle>{q ? 'Search results' : currentPage.label}</DialogTitle>
               <p>{q ? `Matches for “${search.trim()}”` : currentPage.subtitle}</p>

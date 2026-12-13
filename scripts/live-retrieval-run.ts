@@ -9,6 +9,7 @@
  * and exits non-zero unless expected files are in top-3, dense+rerank actually ran, active-space
  * coverage is complete, and the meaning margin clears its floor. Keys and source text are omitted.
  */
+import { reserveRetrieval } from '../src/memory/retrieval.credentials';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -20,7 +21,7 @@ import { buildKeyPool } from '../src/engine/provider';
 import { CodeIndex } from '../src/memory/code.index';
 import { RemoteEmbeddingBackend, dot } from '../src/memory/embeddings';
 import { RemoteReranker } from '../src/memory/rerank';
-import { resolveMemorySettings, rerankURLFor } from '../src/memory/settings';
+import { resolveMemorySettings } from '../src/memory/settings';
 
 const MIN_MARGIN = 0.05;
 const SOURCE_ROOT = path.resolve(__dirname, '..');
@@ -67,12 +68,7 @@ async function main(): Promise<void> {
 
   const settings = resolveMemorySettings();
   const manager = new ApiKeyManager(keys);
-  const resolveKey = async () => {
-    const key = await manager.getNextKey();
-    if (!key.keyStr) return null;
-    const baseURL = key.baseURL || 'https://integrate.api.nvidia.com/v1';
-    return { apiKey: key.keyStr, baseURL, rerankURL: rerankURLFor(baseURL) };
-  };
+  const resolveKey = () => reserveRetrieval(manager);
   const embeddings = new RemoteEmbeddingBackend({
     resolve: resolveKey,
     model: settings.embeddingModel,

@@ -1,3 +1,6 @@
+import { RunRecorder, readRunCheckpoint } from '../core/run.checkpoint';
+import { AgentLoop } from '../core/agent.loop';
+import { ToolRegistry } from '../tools/tool.registry';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -22,6 +25,50 @@ describe('OutcomeTool', () => {
     manager.shutdown();
     __setOutcomeManager(null);
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('returns a recoverable rejection for finish after an invalid definition', async () => {
+    const tool = createOutcomeTool(governor);
+    const reportOutcome = jest.fn();
+    await tool.execute({ action: 'define', objective: 'Task', criteria: [] }, { reportOutcome });
+    await tool.execute({ action: 'finish', finish_status: 'verified' }, { reportOutcome });
+    expect(reportOutcome).toHaveBeenCalledTimes(2);
+    for (const [outcome] of reportOutcome.mock.calls) expect(outcome).toMatchObject({ status: 'error', errorClass: 'invalid_args' });
+    expect(manager.current()).toBeNull();
+    expect(manager.wasTouchedThisTurn()).toBe(false);
+    expect(await tool.execute({ action: 'status' })).toMatch(/No outcome contract/);
+  });
+
+  it('keeps the checkpoint usable when finish follows a rejected definition', async () => {
+    const root = fs.realpathSync(dir);
+    const file = path.join(root, 'run.json');
+    const run = new RunRecorder(file, { version: 1, id: 'recovery', root, title: 'Recovery',
+      status: 'running', repair: false, verify: true, steps: [] });
+    const registry = new ToolRegistry();
+    registry.register(createOutcomeTool(governor));
+    const attempts = [
+      { action: 'define', objective: 'Task', criteria: [{ description: 'Check', verification: 'invalid' }] },
+      { action: 'finish' },
+      { action: 'finish', finish_status: 'verified' },
+      { action: 'status' },
+    ];
+    let call = 0;
+    const loop = new AgentLoop({
+      async *chat() {
+        if (call < attempts.length) {
+          yield { type: 'tool_call', id: 'attempt-' + call, name: 'OutcomeTool', args: JSON.stringify(attempts[call++]) };
+        } else yield { type: 'token', text: 'No verified outcome.' };
+        yield { type: 'done' };
+      },
+    }, registry, null!);
+    await run.within(async () => {
+      for await (const part of loop.execute([{ role: 'user', content: 'Task' }], 'sys', { maxIterations: 6 })) void part;
+    });
+    const saved = readRunCheckpoint(file, root)!;
+    expect(saved.steps.some(step => step.state === 'started')).toBe(false);
+    expect(saved.steps.at(-1)).toMatchObject({ tool: 'OutcomeTool', state: 'finished' });
+    expect(loop.messages.at(-1)?.content).toContain('No verified outcome');
+    expect(manager.current()).toBeNull();
   });
 
   it('refuses verified finish until real evidence satisfies the contract', async () => {

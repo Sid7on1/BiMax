@@ -1,5 +1,6 @@
 import { execFileSync } from 'child_process';
 import path from 'node:path';
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { isSovereign } from '../security/sovereign';
 
 // B3 — optional OS isolation for BashTool. We wrap commands in the platform's OS sandbox with a
@@ -117,6 +118,20 @@ export function buildOfflineProfile(cwd: string): string {
   ].join('\n');
 }
 
+/** Routine checks get no project write access and no network. Only the engine's
+ * own fresh coverage directory may be writable. Never fall back to a bare shell. */
+export function offlineCheckArgv(command: string, coverage?: string): string[] {
+  if (!process.env.BIMAX_THREAD_ROOT || floorRoot() || sandboxBackend() !== 'seatbelt')
+    throw new Error('The read-only check sandbox is unavailable.');
+  const profile = [
+    '(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)',
+    '(deny appleevent-send)',
+    '(allow file-write* (literal "/dev/null"))',
+    ...(coverage ? [`(allow file-write* (subpath ${JSON.stringify(coverage)}))`] : []),
+  ].join('\n');
+  return ['-p', profile, '/bin/sh', '-c', command];
+}
+
 function isolatedProjectProfile(cwd: string, ipc?: string): string {
   const scratch = path.join(path.dirname(cwd), 'scratch');
   const privateIPC = ipc && !isSovereign() && !floorRoot() && path.dirname(ipc) === scratch &&
@@ -215,17 +230,56 @@ export function buildFloorProfile(root: string): string {
 // only what a build/test toolchain needs to function.
 const FLOOR_ENV_ALLOWLIST = ['PATH', 'HOME', 'SHELL', 'TMPDIR', 'LANG', 'LC_ALL', 'TERM', 'USER', 'LOGNAME'];
 
+// Finder can put a different Node ahead of Homebrew. Only prefer a matching
+// installation already on PATH. Never evaluate or source a project version file.
+function projectNodePath(root: string, search: string): string {
+  try {
+    const file = path.join(root, '.nvmrc');
+    const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    let value: string;
+    try {
+      if (!fstatSync(fd).isFile()) return search;
+      const bytes = Buffer.alloc(65);
+      const length = readSync(fd, bytes);
+      if (length > 64) return search;
+      value = bytes.toString('utf8', 0, length).trim();
+    } finally { closeSync(fd); }
+    const pin = /^v?(\d+(?:\.\d+){0,2})$/.exec(value)?.[1];
+    if (!pin) return search;
+    const dirs = search.split(path.delimiter);
+    for (const dir of dirs) {
+      if (dir !== '/opt/homebrew/bin' && dir !== '/usr/local/bin') continue;
+      const prefix = path.dirname(dir);
+      let binary: string;
+      try { binary = realpathSync(path.join(dir, 'node')); } catch { continue; }
+      const version = /^node(?:@\d+)?\/(\d+\.\d+\.\d+)(?:_\d+)?\/bin\/node$/
+        .exec(path.relative(path.join(prefix, 'Cellar'), binary))?.[1];
+      if (version === pin || version?.startsWith(pin + '.')) {
+        // Only the versioned Node bin, never an entire reordered Homebrew PATH.
+        return path.dirname(binary) + path.delimiter + search;
+      }
+    }
+  } catch { /* Missing or unusable pin: keep the inherited toolchain. */ }
+  return search;
+}
+
 export function floorChildEnv(): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};
   for (const k of FLOOR_ENV_ALLOWLIST) {
     if (process.env[k] !== undefined) out[k] = process.env[k];
   }
+  if (process.platform === 'darwin' && process.env.BIMAX_THREAD_ROOT && out.PATH)
+    out.PATH = projectNodePath(process.env.BIMAX_THREAD_ROOT, out.PATH);
   if (process.env.BIMAX_ISOLATED_PROJECT === '1' && process.env.BIMAX_THREAD_ROOT) {
     out.TMPDIR = path.join(path.dirname(process.env.BIMAX_THREAD_ROOT), 'scratch');
     // The sandbox already denies network access. Fail fast instead of waiting
     // for registry retries, and keep npm's cache writes inside the checkout owner.
     out.npm_config_offline = 'true';
     out.npm_config_cache = path.join(out.TMPDIR, 'npm-cache');
+  } else if (floorRoot() && sandboxAvailable()) {
+    // Autonomous workers also run without network. Let npm report missing
+    // packages directly instead of exhausting a command timeout on retries.
+    out.npm_config_offline = 'true';
   }
   return out;
 }

@@ -3,6 +3,8 @@ import { waitWithSignal } from '../utils/request.deadline';
 import { Mutex } from 'async-mutex';
 import { KeyUsage, KeyUsageStore, RPM_WINDOW_MS, keyId, resolveKeyUsageStore } from './key.usage.ledger';
 
+export const MAX_KEY_WAIT_MS = 120_000;
+
 export interface KeyConfig {
   keyStr: string;
   model?: string;
@@ -58,6 +60,8 @@ export class ApiKeyManager {
   private readonly store: KeyUsageStore;
   private readonly clock: () => number;
   private readonly preferredKeyId?: string;
+  // Optional aggregate ceiling for keys sharing a quota. Per-key limits still apply.
+  private readonly poolRpm = Math.floor(Number(process.env.BIMAX_POOL_RPM));
 
   private readonly KEY_COOLDOWN_BASE = 2.0;
   private readonly KEY_COOLDOWN_MAX = 60.0;
@@ -133,10 +137,14 @@ export class ApiKeyManager {
 
       const nowMs = this.clock();
       let pickedIdx = -1;
+      let poolReady = nowMs;
       let seen = new Map<string, KeyUsage>();
       const choose = (usage: Map<string, KeyUsage>): string | null => {
         seen = usage;
-        pickedIdx = this.choose(usage, nowMs, options.exclude);
+        // Compute spacing inside the ledger lock. Concurrent workers must not
+        // wake together and each claim a different key for the same slot.
+        poolReady = this.poolReadyAt(usage, nowMs);
+        pickedIdx = poolReady > nowMs ? -1 : this.choose(usage, nowMs, options.exclude);
         return pickedIdx >= 0 ? this.keyStates[pickedIdx].id : null;
       };
       try {
@@ -167,7 +175,7 @@ export class ApiKeyManager {
         if (freeAt < soonest) { soonest = freeAt; soonIdx = idx; }
       }
       const s = this.keyStates[soonIdx];
-      return { keyStr: s.keyStr, model: s.model || null, baseURL: s.baseURL || null, provider: s.provider || null, idx: soonIdx, waitTimeSecs: Math.max(0, (soonest - nowMs) / 1000) };
+      return { keyStr: s.keyStr, model: s.model || null, baseURL: s.baseURL || null, provider: s.provider || null, idx: soonIdx, waitTimeSecs: (Math.max(poolReady, soonest) - nowMs) / 1000 };
     });
   }
 
@@ -177,8 +185,7 @@ export class ApiKeyManager {
    * not necessarily the one to use (another engine may have taken it, or a faster one freed).
    *
    * Stops waiting early when every key has failed authentication: that can never clear by itself.
-   * Past the budget it returns the soonest key anyway and lets the provider answer, so a
-   * misconfigured limit can slow a turn but never wedge it.
+   * Past the budget the returned key is only a wait estimate, never permission to dispatch.
    */
   public async acquire(options: {
     maxWaitMs?: number;
@@ -187,7 +194,7 @@ export class ApiKeyManager {
     onWait?: (waitSecs: number) => void;
   } = {}): Promise<KeyResult> {
     options.signal?.throwIfAborted();
-    const maxWaitMs = options.maxWaitMs ?? 120_000;
+    const maxWaitMs = options.maxWaitMs ?? MAX_KEY_WAIT_MS;
     const sleep = options.sleep ?? (options.signal
       ? (ms: number) => waitWithSignal(ms, options.signal!)
       : (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
@@ -248,6 +255,41 @@ export class ApiKeyManager {
     return bestIdx;
   }
 
+  /**
+   * The active provider pool shares one start schedule. Healthy keys retain
+   * burst capacity unless an aggregate rate was requested. During cooldown,
+   * spread starts over the remaining configured capacity. The rolling per-key
+   * checks below still enforce individual limits, even on a preferred worker.
+   */
+  private poolReadyAt(usage: Map<string, KeyUsage>, now: number): number {
+    let last = -Infinity;
+    for (const key of this.keyStates) {
+      last = Math.max(last, usage.get(key.id)?.starts.at(-1) ?? -Infinity, key.local_starts.at(-1) ?? -Infinity);
+    }
+    return last + this.poolSpacingMs(now, usage);
+  }
+
+  private poolSpacingMs(now: number, usage?: Map<string, KeyUsage>): number {
+    let cooling = false;
+    let availableRpm = 0;
+    for (const key of this.keyStates) {
+      const entry = usage?.get(key.id);
+      if ((entry?.cooldownUntil ?? 0) > now || key.cooldown_until * 1000 > now) {
+        cooling = true;
+      } else {
+        availableRpm += key.rpm && key.rpm > 0 ? key.rpm : Infinity;
+      }
+    }
+    const ceiling = this.poolRpm > 0 ? this.poolRpm : Infinity;
+    const rpm = cooling && availableRpm > 0 ? Math.min(ceiling, availableRpm) : ceiling;
+    return Math.ceil(RPM_WINDOW_MS / rpm);
+  }
+
+  /** Read configuration without consuming a request slot. */
+  public servedDefault(served: ReadonlySet<string>): string | undefined {
+    return this.keyStates.find(key => key.model && served.has(key.model))?.model;
+  }
+
   /** Epoch ms at which this key next becomes usable. */
   private freeAt(state: KeyState, u: KeyUsage | undefined, nowMs: number): number {
     let at = Math.max(nowMs, state.cooldown_until * 1000, u?.cooldownUntil ?? 0);
@@ -268,47 +310,57 @@ export class ApiKeyManager {
     try { this.store.cooldown(s.id, untilSecs * 1000, this.clock()); } catch { /* local cooldown still applies */ }
   }
 
-  public reportKeyResult(idx: number, status: number, retryAfterSecs: number | null = null): void {
+  public reportKeyResult(idx: number, status: number, retryAfterSecs: number | null = null): number | undefined {
     const now = this.clock() / 1000;
     const s = this.keyStates[idx];
-    if (!s) return;
+    if (!s) return undefined;
 
     // Status 0 = the failure was LOCAL (DNS, socket, connect) — the provider never saw the
     // request, so the key is not to blame. Neutral: no health counters, no cooldown. Billing
     // the machine's network to the key is how one blip snowballed into a benched pool.
-    if (status === 0) return;
+    if (status === 0) return undefined;
 
     if (status >= 200 && status < 300) {
       s.total_ok++;
       s.consecutive_429 = 0;
       s.consecutive_403 = 0;
       s.consecutive_401 = 0;
-      s.cooldown_until = 0.0;
-      return;
+      // A concurrent request can succeed while the provider is still asking us to wait.
+      if (s.cooldown_until <= now) s.cooldown_until = 0;
+      return undefined;
     }
 
     s.total_fail++;
 
     if (status === 429) {
       s.consecutive_429++;
-      const cooldown = retryAfterSecs ?? Math.min(this.KEY_COOLDOWN_BASE * Math.pow(2, s.consecutive_429 - 1), this.KEY_COOLDOWN_MAX);
+      // Without a server deadline, space retries by at least one slot of this key's
+      // configured rate. Otherwise retries consume the whole rolling window in a burst.
+      const slot = s.rpm && s.rpm > 0 ? RPM_WINDOW_MS / 1000 / s.rpm : 0;
+      const backoff = Math.min(this.KEY_COOLDOWN_BASE * Math.pow(2, s.consecutive_429 - 1), this.KEY_COOLDOWN_MAX);
+      const cooldown = retryAfterSecs ?? Math.max(slot, backoff);
       const jitter = Math.random() * this.KEY_COOLDOWN_JITTER;
-      s.cooldown_until = now + cooldown + jitter;
+      s.cooldown_until = Math.max(s.cooldown_until, now + cooldown + jitter);
       this.shareCooldown(s, s.cooldown_until);
       Logger.warn(`[ApiKeyManager] KEY #${idx + 1} (${s.label || s.provider || '?'}) -> 429 cooldown ${cooldown.toFixed(1)}s`);
+      // A server deadline applies to the turn. A locally estimated per-key
+      // slot applies only to that key. Recheck the shared pool on wake.
+      const spacing = this.poolSpacingMs(now * 1000) / 1000;
+      return retryAfterSecs ?? (spacing > 0 ? Math.min(cooldown, Math.max(backoff, spacing)) : cooldown);
     } else if (status === 403) {
       s.consecutive_403++;
-      s.cooldown_until = now + 2.0;
+      s.cooldown_until = Math.max(s.cooldown_until, now + 2.0);
     } else if (status === 401) {
       s.consecutive_401++;
-      s.cooldown_until = now + 5.0;
+      s.cooldown_until = Math.max(s.cooldown_until, now + 5.0);
     } else if (status === 408) {
-      s.cooldown_until = now + 2.0;
+      s.cooldown_until = Math.max(s.cooldown_until, now + 2.0);
     } else if (status === 502 || status === 504) {
-      s.cooldown_until = now + 2.0;
+      s.cooldown_until = Math.max(s.cooldown_until, now + 2.0);
     } else if (status >= 500) {
-      s.cooldown_until = now + 3.0;
+      s.cooldown_until = Math.max(s.cooldown_until, now + 3.0);
     }
+    return undefined;
   }
 
   /**
