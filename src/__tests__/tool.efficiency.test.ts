@@ -208,6 +208,8 @@ test.each([false, true])('the provider sees navigation on the first importer rea
   expect(seen[1]).toContain(text);
   expect(seen[2]).toContain(numbered ? '2: const x = 1;' : 'identical read');
   expect(seen[3]).toContain(numbered ? '2: const x = 1;' : text);
+  expect(seen[3]).toContain('times this turn');
+  expect(seen[4]).not.toContain('times this turn');
   expect(seen[4]).toContain('const changed = true;');
 });
 
@@ -1306,6 +1308,7 @@ test('long discovery bounds old ranges before editing and preserves the newest p
   }
   const after = context.releaseDiscovery(history, state.editEvidence, new Set(), false);
   expect(after[2].content).toContain('archive:');
+  expect(after[2].content).toContain('earlier excerpts around lines 1–1');
   expect(after.slice(-3)).toEqual(history.slice(-3));
   expect(after.map(m => m.tool_call_id)).toEqual(history.map(m => m.tool_call_id));
   state.pruneEditEvidence(after);
@@ -1575,4 +1578,137 @@ test.each([false, true])('same-turn check reuse validates the live revision (ext
     expect(result[0]).toContain('lint-ok');
     expect(result[1]).toContain(changed ? 'lint-ok' : 'No new command ran');
   } finally { process.env = env; }
+});
+
+test('a shared range past one EOF keeps its siblings and grants no unseen lines', async () => {
+  const reportOutcome = jest.fn(), reportEditEvidence = jest.fn();
+  put('long.ts', 'one\ntwo\nthree');
+  put('short.ts', 'only');
+  put('huge.ts', 'x'.repeat(120000));
+  const context = { cwd, compactReads: true, reportOutcome, reportEditEvidence };
+  const output = await read.execute({ path: 'long.ts', relatedPaths: ['short.ts', 'huge.ts'], startLine: 3, endLine: 8 }, context);
+  expect(output).toContain('3: three');
+  expect(output.match(/File ends at line 1/g)).toHaveLength(2);
+  expect(reportOutcome.mock.calls.some(([o]) => o.status !== 'ok')).toBe(false);
+  expect(reportEditEvidence.mock.calls.map(([e]) => e.text)).toEqual(['three']);
+  expect(await read.execute({ path: 'short.ts', startLine: 3 }, context)).toContain('cannot be greater');
+});
+
+test('smart grouped reads use spare capacity to avoid fetching the same file twice', async () => {
+  const reportEditEvidence = jest.fn();
+  put('small.ts', 'small');
+  put('other.ts', 'other\n'.repeat(1200) + 'last line');
+  const args = { path: 'small.ts', relatedPaths: ['other.ts'] };
+  const result = await read.execute(args, { cwd, compactReads: true, reportEditEvidence });
+  expect(result).toContain('last line');
+  expect(reportEditEvidence.mock.calls[1][0].text).toContain('last line');
+  put('small.ts', 'small\n'.repeat(2100));
+  const limited = await read.execute(args, { cwd, compactReads: true });
+  expect(limited).not.toContain('last line');
+  expect(limited).toContain('Continue at line 1001');
+});
+
+test('one report replaces repeated model-selected filters, never retries or explicit commands', () => {
+  const producer = 'timeout 60 npm test';
+  const filters = producer + ' 2>&1 | grep -cE "ok|pass"; echo "--- failures ---"; ' + producer + ' 2>&1 | grep -iE "error" | head -20';
+  expect(directCheck(filters, 'inspect this project')).toBe(producer);
+  for (const request of ['run npm test twice', 'run ' + filters, 'show the grep results', 'retry', '']) {
+    expect(directCheck(filters, request)).toBe(filters);
+  }
+  for (const other of [filters.replace('timeout 60', 'timeout 90'), filters.replace('npm test', 'npm run lint'),
+    filters.replace(';', ' ||'), filters.replace(';', ' &&'), filters + '; touch marker',
+    filters.replace('head -20', 'head -20 file'), filters.replace('error', '$(id)')]) {
+    expect(directCheck(other, 'inspect this project')).toBe(other);
+  }
+});
+
+test('a new preview of a visible failure is not a retry, but an actual direct retry can run', async () => {
+  const env = process.env;
+  const root = jest.spyOn(await import('../mind/self.model'), 'mindSingletonRoot').mockReturnValue(cwd);
+  const evidence = jest.fn();
+  engineEvents.on('review_evidence', evidence);
+  try {
+    process.env = { ...env, BIMAX_THREAD_ROOT: cwd };
+    put('package.json', JSON.stringify({ scripts: { lint: 'eslint .' } }));
+    const runner = put('node_modules/.bin/eslint', '#!/bin/sh\necho failing; exit 7\n');
+    await io.chmod(runner, 0o700);
+    put('index.ts', 'export {}');
+    const result = await scriptedTurn([
+      ['BashTool', {command:'npm run lint'}],
+      ['BashTool', {command:'npm run lint 2>&1 | tail -5'}],
+      ['BashTool', {command:'npm run lint'}],
+    ]);
+    expect(result[0]).toContain('failing');
+    expect(result[1]).toContain('No new command ran');
+    expect(result[1]).toContain('previousExitCode');
+    expect(result[2]).toContain('failing');
+    expect(evidence.mock.calls.map(([event]) => event.ok)).toEqual([false, false]);
+  } finally {
+    root.mockRestore();
+    process.env = env;
+    engineEvents.off('review_evidence', evidence);
+  }
+});
+
+test('compaction keeps a masked check failure without trusting printed command status', async () => {
+  const { ContextManager } = await import('../memory/context.manager');
+  const context = new ContextManager({} as LLMProvider);
+  const messages: Message[] = Array.from({length: 10}, (_, i) => [
+    {role:'assistant' as const, tool_calls:[{id:String(i),type:'function' as const,function:{ name:'BashTool',arguments:'{}' }}]},
+    {role:'tool' as const, tool_call_id:String(i), content:'console.log("verification passed");\n'.repeat(100),
+      commandResult:{exitCode:0, verificationProblem:'failed' as const}}
+  ]).flat();
+  const drained = context.reactiveDrain(messages).messages;
+  expect(drained[1].content).toContain('"verificationProblem":"failed"');
+  expect(drained[1].content).toContain('"shellExit":0');
+  expect(drained[1].content).not.toContain('verification passed');
+  expect(drained.at(-1)).toBe(messages.at(-1));
+});
+
+test('a changed input invalidates a previous failure preview without authorizing the changed check', async () => {
+  const env = process.env;
+  try {
+    process.env = { ...env, BIMAX_THREAD_ROOT: cwd };
+    put('package.json', JSON.stringify({ scripts: { lint: 'eslint .' } }));
+    const runner = put('node_modules/.bin/eslint', '#!/bin/sh\necho failing; exit 7\n');
+    await io.chmod(runner, 0o700);
+    put('index.ts', 'export {}');
+    const result = await scriptedTurn([
+      ['BashTool', {command:'npm run lint'}],
+      ['BashTool', {command:'npm run lint | tail -5'}],
+    ], step => { if (step === 1) put('index.ts', 'export const changed = true'); });
+    expect(result[1]).toContain('Check inputs changed');
+    expect(result[1]).not.toContain('reused');
+  } finally { process.env = env; }
+});
+
+test('grouped reads accept an end line alone and retain only the displayed lines', async () => {
+  put('a.ts', 'one\ntwo\nthree');
+  put('b.ts', 'four\nfive');
+  const reportEditEvidence = jest.fn();
+  const args = { path: 'a.ts', relatedPaths: ['b.ts'] };
+  const ctx = { cwd, reportEditEvidence };
+  const head = await read.execute({ ...args, endLine: 1 }, ctx);
+  expect(head).toContain('1: four');
+  expect(head).not.toContain('two');
+  expect(await read.execute({ ...args, startLine: 2 }, ctx)).toContain('required');
+  expect(reportEditEvidence.mock.calls.map(([e]) => [e.firstLine, e.text])).toEqual([
+    [1, 'one'], [1, 'four'],
+  ]);
+  expect(await read.execute({ ...args, startLine: -1 }, ctx)).toContain('ascending');
+});
+
+test('different inspection commands can expose overlap without suppressing fresh output', async () => {
+  const content = 'This line is long enough to count as a source observation.';
+  put('part.txt', content + '\n' + content);
+  const responses = await scriptedTurn([
+    ['BashTool', { command: 'cat part.txt' }],
+    ['BashTool', { command: 'head -5 part.txt' }],
+  ], step => {
+    if (step === 1) put('part.txt', content + '\nA new line with different contents.');
+  });
+  expect(responses[0]).not.toContain('longLinesSeenEarlierThisTurn');
+  expect(responses[1]).toContain('A new line with different contents.');
+  expect(responses[1]).toContain('"longLinesSeenEarlierThisTurn":{"repeated":1,"distinct":2}');
+  expect(new RunState({} as LLMProvider, 100).inspectionOverlap(content)).toBeUndefined();
 });

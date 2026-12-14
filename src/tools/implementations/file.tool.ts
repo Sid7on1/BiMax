@@ -28,7 +28,7 @@ const PREVIEW_CHARS = 16_000;
 // Bound the working set even for single-line bundles. Keep hashing the original bytes
 // when an exact excerpt needs edit evidence, without retaining the rest or copying it to disk.
 async function readLargeExcerpt(file: string, start: number, end: number, numbered: boolean,
-  context?: EditEvidenceSink & { signal?: AbortSignal }) {
+  context?: EditEvidenceSink & { signal?: AbortSignal; groupedRange?: boolean }) {
   const hash = context?.reportEditEvidence ? crypto.createHash('sha256') : undefined;
   const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
   let line = 1;
@@ -63,6 +63,7 @@ async function readLargeExcerpt(file: string, start: number, end: number, number
     }
     if (clipped || (done && !hash)) break;
   }
+  if (context?.groupedRange && start > line) return emptyRange(start, line);
   if (start > Math.min(end, line)) return outcomeError('invalid_args', `Error: startLine (${start}) cannot be greater than endLine (${Math.min(end, line)}).`);
   if (clipped) return text + '\n[Preview clipped. Use a narrower line range or GrepTool to locate specific text.]';
   if (!done) text += decoder.decode();
@@ -136,9 +137,15 @@ async function readSnapshot(file: string, stamp: string, signal?: AbortSignal, p
   finally { pending.delete(key); }
 }
 
+// A valid shared range may start beyond EOF in just one member.
+// Return its actual bound and no excerpt. Never substitute another range.
+function emptyRange(start: number, lines: number): string {
+  return '[No lines from ' + start + '. File ends at line ' + lines + '.]';
+}
+
 const singleFileReader = (governor: IGovernor) => buildTool({
   name: 'ReadFileTool',
-  description: 'Read one file or a group of up to four small files. For a group, startLine and endLine together select the same numbered range in each file. Prefer the source that owns the behavior over generated output.',
+  description: 'Read one file or a group of up to four small files. For grouped excerpts specify endLine. The optional startLine defaults to 1. Prefer the source that owns the behavior over generated output.',
   isDestructive: false, // Read-only
   workflowReadOnly: true,
   isConcurrencySafe: true,
@@ -224,6 +231,7 @@ const singleFileReader = (governor: IGovernor) => buildTool({
         return content;
       }
       const { text, error } = sliceLineRange(content, startLine, endLine);
+      if (error && context?.groupedRange && startLine) return emptyRange(startLine, content.split('\n').length);
       if (error) return outcomeError('invalid_args', `Error: ${error}`);
       const sliced = text ?? '';
       fileStateCache.set(fullPath, mtime, sliced, startLine, endLine, { stamp, fileHash });
@@ -257,10 +265,10 @@ export function createReadFileTool(governor: IGovernor) {
       if (!Array.isArray(args.relatedPaths) || args.relatedPaths.length > 3 ||
           context?.workflowEvidence || context?.workflowReuse)
         return reject('Read up to four small files together. Use individual calls for workflow reads.');
-      const { startLine, endLine } = args;
-      const ranged = startLine !== undefined || endLine !== undefined;
-      if (ranged && (!Number.isSafeInteger(startLine) || !Number.isSafeInteger(endLine) || startLine < 1 || endLine < startLine))
-        return reject('Both startLine and endLine are required in ascending order for grouped excerpts.');
+      const { startLine = args.endLine === undefined ? undefined : 1, endLine } = args;
+      const ranged = startLine !== undefined;
+      if (ranged && (!Number.isSafeInteger(startLine) || startLine < 1 || !Number.isSafeInteger(endLine) || endLine < startLine))
+        return reject('An endLine is required for grouped excerpts. Use positive line numbers in ascending order.');
       const files = [args.path, ...args.relatedPaths];
       if (files.some(f => typeof f !== 'string' || !f.trim() || f.length > 1024 || /[\r\n\0]/.test(f)) ||
           new Set(files.map(f => resolvePath(f, context?.cwd || process.cwd()))).size !== files.length)
@@ -275,7 +283,7 @@ export function createReadFileTool(governor: IGovernor) {
         const excerpts: import('../edit.evidence').EditEvidence[] = [];
         let outcome: TypedOutcome | undefined;
         const value = guide ?? await single.execute({ path: file, ...(ranged && { startLine, endLine }) }, {
-          ...context,
+          ...context, groupedRange: ranged && files.length > 1,
           reportOutcome: (result: TypedOutcome) => {
             outcome = result;
             if (result.status === 'blocked' || result.status === 'rejected') blocked = true;
@@ -283,9 +291,7 @@ export function createReadFileTool(governor: IGovernor) {
           reportEditEvidence: (excerpt: import('../edit.evidence').EditEvidence) => excerpts.push(excerpt),
         });
         const content = String(value);
-        const limited = content.length > limit;
-        const shown = limited ? content.slice(0, limit) : content;
-        return { outcome, excerpts, limited, shown };
+        return { outcome, excerpts, content };
       };
       const results = await runWithConcurrencyLimit(files, context?.readConcurrency ?? 1, file => {
         if (!context?.runInSlot) return read(file);
@@ -303,16 +309,25 @@ export function createReadFileTool(governor: IGovernor) {
         (results.includes(undefined) ? outcomeError('interrupted', 'Related read interrupted.') : undefined) ??
         failures.find(o => o.errorClass !== 'not_found') ?? failures[0];
       if (failure) context?.reportOutcome?.(failure);
+      // If the whole group fits in one smart preview, a fixed per-file
+      // slice only forces another lookup. Keep the explicit range limits.
+      const fits = context?.compactReads && !ranged && !failure && results.reduce(
+        (size, result, i) => size + files[i].length + 12 + (result?.content.length ?? 0), 0) <= PREVIEW_CHARS;
       return results.map((result, index) => {
         const header = '--- ' + files[index] + ' ---\n';
         if (!result) return header + '[Read skipped]';
-        const { shown, limited, excerpts } = result;
+        const { content, excerpts } = result;
+        const limited = !fits && content.length > limit;
+        const shown = limited ? content.slice(0, limit) : content;
         if (!failure || failure.errorClass === 'not_found') for (const excerpt of excerpts) {
           const visible = ranged ? shown.replace(/^\d+: /gm, '') : shown;
           if (visible.includes(excerpt.text)) context?.reportEditEvidence?.(excerpt);
           else if (limited && visible && excerpt.text.startsWith(visible)) context?.reportEditEvidence?.({ ...excerpt, text: visible });
         }
-        return header + shown + (limited ? '\n[Preview only. Use a line range for more.]' : '');
+        if (!limited) return header + shown;
+        const preview = !ranged && shown.startsWith('[Large file:') ? shown.slice(shown.indexOf('\n\n') + 2) : shown;
+        const next = (startLine ?? 1) + preview.split('\n').length - 1;
+        return header + shown + '\n[Preview only. Last line may be partial. Continue at line ' + next + '.]';
       }).join('\n\n');
     },
   };

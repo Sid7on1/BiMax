@@ -513,7 +513,7 @@ export class AgentLoop {
       switch (tier) {
         case 0: {
           action = 'draining old tool results';
-          const drained = this.contextManager.reactiveDrain(this.messages);
+          const drained = this.contextManager.reactiveDrain(this.messages, st.editEvidence, true);
           recoveredMessages = drained.messages;
           transformChanged = drained.changed;
           break;
@@ -962,6 +962,7 @@ export class AgentLoop {
         if (tc.name === 'BashTool' && typeof args.command === 'string') {
           const invocation = projectInvocation(args.command, cwd, request);
           const command = args.background ? invocation : directCheck(invocation, request, cwd);
+          if (command !== invocation && invocation.includes('|') && !command.includes('|')) state.displayChecks.add(tc);
           if (command !== args.command) tc.args = JSON.stringify({ ...args, command });
         } else if (tc.name === 'EditFileTool') {
           try {

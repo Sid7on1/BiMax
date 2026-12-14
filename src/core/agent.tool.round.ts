@@ -20,11 +20,12 @@ import { checkToolArgs, argsViolationMessage } from '../tools/args.validate';
 import { canonicalToolArgs, describeJsonError, type CanonicalToolArgsOptions } from './tool.args';
 import { batchSlots, planToolBatches, runWithConcurrencyLimit, maxParallelToolCalls } from './tool.schedule';
 import { LoopDetector, LoopSignal } from './loop-detector';
+import { isOfflineInspection } from '../tools/shell.readonly';
 import { reportedNodeTests } from '../mind/outcome.sensor';
 import { observeToolOutcome } from './tool.outcome.observers';
 import { RunState, type RoundState } from './agent.run.state';
 import type { ToolProgress } from '../protocol/protocol';
-import { offlineProjectCheck, traceShellChecks } from '../tools/shell.checks';
+import { directProducer, offlineProjectCheck, traceShellChecks } from '../tools/shell.checks';
 import { captureWorkspaceRevision } from '../review/workspace.revision';
 import { reviewGeneration } from '../review/review.generation';
 import { normalizePatchArguments } from '../tools/edit.arguments';
@@ -384,6 +385,7 @@ async function executeToolCall(
       !context?.workflowEvidence && !options?.focusedRepair && !options?.requireTool &&
       tool.name === 'BashTool' && cwd === process.env.BIMAX_THREAD_ROOT && typeof argsObj.command === 'string';
     const remember = (command: string, revision: string, generation: number, ok: boolean) => {
+      st.failedReports.delete(command);
       if (ok && generation === reviewGeneration()) st.passedChecks.set(command, { revision, generation });
       else st.passedChecks.delete(command);
     };
@@ -391,6 +393,21 @@ async function executeToolCall(
       const producers = traceShellChecks(argsObj.command, true)?.commands ?? [argsObj.command];
       if (producers.length === 1 && !humanText.includes(producers[0])) {
         const command = producers[0];
+        // A different preview of a failure isn't a new verification. Refer
+        // only to a visible direct report, never to a stale or filtered one.
+        // A direct retry still goes through the normal failed-input guard.
+        const failed = st.failedReports.get(command);
+        if (failed && st.displayChecks.has(tc) && !argsObj.background &&
+            host.messages.some(m => m.role === 'tool' && m.tool_call_id === failed.id &&
+              m.commandResult?.exitCode === failed.exit && typeof m.content === 'string' &&
+              st.resultHash(m) === failed.hash) &&
+            failed.revision === await captureWorkspaceRevision(cwd, signal) &&
+            failed.generation === reviewGeneration() && st.failedReports.get(command) === failed) {
+          signal?.throwIfAborted();
+          return { ...finish(JSON.stringify({ command, reused: true, previousExitCode: failed.exit,
+            detail: 'Earlier check failed on this revision. Its report is above. No new command ran.' }),
+            false, undefined, true), redirected: true };
+        }
         const prior = st.passedChecks.get(command);
         if (prior && prior.revision === await captureWorkspaceRevision(cwd, signal) &&
             prior.generation === reviewGeneration() && st.passedChecks.get(command) === prior) {
@@ -440,6 +457,8 @@ async function executeToolCall(
     if (excerpts.length && (!isError || partialRead) && !signal?.aborted) {
       // A targeted read may already be present in a wider numbered range.
       // Compare complete lines and the same revision, never the disk cache alone.
+      const visits = toolContext.compactReads && !isReplayActive() && tool.name === 'ReadFileTool' && !isError
+        ? excerpts.map(e => st.observeRead(e)) : [];
       let repeated = false;
       let contained = false;
       let shared: { lines: number; id: string; hash: string } | undefined;
@@ -455,7 +474,8 @@ async function executeToolCall(
           // A diff can authorize a follow-up edit, but it does not show
           // the current file at the line offsets requested for inspection.
           if (!prior?.resultHash || prior.visibleDiff || prior.resultHash !== st.resultHash(m)) continue;
-          repeated = prior.text === read.text && (m.content === fenced || m.content.startsWith(body + '\n\nSource navigation'));
+          repeated = prior.text === read.text && (m.content === fenced || m.content.startsWith(body + '\n\nSource navigation') ||
+            m.content.startsWith(body + '\n\n[Same excerpt at this revision returned '));
           contained = ranged && prior.text.includes(read.text) && m.content.includes('\n' + resultStr + '\n');
           // An unnumbered file does not answer a later line-number query.
           // Suppress only a range already displayed with those exact offsets.
@@ -509,6 +529,11 @@ async function executeToolCall(
           excerpts[0] = { ...read, firstLine: firstLine + shared.lines, text: suffix.replace(/^\d+: /gm, '') };
           excerpts.push({ ...read, lineage: [{ id: shared.id, hash: shared.hash }] });
         }
+        // After compaction supply the real bytes again. A previous visit
+        // is a progress signal only, never a substitute for current source.
+        if (!shared && visits.length === 1 && visits[0] > 1 && !argsObj.relatedPaths) {
+          readResult = resultStr + '\n\n[Same excerpt at this revision returned ' + visits[0] + ' times this turn.]';
+        }
         st.editEvidence.set(tc.id, excerpts);
         while (st.editEvidence.size > 64) st.editEvidence.delete(st.editEvidence.keys().next().value!);
         if (!isReplayActive() && (tool.name === 'ReadFileTool' || tool.name === 'GrepTool')) {
@@ -528,9 +553,16 @@ async function executeToolCall(
     if (ordinaryCheck && typed?.workspaceRevision && typed.verificationGeneration !== undefined &&
         !isError && !signal?.aborted && typed.exitCode !== undefined) {
       for (const receipt of typed.shellChecks ?? [{ command: argsObj.command, exitCode: typed.exitCode }]) {
-        if (offlineProjectCheck(receipt.command))
-          remember(receipt.command, typed.workspaceRevision, typed.verificationGeneration,
-            receipt.exitCode === 0 && typed.exitCode === 0 && !typed.verificationProblem);
+        if (!offlineProjectCheck(receipt.command)) continue;
+        remember(receipt.command, typed.workspaceRevision, typed.verificationGeneration,
+          receipt.exitCode === 0 && typed.exitCode === 0 && !typed.verificationProblem);
+        if (typed.exitCode === receipt.exitCode && receipt.exitCode > 0 && receipt.exitCode < 124 &&
+            !resultStr.includes('[truncated middle]') && directProducer(argsObj.command) === receipt.command &&
+            typed.verificationGeneration === reviewGeneration()) {
+          st.failedReports.set(receipt.command, { revision: typed.workspaceRevision,
+            generation: typed.verificationGeneration, id: tc.id, exit: receipt.exitCode,
+            hash: hashFileText(fenceUntrusted(tc.name, tc.args, resultStr, tool.outputSource)) });
+        }
       }
     }
     check?.record(typed?.exitCode, typed?.verificationOutput ?? resultStr);
@@ -594,6 +626,15 @@ async function executeToolCall(
           }
         } catch { /* Optional source context must never invalidate a completed check. */ }
       }
+    }
+    if (!isError && toolContext.compactReads && !isReplayActive() && st.discovery === 'reading' &&
+        !readResult && tool.name === 'BashTool' && typed?.exitCode === 0 && !typed.verificationProblem &&
+        !typed.shellChecks?.length && !argsObj.background && isOfflineInspection(argsObj.command)) {
+      try {
+        const payload = JSON.parse(resultStr);
+        const overlap = typeof payload.stdout === 'string' && st.inspectionOverlap(payload.stdout);
+        if (overlap) readResult = JSON.stringify({ ...payload, longLinesSeenEarlierThisTurn: overlap });
+      } catch { /* Keep the original result if it has no structured stdout. */ }
     }
     const modelResult = checkpoint?.approvedCompactRepair && (step?.passedTests || step?.checkConfirmed)
       ? JSON.stringify({ exitCode: 0, passed: step.passedTests, detail: 'Stage check verified. Continue with the next approved stage if pending.' })

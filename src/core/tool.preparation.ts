@@ -4,13 +4,13 @@ import { hashFileText } from '../memory/file-state-cache';
 import type { EditEvidence } from '../tools/edit.evidence';
 import { shieldEdit } from '../tools/syntax.check';
 import { checkpointVerificationCommand } from './run.verification';
-import { isShellCheck } from '../tools/shell.checks';
+import { isShellCheck, singleReport } from '../tools/shell.checks';
 
 // A model often asks the shell to truncate a compiler report. The foreground
 // tool already bounds output without losing the producer's exit code. Only
 // simplify unrequested display formatting before recording or approval.
 export function directCheck(command: string, request: string, cwd?: string): string {
-  const proposed = withoutDisplayFilter(command, request);
+  const proposed = withoutDisplayFilter(singleReport(command, request), request);
   // Keep one command identity for admission, approval, retries and receipts.
   // A literal change to the current directory is redundant. Preserve explicit
   // user commands, real directory changes and any additional shell syntax.

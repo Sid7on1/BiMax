@@ -283,3 +283,69 @@ test('an opaque runner needs the same disposable snapshot for its single retry',
   retry.record(1, 'interrupted');
   expect(await (await attempt()).beforeLaunch('revision-a')).toBeDefined();
 });
+
+test('only literal display filters, inspection ranges and known timed checks qualify for offline execution', async () => {
+  const { offlineProjectCheck, needsCheckWorkspace } = await import('../tools/shell.checks');
+  const { isOfflineInspection } = await import('../tools/shell.readonly');
+  for (const cmd of ['echo "=== suite ==="; timeout 600 npm test 2>&1 | tail -45',
+    'timeout 90s npm test 2>&1 | grep -cE "PASS|ok"', 'timeout 1m npm run typecheck']) {
+    expect(offlineProjectCheck(cmd)).toBe(true);
+    expect(needsCheckWorkspace(cmd)).toBe(true);
+  }
+  expect(isOfflineInspection("find . -name '*.ts' | sed 's|/[^/]*$||' | sort | uniq -c")).toBe(true);
+  expect(isOfflineInspection("cat lines | sed 's|/src/.*||;s|/test/.*||'")).toBe(true);
+  for (const cmd of ["sed 's|x||w out'", "sed 's|x||e'", "sed 's|x||;w out'", "sed 's|x||' file",
+    "sed 's|x||' >out", 'timeout 1 npm run deploy', 'timeout --signal=KILL 2 npm test', 'echo "$(id)"; npm test',
+    'echo "a"; npm test; rm -f a', 'echo "a"; timeout 2 npm test > output', 'echo "label"; timeout 5 bash -c "npm test"',
+    "sed -n '1,3w x' file", "sed -n '1p' -i file", 'sort | uniq -c out', 'uniq -c >file', 'echo "header"; git push']) {
+    expect(offlineProjectCheck(cmd)).toBe(false);
+    expect(isOfflineInspection(cmd)).toBe(false);
+  }
+});
+
+(process.platform === 'darwin' ? test : test.skip)('automatic inspection and timed checks stay offline and Ask mode still prompts', async () => {
+  const { createBashTool } = await import('../tools/implementations/bash.tool');
+  const governor = new Governor({ emit: jest.fn() } as any);
+  const ask = jest.spyOn(GlobalPrompter, 'ask').mockResolvedValue('Deny');
+  const shell = createBashTool(governor);
+  fs.writeFileSync(path.join(root,'lines'), 'first\nlast\nlast\n');
+  fs.writeFileSync(path.join(root,'package.json'), JSON.stringify({ scripts: { test: 'node test.cjs' } }));
+  fs.writeFileSync(path.join(root,'test.cjs'), `
+    const fs = require('node:fs'), assert = require('node:assert');
+    fs.writeFileSync('copy-output', 'private');
+    assert.throws(() => fs.writeFileSync(${JSON.stringify(path.join(root,'outside'))}, 'no'), /EPERM|EACCES/);
+    console.log('offline check'); process.exitCode = 7;
+  `);
+  const check = 'echo "=== suite ==="; timeout 60 npm test 2>&1 | tail -10';
+  const inspect = "echo 'header'; sed -n '2,3p' lines | sort | uniq -c";
+  const run = (command: string) => shell.execute({command}, {cwd:root});
+  governor.mode = 'auto';
+  expect(await run(inspect)).toContain('2 last');
+  expect(JSON.parse(await run(check))).toMatchObject({ stdout: expect.stringContaining('offline check'),
+    exitCode: 0, verificationProblem: 'failed', checks: [{command:'npm test', exitCode:7}] });
+  expect(fs.existsSync(path.join(root,'copy-output'))).toBe(false);
+  expect(fs.existsSync(path.join(root,'outside'))).toBe(false);
+  expect(ask).not.toHaveBeenCalled();
+  governor.mode = 'interactive';
+  await expect(run(check)).rejects.toThrow('declined');
+  await expect(run(inspect)).rejects.toThrow('declined');
+}, 20000);
+
+test('an arrow inside a literal grep pattern is data only in offline inspection', async () => {
+  const { isOfflineInspection, isApprovalReadOnlyShellCommand } = await import('../tools/shell.readonly');
+  const search = 'grep -n "function \\|const .*=.*=>" src/index.ts';
+  expect(isOfflineInspection('echo "symbols"; ' + search + " | sed -n '1,40p'")).toBe(true);
+  expect(isApprovalReadOnlyShellCommand(search)).toBe(false);
+  for (const command of [search + ' > out', search + '; touch out', search + ' | sh',
+    'grep -n "$(touch out) =>" src', 'grep -n "a =>" src && rm file', 'grep -n "a =>" src 2>out']) {
+    expect(isOfflineInspection(command)).toBe(false);
+  }
+});
+
+test('only literal stdin column filters are allowed for offline inspection', async () => {
+  const { isOfflineInspection } = await import('../tools/shell.readonly');
+  expect(isOfflineInspection('grep -nE "a|b" notes.md | cut -c1-120 | head -30')).toBe(true);
+  expect(isOfflineInspection("cat notes.md | sed 's/|//g' | sort | uniq -c")).toBe(true);
+  for (const cmd of ["sed 's/|//w out'", "sed 's/|//e'", "sed 's/|//g' -i file", 'cut -c1-40 >file',
+    'cut -c1-20 --output-delimiter=$(touch out)', 'cut -c1-20; rm file']) expect(isOfflineInspection(cmd)).toBe(false);
+});

@@ -48,6 +48,14 @@ function offlineProducer(text: string): boolean {
     /^(?:npm|pnpm|yarn) run (?:check|lint|typecheck)$/.test(text));
 }
 
+// A timeout changes the deadline, not the producer. Never accept timeout
+// options, shell expansions or another executable in place of a known check.
+const deadline = /^timeout +[1-9]\d{0,5}[smh]? +/;
+export function directProducer(command: string): string {
+  return command.replace(deadline, '');
+}
+const heading = /^echo +"[\w =:.-]*"$/;
+
 export function offlineProjectCheck(command: string): boolean {
   if (offlineProducer(command.trim())) return true;
   const parts = segments(command.startsWith('(') && command.endsWith(')') ? command.slice(1, -1) : command);
@@ -57,11 +65,32 @@ export function offlineProjectCheck(command: string): boolean {
     const part = parts[i];
     if (parts[i - 1] === '|') {
       if (!/^(?:head|tail) +-(?:n +)?[1-9]\d{0,4}$/.test(part) &&
-          !/^grep +-[iEvF]+ +(?:"[^"$`\\]*"|'[^']*')$/.test(part)) return false;
-    } else if (offlineProducer(part.replace(/ +2>&1$/, ''))) checks++;
-    else if (!checks || !/^echo +"[\w =:.-]*"$/.test(part)) return false;
+          !/^grep +-[ciEvF]+ +(?:"[^"$`\\]*"|'[^']*')$/.test(part)) return false;
+    } else if (offlineProducer(directProducer(part).replace(/ +2>&1$/, ''))) checks++;
+    else if (!heading.test(part) || (!checks && parts[i + 1] !== ';' && parts[i + 1] !== '&&')) return false;
   }
   return checks > 0 && !!traceShellChecks(command, true);
+}
+
+// Two independent display pipelines over the same check can use one full
+// report. Only discard labels and display filters. Explicit commands, retry
+// conditionals, different deadlines and mixed producers stay intact.
+export function singleReport(command: string, request: string): string {
+  if (!request || !command.includes(';') || !command.includes('|') ||
+      /[|;]|\b(?:head|tail|grep|filter|echo|repeat|rerun|twice|retry)\b/i.test(request) ||
+      !offlineProjectCheck(command)) return command;
+  const parts = segments(command);
+  if (!parts || parts.includes('||') || parts.includes('&&')) return command;
+  let producer: string | undefined;
+  let count = 0;
+  for (let i = 0; i < parts.length; i += 2) {
+    if (parts[i - 1] === '|' || heading.test(parts[i])) continue;
+    const plain = parts[i].replace(/ +2>&1$/, '');
+    if (parts[i + 1] !== '|' || (producer && producer !== plain)) return command;
+    producer = plain;
+    count++;
+  }
+  return producer && (count > 1 || heading.test(parts[0])) && !request.includes(directProducer(producer)) ? producer : command;
 }
 
 /** Only package checks and project scripts need writable build outputs. */

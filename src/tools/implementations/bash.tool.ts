@@ -173,7 +173,7 @@ async function runForeground(command: string, sandbox: string[] | null,
 
 export const createBashTool = (governor: IGovernor) => buildTool({
   name: 'BashTool',
-  description: `Executes a bash command and returns stdout/stderr.
+  description: `Run a command or direct check. Output and exit status are captured. For inspection prefer grouped ReadFileTool or GrepTool. Shell loops, substitutions and find -exec require approval.
 
 Runs in the agent's current working directory (changeable via ChangeDirectoryTool).
 Prefer dedicated tools over BashTool: ReadFileTool for reading, WriteFileTool for writing.
@@ -433,7 +433,7 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       // Preserve the actual process status even if the nested test runner disagrees.
       if (revision === null) payload.note = 'The check exited, but the workspace changed or its revision could not be confirmed. Run the check again on a stable workspace.';
       if (hasUncertainPipelineExit(command) && !trace?.receipts.length) {
-        payload.note = [payload.note, 'The shell exited 0. An earlier command may have failed. Run checks directly to verify their exit codes.'].filter(Boolean).join(' ');
+        payload.note = [payload.note, 'The last pipeline stage exited 0. An earlier command may have failed.'].filter(Boolean).join(' ');
       }
       execOpts.signal?.throwIfAborted();
       return outcomeOk(JSON.stringify(payload, null, 2), { exitCode: 0, verificationGeneration, workspaceRevision: revision,

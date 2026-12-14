@@ -191,8 +191,18 @@ export function isOfflineInspection(command: string): boolean {
     const outside = simple.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, token => token.startsWith("'") ? "'literal'" : token);
     if (/[$\x60]/.test(outside) || /[#()]/.test(outside.replace(/"(?:[^"\\]|\\.)*"/g, '').replace(/\\[()]/g, ''))) return false;
     if (simple === 'whoami' || /^sleep +(?:[1-9]|[1-5]\d|60)$/.test(simple)) return true;
-    if (/^sort(?: +-[fnru]+)*$/.test(simple)) return true;
+    // Only literal, stdin-only removals. No flags, replacements, escapes,
+    // file operands or additional sed actions (including e and w).
+    if (/^sed +'s\|[a-zA-Z0-9_./*^$\[\]-]+\|\|(?:;s\|[a-zA-Z0-9_./*^$\[\]-]+\|\|)*'$/.test(simple)) return true;
+    if (/^cut +-[cb] *[1-9]\d{0,5}-[1-9]\d{0,5}$/.test(simple)) return true;
+    if (/^sed +'s\/[|,:._ -]\/\/g?'$/.test(simple)) return true;
+    if (/^sort(?: +-[fnru]+)*$/.test(simple) || /^uniq(?: +-[cdu]+)*$/.test(simple)) return true;
+    if (/^sed +-n +(?:'\d+(?:,\d+)?p'|"\d+(?:,\d+)?p"|\d+(?:,\d+)?p)(?: +[\w./][\w./@+-]*)*$/.test(simple)) return true;
     if (/^xargs +(?:-0 +)?wc +-[clmw]+$/.test(simple)) return true;
+    // A literal arrow or comparison in a quoted search pattern is data.
+    // Match the entire simple command after the expansion checks above.
+    // No shell escapes outside the pattern, file options or redirections.
+    if (/^grep(?: +-[nriEFvclw]+)* +(?:'[^']*'|"(?:[^"\\]|\\.)*")(?: +[\w./][\w./@+-]*)*$/.test(simple)) return true;
     if (!isReadOnlyShellCommand(simple)) return false;
     const [program, ...args] = tokenize(simple);
     if (program === 'find') {

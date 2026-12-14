@@ -155,3 +155,19 @@ test('a single scan distinguishes ignored generated assets from Review inputs, i
   } finally { await work.dispose(); }
   await expect(fs.stat(work.dir)).rejects.toMatchObject({ code: 'ENOENT' });
 });
+
+test('bounded scans hash every byte across short reads and reject size changes and cancellation', async () => {
+  const { hashWorkspaceInput } = await import('../review/workspace.revision');
+  const { createHash } = await import('node:crypto');
+  const file = path.join(root, 'input');
+  const bytes = Buffer.from('small blocks with a final partial read');
+  await fs.writeFile(file, bytes);
+  const handle = await fs.open(file);
+  const buffer = Buffer.alloc(7);
+  try {
+    expect(await hashWorkspaceInput(handle, bytes.length, buffer)).toBe(createHash('sha256').update(bytes).digest('hex'));
+    await expect(hashWorkspaceInput(handle, bytes.length - 1, buffer)).rejects.toThrow('grew');
+    await expect(hashWorkspaceInput(handle, bytes.length + 1, buffer)).rejects.toThrow('shrank');
+    await expect(hashWorkspaceInput(handle, bytes.length, buffer, AbortSignal.abort())).rejects.toThrow();
+  } finally { await handle.close(); }
+});

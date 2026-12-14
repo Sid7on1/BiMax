@@ -169,3 +169,23 @@ describe('AgentLoop — bounded graded context recovery', () => {
     expect(output).toContain('Completed after the ladder.');
   });
 });
+
+test('overflow with a few large responses archives one old batch before summarizing', async () => {
+  let calls = 0;
+  const provider: LLMProvider = { async *chat(): AsyncGenerator<ChatEvent> {
+    if (!calls++) yield contextError;
+    else { yield { type: 'token', text: 'OK' }; yield { type: 'done' }; }
+  } };
+  const loop = new AgentLoop(provider, new ToolRegistry(), null as any);
+  await run(loop, [
+    { role: 'user', content: 'Review these files' },
+    ...toolExchange('short', 'important observation'),
+    ...toolExchange('big', 'data '.repeat(1600)),
+    ...toolExchange('newest', 'new '.repeat(3000)),
+  ]);
+  expect(calls).toBe(2);
+  const content = (id: string) => loop.messages.find(m => m.tool_call_id === id)?.content;
+  expect(content('short')).toBe('important observation');
+  expect(content('big')).toContain('[tool result cleared');
+  expect(content('newest')).toBe('new '.repeat(3000));
+});

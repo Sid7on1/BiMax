@@ -532,7 +532,7 @@ export class ContextManager {
       evidence.get(m.tool_call_id!)!.flatMap(item => item.lineage?.map(link => link.id) ?? [])));
     const retire = new Set(ordered.slice(retained).filter(m => !dependencies.has(m.tool_call_id!)));
     if (!retire.size) return messages;
-    return this.microCompact(messages, 0, retire);
+    return this.microCompact(messages, 0, retire, evidence);
   }
 
   /**
@@ -585,6 +585,15 @@ export class ContextManager {
       if (typeof m.content === 'string' && m.content.startsWith('[tool result cleared')) return m; // already stubbed
       // An overflow retry must buy real space, even for short code or highly compressible logs.
       const smaller = (content: string): Message => {
+        // The command is paired with this tool message. Retain the observed
+        // shell outcome even if a compiler log looks like source. Only the
+        // engine's metadata can supply it, never text printed by the process.
+        const receipt = m.commandResult;
+        if (receipt && Number.isInteger(receipt.exitCode) && !receipt.running && !receipt.failedToStart) {
+          const summary = JSON.stringify({ shellExit: receipt.exitCode, verificationProblem: receipt.verificationProblem,
+            stale: receipt.stale || undefined, unexercisedFiles: receipt.unexercisedFiles });
+          content += '\n[Earlier command ' + summary + ']';
+        }
         const replacement = { ...m, content };
         if (this.countMessageTokens(replacement) >= this.countMessageTokens(m)) return m;
         cleared++;
@@ -608,11 +617,23 @@ export class ContextManager {
       const archived = typeof m.content === 'string' && (rawHandleIn(m.content)
         ?? (m.content.length >= this.MIN_ARCHIVED_RESULT_CHARS ? this.archive(m.content) : null));
       const saved = archived ? ` Earlier output: ${archived} (ContextArchiveTool).` : '';
+      // The paired read already names its paths. Retain only the observed
+      // range(s), never source text, requested bounds or a claim of freshness.
+      const parts = selected && m.tool_call_id && evidence?.get(m.tool_call_id);
+      if (parts && parts.length && parts.length <= 4 && parts.every(e => !e.visibleDiff && !e.writtenPath && !e.lineage)) {
+        const ranges = parts.map(e => {
+          const first = e.firstLine ?? 1;
+          const rows = e.text.split('\n').length - (e.text.endsWith('\n') ? 1 : 0);
+          return first + '–' + (first + Math.max(0, rows - 1));
+        });
+        return smaller('[tool result cleared to save context — earlier excerpts around lines ' +
+          ranges.join(', ') + '. Contents may have changed.' + saved + ']');
+      }
       if (typeof m.content === 'string' && looksLikeCode(m.content)) {
         const file = m.content.match(/^FILE\s+(.+?):/m)?.[1];
         return smaller(file
             ? `[tool result cleared to save context — ${file}; re-read for current contents, which may have changed.${saved}]`
-            : `[tool result cleared to save context — code output; re-run the tool for a current result, which may differ from the cleared one.${saved}]`);
+            : `[tool result cleared to save context — earlier code output. Current contents may differ.${saved}]`);
       }
       const stub = archived
         ? `[tool result cleared to save context — archived as ${archived}; read it back with ContextArchiveTool]`
@@ -632,8 +653,38 @@ export class ContextManager {
    * provider has already told us the request is too large. Tool-call/result structure remains
    * intact because microCompact only replaces old result bodies by message id.
    */
-  reactiveDrain(messages: Message[], evidence?: ReadonlyMap<string, EditEvidence[]>): { messages: Message[]; changed: boolean } {
+  reactiveDrain(messages: Message[], evidence?: ReadonlyMap<string, EditEvidence[]>, rejected = false): { messages: Message[]; changed: boolean } {
     const drained = this.microCompact(messages, undefined, undefined, evidence);
+    // A provider rejection can occur with fewer than six large results.
+    // Before replacing history with a summary, archive the largest earlier
+    // exchange, retaining the newest parallel batch and compact observations.
+    // Normal fitting and proactive budget management keep their own reserves.
+    if (rejected && drained.every((m, i) => m === messages[i])) {
+      const pinned = new Set<string>();
+      for (const items of evidence?.values() ?? []) for (const item of items)
+        for (const link of item.lineage ?? []) pinned.add(link.id);
+      let latest = 0, largest = 0;
+      let selected: Message[] = [];
+      for (let end = messages.length; end > 0;) {
+        if (messages[end - 1].role !== 'tool') { end--; continue; }
+        let start = end - 1;
+        while (start > 0 && messages[start - 1].role === 'tool') start--;
+        const batch = messages.slice(start, end);
+        end = start;
+        if (!latest) { latest = batch.length; continue; }
+        if (batch.some(m => m.tool_call_id && pinned.has(m.tool_call_id))) continue;
+        const size = batch.reduce((sum, m) => sum + (typeof m.content === 'string' &&
+          !m.content.startsWith('[tool result cleared') ? m.content.length : 0), 0);
+        if (size >= this.MIN_ARCHIVED_RESULT_CHARS && size > largest) {
+          selected = batch;
+          largest = size;
+        }
+      }
+      if (selected.length) {
+        const reduced = this.microCompact(messages, latest, new Set(selected), evidence);
+        if (this.requestTokens(reduced) < this.requestTokens(messages)) return { messages: reduced, changed: true };
+      }
+    }
     return {
       messages: drained,
       changed: drained.some((message, index) => message !== messages[index]),
@@ -791,13 +842,13 @@ export class ContextManager {
 One sentence: the exact task or question the user gave.
 
 ## Progress
-Bullet list of what was actually completed — include file paths, function names, commands run, and test results.
+Preserve substantive findings and evidence for each part of the request, including paths, symbols and observed check outcomes. Distinguish completed investigation from open questions. Avoid a list of tool calls.
 
 ## Key Decisions
 Up to 3 bullets: non-obvious choices made and the reason (e.g. "Used X not Y because..."). Omit if nothing non-obvious occurred.
 
 ## Next Steps
-What should happen next to finish the task. If the task is done, write "DONE".
+Identify only unresolved work needed for the original request. If the evidence supports an answer, write "DONE" and preserve any uncertainty.
 
 ## Relevant Files
 Comma-separated list of files created, modified, or important to the task.`,

@@ -71,6 +71,23 @@ async function inventory(root: string, includeGenerated: boolean): Promise<{ hea
 
 export interface WorkspaceEditProof { path: string; before: string; after: string; mode: number }
 
+// One buffer per in-flight reader. A fresh stream for every small file otherwise
+// allocates a full high-water buffer even for the final, empty EOF read.
+export async function hashWorkspaceInput(input: fs.FileHandle, size: number, buffer: Buffer, signal?: AbortSignal) {
+  const hash = createHash('sha256');
+  let read = 0;
+  while (read < size) {
+    signal?.throwIfAborted();
+    const { bytesRead } = await input.read(buffer, 0, Math.min(size - read, buffer.length), read);
+    if (!bytesRead) throw new Error('File shrank during scan');
+    hash.update(buffer.subarray(0, bytesRead));
+    read += bytesRead;
+  }
+  signal?.throwIfAborted();
+  if ((await input.read(buffer, 0, 1, read)).bytesRead) throw new Error('File grew during scan');
+  return hash.digest('hex');
+}
+
 /** Compare the observed revision with the revision before these exact, recorded edits. */
 export async function captureWorkspaceRevisions(folder: string, signal?: AbortSignal, edits: readonly WorkspaceEditProof[] = [],
   inputs?: Map<string, { hash: string; mode: number }>, includeGenerated = false) {
@@ -88,9 +105,10 @@ export async function captureWorkspaceRevisions(folder: string, signal?: AbortSi
     const pending = new Map(edits.map(edit => [edit.path, edit]));
     const states: Array<{ file: string; stamp: string | null }> = [];
     const stamp = (stat: Awaited<ReturnType<typeof lstat>>) => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mode}:${stat.ctimeNs}`;
+    const buffers: Buffer[] = [];
     for (let offset = 0; offset < files.length; offset += 16) {
       signal?.throwIfAborted();
-      const group = await Promise.all(files.slice(offset, offset + 16).map(async file => {
+      const group = await Promise.all(files.slice(offset, offset + 16).map(async (file, slot) => {
         const absolute = path.resolve(root, file);
         if (!absolute.startsWith(root + path.sep)) throw new Error('Path outside workspace');
         const before = await statIfPresent(absolute);
@@ -102,16 +120,10 @@ export async function captureWorkspaceRevisions(folder: string, signal?: AbortSi
         try {
           const original = stamp(before);
           if (stamp(await input.stat({ bigint: true })) !== original) throw new Error('File changed during scan');
-          const hash = createHash('sha256');
-          let read = 0;
-          for await (const chunk of input.createReadStream({ autoClose: false })) {
-            signal?.throwIfAborted();
-            read += chunk.length;
-            if (read > Number(before.size)) throw new Error('File grew during scan');
-            hash.update(chunk);
-          }
+          const buffer = buffers[slot] ??= Buffer.allocUnsafe(64 * 1024);
+          const hash = await hashWorkspaceInput(input, Number(before.size), buffer, signal);
           if (stamp(await input.stat({ bigint: true })) !== original) throw new Error('File changed during scan');
-          return { file, stamp: original, hash: hash.digest('hex') + ':' + String(before.mode) };
+          return { file, stamp: original, hash: hash + ':' + String(before.mode) };
         } finally { await input.close(); }
       }));
       states.push(...group);

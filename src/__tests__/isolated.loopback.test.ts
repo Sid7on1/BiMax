@@ -116,3 +116,47 @@ mac('disposable checks can reach a sibling Node listener but cannot reach a host
     await workspace.dispose();
   }
 }, 15000);
+
+mac('native test listeners advertise private ports and retain the disposable check boundaries', async () => {
+  const { prepareCheckWorkspace } = await import('../sandbox/check.workspace');
+  const { offlineCheckArgv } = await import('../sandbox/exec.sandbox');
+  const workspace = await prepareCheckWorkspace(cwd);
+  try {
+    const outside = path.join(cwd, 'outside');
+    writeFileSync(path.join(workspace.work, 'workerd'), String.raw`#!/usr/bin/env node
+      const assert = require('node:assert/strict'), fs = require('node:fs');
+      const args = process.argv.slice(2);
+      assert.match(args[1], /^--socket-addr=entry=unix:.*\/v4-\d+$/);
+      assert.match(args[2], /^--external-addr=loopback=unix:.*\/v4-45000$/);
+      assert.equal(args[3], '--external-addr=other=192.0.2.1:443');
+      assert.throws(() => fs.writeFileSync(${JSON.stringify(outside)}, 'test'), {code:'EPERM'});
+      require('node:net').createServer().once('error', e => {
+        assert.equal(e.code, 'EPERM');
+        fs.writeSync(3, '{"event":"other","port":0}\n{"event":"lis');
+        setTimeout(() => fs.writeSync(3, 'ten","socket":"entry","port":0}\n'), 10);
+        console.log(args[1].split('-').pop());
+      }).listen(0, '0.0.0.0', () => process.exit(2));
+    `, { mode: 0o755 });
+    writeFileSync(path.join(workspace.work, 'check.cjs'), `
+      const child = require('node:child_process').spawn('./workerd', [
+        'serve', '--socket-addr=entry=127.0.0.1:0', '--external-addr=loopback=127.0.0.1:45000',
+        '--external-addr=other=192.0.2.1:443', '--control-fd=3'
+      ], {stdio:['ignore','pipe','inherit','pipe']});
+      let port = '', messages = '';
+      child.stdout.on('data', s => port += s);
+      child.stdio[3].on('data', s => messages += s);
+      child.on('close', code => process.exitCode = code ?? 1);
+      process.on('beforeExit', () => console.log(JSON.stringify({port:Number(port), messages})));
+    `);
+    const args = offlineCheckArgv('node check.cjs', undefined, workspace.dir, workspace.ipc);
+    const result = JSON.parse(execFileSync('/usr/bin/sandbox-exec', args, { cwd: workspace.work, timeout: 8000,
+      env: { ...floorChildEnv(), ...workspace.env }, encoding: 'utf8', stdio: 'pipe' }));
+    expect(result.port).toBeGreaterThan(0);
+    expect(result.messages.trim().split('\n').map((s: string) => JSON.parse(s))).toEqual([
+      { event: 'other', port: 0 }, { event: 'listen', socket: 'entry', port: result.port },
+    ]);
+    expect(existsSync(outside)).toBe(false);
+  } finally {
+    await workspace.dispose();
+  }
+}, 15000);

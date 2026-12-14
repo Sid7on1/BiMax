@@ -6,7 +6,8 @@ import { isSovereign } from '../security/sovereign';
 // Explicit local Node listeners use private Unix sockets. Only disposable
 // snapshots share named sockets across their own child processes. No TCP.
 // This function is serialized into a standalone Node preload. Keep it self-contained.
-function installLoopback(net: typeof import('node:net'), directory: string, monitor: symbol, thread: number, shared: boolean, fs: typeof import('node:fs')) {
+function installLoopback(net: typeof import('node:net'), directory: string, monitor: symbol, thread: number, shared: boolean, fs: typeof import('node:fs'),
+  childProcess: typeof import('node:child_process'), Readable: typeof import('node:stream').Readable) {
   const servers = new Map<number, { host: string; socket: string }>();
   const { listen, address } = net.Server.prototype;
   const { connect } = net.Socket.prototype;
@@ -16,28 +17,74 @@ function installLoopback(net: typeof import('node:net'), directory: string, moni
   const local = (host?: string): host is string => host === '127.0.0.1' || host === '::1' || host === 'localhost';
   const named = (host?: string, id?: number) => shared && local(host) && Number.isInteger(id) && id! > 0 && id! <= 65535
     ? directory + '/' + (host === '::1' ? 'v6-' : 'v4-') + id : undefined;
+  // All participating processes share a directory, never a TCP namespace.
+  const reserve = (host: string): number | undefined => {
+    while (port <= 65535) {
+      const id = port++;
+      if (!shared) return id;
+      const name = named(host, id)!;
+      try {
+        fs.mkdirSync(name + '.reserved');
+        if (!fs.existsSync(name)) return id;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      }
+    }
+    return undefined;
+  };
+
+  // Miniflare launches a native listener which cannot see Node's net shim.
+  // Use workerd's own Unix address support inside the same private directory.
+  // Translate only its readiness metadata, never HTTP traffic or test output.
+  if (shared) {
+    const spawn = childProcess.spawn;
+    childProcess.spawn = function (file: string, args?: string[], options?: import('node:child_process').SpawnOptions) {
+      if (!/(?:^|\/)workerd$/.test(file) || !Array.isArray(args) || args[0] !== 'serve' ||
+          !args.includes('--control-fd=3') || !Array.isArray(options?.stdio) || options.stdio[3] !== 'pipe')
+        return Reflect.apply(spawn, childProcess, arguments);
+
+      const ports = new Map<string, number>();
+      const mapped = args.map(arg => {
+        const match = /^--(socket|external)-addr=([\w.-]+)=(127\.0\.0\.1|localhost|\[::1\]):(\d+)$/.exec(arg);
+        if (!match) return arg;
+        const [, kind, name, address, value] = match;
+        const host = address === '[::1]' ? '::1' : address;
+        const id = kind === 'socket' && value === '0' ? reserve(host) : Number(value);
+        const socket = named(host, id);
+        if (!socket || !id) return arg;
+        if (kind === 'socket') ports.set(name, id);
+        return '--' + kind + '-addr=' + name + '=unix:' + socket;
+      });
+      const child = spawn(file, mapped, options);
+      const control = child.stdio[3];
+      if (!ports.size || !(control instanceof Readable)) return child;
+      process.stderr.write('[Bimax] Native test listeners use private Unix sockets.\n');
+      child.stdio[3] = Readable.from((async function* () {
+        let tail = '';
+        for await (const chunk of control.setEncoding('utf8')) {
+          const lines = (tail + chunk).split('\n');
+          tail = lines.pop()!;
+          if (tail.length > 65536) throw new Error('Oversized runtime control message');
+          for (const line of lines) {
+            let event;
+            try { event = JSON.parse(line); } catch { /* pass through to the runtime client */ }
+            const id = event?.event === 'listen' && event.port === 0 && ports.get(event.socket);
+            yield (id ? JSON.stringify({ ...event, port: id }) : line) + '\n';
+          }
+        }
+        if (tail) yield tail;
+      })(), { objectMode: false });
+      return child;
+    } as typeof spawn;
+  }
   net.Server.prototype.listen = function (this: import('node:net').Server, ...args: unknown[]) {
     const opts = options(args);
     const fixed = named(opts?.host, opts?.port);
     if ((!fixed && opts?.port !== 0) || !local(opts.host) || opts.path || opts.fd != null || opts.handle || port > 65535)
       return Reflect.apply(listen, this, args);
     const host = opts.host;
-    let id = fixed ? opts.port! : port++;
-    if (shared && !fixed) {
-      // The parent can use the address advertised by a child listener.
-      // Reserve distinct ephemeral names across concurrent test processes.
-      for (;;) {
-        const name = named(host, id)!;
-        try {
-          fs.mkdirSync(name + '.reserved');
-          if (!fs.existsSync(name)) break;
-        } catch (e) {
-          if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-        }
-        if (port > 65535) return Reflect.apply(listen, this, args);
-        id = port++;
-      }
-    }
+    const id = fixed ? opts.port! : reserve(host);
+    if (!id) return Reflect.apply(listen, this, args);
     const socket = named(host, id) ?? (directory + '/' + process.pid + '-' + thread + '-' + id);
     // SIGKILL leaves a Unix socket on disk. Reclaim only that same socket
     // after its registered owner has exited. A live listener still conflicts.
@@ -128,7 +175,7 @@ export function preparePrivateLoopback(scratch: string, shared = false) {
     const link = path.join(alias, 's');
     symlinkSync(dir, link);
     const preload = path.join(alias, 'local.cjs');
-    writeFileSync(preload, '(' + installLoopback.toString() + ')(require("node:net"),' + JSON.stringify(link) + ',require("node:events").errorMonitor,require("node:worker_threads").threadId,' + shared + ',require("node:fs"));', { flag: 'wx', mode: 0o600 });
+    writeFileSync(preload, '(' + installLoopback.toString() + ')(require("node:net"),' + JSON.stringify(link) + ',require("node:events").errorMonitor,require("node:worker_threads").threadId,' + shared + ',require("node:fs"),require("node:child_process"),require("node:stream").Readable);', { flag: 'wx', mode: 0o600 });
     return { dir, preload, dispose };
   } catch {
     dispose();

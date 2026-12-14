@@ -20,6 +20,31 @@ export class RunState {
   get checkpointBlocked(): boolean { return !!this.checkpointError; }
   discovery: 'reading' | 'edited' | 'settled' = 'reading';
   readonly revisitedFiles = new Set<string>();
+  // A compacted read can no longer authorize an edit. Keep only fingerprints
+  // for recognizing repeated investigation across a lost context window.
+  private readonly readCounts = new Map<string, number>();
+  observeRead(read: EditEvidence): number {
+    const key = hashFileText(JSON.stringify([read.file, read.hash, read.firstLine ?? 1, hashFileText(read.text)]));
+    const count = (this.readCounts.get(key) ?? 0) + 1;
+    this.readCounts.delete(key);
+    this.readCounts.set(key, count);
+    if (this.readCounts.size > 256) this.readCounts.delete(this.readCounts.keys().next().value!);
+    return count;
+  }
+  // Different shell commands can display the same source after compaction.
+  // Count overlap for orientation only. Never skip a command, infer a file
+  // revision or retain source in this bounded, turn-local index.
+  private readonly inspectionLines = new Set<string>();
+  inspectionOverlap(text: string) {
+    const lines = new Set(text.split('\n').filter(line => line.trim().length >= 20).map(line => hashFileText(line)));
+    let repeated = 0;
+    for (const hash of lines) {
+      if (this.inspectionLines.delete(hash)) repeated++;
+      this.inspectionLines.add(hash);
+      if (this.inspectionLines.size > 4096) this.inspectionLines.delete(this.inspectionLines.values().next().value!);
+    }
+    return repeated ? { repeated, distinct: lines.size } : undefined;
+  }
   readonly checkExamples: CheckExamples;
   private previousScope?: { revision: string; message: Message; content: string; receipt: string };
 
@@ -37,6 +62,9 @@ export class RunState {
   }
   // Scoped to this turn. Never mint a new receipt from a previous observation.
   readonly passedChecks = new Map<string, { revision: string; generation: number }>();
+  // Distinguish a request for another view of a report from an actual retry.
+  readonly displayChecks = new WeakSet<object>();
+  readonly failedReports = new Map<string, { revision: string; generation: number; id: string; exit: number; hash: string }>();
   readonly failedChecks = new FailedVerificationCache();
   readonly editEvidence = new Map<string, EditEvidence[]>();
   private readonly resultHashes = new WeakMap<Message, { content: string; hash: string }>();
@@ -55,7 +83,7 @@ export class RunState {
   // prior copy goes away the next one automatically carries its full text.
   // Reconstruct exact sections from the call, never parse headers in a file.
   shareReadOutput(messages: Message[]): Message[] {
-    const seen = new Map<string, string>();
+    const seen = new Map<string, EditEvidence>();
     const reads = new Map<string, string>();
     let projected = messages;
     for (const [index, m] of messages.entries()) {
@@ -78,7 +106,7 @@ export class RunState {
       const render = (replace: boolean) => parts.map((p, i) => {
         const header = grouped ? '--- ' + paths[i] + ' ---\n' : '';
         const note = '[Unchanged since the identical read above.]';
-        return header + (replace && seen.get(p.file) === p.hash && p.text.length > note.length ? note : p.text);
+        return header + (replace && seen.get(p.file)?.hash === p.hash && seen.get(p.file)?.text === p.text && p.text.length > note.length ? note : p.text);
       }).join('\n\n');
       const full = render(false);
       // Never shorten a partial read, a diagnostic, or a navigation hint.
@@ -88,7 +116,7 @@ export class RunState {
         if (projected === messages) projected = messages.slice();
         projected[index] = { ...m, content: m.content.slice(0, m.content.indexOf('\n') + 1) + shortened + '\n</untrusted>' };
       }
-      for (const p of parts) seen.set(p.file, p.hash);
+      for (const p of parts) seen.set(p.file, p);
     }
     return projected;
   }

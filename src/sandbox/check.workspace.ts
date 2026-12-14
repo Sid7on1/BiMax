@@ -1,12 +1,11 @@
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { preparePrivateLoopback } from './test.loopback';
-import { captureWorkspaceRevisions } from '../review/workspace.revision';
+import { captureWorkspaceRevisions, hashWorkspaceInput } from '../review/workspace.revision';
 
 const clone = promisify(execFile);
 
@@ -69,6 +68,7 @@ export async function prepareCheckWorkspace(cwd: string, signal?: AbortSignal) {
     await fs.mkdir(work);
     await fs.mkdir(home);
     const packages = new Set([root]);
+    const buffer = Buffer.allocUnsafe(64 * 1024);
     for (const [file, input] of files) {
       signal?.throwIfAborted();
       if (file === root || input.hash === 'missing') continue;
@@ -76,10 +76,12 @@ export async function prepareCheckWorkspace(cwd: string, signal?: AbortSignal) {
       const dest = path.join(work, path.relative(root, file));
       await fs.mkdir(path.dirname(dest), { recursive: true });
       await fs.copyFile(file, dest, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
-      const stat = await fs.lstat(dest);
-      if (!stat.isFile() || stat.mode !== input.mode ||
-          createHash('sha256').update(await fs.readFile(dest)).digest('hex') !== input.hash)
-        throw new Error('Project inputs changed while preparing the check. No check ran.');
+      const copy = await fs.open(dest, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        const stat = await copy.stat();
+        if (!stat.isFile() || stat.mode !== input.mode || await hashWorkspaceInput(copy, stat.size, buffer, signal) !== input.hash)
+          throw new Error('Project inputs changed while preparing the check. No check ran.');
+      } finally { await copy.close(); }
     }
     // APFS clones preserve relative workspace links without sharing writable
     // files with the checkout. Never run an installer or follow external links.

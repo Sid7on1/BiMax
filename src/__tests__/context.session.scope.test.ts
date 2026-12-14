@@ -336,3 +336,25 @@ describe('a >16k source file survives every compaction path verbatim', () => {
     }
   });
 });
+
+test('file snapshots bound retained content in access order and release replaced and invalidated entries', async () => {
+  const { FileStateCache } = await import('../memory/file-state-cache');
+  const cache = new FileStateCache();
+  const block = '界'.repeat(1024 * 1024);
+  const put = (key: string, content = block) =>
+    cache.set(key, 1, content, undefined, undefined, { stamp: 's', fileHash: key });
+  const read = (key: string) => cache.snapshot(key, 1, 's')?.fileHash;
+  put('first');
+  put('second');
+  expect(read('first')).toBe('first');
+  put('third');
+  expect(read('second')).toBeUndefined();
+  put('third');
+  expect(read('first')).toBe('first');
+  cache.invalidate('third');
+  put('fourth');
+  expect(read('first')).toBe('first');
+  put('first', block + block + '!');
+  expect(read('first')).toBeUndefined();
+  expect(read('fourth')).toBe('fourth');
+});

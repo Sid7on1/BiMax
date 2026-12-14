@@ -12,6 +12,9 @@ interface CacheEntry {
 }
 
 const MAX_ENTRIES = 100;
+// Bound the payload per worker as well as the entry count. Charge two bytes
+// per UTF-16 code unit so non-ASCII reads fit the same upper bound.
+const MAX_CONTENT_UNITS = 4 * 1024 * 1024 / 2;
 // Key: `${absPath}\0${offset}\0${limit}` — null byte separator (can't appear in paths)
 const SEP = '\0';
 
@@ -53,6 +56,13 @@ export function hashFileBytes(bytes: Uint8Array): string {
  */
 export class FileStateCache {
   private cache = new Map<string, CacheEntry>();
+  private contentUnits = 0;
+  private remove(key: string): void {
+    const entry = this.cache.get(key);
+    if (!entry) return;
+    this.contentUnits -= entry.content.length;
+    this.cache.delete(key);
+  }
   // Map insertion order is the access order: touch removes and reinserts the same entry.
 
   /** Get file mtime in ms. Returns null if stat fails. */
@@ -115,7 +125,7 @@ export class FileStateCache {
     if (!entry) return null;
     if (entry.mtime !== currentMtime || (entry.stamp && currentStamp && entry.stamp !== currentStamp)) {
       // File changed on disk (or may have: its ctime moved) — evict this entry
-      this.cache.delete(key);
+      this.remove(key);
       return null;
     }
     this.touchLru(key);
@@ -142,11 +152,13 @@ export class FileStateCache {
     version: { stamp?: string; fileHash?: string } = {},
   ): void {
     const key = makeKey(absPath, offset, limit);
+    this.remove(key);
+    if (content.length > MAX_CONTENT_UNITS) return;
+    this.contentUnits += content.length;
     this.cache.set(key, {
       content, mtime, stamp: version.stamp, fileHash: version.fileHash,
       cachedAt: Date.now(), evictedByModel: false, hitCount: 0,
     });
-    this.touchLru(key);
     this.evictIfNeeded();
   }
 
@@ -154,7 +166,7 @@ export class FileStateCache {
   invalidate(absPath: string): void {
     for (const key of [...this.cache.keys()]) {
       if (key.startsWith(absPath + SEP)) {
-        this.cache.delete(key);
+        this.remove(key);
       }
     }
   }
@@ -218,9 +230,9 @@ export class FileStateCache {
   }
 
   private evictIfNeeded(): void {
-    while (this.cache.size > MAX_ENTRIES) {
+    while (this.cache.size > MAX_ENTRIES || this.contentUnits > MAX_CONTENT_UNITS) {
       const oldest = this.cache.keys().next().value;
-      if (oldest !== undefined) this.cache.delete(oldest);
+      if (oldest !== undefined) this.remove(oldest);
     }
   }
 }
