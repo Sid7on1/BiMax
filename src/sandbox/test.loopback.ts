@@ -6,6 +6,7 @@ import { isSovereign } from '../security/sovereign';
 // Explicit local Node listeners use private Unix sockets. Only disposable
 // snapshots share named sockets across their own child processes. No TCP.
 // This function is serialized into a standalone Node preload. Keep it self-contained.
+/* istanbul ignore next -- serialized into another Node process without the parent coverage runtime */
 function installLoopback(net: typeof import('node:net'), directory: string, monitor: symbol, thread: number, shared: boolean, fs: typeof import('node:fs'),
   childProcess: typeof import('node:child_process'), Readable: typeof import('node:stream').Readable) {
   const servers = new Map<number, { host: string; socket: string }>();

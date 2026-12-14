@@ -171,3 +171,40 @@ test('bounded scans hash every byte across short reads and reject size changes a
     await expect(hashWorkspaceInput(handle, bytes.length, buffer, AbortSignal.abort())).rejects.toThrow();
   } finally { await handle.close(); }
 });
+
+(process.platform === 'darwin' ? test : test.skip)('linked builds resolve both workspace packages inside the check copy', async () => {
+  const { prepareCheckWorkspace } = await import('../sandbox/check.workspace');
+  const parent = await fs.realpath(root);
+  const desktop = path.join(parent, 'desktop');
+  const mobile = path.join(parent, 'mobile');
+  const app = path.join(desktop, 'app');
+  for (const folder of ['src', 'app/src', 'app/scripts', 'app/node_modules/@bimax'])
+    await fs.mkdir(path.join(desktop, folder), { recursive: true });
+  for (const name of ['package.json', 'package-lock.json']) await fs.writeFile(path.join(app, name), '{}');
+  const links = [['@bimax/protocol', 'packages/protocol'], ['desktop-responder', 'apps/desktop-responder']];
+  for (const [name, target] of links) {
+    await fs.mkdir(path.join(mobile, target), { recursive: true });
+    await fs.writeFile(path.join(mobile, target, 'package.json'), '{}');
+    await fs.symlink(path.join(mobile, target), path.join(app, 'node_modules', name));
+  }
+  execFileSync('git', ['init', '-q', mobile]);
+  const link = '.bimax-desktop-link.json';
+  await fs.writeFile(path.join(mobile, '.gitignore'), link + '\n');
+  await fs.writeFile(path.join(mobile, link), JSON.stringify({ desktopRoot: desktop }));
+  const check = await prepareCheckWorkspace(mobile);
+  try {
+    const copy = JSON.parse(await fs.readFile(path.join(check.work, link), 'utf8')).desktopRoot;
+    expect(copy).toBe(path.join(check.dir, 'desktop'));
+    for (const [name, target] of links) {
+      const resolved = await fs.realpath(path.join(copy, 'app/node_modules', name));
+      expect(resolved).toBe(path.join(check.work, target));
+      await fs.writeFile(path.join(resolved, 'output'), 'built');
+      await expect(fs.stat(path.join(mobile, target, 'output'))).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+    expect(await check.unchanged()).toBe(true);
+    await fs.rm(path.join(mobile, link));
+    expect(await check.unchanged()).toBe(false);
+  } finally { await check.dispose(); }
+  await fs.writeFile(path.join(mobile, link), JSON.stringify({ desktopRoot: parent }));
+  await expect(prepareCheckWorkspace(mobile)).rejects.toThrow('linked to another project');
+}, 20000);

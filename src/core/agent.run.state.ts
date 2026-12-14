@@ -217,6 +217,10 @@ export class RunState {
   /** Re-asks spent on transient errors, counted CONSECUTIVELY: a clean round resets it. */
   transientRetries = 0;
   contextRecoveries = 0;
+  // Local to this run. A clean reply resets retries, not what we learned
+  // about the provider's usable input window.
+  rejectedInput = Infinity;
+  promptOverhead = 0;
   truncationContinues = 0;
   /** A raised output budget for the next call only (a pure-reasoning cutoff), then back to the configured one. */
   nextOutputTokenBudget: number | undefined = undefined;

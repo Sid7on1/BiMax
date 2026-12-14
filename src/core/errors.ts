@@ -20,7 +20,7 @@ export class AppError extends Error {
 /** Thrown when the Governor vetoes a task for safety violations. */
 export class GovernorVetoError extends AppError {
   constructor(reason: string) {
-    super(`GOVERNOR_VETO: ${reason}`, 'GOVERNOR_VETO');
+    super(reason, 'PERMISSION_DENIED');
     this.name = 'GovernorVetoError';
   }
 }

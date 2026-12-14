@@ -206,6 +206,22 @@ test('changing mode during a turn rechecks only routine work and Ask revokes ear
     expect(host.pendingCount()).toBe(1);
     host.ingest({ t: 'reply', id: deleteId, value: 'Deny' });
     await expect(deletion).rejects.toThrow('declined');
+    if (process.platform === 'darwin') {
+      const { createBashTool } = await import('../tools/implementations/bash.tool');
+      const shell = createBashTool(governor);
+      const inspect = () => shell.execute({command:'test -f existing.txt && cat existing.txt | sort -k 1'}, {cwd:root});
+      host.ingest({ t: 'controls', autonomy: 'ask' });
+      const pending = next();
+      const inspection = inspect();
+      host.ingest({ t: 'controls', autonomy: 'auto', reconsiderId: await pending });
+      expect(await inspection).toContain('updated');
+      expect(host.pendingCount()).toBe(0);
+      host.ingest({ t: 'controls', autonomy: 'ask' });
+      const again = next();
+      const denied = inspect();
+      host.ingest({ t: 'reply', id: await again, value: 'Deny' });
+      await expect(denied).rejects.toThrow('declined');
+    }
   } finally { host.detach(); taskGrants.clear(); }
 });
 
@@ -243,12 +259,22 @@ test('changing mode during a turn rechecks only routine work and Ask revokes ear
   fs.writeFileSync(path.join(root, 'scripts/test-all.cjs'), [
     "const fs = require('node:fs');",
     "fs.writeFileSync('generated.js', 'output');",
+    "const path = require('node:path'), env = process.env;",
+    "for (const dir of [env.XDG_CACHE_HOME, env.XDG_CONFIG_HOME, env.XDG_RUNTIME_DIR, env.CFFIXED_USER_HOME, env.TMPDIR, env.TMP, env.TEMP]) {",
+    "  fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'tool-state'), 'scratch');",
+    "}",
     "require('node:assert').throws(() => fs.writeFileSync(" + JSON.stringify(original) + ", 'bad'), /EPERM|EACCES/);",
     "console.log('wrote only in copy'); process.exitCode = 7;",
   ].join('\n'));
   const run = async (command: string, background = false) => JSON.parse(await shell.execute({ command, background }, { cwd: root }));
   expect(await run('npm test')).toMatchObject({ exitCode: 7, stdout: expect.stringContaining('wrote only in copy') });
+  fs.writeFileSync(path.join(root,'scripts/test-browser.cjs'), "console.error('Failed to create socket directory.'); process.exitCode = 1;");
+  expect(await run('node scripts/test-browser.cjs')).toMatchObject({ exitCode: 1, sandboxIssue: expect.stringContaining('unverified') });
   expect(await run('node scripts/test-all.cjs 2>&1 | tail -5')).toMatchObject({ exitCode: 0, checks: [{ command: 'node scripts/test-all.cjs', exitCode: 7 }], verificationProblem: 'failed' });
+  const grouped = "(npm test 2>&1 | tail -10) && echo '=== check ===' && (node scripts/test-all.cjs 2>&1 | tail -5)";
+  expect(await run(grouped)).toMatchObject({ exitCode: 0, verificationProblem: 'failed', checks: [
+    { command: 'npm test', exitCode: 7 }, { command: 'node scripts/test-all.cjs', exitCode: 7 },
+  ] });
   const { taskId } = await run('(npm test 2>&1 | tail -60)', true);
   const registry = getTaskRegistry();
   for (let n = 0; n < 250 && registry.live().some(job => job.id === taskId); n++)
@@ -296,8 +322,10 @@ test('only literal display filters, inspection ranges and known timed checks qua
   expect(isOfflineInspection("cat lines | sed 's|/src/.*||;s|/test/.*||'")).toBe(true);
   for (const cmd of ["sed 's|x||w out'", "sed 's|x||e'", "sed 's|x||;w out'", "sed 's|x||' file",
     "sed 's|x||' >out", 'timeout 1 npm run deploy', 'timeout --signal=KILL 2 npm test', 'echo "$(id)"; npm test',
+    '(npm test) && (npm run deploy)', '(npm test) && (echo "$(id)")', '(npm test) && (cat a > b)',
     'echo "a"; npm test; rm -f a', 'echo "a"; timeout 2 npm test > output', 'echo "label"; timeout 5 bash -c "npm test"',
-    "sed -n '1,3w x' file", "sed -n '1p' -i file", 'sort | uniq -c out', 'uniq -c >file', 'echo "header"; git push']) {
+    "sed -n '1,3w x' file", "sed -n '1p' -i file", 'sort | uniq -c out', 'uniq -c >file', 'echo "header"; git push', "test -f lines || rm lines", "test -e lines || curl foo", "du -sh . > out",
+    "cat lines | sort -k 1 -o result", "test -d a || node -e 'process.exit()'"]) {
     expect(offlineProjectCheck(cmd)).toBe(false);
     expect(isOfflineInspection(cmd)).toBe(false);
   }
@@ -320,6 +348,8 @@ test('only literal display filters, inspection ranges and known timed checks qua
   const inspect = "echo 'header'; sed -n '2,3p' lines | sort | uniq -c";
   const run = (command: string) => shell.execute({command}, {cwd:root});
   governor.mode = 'auto';
+  const report = "test -f lines && cat lines | sort -k 1 | uniq -c || true";
+  expect(await run(report)).toContain('2 last');
   const count = "find . -name lines -exec wc -l {} + | awk '{print}'";
   expect(await run(count)).toContain('3 ./lines');
   expect(await run(inspect)).toContain('2 last');
@@ -332,6 +362,7 @@ test('only literal display filters, inspection ranges and known timed checks qua
   await expect(run(check)).rejects.toThrow('declined');
   await expect(run(inspect)).rejects.toThrow('declined');
   await expect(run(count)).rejects.toThrow('declined');
+  await expect(run(report)).rejects.toThrow('declined');
 }, 20000);
 
 test('an arrow inside a literal grep pattern is data only in offline inspection', async () => {
@@ -379,5 +410,38 @@ test('offline inspection handles literal source filters and a trailing terminato
   for (const cmd of [range+';;', range+' |;', range+'; rm file;', "sed -n '2p;3w out' file",
     "sed -n '2p;e id' file", search+' >file;', 'grep -n "<T>" --include="$(id)" src',
     'grep -n "<T>" --include="*.ts" --exclude-from=private src', "echo 'broken;"])
+    expect(isOfflineInspection(cmd)).toBe(false);
+});
+
+(process.platform === 'darwin' ? test : test.skip)('automatic file counts and package builds keep their sandbox, while Ask still pauses', async () => {
+  const { createBashTool } = await import('../tools/implementations/bash.tool');
+  const governor = new Governor({ emit: jest.fn() } as any);
+  const ask = jest.spyOn(GlobalPrompter, 'ask').mockResolvedValue('Deny');
+  const shell = createBashTool(governor);
+  const run = async (command: string) => JSON.parse(await shell.execute({ command }, { cwd: root }));
+  fs.writeFileSync(path.join(root, 'a'), 'one\n');
+  fs.writeFileSync(path.join(root, 'b'), 'two\n');
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ scripts: { build: 'echo built > product' } }));
+  const count = 'for f in a b; do echo "$f"; wc -l "$f"; done';
+  governor.mode = 'auto';
+  expect((await run(count)).stdout).toMatch(/1 a[\s\S]+1 b/);
+  const build = await run('npm run build');
+  expect(build.exitCode).toBe(0);
+  expect(build).not.toHaveProperty('environment');
+  expect(fs.existsSync(path.join(root, 'product'))).toBe(false);
+  expect(ask).not.toHaveBeenCalled();
+  governor.mode = 'interactive';
+  await expect(run(count)).rejects.toMatchObject({ message: 'Action declined. Nothing ran.' });
+  await expect(run('npm run build')).rejects.toThrow('Action declined');
+  expect(ask).toHaveBeenCalledTimes(2);
+}, 20000);
+
+test('automatic inspection rejects dynamic and side-effecting loops', async () => {
+  const { isOfflineInspection } = await import('../tools/shell.readonly');
+  expect(isOfflineInspection('for d in apps packages; do find "$d" -type f | wc -l; done')).toBe(true);
+  for (const cmd of ['for f in ../private; do cat "$f"; done', 'for f in a; do cat $f; rm file; done',
+    'for f in a; do echo $(id); wc -l "$f"; done', 'for f in a; do echo "$f" > out; done',
+    'for f in a; do cat $f; node -e "foo"; done', 'for f in *; do echo "$f"; done',
+    'for f in a; do echo $f; done; git push', 'for f in id; do echo $f; $f; done'])
     expect(isOfflineInspection(cmd)).toBe(false);
 });

@@ -6,6 +6,7 @@ import os from 'node:os';
 import type { ThreadManager } from './thread.manager';
 
 export interface ThreadBrokerOptions {
+  checkPage?: (socket: net.Socket) => Promise<unknown>;
   /** Move items inside a thread's folder to the Bin (main/bin.ts); returns where each landed, stopping at the first failure. */
   moveToBin?: (paths: string[], root: string) => Promise<{ moved: Array<{ path: string; trashPath: string | null }>; error: string | null }>;
 }
@@ -16,6 +17,7 @@ export async function createThreadBroker(manager: ThreadManager, authorizeLink: 
   await fs.chmod(dir, 0o700);
   const socketPath = path.join(dir, 'broker.sock');
   const tokens = new Map<string,string>();
+  const pages = new Map<net.Socket,string>();
   const server = net.createServer(socket => {
     let raw = ''; let handled = false;
     socket.setTimeout(5000, () => socket.destroy());
@@ -23,13 +25,20 @@ export async function createThreadBroker(manager: ThreadManager, authorizeLink: 
     socket.on('data', async data => {
       if (handled) return;
       raw += data.toString('utf8');
-      if (raw.length > 256_000) return socket.destroy();
+      if (raw.length > 256_000) { socket.destroy(); return; }
       if (!raw.includes('\n')) return;
       handled = true;
       try {
         const request = JSON.parse(raw.slice(0,raw.indexOf('\n')));
         const sender = tokens.get(request.token);
         if (!sender) throw new Error('Thread capability expired');
+        if (request.action === 'offline-page' && options.checkPage) {
+          socket.setTimeout(0);
+          pages.set(socket, sender);
+          socket.once('close', () => pages.delete(socket));
+          await options.checkPage(socket);
+          return;
+        }
         // A thread's `rm` and DeleteTool: the app moves the items to the Bin — only inside that thread's folder.
         if (request.action === 'trash') {
           if (!options.moveToBin) throw new Error('Moving items to the Bin is not available.');
@@ -63,9 +72,10 @@ export async function createThreadBroker(manager: ThreadManager, authorizeLink: 
     environment(id: string): Record<string,string> {
       // Revoke old generations before exposing a replacement process capability.
       for (const [token,owner] of tokens) if (owner === id) tokens.delete(token);
+      for (const [page,owner] of pages) if (owner === id) page.destroy();
       const token = randomBytes(32).toString('hex'); tokens.set(token,id);
       return { BIMAX_THREAD_SOCKET:socketPath, BIMAX_THREAD_TOKEN:token, BIMAX_THREAD_ID:id };
     },
-    close(): void { tokens.clear(); server.close(); void fs.rm(dir,{ recursive:true, force:true }); },
+    close(): void { tokens.clear(); for (const page of pages.keys()) page.destroy(); server.close(); void fs.rm(dir,{ recursive:true, force:true }); },
   };
 }

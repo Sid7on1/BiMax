@@ -9,11 +9,7 @@ import { RunSummaryRow, finishTracker } from '../renderer/src/components/Transcr
 import type { TranscriptItem } from '../renderer/src/engine.state';
 import type { ReviewSnapshot } from '../renderer/src/protocol';
 
-/**
- * UI fix list items 24 and 41: a step that finishes while you watch settles once, and a run that changed files ends
- * on one line saying what changed and whether it was checked.
- */
-
+// Check evidence remains available to the inspector without a second answer footer.
 const T0 = Date.parse('2026-10-01T10:00:00Z');
 const user = (id: string, at: number): TranscriptItem => ({ kind: 'msg', msg: { id, role: 'user', content: 'do it', timestamp: new Date(at).toISOString() } as never });
 const reply = (id: string, at: number): TranscriptItem => ({ kind: 'msg', msg: { id, role: 'assistant', content: 'done', timestamp: new Date(at).toISOString() } as never });
@@ -271,10 +267,13 @@ describe('the end of a run (item 41)', () => {
     expect(renderToStaticMarkup(<RunSummaryRow summary={s} />)).not.toContain('>Tool calls</button>');
   });
 
-  test('the app ends the conversation on it', () => {
+  test('ordinary chat ends on the answer, with check details still available in the inspector', () => {
     const app = fs.readFileSync(path.join(__dirname, '../renderer/src/App.tsx'), 'utf8');
-    expect(app).toContain('const runEnd = useMemo(() => runSummary(state.items, freshReview, busy, state.history?.lastUser, pendingCheck, !!currentRunEvidence?.interrupted)');
-    expect(app).toMatch(/summary=\{runEnd\}\s*onReview=\{\(\) => openInspector\('review'\)\}/);
+    const transcript = app.match(/<Transcript\s[\s\S]*?\/>/)?.[0];
+    expect(transcript).toBeDefined();
+    expect(transcript).not.toContain('summary=');
+    expect(transcript).toContain("onReview={() => openInspector('review')}");
+    expect(app).toContain('review={freshReview}');
   });
 });
 

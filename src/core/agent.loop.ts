@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { focusedRepairChecks } from './focused.repair';
-import { activeRunBudget, createRunBudget, inRunBudget, remainingRunTokens } from './run.budget';
+import { activeRunBudget, createRunBudget, inRunBudget } from './run.budget';
 import { setTimeout as delay } from 'node:timers/promises';
 import { reportCapability } from './capability.status';
 import { LLMProvider, Message, ChatEvent } from './llm.provider';
@@ -453,6 +453,10 @@ export class AgentLoop {
         round.discardTurn = true;
       } else if (event.type === 'usage') {
         this.contextManager.updateTokens(event.prompt);
+        const sent = this.contextManager.lastRequest;
+        if (sent && Number.isFinite(event.prompt) && event.prompt > 0) {
+          st.promptOverhead = Math.max(0, event.prompt - sent.messages - sent.tools - sent.system);
+        }
         chatSpan.setAttributes({
           'gen_ai.usage.input_tokens': event.prompt,
           'gen_ai.usage.output_tokens': event.completion,
@@ -497,6 +501,10 @@ export class AgentLoop {
     // (kind === 'context' covers HTTP 413 and provider-specific codes whose MESSAGE text
     // doesn't match reactiveCompact's patterns — e.g. a bare "Request Entity Too Large").
     // Without the tag, reactiveCompact would rethrow and the turn would die un-compacted.
+    const rejected = this.contextManager.lastRequest;
+    if (rejected && rejected.messages > 0) {
+      st.rejectedInput = Math.min(st.rejectedInput, rejected.messages + rejected.tools + rejected.system);
+    }
     const ctxErr: any = new Error(message);
     ctxErr.code = 'context_length_exceeded';
 
@@ -692,17 +700,16 @@ export class AgentLoop {
     const plan = planRequest({
       window: this.contextManager.contextWindow, systemPrompt, tools: schemas, outputBudget: callOutputTokenBudget ?? st.configuredBudget,
     });
-    // Refuse impossible fixed costs before spending auxiliary recall or summary work.
+    // Fit against actual provider usage and previous rejections, never the
+    // admission byte count or a cumulative total across unrelated requests.
+    // This is a soft target: the latest user turn and tool batch may need the
+    // full advertised window. The adapter still checks the final wire payload.
+    const historyTarget = Math.min(plan.messageBudget - st.promptOverhead,
+      Math.floor(st.rejectedInput * 0.9) - plan.system - plan.tools);
     if (plan.messageBudget > 0) {
       if (contextMode === 'smart' && !isReplayActive()) {
-        // The model window can be nearly empty while replaying this history
-        // would consume the rest of the shared run allowance. Leave room for
-        // a follow-up at the last measured request size, without a summary call.
-        const previous = this.contextManager.lastRequest;
-        const remaining = remainingRunTokens();
-        if (st.llmRounds && previous?.sent && previous.inputEstimate && remaining !== undefined &&
-            (previous.inputEstimate + plan.outputReserve) * 2 >= remaining) {
-          this.messages = this.contextManager.reactiveDrain(this.messages, st.editEvidence).messages;
+        if (historyTarget < plan.messageBudget && this.contextManager.requestTokens(this.messages) > historyTarget) {
+          this.messages = this.contextManager.reactiveDrain(this.messages, st.editEvidence, true).messages;
         }
         this.messages = this.contextManager.releaseDiscovery(this.messages, st.editEvidence, st.revisitedFiles, st.discovery === 'edited');
         if (st.discovery === 'edited') {
@@ -714,7 +721,7 @@ export class AgentLoop {
       // Decide after cheap compaction, before ranking the entire project.
       // A new instruction or the loss of the last visible source restores discovery.
       await this.prepareContext(st, contextMode, plan.messageBudget, history => {
-        if (options?.skipRepoMap) return true;
+        if (options?.skipRepoMap || st.contextRecoveries > 0) return true;
         if (!st.editEvidence.size) return false;
         const request = latestHumanRequest(history);
         return !!request && history.slice(history.lastIndexOf(request) + 1).some(message => {
@@ -727,6 +734,7 @@ export class AgentLoop {
     const fitted = plan.messageBudget > 0
       ? await this.contextManager.fitWithin(this.messages, plan.messageBudget, signal)
       : { messages: this.messages, tokens: this.contextManager.requestTokens(this.messages), steps: [] as string[] };
+    const projectionBudget = Math.max(fitted.tokens, historyTarget);
     const recallDropped = droppedRecall(this.messages, fitted.messages);
     this.messages = fitted.messages;
     st.pruneEditEvidence(this.messages);
@@ -737,11 +745,11 @@ export class AgentLoop {
       const before = this.messages;
       await this.injectRecall(signal);
       messageTokens = this.contextManager.requestTokens(this.messages);
-      if (messageTokens > plan.messageBudget) { this.messages = before; messageTokens = fitted.tokens; }
+      if (messageTokens > projectionBudget) { this.messages = before; messageTokens = fitted.tokens; }
     }
     signal?.throwIfAborted();
     let messages = isReplayActive() ? this.messages : await st.components.restore(this.messages, candidate =>
-      this.contextManager.requestTokens(candidate) <= plan.messageBudget);
+      this.contextManager.requestTokens(candidate) <= projectionBudget);
     if (messages !== this.messages) {
       messageTokens = this.contextManager.requestTokens(messages);
       fitted.steps.push('retained the current component call site');
@@ -754,7 +762,7 @@ export class AgentLoop {
     if (focus && checked) {
       const projected = messages.map(m => m === checked ? { ...m, content: focus.evidence } : m);
       const tokens = this.contextManager.requestTokens(projected);
-      if (tokens <= plan.messageBudget) {
+      if (tokens <= projectionBudget) {
         messages = projected;
         messageTokens = tokens;
         fitted.steps.push('focused the check evidence');

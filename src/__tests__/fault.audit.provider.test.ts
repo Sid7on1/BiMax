@@ -31,18 +31,19 @@ function fixture() {
   return { adapter, create, receipt, reserve };
 }
 
-it('denies the actual adapter request before sending when prompt plus output exceeds the run cap', async () => {
+it('large cumulative token counts never stop a request within the spend budget', async () => {
   const { adapter, create } = fixture();
   const buffer = createRunBudget({ BIMAX_RUN_MAX_TOKENS: '100', BIMAX_RUN_MAX_USD: '5' });
   await expect(inRunBudget(buffer, async () => {
+    reserveRun(3_000_000, 0).settle();
     for await (const _ of adapter.chat([{ role: 'user', content: 'x'.repeat(1000) }], { maxTokens: 50 })) { /* Fixture body intentionally performs no work. */ }
-  })).rejects.toThrow(/token ceiling/);
-  expect(create).not.toHaveBeenCalled();
+  })).resolves.toBeUndefined();
+  expect(create).toHaveBeenCalledTimes(1);
 });
 
 it('settles split usage and cached input on the actual route, including generator cancellation at usage', async () => {
   const { adapter, receipt, reserve } = fixture();
-  const buffer = createRunBudget({ BIMAX_RUN_MAX_TOKENS: '10000', BIMAX_RUN_MAX_USD: '5' });
+  const buffer = createRunBudget({ BIMAX_RUN_MAX_USD: '5' });
   await inRunBudget(buffer, async () => {
     for await (const event of adapter.chat([{ role: 'user', content: 'hello' }], { maxTokens: 1000 })) {
       if (event.type === 'usage') break;
@@ -60,25 +61,27 @@ it('passes the same run counters through the real sub-agent worker transport', a
   const script = path.join(dir, 'worker.js');
   fs.writeFileSync(script, `const {parentPort,workerData}=require('worker_threads');
     const counters=new BigInt64Array(workerData.runBudget);
-    if(counters.length!==4) throw Error('missing parent budget');
+    if(counters.length!==3) throw Error('missing parent budget');
     Atomics.add(counters,0,60n);
     parentPort.postMessage({type:'success',result:'counted'});`);
   const manager = new SubAgentManager({ workerScriptPath: script, timeoutMs: 5000 });
   const buffer = createRunBudget({ BIMAX_RUN_MAX_TOKENS: '100', BIMAX_RUN_MAX_USD: '5' });
   try {
     await inRunBudget(buffer, () => manager.spawnWorker('audit-budget-worker', { agentType: 'BiMax', prompt: 'x', cwd: dir, parentMode: 'interactive' }));
-    inRunBudget(buffer, () => expect(() => reserveRun(41, 0)).toThrow(/token ceiling/));
+    expect(new BigInt64Array(buffer)[0]).toBe(60n);
+    inRunBudget(buffer, () => reserveRun(41, 0).settle());
+    expect(new BigInt64Array(buffer)[0]).toBe(101n);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 
 it('nonstreaming completions reserve input/output before the wire and settle actual cached usage once', async () => {
   const { adapter, create, receipt } = fixture();
-  const small = createRunBudget({ BIMAX_RUN_MAX_TOKENS: '100', BIMAX_RUN_MAX_USD: '5' });
+  const small = createRunBudget({ BIMAX_RUN_MAX_USD: '0.000001' });
   await expect(inRunBudget(small, () => adapter.chatCompletion([{ role: 'user', content: 'x'.repeat(1000) }])))
-    .rejects.toThrow(/token ceiling/);
+    .rejects.toThrow(/spend ceiling/);
   expect(create).not.toHaveBeenCalled();
-  const buffer = createRunBudget({ BIMAX_RUN_MAX_TOKENS: '10000', BIMAX_RUN_MAX_USD: '5' });
+  const buffer = createRunBudget({ BIMAX_RUN_MAX_USD: '5' });
   expect(await inRunBudget(buffer, () => adapter.chatCompletion([{ role: 'user', content: 'hello' }]))).toBe('ok');
   expect(new BigInt64Array(buffer)[0]).toBe(1200n);
   expect(receipt.finish).toHaveBeenCalledTimes(1);

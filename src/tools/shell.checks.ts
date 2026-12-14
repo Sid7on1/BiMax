@@ -2,6 +2,14 @@ import { checkpointVerificationCommand, javascriptRepairCheck } from '../core/ru
 import { isRepoWideEvidenceCommand } from '../mind/epistemic.ledger';
 import { isApprovalReadOnlyShellCommand, isOfflineInspection } from './shell.readonly';
 
+/** Context for a failed browser check only. Never change its exit code or
+ * infer that another instance owns a disposable browser profile. */
+export function offlineBrowserIssue(output: string): string | undefined {
+  if (/Failed to create (?:a ProcessSingleton|socket directory)|browser is already running for [^\n]*puppeteer_dev_chrome_profile-/i.test(output))
+    return 'Browser startup failed inside the offline sandbox. The browser checks remain unverified.';
+  return undefined;
+}
+
 export type ShellCheck = { command: string; exitCode: number };
 
 // Local package runners have the same exit semantics. Keep the original
@@ -44,7 +52,7 @@ function segments(command: string): string[] | undefined {
 // Keep permission eligibility stricter than exit tracking. A recognized check
 // does not authorize redirects, arbitrary arguments, other scripts or files.
 function offlineProducer(text: string): boolean {
-  return scriptCheck.test(text) || !text.includes('build') && (isRepoWideEvidenceCommand(text) || !!javascriptRepairCheck(text) ||
+  return /^(?:npm|pnpm|yarn) run build$/.test(text) || scriptCheck.test(text) || !text.includes('build') && (isRepoWideEvidenceCommand(text) || !!javascriptRepairCheck(text) ||
     /^(?:npm|pnpm|yarn) run (?:check|lint|typecheck)$/.test(text));
 }
 
@@ -54,11 +62,34 @@ const deadline = /^timeout +[1-9]\d{0,5}[smh]? +/;
 export function directProducer(command: string): string {
   return command.replace(deadline, '');
 }
-const heading = /^echo +"[\w =:.-]*"$/;
+const heading = /^echo +(?:"[\w =:.-]*"|'[\w =:.-]*')$/;
+
+// A chain of individually parenthesized pipelines is common in build logs.
+// Permit only complete, non-nested groups separated by &&, with optional
+// literal headings. Keep the subshell boundaries when tracing exit codes.
+function checkParts(command: string) {
+  const grouped = command.startsWith('(') && command.endsWith(')');
+  const direct = segments(grouped ? command.slice(1, -1) : command);
+  if (direct) return { parts: direct, grouped, ranges: [] as [number, number][] };
+  if (command.length > 4096 || !grouped || !command.includes('&&')) return undefined;
+  const parts: string[] = [];
+  const ranges: [number, number][] = [];
+  for (const group of command.split('&&')) {
+    const item = group.trim();
+    if (parts.length) parts.push('&&');
+    if (heading.test(item)) { parts.push(item); continue; }
+    if (!item.startsWith('(') || !item.endsWith(')')) return undefined;
+    const pipeline = segments(item.slice(1, -1));
+    if (!pipeline || pipeline.some((v, i) => i % 2 ? v !== '|' : !v)) return undefined;
+    ranges.push([parts.length, parts.length + pipeline.length - 1]);
+    parts.push(...pipeline);
+  }
+  return { parts, grouped: false, ranges };
+}
 
 export function offlineProjectCheck(command: string): boolean {
   if (offlineProducer(command.trim())) return true;
-  const parts = segments(command.startsWith('(') && command.endsWith(')') ? command.slice(1, -1) : command);
+  const parts = checkParts(command)?.parts;
   if (!parts) return false;
   let checks = 0;
   for (let i = 0; i < parts.length; i += 2) {
@@ -96,7 +127,7 @@ export function singleReport(command: string, request: string): string {
 /** Only package checks and project scripts need writable build outputs. */
 export function needsCheckWorkspace(command: string): boolean {
   return offlineProjectCheck(command) && !!traceShellChecks(command, true)?.commands.some(c =>
-    scriptCheck.test(c) || /^(?:npm|pnpm|yarn) (?:run )?(?:test|check|typecheck)\b/.test(c));
+    scriptCheck.test(c) || /^(?:npm|pnpm|yarn) (?:run )?(?:test|check|typecheck|build)\b/.test(c));
 }
 
 // Only remove a literal, redundant directory change before approval. Leave
@@ -117,9 +148,9 @@ export function projectInvocation(command: string, cwd: string, request: string)
  * Neither a skipped command nor a line printed by a tool creates a receipt. */
 export function traceShellChecks(command: string, background = false) {
   if (process.platform === 'win32' || (!background && checkpointVerificationCommand(command))) return undefined;
-  const grouped = command.startsWith('(') && command.endsWith(')');
-  const parts = segments(grouped ? command.slice(1, -1) : command);
-  if (!parts || parts.length > 127) return undefined;
+  const parsed = checkParts(command);
+  if (!parsed || parsed.parts.length > 127) return undefined;
+  const { parts, grouped, ranges } = parsed;
   const checks: string[] = [];
   for (let i = 0; i < parts.length; i += 2) {
     const part = parts[i];
@@ -137,6 +168,10 @@ export function traceShellChecks(command: string, background = false) {
     } else return undefined;
   }
   if (!checks.length) return undefined;
+  for (const [first, last] of ranges) {
+    parts[first] = '( ' + parts[first];
+    parts[last] += ' )';
+  }
   const receipts: ShellCheck[] = [];
   let data = '';
   return {

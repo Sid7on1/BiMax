@@ -1,6 +1,6 @@
 import { getSessionRecorder } from '../../engine/session.recorder';
 import { prepareCheckWorkspace, type CheckWorkspace } from '../../sandbox/check.workspace';
-import { needsCheckWorkspace, offlineProjectCheck, traceShellChecks } from '../shell.checks';
+import { needsCheckWorkspace, offlineBrowserIssue, offlineProjectCheck, traceShellChecks } from '../shell.checks';
 import { compareCheck, entryRevision } from '../../core/check.comparison';
 import { hashFileText } from '../../memory/file-state-cache';
 import { startCheckCoverage } from '../../core/check.coverage';
@@ -173,7 +173,7 @@ async function runForeground(command: string, sandbox: string[] | null,
 
 export const createBashTool = (governor: IGovernor) => buildTool({
   name: 'BashTool',
-  description: `Run a command or direct check. Output and exit status are captured. For inspection prefer grouped ReadFileTool or GrepTool. Shell loops, substitutions and find -exec require approval.
+  description: `Run a command or direct check. Output and exit status are captured. For inspection prefer grouped ReadFileTool or GrepTool. Complex shell expressions may require approval.
 
 Runs in the agent's current working directory (changeable via ChangeDirectoryTool).
 Prefer dedicated tools over BashTool: ReadFileTool for reading, WriteFileTool for writing.
@@ -207,7 +207,7 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
     type: 'object',
     properties: {
       command: { type: 'string', description: 'The bash command to execute' },
-      timeout: { type: 'number', description: 'Timeout in milliseconds (default: 30000)' },
+      timeout: { type: 'number', description: 'Timeout in milliseconds (default 600000 for sandbox builds and tests, otherwise 30000)' },
       background: { type: 'boolean', description: 'Run as a tracked background task (long builds, test suites, servers). Returns a task id immediately.' }
     },
     required: ['command']
@@ -249,7 +249,7 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
     const rawTimeout = Number(args.timeout);
     const timeoutMs = Number.isFinite(rawTimeout)
       ? Math.min(Math.max(0, Math.floor(rawTimeout)), 600_000)
-      : 30_000;
+      : offline && needsCheckWorkspace(args.command) ? 600_000 : 30_000;
     let workspace: CheckWorkspace | undefined;
     let coverage: Awaited<ReturnType<typeof startCheckCoverage>>;
     let loopback: ReturnType<typeof prepareTestLoopback>;
@@ -421,9 +421,9 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       const measured = revision != null ? await coverage?.read() : undefined;
       const payload = {
         exitCode: 0,
-        ...(workspace && { environment: 'Offline disposable copy. Build outputs are discarded.' }),
         ...(trace && { checks: trace.receipts }),
         ...(evidence?.comparison && { comparedWithFailure: evidence.comparison }),
+        ...(workspace && verificationProblem && { sandboxIssue: offlineBrowserIssue(out + '\n' + err) }),
         ...(verificationProblem && { verificationProblem, testFailures: testFailureDetails(out + '\n' + err) }),
         ...(measured?.gaps.length && { executionGaps: measured.gaps }),
         stdout: commandPreview(out),
@@ -460,7 +460,7 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
         const revision = await checkedRevision();
         const measured = revision != null ? await coverage?.read() : undefined;
         const payload = {
-          ...(workspace && { environment: 'Offline disposable copy. Build outputs are discarded.' }),
+          ...(workspace && { sandboxIssue: offlineBrowserIssue(out + '\n' + err) }),
           ...(revision === null && { revision: 'Unconfirmed. The exit code applies to this run only.' }),
           ...(typeof e.code === 'number' ? { exitCode: e.code } : {}),
           ...(trace && { checks: trace.receipts }),

@@ -1815,13 +1815,14 @@
 .chat-progress > .reading-column {
   position: relative;
   padding-block: 3px;
-  padding-inline-start: 19px;
+  padding-inline-start: 23px;
 }
 .chat-progress > .reading-column::before {
   content: "";
   position: absolute;
   inset-block: 0;
   inset-inline-start: 5px;
+  clip-path: inset(0 0 var(--rail-clip, 0px) 0);
   width: 1px;
   background: color-mix(in srgb, var(--color-dim) 32%, transparent);
   pointer-events: none;
@@ -1836,6 +1837,15 @@
   border-radius: 50%;
   background: var(--color-dim);
   pointer-events: none;
+}
+.chat-progress-tip > .reading-column::before {
+  inset-block-end: auto;
+  height: 11px;
+}
+.chat-progress-tip .progress-dot {
+  position: absolute;
+  inset-inline-start: 2.5px;
+  top: 8px;
 }
 .chat-opening-preview { padding-inline: var(--chat-gutter); }
 .chat-scroll-actions {

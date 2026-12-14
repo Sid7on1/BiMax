@@ -28,7 +28,7 @@ const PREVIEW_CHARS = 16_000;
 // Bound the working set even for single-line bundles. Keep hashing the original bytes
 // when an exact excerpt needs edit evidence, without retaining the rest or copying it to disk.
 async function readLargeExcerpt(file: string, start: number, end: number, numbered: boolean,
-  context?: EditEvidenceSink & { signal?: AbortSignal; groupedRange?: boolean }) {
+  context?: EditEvidenceSink & { signal?: AbortSignal }) {
   const hash = context?.reportEditEvidence ? crypto.createHash('sha256') : undefined;
   const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
   let line = 1;
@@ -63,7 +63,7 @@ async function readLargeExcerpt(file: string, start: number, end: number, number
     }
     if (clipped || (done && !hash)) break;
   }
-  if (context?.groupedRange && start > line) return emptyRange(start, line);
+  if (start <= end && start > line) return emptyRange(start, line);
   if (start > Math.min(end, line)) return outcomeError('invalid_args', `Error: startLine (${start}) cannot be greater than endLine (${Math.min(end, line)}).`);
   if (clipped) return text + '\n[Preview clipped. Use a narrower line range or GrepTool to locate specific text.]';
   if (!done) text += decoder.decode();
@@ -137,10 +137,26 @@ async function readSnapshot(file: string, stamp: string, signal?: AbortSignal, p
   finally { pending.delete(key); }
 }
 
-// A valid shared range may start beyond EOF in just one member.
+// A valid range can be empty, including in just one member of a group.
 // Return its actual bound and no excerpt. Never substitute another range.
 function emptyRange(start: number, lines: number): string {
   return '[No lines from ' + start + '. File ends at line ' + lines + '.]';
+}
+
+// Recover from a guessed path using only names already visible to this turn.
+// A hint never reads another file, produces edit evidence or counts as success.
+export function missingReadHint(file: string, previous: Iterable<string>): string {
+  const target = path.parse(file);
+  const candidates = new Set<string>();
+  for (const seen of previous) {
+    if (seen === file || !/^[\w@./+-]{1,180}$/.test(seen)) continue;
+    const name = path.parse(seen);
+    if (name.base === target.base || (name.dir === target.dir && name.name === target.name))
+      candidates.add(seen);
+    if (candidates.size === 3) break;
+  }
+  return candidates.size ? ' Previously listed paths: ' + [...candidates].join(', ') + '.'
+    : ' List the parent directory or search by filename before retrying.';
 }
 
 const singleFileReader = (governor: IGovernor) => buildTool({
@@ -181,6 +197,8 @@ const singleFileReader = (governor: IGovernor) => buildTool({
         const rawContent = await context.workflowEvidence.readFile(fullPath);
         if (args.startLine === undefined && args.endLine === undefined) return rawContent;
         const { text, error } = sliceLineRange(rawContent, args.startLine, args.endLine);
+        if (error && args.startLine && (args.endLine === undefined || args.startLine <= args.endLine))
+          return emptyRange(args.startLine, rawContent.split('\n').length);
         if (error) return outcomeError('invalid_args', `Error: ${error}`);
         return text ?? rawContent;
       }
@@ -188,7 +206,7 @@ const singleFileReader = (governor: IGovernor) => buildTool({
       // Stat once for the cache lookup and stale detection. The stamp adds size and ctime to mtime, so
       // a rewrite that put the old mtime back is not served from the cache (record 47, A01).
       const fileStat = await fileStateCache.getStat(fullPath);
-      if (fileStat === null) return outcomeError('not_found', `Error: File not found at ${args.path}`);
+      if (fileStat === null) return outcomeError('not_found', `Error: File not found at ${args.path}.${missingReadHint(args.path, context?.listedPaths?.() ?? [])}`);
       if (context?.generatedRead) {
         const route = context.generatedRead;
         const stamp = statStamp(fileStat);
@@ -231,7 +249,7 @@ const singleFileReader = (governor: IGovernor) => buildTool({
         return content;
       }
       const { text, error } = sliceLineRange(content, startLine, endLine);
-      if (error && context?.groupedRange && startLine) return emptyRange(startLine, content.split('\n').length);
+      if (error && startLine && (endLine === undefined || startLine <= endLine)) return emptyRange(startLine, content.split('\n').length);
       if (error) return outcomeError('invalid_args', `Error: ${error}`);
       const sliced = text ?? '';
       fileStateCache.set(fullPath, mtime, sliced, startLine, endLine, { stamp, fileHash });
@@ -242,7 +260,7 @@ const singleFileReader = (governor: IGovernor) => buildTool({
         return outcomeError('invalid_args', 'This path is a directory. List its contents to choose a file.');
       }
       if (e.code === 'ENOENT') {
-        return outcomeError('not_found', `Error: File not found at ${args.path}`);
+        return outcomeError('not_found', `Error: File not found at ${args.path}.${missingReadHint(args.path, context?.listedPaths?.() ?? [])}`);
       }
       throw e;
     }
@@ -284,7 +302,7 @@ export function createReadFileTool(governor: IGovernor) {
         const excerpts: import('../edit.evidence').EditEvidence[] = [];
         let outcome: TypedOutcome | undefined;
         const value = guide ?? await single.execute({ path: file, ...(ranged && { startLine, endLine }) }, {
-          ...context, groupedRange: ranged && files.length > 1,
+          ...context,
           reportOutcome: (result: TypedOutcome) => {
             outcome = result;
             if (result.status === 'blocked' || result.status === 'rejected') blocked = true;

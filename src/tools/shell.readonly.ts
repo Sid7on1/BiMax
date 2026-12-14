@@ -80,7 +80,7 @@ function splitPipeline(command: string, inspectList = false, offline = false): s
       continue;
     }
     if (c === '|' || (inspectList && (c === ';' || (c === '&' && command[i + 1] === '&')))) {
-      if (c === '&') i++;
+      if (c === '&' || (offline && c === '|' && command[i + 1] === '|')) i++;
       segments.push(current);
       current = '';
       continue;
@@ -198,11 +198,30 @@ function countsOrPrintsFiles(simple: string): boolean {
   return true;
 }
 
+// Bound literal file-list loops to the same offline readers as a pipeline.
+// No glob expansion, computed command names, shell substitutions or writes.
+// Validate every expanded body, but only ever launch the original command.
+function offlineFileLoop(command: string): boolean {
+  const loop = /^for +([a-z][a-z0-9_]*) +in +([^;\n]+)(?:;|\n)\s*do\s+([\s\S]+?)(?:;|\n)\s*done;?$/.exec(command);
+  if (!loop || /[\\`]/.test(command)) return false;
+  const [, name, list, body] = loop;
+  const paths = list.trim().split(/ +/);
+  if (paths.length > 32 || paths.some(file => !/^[\w.][\w./@+-]*$/.test(file) || file.split('/').includes('..'))) return false;
+  const variable = new RegExp('\\$' + name + '(?![A-Za-z0-9_])', 'g');
+  if (!body.includes('$') || /\$/.test(body.replace(variable, ''))) return false;
+  // Keep the variable out of the program position, even when its current
+  // values happen to be allowed program names.
+  if (!/^(?:echo|find|ls|wc|grep|head|tail|cat|du|stat) /.test(body)
+    || /[;|&\n]\s*["']?\$/.test(body) || /\bfor\b/.test(body)) return false;
+  return paths.every(file => isOfflineInspection(body.replace(variable, file)));
+}
+
 /** Compound inspections only eligible for the OS-enforced offline sandbox.
  * Keep the unconfined approval and parallel execution classifiers unchanged. */
 export function isOfflineInspection(command: string): boolean {
   // eslint-disable-next-line no-control-regex -- Reject ASCII controls except the line separators parsed below.
   if (command.length > 4096 || /[\x00-\x09\x0b-\x1f\x7f]|\\\n/.test(command)) return false;
+  if (command.trim().startsWith('for ')) return offlineFileLoop(command.trim());
   const parts: string[] = [];
   for (const line of command.trim().split('\n')) {
     if (!line.trim()) continue;
@@ -222,6 +241,12 @@ export function isOfflineInspection(command: string): boolean {
     if (/^echo +(?:"[\w =:.&-]*"|'[\w =:.&-]*')$/.test(simple)) return true;
     if (/^awk +'\{ *print *\}'$/.test(simple)) return true;
     if (countsOrPrintsFiles(simple)) return true;
+    // Literal reporting and existence checks only, under the pinned offline
+    // system PATH. No interpreter, config file, output argument or expansion.
+    if (/^(?:test +-[efd] +[\w.][\w./@+-]*|(?:true|false))$/.test(simple)) return true;
+    if (/^(?:du +(?:-[shkd]+ +)*[\w.][\w./@+-]*(?: +[\w.][\w./@+-]*)*|(?:basename|dirname) +[\w.][\w./@+-]*)$/.test(simple)) return true;
+    if (/^sort(?: +-[fnru]+)* +-k *[1-9]\d?(?:,[1-9]\d?)?[nr]*(?: +-[fnru]+)*$/.test(simple)) return true;
+    if (/^tr +-d +(?:' +'|" +")$/.test(simple)) return true;
     // Only literal, stdin-only removals. No flags, replacements, escapes,
     // file operands or additional sed actions (including e and w).
     if (/^sed +'s\|[a-zA-Z0-9_./*^$[\]-]+\|\|(?:;s\|[a-zA-Z0-9_./*^$[\]-]+\|\|)*'$/.test(simple)) return true;

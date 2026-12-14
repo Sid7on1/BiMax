@@ -1,12 +1,12 @@
+/* global Event, Image, console, dispatchEvent, document, getComputedStyle, innerHeight, innerWidth, process, requestAnimationFrame, scrollTo, scrollY, setTimeout, window */
 import { build } from 'esbuild';
-import puppeteer from 'puppeteer-core';
+import { checkBrowser } from './ui/check-browser.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync,writeFileSync,mkdtempSync,rmSync,mkdirSync,existsSync } from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { mobileLink } from './mobile.integration.mjs';
-import { chromeExecutable } from './ui/harness.mjs';
 const app=path.resolve(import.meta.dirname,'..');
 const artifact=JSON.parse(readFileSync(path.join(mobileLink().mobileRoot,'apps/mobile/generated/chat-renderer.json'),'utf8'));
 const scratch=mkdtempSync(path.join(tmpdir(),'bimax-render-parity-'));
@@ -25,7 +25,7 @@ const server=createServer((req,res)=>{try{const file=path.join(scratch,req.url==
 let browser;const report={compiledDesktopStyles:!!compiledStyles,checks:[],errors:[],requests:[],blocked:[],hash:artifact.hash};
 const check=(name,value)=>{assert.ok(value,name);report.checks.push(name);console.log("PASS "+name);};
 try {
- browser=await puppeteer.launch({executablePath:chromeExecutable(),headless:true});
+ browser=await checkBrowser(scratch);
  const phone=await browser.newPage();await phone.setViewport({width:390,height:844,deviceScaleFactor:2});
  phone.on('pageerror',e=>report.errors.push(e.message));phone.on('requestfailed',r=>report.blocked.push({url:r.url(),error:r.failure()?.errorText}));phone.on('request',r=>{if(/^https?:/.test(r.url()) && !r.failure()) report.requests.push(r.url());});
  const bridge=[];
@@ -49,7 +49,7 @@ try {
  check('native Copy receives exact code bytes',bridge.some(m=>m.type==='copy'&&m.text==='const exact = "α 📱";'));
  await phone.click('a[href="https://example.com"]');
  check('HTTP links require native bridge confirmation and never navigate',bridge.some(m=>m.type==='link'&&m.url==='https://example.com/')&&phone.url()==='about:blank');
- const desktop=await browser.newPage();await desktop.setViewport({width:390,height:844});await desktop.goto(`http://127.0.0.1:${server.address().port}`);await desktop.evaluate(t=>window.renderMarkdown(t),text);await desktop.waitForSelector('.katex');await desktop.waitForSelector('pre code .hljs-keyword');
+ const desktop=await browser.newPage();await desktop.setViewport({width:390,height:844});await desktop.goto(browser.fixtureURL ?? `http://127.0.0.1:${server.address().port}`);await desktop.evaluate(t=>window.renderMarkdown(t),text);await desktop.waitForSelector('.katex');await desktop.waitForSelector('pre code .hljs-keyword');
  const snapshot=page=>page.evaluate(()=>['h3','strong','table','td','pre code'].map(s=>{const n=document.querySelector(s),c=getComputedStyle(n);return {tag:n.tagName,text:n.textContent,font:c.fontSize,lineHeight:c.lineHeight,color:c.color,fontFamily:c.fontFamily};}));
  assert.deepEqual(await snapshot(phone),await snapshot(desktop));check('phone and actual Desktop Markdown match structure, bytes, font, size, line spacing and colors',true);
  await desktop.evaluate(()=>{window.kept=[];window.bimax={clipboard:{writeText:async text=>{window.desktopCopied=text;return true;}}};window.addEventListener('bimax:keep-output',event=>{const d=event.detail;window.kept.push({key:d.key,content:d.content,language:d.language});d.complete();});});

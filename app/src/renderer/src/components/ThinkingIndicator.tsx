@@ -57,7 +57,7 @@ export function ThinkingIndicator({ thinking, status, reduceMotion = prefersRedu
   return (
     <div className="reading-column mx-auto mb-3.5 text-xs text-faint">
       <div className="flex items-center gap-2">
-        <span className="inline-block size-1.5 animate-soft-blink rounded-full bg-ember" aria-hidden />
+        <span className="progress-dot inline-block size-1.5 animate-soft-blink rounded-full bg-ember" aria-hidden />
         <span role="status" className="sr-only">Bimax is working</span>
         <span className="thinking-verb font-medium" aria-hidden>{shown}…</span>
         <span className="tabular-nums" aria-hidden>{elapsed}s</span>

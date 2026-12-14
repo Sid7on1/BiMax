@@ -38,6 +38,8 @@ export interface ThreadSummary {
   title: string;
   root: string;
   updatedAt: number;
+  /** Accepted user input only. Viewing and worker activity must not reorder Recents. */
+  lastMessageAt?: number;
   status: 'idle' | 'starting' | 'working' | 'needs-you' | 'stopped';
   peers: string[];
   sessionId?: string;
@@ -134,6 +136,12 @@ export interface QuickThread {
   notice?: string | null;
 }
 export interface ThreadApproval { threadId: string; title: string; root: string; request: RequestMsg; token: string }
+
+export function recentProjectChats(chats: readonly ThreadSummary[]): ThreadSummary[] {
+  return chats.filter(chat => !isQuickThread(chat) && !chat.empty && (chat.lastMessageAt ?? 0) > 0)
+    .sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0) || a.id.localeCompare(b.id))
+    .slice(0, 8);
+}
 
 /**
  * A ⌘2 task (or a thread saved before origins existed), as opposed to a project opened in the main window. A project

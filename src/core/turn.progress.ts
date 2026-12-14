@@ -1,44 +1,60 @@
 import { readPaths, toolProblem, type ActivityResult } from '../protocol/tool.activity';
 
-/** Per-turn, UI-only fallback when a provider sends tools without commentary.
- * Keep no command output, thought text or file contents in this accumulator. */
+/** UI fallback for silent rounds. Summarize observed work, never infer intent
+ * or quote output, arbitrary commands, private reasoning or provider text. */
 export class TurnProgress {
   private since = Date.now();
   private count = 0;
-  private problems = 0;
-  private commands = 0;
-  private reads = 0;
-  private paths = new Set<string>();
+  private folders = new Set<string>();
+  private examples = new Set<string>();
+  private lastCheck?: string;
+  private problem?: string;
+  private lastShown?: string;
 
   reset(): void {
     this.since = Date.now();
-    this.count = this.problems = this.commands = this.reads = 0;
-    this.paths.clear();
+    this.count = 0;
+    this.folders.clear();
+    this.examples.clear();
+    this.lastCheck = this.problem = undefined;
   }
 
   record(call: ActivityResult): void {
     this.count++;
-    if (toolProblem(call)) { this.problems++; return; }
-    if (call.toolName === 'BashTool') this.commands++;
-    const paths = readPaths(call);
-    if (paths.length) this.reads++;
-    for (const path of paths) this.paths.add(path);
+    const issue = toolProblem(call);
+    if (call.toolName === 'BashTool') {
+      let command: unknown;
+      try { command = JSON.parse(call.input).command; } catch { /* opaque command */ }
+      // Only describe an exact foreground producer. An arbitrary pipeline
+      // exiting zero or a background launch says nothing about test success.
+      if (typeof command === 'string' && /^(npm|pnpm|yarn) (run )?(test|lint|typecheck|check)$/.test(command)) {
+        if (issue) this.problem = command + ' reported ' + issue.toLowerCase() + '.';
+        else if (call.commandRunning) this.lastCheck = command + ' started in the background.';
+        else if (call.exitCode === 0) this.lastCheck = command + ' exited successfully.';
+      }
+    }
+    if (issue || call.status !== 'success') return;
+    for (const file of readPaths(call)) {
+      const parts = file.split(/[/\\]/);
+      const clean = (s: string) => s.replace(/[^\p{L}\p{N}._ -]/gu, '').slice(0, 50);
+      const name = clean(parts.pop() ?? '');
+      const folder = clean(parts.pop() ?? '');
+      if (name) this.examples.add(name);
+      if (folder && folder !== '.') this.folders.add(folder);
+    }
   }
 
   afterRound(): string | undefined {
     if (this.count < 5 && (this.count < 2 || Date.now() - this.since < 20_000)) return undefined;
-    const parts: string[] = [];
-    if (this.paths.size) {
-      const names = [...this.paths].slice(-2).map(path => path.split(/[/\\]/).pop()!
-        .replace(/[^\p{L}\p{N}._ -]/gu, '').slice(0, 60)).filter(Boolean);
-      const examples = names.length ? ' (' + names.join(', ') + ')' : '';
-      parts.push('Read ' + this.paths.size + (this.paths.size === 1 ? ' file' : ' files') + examples);
-    }
-    if (this.commands) parts.push('Ran ' + this.commands + (this.commands === 1 ? ' command' : ' commands'));
-    const other = this.count - this.reads - this.commands - this.problems;
-    if (other) parts.push('Completed ' + other + (other === 1 ? ' tool call' : ' tool calls'));
-    if (this.problems) parts.push(this.problems + (this.problems === 1 ? ' tool call needs attention' : ' tool calls need attention'));
+    const areas = [...this.folders].slice(-2);
+    const files = [...this.examples].slice(-2);
+    let update = this.problem ?? this.lastCheck;
+    if (!update && areas.length === 2) update = 'I’ve looked through files in ' + areas.join(' and ') + '.';
+    if (!update && files.length === 2) update = 'I’ve checked the code in ' + files.join(' and ') + '.';
     this.reset();
-    return parts.join('. ') + '.';
+    // The activity chips already show individual calls and counts.
+    if (!update || update === this.lastShown) return undefined;
+    this.lastShown = update;
+    return update;
   }
 }

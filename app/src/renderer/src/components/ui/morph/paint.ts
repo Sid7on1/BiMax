@@ -46,13 +46,13 @@ export function paintFrame(elements: MorphElements, frame: MorphFrame): void {
   surface.style.height = `${round(g.height)}px`;
   surface.style.borderRadius = `${round(Math.max(0, g.radius))}px`;
   surface.style.scale = `${frame.deform.x.toFixed(4)} ${frame.deform.y.toFixed(4)}`;
-  // A seeded collapse needs no fade: it ends with the shell sitting exactly on its own trigger, at
-  // that control's size and corner, so the unmount is invisible. An unseeded one ends over empty
-  // background — a menu that appeared in place, ⌘K, anything under Reduce Motion — and would pop
-  // out of existence at whatever size it had reached. `dismiss`'s reveal ramp is reused rather than
-  // adding a second curve: the content is already fading on it, so the glass leaves with its
-  // contents instead of outliving them by a hundred milliseconds.
-  surface.style.opacity = !frame.seeded && frame.state === 'closing' ? frame.reveal.toFixed(3) : '';
+  // The composer buttons are transparent. Dissolve the returning glass
+  // before it lands, including the last frame before React unmounts it.
+  const composer = isComposerMorph(elements);
+  if (composer && frame.state === 'closed') surface.style.opacity = '0';
+  else if (composer && frame.seeded && frame.state === 'closing')
+    surface.style.opacity = Math.max(0, Math.min(1, (0.82 - frame.progress) * 3)).toFixed(3);
+  else surface.style.opacity = !frame.seeded && frame.state === 'closing' ? frame.reveal.toFixed(3) : '';
   // Reduce Motion: the geometry does not move, so the arrival is a fade (`.morph-surface[data-reduced]`, styles.css).
   surface.toggleAttribute?.('data-reduced', frame.reduced);
 
@@ -162,11 +162,15 @@ export function armSurface(elements: MorphElements): void {
   if (content) content.style.willChange = 'opacity, translate, filter';
 }
 
+function isComposerMorph({ surface, content }: MorphElements) {
+  return surface.classList?.contains('composer-morph') || content?.classList?.contains('composer-morph');
+}
+
 export function disarmSurface(elements: MorphElements): void {
   const { surface, content } = elements;
   surface.style.willChange = '';
   surface.style.scale = '';
-  surface.style.opacity = '';
+  if (surface.style.opacity !== '0' || !isComposerMorph(elements)) surface.style.opacity = '';
   if (content) {
     content.style.willChange = '';
     content.style.filter = '';

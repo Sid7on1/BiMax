@@ -184,7 +184,7 @@ export class Governor implements IGovernor {
             taskGrants.add(grant);
             engineEvents.emit('message', { id: `grant-${Date.now()}`, role: 'system', level: 'info', content: `For the rest of this task Bimax will not ask again about ${grant.label}. Run /grants clear to be asked again.`, timestamp: new Date() });
           } else if (answer !== 'Allow') {
-            throw new GovernorVetoError('Action declined. No permission was granted.');
+            throw new GovernorVetoError('Action declined. Nothing ran.');
           }
         }
       }

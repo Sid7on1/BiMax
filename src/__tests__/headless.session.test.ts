@@ -639,15 +639,15 @@ test('composer rules change real project approvals, including after leaving a re
 
 test('silent tool rounds create ordered public progress without extra provider messages or requests', async () => {
   const registry = new ToolRegistry();
-  registry.register({ name: 'InspectTool', description: 'Inspect a fixture', isDestructive: false,
-    isConcurrencySafe: true, schema: { type: 'object', properties: { target: { type: 'number' } } },
-    execute: async ({ target }) => 'Observed ' + target,
+  registry.register({ name: 'ReadFileTool', description: 'Inspect a fixture', isDestructive: false,
+    isConcurrencySafe: true, schema: { type: 'object', properties: { path: { type: 'string' } } },
+    execute: async ({ path }) => 'Observed ' + path,
   });
   let round = 0;
   const provider: LLMProvider = { chat: async function* (messages) {
-    expect(JSON.stringify(messages)).not.toContain('Completed 5 tool calls');
+    expect(JSON.stringify(messages)).not.toContain('I’ve checked the code in');
     round++;
-    if (round <= 10) yield { type: 'tool_call', id: 'r' + round, name: 'InspectTool', args: JSON.stringify({ target: round }) };
+    if (round <= 10) yield { type: 'tool_call', id: 'r' + round, name: 'ReadFileTool', args: JSON.stringify({ path: 'input' + round + '.ts' }) };
     else yield { type: 'token', text: 'All inputs inspected.' };
     yield { type: 'done' };
   } };
@@ -665,9 +665,9 @@ test('silent tool rounds create ordered public progress without extra provider m
     if (event.name === 'message' && arg.role === 'assistant') events.push(arg.segment + ':' + arg.content);
   });
   host.attach(engineEvents);
-  try { await session.dispatch('Inspect the ten inputs.', { names: ['InspectTool'] }, undefined, 'silent-fixture'); }
+  try { await session.dispatch('Inspect the ten inputs.', { names: ['ReadFileTool'] }, undefined, 'silent-fixture'); }
   finally { host.detach(); }
-  expect(events).toEqual(['r1','r2','r3','r4','r5','commentary:Completed 5 tool calls.',
-    'r6','r7','r8','r9','r10','commentary:Completed 5 tool calls.','response:All inputs inspected.']);
+  expect(events).toEqual(['r1','r2','r3','r4','r5','commentary:I’ve checked the code in input4.ts and input5.ts.',
+    'r6','r7','r8','r9','r10','commentary:I’ve checked the code in input9.ts and input10.ts.','response:All inputs inspected.']);
   expect(round).toBe(11);
 });

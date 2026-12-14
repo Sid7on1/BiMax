@@ -32,7 +32,6 @@ import { hasProjectDraft, projectChats } from './project.chats';
 import { workspaceResumeTarget, type WorkspaceRun } from './workspace.activity';
 import { Appearance, applyAppearance, savedAppearance } from './appearance';
 import { inspectorTabs, resolveWorkbenchTab, type InspectorTabId, type WorkbenchTab } from './inspector.model';
-import { runSummary } from './run.summary.model';
 import { useReviewRevision } from './useReviewRevision';
 import { usePhase9 } from './usePhase9';
 import type { AccountState, AccountUser } from '../../shared/account';
@@ -316,9 +315,6 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
   // --- Evidence lanes, derived from the protocol the task already produced --------------------
 
   const freshReview = useReviewRevision(state.threadId, state.review);
-  // Observed changes stay visible while the current run works and when its verdict settles.
-  const runEnd = useMemo(() => runSummary(state.items, freshReview, busy, state.history?.lastUser, pendingCheck, !!currentRunEvidence?.interrupted),
-    [state.items, freshReview, busy, state.history, pendingCheck, currentRunEvidence?.interrupted]);
 
   const hasProject = state.project.length > 0;
   const tabs = useMemo(() => inspectorTabs({
@@ -658,7 +654,7 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
   const healthVisited = useVisited(machineHealthOpen);
 
   const hasTranscript = useMemo(() => state.items.some(isVisibleTranscriptItem), [state.items]);
-  const showHome = !hasTranscript && !state.history?.before && !state.hasActiveStream && !busy && !runEnd;
+  const showHome = !hasTranscript && !state.history?.before && !state.hasActiveStream && !busy;
   const composerOwner = `${state.project}#${state.threadId ?? ''}`;
   const openingChat = creatingChat || state.selectingThread;
   const centerComposer = showHome && !openingChat;
@@ -897,7 +893,6 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
                           history={state.history}
                           store={store}
                           onMenuSelect={menuSelect}
-                          summary={runEnd}
                           onReview={() => openInspector('review')}
                           onProviders={() => setModelsOpen('providers')}
                           onModels={() => setModelsOpen(true)}

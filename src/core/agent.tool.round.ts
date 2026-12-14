@@ -432,6 +432,18 @@ async function executeToolCall(
       ...toolContext, runCheckpointStep: step, verificationAttempt: check, generatedRead,
       onProjectCheck: ordinaryCheck ? remember : undefined,
       visibleCheckInputs: check ? () => visibleEditEvidence(host.messages, st) : undefined,
+      // Only previous tool output in this conversation, never a filesystem scan.
+      listedPaths: function* () {
+        let budget = 48_000;
+        for (let i = host.messages.length - 1; i >= 0 && budget > 0; i--) {
+          const m = host.messages[i];
+          if (m.role !== 'tool' || typeof m.content !== 'string') continue;
+          const text = m.content.slice(0, budget);
+          budget -= text.length;
+          for (const match of text.matchAll(/^(?:--- )?([\w@.+-]+(?:\/[\w@.+-]+)*\.\w+)(?: ---|:\d+[: -].*)?$/gm))
+            yield match[1];
+        }
+      },
       inspectRelatedRead: tool.name === 'ReadFileTool' && !isReplayActive()
         ? (file: string) => st.generatedSource.inspect(tool.name, { path: file }, cwd, root, humanText, signal)
         : undefined,
@@ -669,7 +681,7 @@ async function executeToolCall(
         st.checkpointError ??= checkpointFailure(e, phase === 'tool' || !!step, phase === 'tool');
       }
     }
-    const text = 'Tool Error: ' + (st.checkpointError ?? e.message);
+    const text = !st.checkpointError && e.name === 'GovernorVetoError' ? e.message : 'Tool Error: ' + (st.checkpointError ?? e.message);
     return finish(text, true, typedFromError(e, text));
   }
 }

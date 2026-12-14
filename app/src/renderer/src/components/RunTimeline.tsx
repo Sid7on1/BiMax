@@ -104,6 +104,10 @@ export function RunTimeline({ threadId, needsInput, onReview, onEvidence, compac
   }, [onEvidence, threadId, run?.pendingCheck, recordedCheck, run?.status]);
 
   if (!run && !error && !readFailed && !queue && !(needsInput && compact)) return null;
+  // Keep queue delivery, interruptions and recovery actions accessible. Ordinary
+  // progress, approvals and completed checks already have dedicated surfaces.
+  const showRun = !compact || expanded || !!run?.canResume || run?.status === 'recovering' || run?.status === 'interrupted';
+  if (!showRun && !queue && !error && !readFailed) return null;
   const act = async (action: Action) => {
     const actions = inFlight.current;
     const stopRecovery = action === 'stop' && run?.status === 'recovering' && run.canStop && actions.has('resume');
@@ -158,7 +162,7 @@ export function RunTimeline({ threadId, needsInput, onReview, onEvidence, compac
             onClick={() => void act('retry')}>{pending.has('retry') ? 'Retrying…' : 'Retry queued messages'}</Button>}
         </div>
       )}
-      {compact && title && <div className={`flex flex-wrap items-center justify-between gap-2 ${queue ? 'mt-2 border-t border-line pt-2' : ''}`}>
+      {compact && showRun && title && <div className={`flex flex-wrap items-center justify-between gap-2 ${queue ? 'mt-2 border-t border-line pt-2' : ''}`}>
         <strong role="status">{title}</strong>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant={needsInput ? 'accent' : 'ghost'} size="sm" onClick={needsInput ? onReview : () => setExpanded(value => !value)}>
@@ -167,7 +171,7 @@ export function RunTimeline({ threadId, needsInput, onReview, onEvidence, compac
           {!expanded && resume}
         </div>
       </div>}
-      {(!compact || expanded) && run && <div className={queue ? 'mt-2 border-t border-line pt-2' : undefined}>
+      {showRun && (!compact || expanded) && run && <div className={queue ? 'mt-2 border-t border-line pt-2' : undefined}>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <div role="status" className="min-w-0 flex-1 basis-36 [overflow-wrap:anywhere]">
             <p className="flex items-center gap-2 text-[13px] font-semibold">

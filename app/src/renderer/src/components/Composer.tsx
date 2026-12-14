@@ -621,7 +621,7 @@ export function Composer({
           </button>
 
           <SeedMenu
-            label="Permission level"
+            label="Permission level" className="composer-morph"
             triggerId={permissionTrigger}
             width={315}
             trigger={(open) => <ComposerPill open={open} icon={<Shield size={13} />} label={activeApproval.short} title={activeApproval.label} />}

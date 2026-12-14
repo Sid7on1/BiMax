@@ -1,5 +1,5 @@
 import { spawn } from 'child_process';
-import { traceShellChecks, type ShellCheck } from '../tools/shell.checks';
+import { offlineBrowserIssue, traceShellChecks, type ShellCheck } from '../tools/shell.checks';
 import { StringDecoder } from 'string_decoder';
 import { testReportProblem } from '../utils/test.report';
 import { offlineCheckArgv, sandboxArgv, sandboxBin, floorArgv, floorRoot, floorChildEnv, floorBlockedReason, sovereignShellBlockedReason } from '../sandbox/exec.sandbox';
@@ -156,6 +156,10 @@ export function startShellTask(command: string, opts: {
       }
     }
     const failed = trace?.receipts.find(check => check.exitCode !== 0);
+    if (opts.workspace && (failed || problem || code !== 0) && t.state !== 'cancelling') {
+      const note = offlineBrowserIssue(registry.output(task.id, 1000));
+      if (note) registry.appendOutput(task.id, '\n[Bimax] ' + note + '\n');
+    }
     try { evidence?.finish(task.id, failed?.exitCode ?? code, t.state !== 'cancelling' && signal === null && !problem); } catch { /* observer */ }
     if (t.state === 'cancelling') {
       registry.transition(task.id, 'cancelled', signal ? `terminated (${signal})` : `cancelled (exit ${code})`);
@@ -172,7 +176,7 @@ export function startShellTask(command: string, opts: {
     notifyDone(task.id, failed?.exitCode);
   });
 
-  return { task, summary: (opts.workspace ? 'Offline disposable copy. Build outputs are discarded. ' : '') + `Started background task ${task.id} — inspect with /tasks, cancel with /tasks cancel ${task.id}.` };
+  return { task, summary: `Started background task ${task.id} — inspect with /tasks, cancel with /tasks cancel ${task.id}.` };
 }
 
 /** Re-run a previously recorded (failed/interrupted) shell task from its ledger record. */

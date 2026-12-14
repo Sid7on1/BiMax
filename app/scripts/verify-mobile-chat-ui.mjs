@@ -1,3 +1,4 @@
+/* global console, document, getComputedStyle, innerWidth, localStorage, process, setTimeout, window */
 import { build } from 'esbuild';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -5,9 +6,8 @@ import { readFileSync,writeFileSync,mkdtempSync,rmSync,mkdirSync } from 'node:fs
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
-import puppeteer from 'puppeteer-core';
+import { checkBrowser } from './ui/check-browser.mjs';
 import { mobileLink } from './mobile.integration.mjs';
-import { chromeExecutable } from './ui/harness.mjs';
 const mobile=mobileLink().mobileRoot;
 const require=createRequire(path.join(mobile,'apps/mobile/package.json'));
 const scratch=mkdtempSync(path.join(tmpdir(),'bimax-phone-chat-ui-'));
@@ -18,8 +18,8 @@ writeFileSync(path.join(scratch,'index.html'),'<html><head><meta name="viewport"
 const server=createServer((req,res)=>{try{const f=path.join(scratch,req.url==='/'?'index.html':req.url.slice(1));res.setHeader('Content-Type',f.endsWith('.js')?'text/javascript':'text/html');res.end(readFileSync(f));}catch{res.writeHead(404).end();}});await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const report={checks:[],errors:[]};let browser;
 try {
- browser=await puppeteer.launch({executablePath:chromeExecutable(),headless:true});const page=await browser.newPage();await page.setViewport({width:390,height:844});page.on('pageerror',e=>report.errors.push(e.stack||e.message));page.on('console',m=>{if(m.type()==='error'&&/Unexpected text node|Invalid hook/.test(m.text()))report.errors.push(m.text());});
- await page.goto(`http://127.0.0.1:${server.address().port}`);
+ browser=await checkBrowser(scratch);const page=await browser.newPage();await page.setViewport({width:390,height:844});page.on('pageerror',e=>report.errors.push(e.stack||e.message));page.on('console',m=>{if(m.type()==='error'&&/Unexpected text node|Invalid hook/.test(m.text()))report.errors.push(m.text());});
+ await page.goto(browser.fixtureURL ?? `http://127.0.0.1:${server.address().port}`);
  await page.waitForSelector('[aria-label="Reconnect to Mac"]');
  assert.equal(await page.evaluate(()=>/CHATS ON YOUR MAC|Send Instruction|Search Mac chats/.test(document.body.textContent)),false);
  assert.ok(await page.evaluate(()=>document.body?.textContent.includes('Current connection')&&document.body?.textContent.includes('Cloudflare')&&document.body?.textContent.includes('Expo Go')));

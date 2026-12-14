@@ -250,7 +250,7 @@ function StreamFooter(): React.ReactElement {
   if (!store) throw new Error('Transcript engine is missing');
   const { streaming, streamItemId, thinking, busy, status } = useEngineDomain(store.domains.stream);
   return (
-    <div className="chat-row">
+    <div className={busy && !streaming ? 'chat-row chat-progress chat-progress-tip' : 'chat-row'}>
       {/* While a turn is in flight and no answer text has arrived: a rotating status word, the elapsed
           time, and the tail of the reasoning as it streams. The reasoning used to be hidden outright
           because a looping model rendered its token loop ("ellsellsells…") straight into the transcript;
@@ -285,6 +285,8 @@ const transcriptComponents = {
 const FIRST_TRANSCRIPT_INDEX = 1_000_000;
 const BOTTOM_THRESHOLD = 48;
 const SCROLL_INTENT_MS = 200;
+// Independent of the static rail and dot alignment. Disable to restore instant follow.
+const SMOOTH_ACTIVITY = true;
 
 function assembleRows(pages: TranscriptItem[][], items: TranscriptItem[]) {
   if (!pages.length) return { older: [], recent: buildRows(items) };
@@ -383,13 +385,55 @@ export function Transcript({
     scroller.scrollTop = scroller.scrollHeight;
     lastScrollTop.current = scroller.scrollTop;
   }, [scroller]);
+  const priorTip = useRef<number>();
   const followLayout = useCallback(() => {
-    if (!following.current || frame.current !== undefined) return;
+    if (!following.current || frame.current !== undefined || !scroller) return;
     frame.current = requestAnimationFrame(() => {
       frame.current = undefined;
-      if (following.current) scrollToBottom();
+      if (!following.current) return;
+      const tip = SMOOTH_ACTIVITY && !prefersReducedMotion()
+        ? scroller.querySelector<HTMLElement>('.chat-progress-tip') : null;
+      const top = tip ? tip.getBoundingClientRect().top + scroller.scrollTop : undefined;
+      const advance = top !== undefined && priorTip.current !== undefined ? top - priorTip.current : 0;
+      priorTip.current = top;
+      const remaining = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+      // Animate only new activity. History loads, jumps and final answers snap as before.
+      if (!tip || advance <= 1 || advance > scroller.clientHeight / 2 || remaining > scroller.clientHeight / 2) {
+        scrollToBottom();
+        return;
+      }
+      const dot = tip.querySelector<HTMLElement>('.progress-dot');
+      // Clip only the newly added rail segments to the moving dot. Measure
+      // once in viewport coordinates, before writing any per-frame styles.
+      const bottom = tip.getBoundingClientRect().top + 11;
+      const rail = Array.from(scroller.querySelectorAll<HTMLElement>('.chat-progress > .reading-column'))
+        .map(column => ({ column, end: tip.contains(column) ? bottom : column.getBoundingClientRect().bottom }))
+        .filter(({ end }) => end > bottom - advance);
+      const start = performance.now();
+      const from = scroller.scrollTop;
+      const move = (now: number) => {
+        frame.current = undefined;
+        if (!following.current || !tip.isConnected || !tip.classList.contains('chat-progress-tip')) {
+          if (dot) dot.style.translate = '';
+          for (const { column } of rail) column.style.removeProperty('--rail-clip');
+          if (following.current) scrollToBottom();
+          return;
+        }
+        const lag = Math.pow(1 - Math.min(1, Math.max(0, now - start) / 190), 3);
+        if (dot) dot.style.translate = lag ? '0 ' + (-advance * lag) + 'px' : '';
+        for (const segment of rail) {
+          const clip = segment.end - bottom + advance * lag;
+          if (lag && clip > 0) segment.column.style.setProperty('--rail-clip', clip + 'px');
+          else segment.column.style.removeProperty('--rail-clip');
+        }
+        const end = scroller.scrollHeight - scroller.clientHeight;
+        scroller.scrollTop = end - Math.max(0, end - from) * lag;
+        lastScrollTop.current = scroller.scrollTop;
+        if (lag) frame.current = requestAnimationFrame(move);
+      };
+      move(start);
     });
-  }, [scrollToBottom]);
+  }, [scroller, scrollToBottom]);
   const resumeFollowing = useCallback(() => {
     following.current = true;
     setAtBottom(true);
@@ -415,6 +459,7 @@ export function Transcript({
   }, [scroller, followLayout]);
   const attachScroller = useCallback((node: HTMLElement | Window | null) => {
     const element = node instanceof HTMLElement ? node : null;
+    priorTip.current = undefined;
     lastScrollTop.current = element?.scrollTop ?? 0;
     setScroller(element);
   }, []);
@@ -427,7 +472,7 @@ export function Transcript({
     const intent = scrollIntent.current;
     const direction = intent && performance.now() < intent.until ? intent.direction : undefined;
     // The virtual list can move up on its own while exchanging the live footer for the final row.
-    if (following.current && !nearBottom) {
+    if (following.current && (!nearBottom || (movedUp && direction === 'up'))) {
       if (movedUp && (direction === 'up' || direction === 'either')) {
         following.current = false;
         setAtBottom(false);

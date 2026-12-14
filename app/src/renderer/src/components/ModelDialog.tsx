@@ -109,7 +109,7 @@ export function ModelDialog({
 
   return (
     <Dialog open={open} onOpenChange={(value) => { if (!value) onClose(); }}>
-      <DialogContent motion="seeded" className="flex h-[min(620px,calc(100vh-40px))] w-[min(540px,calc(100vw-32px))] max-w-none flex-col gap-0 overflow-hidden p-0">
+      <DialogContent motion="seeded" className="composer-morph flex h-[min(620px,calc(100vh-40px))] w-[min(540px,calc(100vw-32px))] max-w-none flex-col gap-0 overflow-hidden p-0">
         <header className="flex items-center gap-2 border-b border-line px-5 py-3.5">
           {providers && <button aria-label="Back to models" onClick={() => setProviders(false)} className="rounded-md p-1.5 text-dim hover:bg-well hover:text-ink"><ChevronLeft size={15} /></button>}
           <DialogTitle className="min-w-0 flex-1 text-[15px] font-semibold">{providers ? 'Providers' : 'Choose a model'}</DialogTitle>

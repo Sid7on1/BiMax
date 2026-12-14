@@ -103,17 +103,18 @@ it('redacts modern keys before the trace ring and persisted span, including stat
   } finally { if (prior === undefined) delete process.env.BIMAX_TRACE_DIR; else process.env.BIMAX_TRACE_DIR = prior; }
 });
 
-it('run ceilings share reservations, settle once and cannot reset with a nested run', () => {
-  const buffer = createRunBudget({ BIMAX_RUN_MAX_TOKENS: '100', BIMAX_RUN_MAX_USD: '0.01' });
+it('the spend ceiling shares reservations, settle once and cannot reset with a nested run', () => {
+  const buffer = createRunBudget({ BIMAX_RUN_MAX_USD: '0.01' });
   inRunBudget(buffer, () => {
     const first = reserveRun(60, 0.005);
-    expect(() => reserveRun(41, 0)).toThrow(/token ceiling/);
+    reserveRun(41, 0).settle();
     expect(() => reserveRun(30, 0.006)).toThrow(/spend ceiling/);
     first.settle(20, 0.002);
     first.settle(0, 0);
     inRunBudget(buffer, () => {
       reserveRun(80, 0.008).settle();
-      expect(() => reserveRun(1, 0)).toThrow(/token ceiling/);
+      expect(() => reserveRun(1, 0.001)).toThrow(/spend ceiling/);
+      expect(new BigInt64Array(buffer)[0]).toBe(141n);
     });
   });
 });

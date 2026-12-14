@@ -4,7 +4,8 @@ import { ThreadsList } from './ThreadsList';
 import { PaneDots } from './PaneDots';
 import { cn } from '../lib/cn';
 import type { ThreadSummary } from '../../../shared/threads';
-import { hasProjectDraft, projectChatTitle } from '../project.chats';
+import { recentProjectChats } from '../../../shared/threads';
+import { projectChatTitle } from '../project.chats';
 
 const SIDEBAR_PAGES = [{ id: 'home', label: 'Home' }, { id: 'threads', label: 'Threads' }] as const;
 
@@ -81,9 +82,7 @@ export function TaskSidebar({
   onOpenSearch?: () => void;
   peek?: boolean;
 }): React.ReactElement {
-  const active = chats.find(chat => chat.id === activeChatId);
-  const saved = chats.filter(chat => chat.id !== activeChatId && (!chat.empty || hasProjectDraft(chat)));
-  const visibleRecents = (active ? [active, ...saved] : saved).slice(0, 8);
+  const visibleRecents = recentProjectChats(chats);
   const [page, setPage] = useState<'home' | 'threads'>('home');
   const pageContent = useRef<HTMLDivElement>(null);
 

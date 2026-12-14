@@ -308,3 +308,30 @@ test('live automatic mode can reconsider only the displayed approval with its cu
   expect(() => f.manager.send(id, { t: 'reply', id: 3, approvalToken, value: 'Allow' })).toThrow('expired');
   f.manager.dispose();
 });
+
+test('Recents follows accepted messages across navigation and restart, never selection or empty chats', async () => {
+  const { recentProjectChats } = await import('../shared/threads');
+  const f = fixture();
+  const root = '/fixture/recents';
+  const first = f.manager.create(root, '', 'project');
+  const second = f.manager.create(root, '', 'project');
+  const blank = f.manager.create(root, '', 'project');
+  const order = (m = f.manager) => recentProjectChats(m.list()).map(t => t.id);
+  const now = jest.spyOn(Date, 'now').mockReturnValue(1000);
+  try {
+    f.manager.submit(first, 'first message');
+    now.mockReturnValue(2000);
+    f.manager.submit(second, 'second message');
+    now.mockReturnValue(3000);
+    f.manager.submit(first, 'wake', 'wake', true, undefined, false, 'background');
+    f.manager.get(first).summary.updatedAt = 4000;
+    expect(order()).toEqual([second, first]);
+    expect(order(fixture([...f.disk.values()]).manager)).toEqual([second, first]);
+    now.mockReturnValue(5000);
+    f.manager.submit(first, 'follow up');
+    expect(order()).toEqual([first, second]);
+    now.mockReturnValue(6000);
+    f.manager.submit(blank, 'now it has a message');
+    expect(order()).toEqual([blank, first, second]);
+  } finally { now.mockRestore(); }
+});

@@ -1,3 +1,4 @@
+import { serveCheckPage } from './check.browser';
 import { cancelVerification, normalizeVerificationCommand, readRunCheckpoint, reconcileRun, recoverVerification,
   retireVerification, runCheckpointFile, TokenLedger, validTokenLimits, verificationBootId, writeRunCheckpoint,
   captureWorkspaceRevision, type RunCheckpoint, type RunTimeline, type VerificationJob } from '../../../src/engine/desktop.state.api';
@@ -2097,6 +2098,7 @@ app.whenReady().then(async () => {
       buttons: ['Cancel', 'Link threads'], defaultId: 0, cancelId: 0 });
     return result.response === 1;
   }, {
+    checkPage: serveCheckPage,
     // A thread's `rm` and DeleteTool end up here: only items inside that thread's own folder, only ones that exist,
     // each through Finder so the thread's undo knows its place in the Bin (main/bin.ts).
     moveToBin: async (paths, root) => {

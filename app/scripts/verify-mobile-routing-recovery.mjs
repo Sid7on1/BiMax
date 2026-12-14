@@ -1,3 +1,4 @@
+/* global console, process, window */
 import {build} from 'esbuild';
 import {createRequire} from 'node:module';
 import path from 'node:path';
@@ -5,9 +6,8 @@ import {readFileSync,writeFileSync,mkdtempSync,rmSync,mkdirSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import assert from 'node:assert/strict';
-import puppeteer from 'puppeteer-core';
+import { checkBrowser } from './ui/check-browser.mjs';
 import {mobileLink} from './mobile.integration.mjs';
-import {chromeExecutable} from './ui/harness.mjs';
 const mobile=mobileLink().mobileRoot,require=createRequire(path.join(mobile,'apps/mobile/package.json'));
 const scratch=mkdtempSync(path.join(tmpdir(),'bimax-remote-recovery-')),fixture=path.join(import.meta.dirname,'fixtures/mobile-routing-recovery.tsx');
 const output=process.env.BIMAX_PARITY_EVIDENCE||scratch;mkdirSync(output,{recursive:true});
@@ -20,7 +20,7 @@ const server=createServer((req,res)=>{try{const f=path.join(scratch,req.url==='/
 const report={checks:[],errors:[]};let browser;
 const check=(name,value=true)=>{assert.ok(value,name);report.checks.push(name);};
 try{
- browser=await puppeteer.launch({executablePath:chromeExecutable(),headless:true});const page=await browser.newPage();page.on('pageerror',e=>report.errors.push(e.message));await page.goto(`http://127.0.0.1:${server.address().port}`);await page.waitForSelector('[data-webview]');
+ browser=await checkBrowser(scratch);const page=await browser.newPage();page.on('pageerror',e=>report.errors.push(e.message));await page.goto(browser.fixtureURL ?? `http://127.0.0.1:${server.address().port}`);await page.waitForSelector('[data-webview]');
  const result=await page.evaluate(()=>window.sendMac('exact-selected','A Mac-only prompt α'));
  assert.deepEqual(result,{ok:true,sessionId:'exact-selected'});
  const route=await page.evaluate(()=>({encrypted:window.encrypted,outbox:window.outbox,modelRequests:window.modelRequests}));

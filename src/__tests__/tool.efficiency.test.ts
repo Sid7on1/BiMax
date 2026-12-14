@@ -121,7 +121,7 @@ test('a multi-megabyte line stays bounded, later ranges remain exact across chun
   expect(await read.execute({ path: file, startLine: 2, endLine: 3 }, { cwd, reportEditEvidence })).toBe('2: second\n3: third');
   expect(reportEditEvidence).toHaveBeenCalledWith({ file, firstLine: 2, hash: hashFileText(huge), text: 'second\nthird' });
   expect(await read.execute({ path: file, startLine: 4 }, { cwd })).toBe('4: ');
-  expect(await read.execute({ path: file, startLine: 5 }, { cwd })).toContain('cannot be greater');
+  expect(await read.execute({ path: file, startLine: 5 }, { cwd })).toContain('File ends at line 4');
 });
 
 test('the displayed shell result keeps both ends and warns about a masked check', async () => {
@@ -1591,7 +1591,8 @@ test('a shared range past one EOF keeps its siblings and grants no unseen lines'
   expect(output.match(/File ends at line 1/g)).toHaveLength(2);
   expect(reportOutcome.mock.calls.some(([o]) => o.status !== 'ok')).toBe(false);
   expect(reportEditEvidence.mock.calls.map(([e]) => e.text)).toEqual(['three']);
-  expect(await read.execute({ path: 'short.ts', startLine: 3 }, context)).toContain('cannot be greater');
+  expect(await read.execute({ path: 'short.ts', startLine: 3 }, context)).toContain('File ends at line 1');
+  expect(reportEditEvidence).toHaveBeenCalledTimes(1);
 });
 
 test('smart grouped reads use spare capacity to avoid fetching the same file twice', async () => {
@@ -1816,4 +1817,43 @@ test('reacquiring an evicted observation protects only a bounded set without gra
   }
   expect([...state.revisitedFiles]).toEqual(['6','7','8','9']);
   expect(state.editEvidence.size).toBe(0);
+});
+
+test('single reads handle EOF without inventing content or granting edit authority', async () => {
+  const reportEditEvidence = jest.fn(), reportOutcome = jest.fn();
+  for (const width of [1, 1200]) {
+    put('lines' + width, Array(100).fill('x'.repeat(width)).join('\n'));
+    const file = 'lines' + width;
+    const ctx = {cwd, reportEditEvidence, reportOutcome};
+    reportEditEvidence.mockClear();
+    expect(await read.execute({path:file, startLine:150},ctx)).toContain('File ends at line 100');
+    expect(reportEditEvidence).not.toHaveBeenCalled();
+    expect(await read.execute({path:file, startLine:99, endLine:150},ctx)).toContain('100: x');
+    expect(await read.execute({path:file, startLine:150, endLine:10},ctx)).toContain('cannot be greater');
+  }
+});
+
+test('a path hint is never a substitute read or edit evidence', async () => {
+  put('src/code.ts','private file body');
+  const reportEditEvidence = jest.fn(), reportOutcome = jest.fn();
+  const result = await read.execute({path:'other/code.ts'}, {cwd,reportOutcome,reportEditEvidence,
+    listedPaths: () => ['src/code.ts','another.ts']});
+  expect(result).toContain('Previously listed paths: src/code.ts');
+  expect(result).not.toContain('private file body');
+  expect(reportEditEvidence).not.toHaveBeenCalled();
+  expect(reportOutcome).toHaveBeenCalledWith(expect.objectContaining({errorClass:'not_found'}));
+});
+
+test('silent rounds summarize distinct areas and exact outcomes without repeating the call list', async () => {
+  const {TurnProgress} = await import('../core/turn.progress');
+  const progress = new TurnProgress();
+  const reads = () => {
+    for (let i = 0; i < 5; i++) progress.record({toolName:'ReadFileTool',status:'success',
+      input: JSON.stringify({path:'src/session/index.ts', relatedPaths:['src/crypto/key.ts']})});
+    return progress.afterRound();
+  };
+  expect(reads()).toContain('session and crypto');
+  expect(reads()).toBeUndefined();
+  for (let i = 0; i < 5; i++) progress.record({toolName:'BashTool',input:'{"command":"npm test"}',status:'error',exitCode:1});
+  expect(progress.afterRound()).toContain('npm test reported exit 1');
 });
