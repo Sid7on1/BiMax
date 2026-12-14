@@ -173,14 +173,42 @@ export function isApprovalReadOnlyShellCommand(command: unknown): boolean {
 // interpreters, hooks, cwd changes, expansions, or arbitrary redirections enter this path.
 const LIST_READERS = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'nl', 'pwd', 'grep', 'fgrep', 'egrep', 'echo']);
 
+// A find action invokes a second program. Accept only a final, fixed argv
+// over literal project paths and predicates. No shell glob can inject
+// another action. The offline launcher pins both executables to system bins.
+function countsOrPrintsFiles(simple: string): boolean {
+  const match = /^find +(.+?) +-exec +(?:wc +-[clmw]+|cat) +\{\} +\+$/.exec(simple);
+  if (!match) return false;
+  const words = match[1].split(/ +/);
+  let i = 0;
+  while (i < words.length && /^(?:\.|[\w.][\w.@+-]*)(?:\/[\w.@+-]+)*\/?$/.test(words[i]) &&
+         !words[i].split('/').includes('..')) i++;
+  if (!i) return false;
+  while (i < words.length) {
+    const arg = words[i++];
+    if (/^(?:\\[()]|-(?:o|or|a|and|not|prune))$/.test(arg)) continue;
+    const value = words[i++];
+    if (!value) return false;
+    if (arg === '-type' && /^[fd]$/.test(value)) continue;
+    if (/^-(?:maxdepth|mindepth)$/.test(arg) && /^\d+$/.test(value)) continue;
+    if (/^-(?:i?name|i?path)$/.test(arg) &&
+        /^(?:'[\w.*?/@+-]+'|"[\w.*?/@+-]+"|[\w./@+-]+)$/.test(value)) continue;
+    return false;
+  }
+  return true;
+}
+
 /** Compound inspections only eligible for the OS-enforced offline sandbox.
  * Keep the unconfined approval and parallel execution classifiers unchanged. */
 export function isOfflineInspection(command: string): boolean {
+  // eslint-disable-next-line no-control-regex -- Reject ASCII controls except the line separators parsed below.
   if (command.length > 4096 || /[\x00-\x09\x0b-\x1f\x7f]|\\\n/.test(command)) return false;
   const parts: string[] = [];
   for (const line of command.trim().split('\n')) {
     if (!line.trim()) continue;
-    const segments = splitPipeline(line, true, true);
+    // A single trailing terminator does not add a command. An unmatched
+    // quote, a doubled separator or an empty pipeline still fails closed.
+    const segments = splitPipeline(line.trimEnd().replace(/;$/, ''), true, true);
     if (!segments || parts.length + segments.length > 32) return false;
     parts.push(...segments);
   }
@@ -191,18 +219,21 @@ export function isOfflineInspection(command: string): boolean {
     const outside = simple.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, token => token.startsWith("'") ? "'literal'" : token);
     if (/[$\x60]/.test(outside) || /[#()]/.test(outside.replace(/"(?:[^"\\]|\\.)*"/g, '').replace(/\\[()]/g, ''))) return false;
     if (simple === 'whoami' || /^sleep +(?:[1-9]|[1-5]\d|60)$/.test(simple)) return true;
+    if (/^echo +(?:"[\w =:.&-]*"|'[\w =:.&-]*')$/.test(simple)) return true;
+    if (/^awk +'\{ *print *\}'$/.test(simple)) return true;
+    if (countsOrPrintsFiles(simple)) return true;
     // Only literal, stdin-only removals. No flags, replacements, escapes,
     // file operands or additional sed actions (including e and w).
-    if (/^sed +'s\|[a-zA-Z0-9_./*^$\[\]-]+\|\|(?:;s\|[a-zA-Z0-9_./*^$\[\]-]+\|\|)*'$/.test(simple)) return true;
+    if (/^sed +'s\|[a-zA-Z0-9_./*^$[\]-]+\|\|(?:;s\|[a-zA-Z0-9_./*^$[\]-]+\|\|)*'$/.test(simple)) return true;
     if (/^cut +-[cb] *[1-9]\d{0,5}-[1-9]\d{0,5}$/.test(simple)) return true;
     if (/^sed +'s\/[|,:._ -]\/\/g?'$/.test(simple)) return true;
     if (/^sort(?: +-[fnru]+)*$/.test(simple) || /^uniq(?: +-[cdu]+)*$/.test(simple)) return true;
-    if (/^sed +-n +(?:'\d+(?:,\d+)?p'|"\d+(?:,\d+)?p"|\d+(?:,\d+)?p)(?: +[\w./][\w./@+-]*)*$/.test(simple)) return true;
+    if (/^sed +-n +(?:'\d+(?:,\d+)?p(?:;\d+(?:,\d+)?p)*'|"\d+(?:,\d+)?p(?:;\d+(?:,\d+)?p)*"|\d+(?:,\d+)?p)(?: +[\w./][\w./@+-]*)*$/.test(simple)) return true;
     if (/^xargs +(?:-0 +)?wc +-[clmw]+$/.test(simple)) return true;
     // A literal arrow or comparison in a quoted search pattern is data.
     // Match the entire simple command after the expansion checks above.
     // No shell escapes outside the pattern, file options or redirections.
-    if (/^grep(?: +-[nriEFvclw]+)* +(?:'[^']*'|"(?:[^"\\]|\\.)*")(?: +[\w./][\w./@+-]*)*$/.test(simple)) return true;
+    if (/^grep(?: +-[hnriEFvclw]+)* +(?:'[^']*'|"(?:[^"\\]|\\.)*")(?: +--include=(?:"[\w.*?-]+"|'[\w.*?-]+'))*(?: +[\w./][\w./@+-]*)*$/.test(simple)) return true;
     if (!isReadOnlyShellCommand(simple)) return false;
     const [program, ...args] = tokenize(simple);
     if (program === 'find') {

@@ -2,6 +2,7 @@ import { execFileSync } from 'child_process';
 import path from 'node:path';
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { isSovereign } from '../security/sovereign';
+import { isOfflineInspection } from '../tools/shell.readonly';
 
 // B3 — optional OS isolation for BashTool. We wrap commands in the platform's OS sandbox with a
 // profile that allows reads/exec/network but restricts file WRITES to the workspace + temp dirs —
@@ -132,7 +133,10 @@ export function offlineCheckArgv(command: string, coverage?: string, scratch?: s
     ...(scratch ? ['(allow file-write* (subpath ' + JSON.stringify(scratch) + '))'] : []),
     ...(coverage ? [`(allow file-write* (subpath ${JSON.stringify(coverage)}))`] : []),
   ].join('\n');
-  return ['-p', profile, '/bin/sh', '-c', command];
+  // Static readers, including children launched by find and xargs, must
+  // never resolve a namesake from the repository or a user PATH entry.
+  const script = isOfflineInspection(command) ? 'export PATH=/usr/bin:/bin\n' + command : command;
+  return ['-p', profile, '/bin/sh', '-c', script];
 }
 
 function isolatedProjectProfile(cwd: string, ipc?: string): string {

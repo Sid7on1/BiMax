@@ -38,10 +38,11 @@ function installLoopback(net: typeof import('node:net'), directory: string, moni
   // Translate only its readiness metadata, never HTTP traffic or test output.
   if (shared) {
     const spawn = childProcess.spawn;
-    childProcess.spawn = function (file: string, args?: string[], options?: import('node:child_process').SpawnOptions) {
+    childProcess.spawn = function (...invocation: [string, string[]?, import('node:child_process').SpawnOptions?]) {
+      const [file, args, options] = invocation;
       if (!/(?:^|\/)workerd$/.test(file) || !Array.isArray(args) || args[0] !== 'serve' ||
           !args.includes('--control-fd=3') || !Array.isArray(options?.stdio) || options.stdio[3] !== 'pipe')
-        return Reflect.apply(spawn, childProcess, arguments);
+        return Reflect.apply(spawn, childProcess, invocation);
 
       const ports = new Map<string, number>();
       const mapped = args.map(arg => {

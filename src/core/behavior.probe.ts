@@ -27,13 +27,14 @@ export function probeCommand(root: string, inputs: VerificationInputs, examples:
     (rows.some(r => r.symbol === symbol) ? alternatives : rows).push(row);
     if (rows.length === 4) break;
   }
-  if (!rows.length) return;
+  if (!rows.length) return undefined;
   for (const row of alternatives) {
     if (rows.length === 4) break;
     if (JSON.stringify([...rows, row]).length <= 4096) rows.push(row);
   }
   const data = JSON.stringify(rows);
-  if (data.length > 4096 || /[\u0000-\u001f\u007f\u2028\u2029]/.test(data)) return;
+  // eslint-disable-next-line no-control-regex -- reject control bytes in command arguments
+  if (data.length > 4096 || /[\u0000-\u001f\u007f\u2028\u2029]/.test(data)) return undefined;
   return "node --input-type=module -e '" + runner + "' '" + data.replaceAll("'", "\\u0027") + "'";
 }
 

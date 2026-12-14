@@ -514,7 +514,7 @@ async function executeToolCall(
             (e.writtenPath || e.visibleDiff) && e.file === read.file && e.hash === read.hash && e.text === read.text);
         if (contained) readResult = 'File matches the visible edit exactly.';
       }
-      if (st.discovery === 'reading' && (repeated || contained)) st.revisitedFiles.add(excerpts[0].file);
+      if (st.discovery === 'reading' && (repeated || contained)) st.noteRevisit(excerpts[0].file);
       if (repeated) {
         readResult = 'Unchanged since the identical read above. Its full result is still in context.';
       } else if (contained) {

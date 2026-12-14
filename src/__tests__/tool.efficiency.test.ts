@@ -1232,13 +1232,13 @@ test('one list-shaped selection preserves wire history, per-file approvals, rang
   expect(readFileSync(second,'utf8')).toBe('const b = 2;\nconst c = 3;');
 });
 
-test.each([{paths:[]},{paths:['one','two'],path:'one'},{paths:['one',2]},{paths:['one','two'],startLine:1},
+test.each([{paths:[]},{paths:['one','two'],path:'one'},{paths:['one',2]},{paths:['one','two'],startLine:0},
   {paths:['one','two','three','four','five']}])('invalid lists never act on a subset %j', async args => {
   put('one','private content');
   const results = await scriptedTurn([['ReadFileTool',args]]);
   expect(results).toHaveLength(1);
   expect(results[0]).not.toContain('private content');
-  expect(results[0]).toMatch(/required|missing|four|at most|maximum|items/i);
+  expect(results[0]).toMatch(/ascending|required|missing|four|at most|maximum|items/i);
 });
 
 test('grouped and individual reads share only live, exact text and retain complete original results', async () => {
@@ -1682,7 +1682,7 @@ test('a changed input invalidates a previous failure preview without authorizing
   } finally { process.env = env; }
 });
 
-test('grouped reads accept an end line alone and retain only the displayed lines', async () => {
+test('grouped reads accept either bound alone and retain only the displayed lines', async () => {
   put('a.ts', 'one\ntwo\nthree');
   put('b.ts', 'four\nfive');
   const reportEditEvidence = jest.fn();
@@ -1691,9 +1691,14 @@ test('grouped reads accept an end line alone and retain only the displayed lines
   const head = await read.execute({ ...args, endLine: 1 }, ctx);
   expect(head).toContain('1: four');
   expect(head).not.toContain('two');
-  expect(await read.execute({ ...args, startLine: 2 }, ctx)).toContain('required');
+  const rest = await read.execute({ ...args, startLine: 2 }, ctx);
+  expect(rest).toBe('--- a.ts ---\n2: two\n3: three\n\n--- b.ts ---\n2: five');
+  const [result] = await scriptedTurn([['ReadFileTool', { paths: ['a.ts','b.ts'], startLine: 2 }]]);
+  expect(result).toContain(rest);
+  for (const endLine of [0, 1, 2.5, null])
+    expect(await read.execute({ ...args, startLine: 2, endLine }, ctx)).toContain('ascending');
   expect(reportEditEvidence.mock.calls.map(([e]) => [e.firstLine, e.text])).toEqual([
-    [1, 'one'], [1, 'four'],
+    [1, 'one'], [1, 'four'], [2, 'two\nthree'], [2, 'five'],
   ]);
   expect(await read.execute({ ...args, startLine: -1 }, ctx)).toContain('ascending');
 });
@@ -1711,4 +1716,104 @@ test('different inspection commands can expose overlap without suppressing fresh
   expect(responses[1]).toContain('A new line with different contents.');
   expect(responses[1]).toContain('"longLinesSeenEarlierThisTurn":{"repeated":1,"distinct":2}');
   expect(new RunState({} as LLMProvider, 100).inspectionOverlap(content)).toBeUndefined();
+});
+
+test('grouped numbered rereads reference a visible range only on the same revision and offsets', async () => {
+  const row = 'visible'.repeat(80);
+  put('a', 'top\n' + row + '\nend');
+  put('b', 'first\nnew sibling\nlast');
+  const observed: string[] = [];
+  const group: [string, object] = ['ReadFileTool',{path:'a',relatedPaths:['b'],startLine:2,endLine:2}];
+  const results = await scriptedTurn([
+    ['ReadFileTool',{path:'a',startLine:1,endLine:3}], group, group, group,
+  ], (step,messages) => {
+    if (step >= 2) observed.push(String(messages.at(-1)?.content));
+    if (step === 2) put('a','different\n' + row + '\nend');
+    if (step === 3) messages.find(m => m.tool_call_id === '3')!.content = '[removed]';
+  });
+  expect(observed[0]).toContain('Lines 2–2 unchanged');
+  expect(observed[0]).toContain('2: new sibling');
+  expect(observed[0]).not.toContain(row);
+  expect(observed[1]).toContain(row);
+  expect(observed[2]).toContain(row);
+  expect(results[1]).toContain(row);
+});
+
+test('overlap diagnostics do not duplicate identical shell output or conceal changed stderr', async () => {
+  const {shareCommandOutput} = await import('../context/history');
+  const {fenceUntrusted} = await import('../mind/taint');
+  const result = (id: string, stderr = ''): Message => ({role:'tool', tool_call_id:id, commandResult:{exitCode:0},
+    content:fenceUntrusted('BashTool', JSON.stringify({command:id}), JSON.stringify({exitCode:0, stdout:'a'.repeat(800), stderr,
+      ...(id !== 'a' && {longLinesSeenEarlierThisTurn:{repeated:1,distinct:1}})}, null, id === 'a' ? 2 : undefined))});
+  const [first, same, diff] = shareCommandOutput([result('a'),result('b'),result('c','changed')]);
+  expect(first.content).toContain('a'.repeat(800));
+  expect(same.content).toContain('"sameDisplayedResultAs":"a"');
+  expect(diff.content).toContain('changed');
+});
+
+test('proactive trimming retains bounded short observations only for this request, never on overflow', async () => {
+  const {ContextManager} = await import('../memory/context.manager');
+  const manager = new ContextManager({} as LLMProvider);
+  const short = (n:number):Message => ({role:'tool',tool_call_id:String(n),commandResult:{exitCode:0},
+    content:JSON.stringify({stdout:'file'.repeat(220), exitCode:0})});
+  const history:Message[] = [short(-1), {role:'user',content:'Review this project'},
+    ...Array.from({length:6},(_,i)=>short(i)), {role:'assistant',content:''}, short(6)];
+  const compact = (brief:boolean):Message[] => (manager as any).microCompact(history,1,undefined,undefined,brief);
+  const soft = compact(true);
+  expect(soft[0].content).toContain('cleared');
+  expect(soft[2].content).toContain('cleared');
+  expect(soft[7]).toBe(history[7]);
+  expect(compact(false)[7].content).toContain('cleared');
+});
+
+test('different filters on an offline script reuse a visible failure, never a stale result or a redirected command', async () => {
+  const env = process.env;
+  const root = jest.spyOn(await import('../mind/self.model'), 'mindSingletonRoot').mockReturnValue(cwd);
+  const producer = 'node scripts/check-ui.mjs';
+  const first = producer + ' 2>&1 | tail -40';
+  const again = producer + ' 2>&1 | grep -nE \'"passed"|FAIL|Error:\' | head -60';
+  for (const command of [first, again]) {
+    expect(directCheck(command, 'review this')).toBe(producer);
+    expect(directCheck(command, 'please run ' + command)).toBe(command);
+  }
+  for (const command of [producer+' > output.log 2>&1', 'node scripts/update.js | tail -20',
+    'node -e "require(\'fs\')" | tail -20', producer+' | tail -40; touch out'])
+    expect(directCheck(command, 'review this')).toBe(command);
+  try {
+    process.env = {...env, BIMAX_THREAD_ROOT:cwd};
+    put('scripts/check-ui.mjs', 'console.error("initial report"); process.exitCode=3;');
+    const results = await scriptedTurn([
+      ['BashTool',{command:first}], ['BashTool',{command:again}], ['BashTool',{command:first}]
+    ], step => { if (step === 2) put('scripts/check-ui.mjs', 'console.log("fresh report");'); });
+    expect(results[0]).toContain('initial report');
+    expect(results[1]).toContain('"previousExitCode":3');
+    // An outside change must still hit the failed-input guard.
+    expect(results[2]).not.toContain('previousExitCode');
+    expect(results[2]).toMatch(/confirm the check inputs|inputs changed/);
+  } finally { root.mockRestore(); process.env = env; }
+});
+
+test('an absent sibling is a partial result, never an outage or a successful file read', async () => {
+  const {capabilitySnapshot,resetCapabilityStatus} = await import('../core/capability.status');
+  resetCapabilityStatus();
+  put('present','visible content');
+  const reportOutcome = jest.fn(), reportEditEvidence = jest.fn();
+  const output = await read.execute({path:'present',relatedPaths:['absent']},{cwd,reportOutcome,reportEditEvidence});
+  expect(output).toContain('Partial read. Missing: absent');
+  expect(output).toContain('visible content');
+  expect(reportOutcome).toHaveBeenCalledWith(expect.objectContaining({status:'error', errorClass:'not_found'}));
+  expect(reportEditEvidence).toHaveBeenCalledTimes(1);
+  expect(capabilitySnapshot().find(c => c.id==='tool:ReadFileTool')).toBeUndefined();
+});
+
+test('reacquiring an evicted observation protects only a bounded set without granting edit authority', () => {
+  const state = new RunState({} as LLMProvider, 40);
+  for (let i=0;i<10;i++) {
+    const e = {file:String(i),hash:'rev',text:'same content',firstLine:1};
+    expect(state.observeRead(e)).toBe(1);
+    expect(state.observeRead({...e,hash:'other'})).toBe(1);
+    expect(state.observeRead(e)).toBe(2);
+  }
+  expect([...state.revisitedFiles]).toEqual(['6','7','8','9']);
+  expect(state.editEvidence.size).toBe(0);
 });

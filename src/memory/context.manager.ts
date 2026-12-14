@@ -337,7 +337,7 @@ export class ContextManager {
     const usable = this.lastRequest && Math.min(this.lastRequest.messageBudget, this.MAX_TOKENS - this.overheadTokens);
     if (this.effectiveTokens(msgs) / this.MAX_TOKENS >= this.WARN_THRESHOLD &&
         (!usable || this.requestTokens(msgs) >= usable * this.WARN_THRESHOLD)) {
-      msgs = this.microCompact(msgs, undefined, undefined, evidence);
+      msgs = this.microCompact(msgs, undefined, undefined, evidence, true);
     }
     msgs = this.snip(msgs);
 
@@ -560,7 +560,7 @@ export class ContextManager {
   }
 
   private microCompact(messages: Message[], keep = this.KEEP_RECENT_TOOL_RESULTS, selected?: ReadonlySet<Message>,
-    evidence?: ReadonlyMap<string, EditEvidence[]>): Message[] {
+    evidence?: ReadonlyMap<string, EditEvidence[]>, retainBrief = false): Message[] {
     const toolIdx = messages.map((m, i) => (m.role === 'tool' ? i : -1)).filter(i => i >= 0);
     if (toolIdx.length <= keep) return messages;
 
@@ -568,6 +568,25 @@ export class ContextManager {
     // Never split a parallel result group at the retention boundary. Explicit
     // selections (discovery cleanup) already pin the latest batch by call ID.
     if (keep) while (clearBefore > 0 && messages[clearBefore - 1].role === 'tool') clearBefore--;
+    // Small directory listings and source excerpts are often the map for
+    // later reads. Keep a bounded set during proactive trimming only. Never
+    // pin across requests or interfere with a real overflow or invalidation.
+    const brief = new Set<Message>();
+    if (retainBrief) {
+      const request = latestHumanRequest(messages);
+      const start = request ? messages.lastIndexOf(request) : clearBefore;
+      let remaining = 4096;
+      for (let i = clearBefore - 1; i > start && remaining; i--) {
+        const m = messages[i];
+        if (m.role !== 'tool' || !m.tool_call_id || typeof m.content !== 'string' ||
+            m.content.length > Math.min(remaining, 1024) || m.content.startsWith('[tool result cleared')) continue;
+        const receipt = m.commandResult;
+        if (receipt ? receipt.exitCode !== 0 || receipt.running || receipt.stale || receipt.verificationProblem
+          : !evidence?.get(m.tool_call_id)?.some(e => !e.visibleDiff && !e.writtenPath)) continue;
+        remaining -= m.content.length;
+        brief.add(m);
+      }
+    }
     // A recent patch can be used for a correction only while its base
     // read and intervening diffs remain visible. Keep those dependencies
     // on the cheap pass. Hard overflow recovery may still evict the chain.
@@ -580,7 +599,7 @@ export class ContextManager {
     }
     let cleared = 0;
     const out = messages.map((m, i) => {
-      if (m.tool_call_id && parents.has(m.tool_call_id)) return m;
+      if (brief.has(m) || (m.tool_call_id && parents.has(m.tool_call_id))) return m;
       if (m.role !== 'tool' || i >= clearBefore || (selected && !selected.has(m))) return m;
       if (typeof m.content === 'string' && m.content.startsWith('[tool result cleared')) return m; // already stubbed
       // An overflow retry must buy real space, even for short code or highly compressible logs.
@@ -619,7 +638,7 @@ export class ContextManager {
       const saved = archived ? ` Earlier output: ${archived} (ContextArchiveTool).` : '';
       // The paired read already names its paths. Retain only the observed
       // range(s), never source text, requested bounds or a claim of freshness.
-      const parts = selected && m.tool_call_id && evidence?.get(m.tool_call_id);
+      const parts = m.tool_call_id && evidence?.get(m.tool_call_id);
       if (parts && parts.length && parts.length <= 4 && parts.every(e => !e.visibleDiff && !e.writtenPath && !e.lineage)) {
         const ranges = parts.map(e => {
           const first = e.firstLine ?? 1;

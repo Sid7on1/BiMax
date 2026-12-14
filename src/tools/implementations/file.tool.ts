@@ -145,7 +145,7 @@ function emptyRange(start: number, lines: number): string {
 
 const singleFileReader = (governor: IGovernor) => buildTool({
   name: 'ReadFileTool',
-  description: 'Read one file or a group of up to four small files. For grouped excerpts specify endLine. The optional startLine defaults to 1. Prefer the source that owns the behavior over generated output.',
+  description: 'Read one file or a group of up to four small files. A range applies to each file. Omit either bound to read from the start or through the end, within the preview limit. Prefer the source that owns the behavior over generated output.',
   isDestructive: false, // Read-only
   workflowReadOnly: true,
   isConcurrencySafe: true,
@@ -267,8 +267,9 @@ export function createReadFileTool(governor: IGovernor) {
         return reject('Read up to four small files together. Use individual calls for workflow reads.');
       const { startLine = args.endLine === undefined ? undefined : 1, endLine } = args;
       const ranged = startLine !== undefined;
-      if (ranged && (!Number.isSafeInteger(startLine) || startLine < 1 || !Number.isSafeInteger(endLine) || endLine < startLine))
-        return reject('An endLine is required for grouped excerpts. Use positive line numbers in ascending order.');
+      if (ranged && (!Number.isSafeInteger(startLine) || startLine < 1 ||
+          (endLine !== undefined && (!Number.isSafeInteger(endLine) || endLine < startLine))))
+        return reject('Use positive line numbers in ascending order for grouped excerpts.');
       const files = [args.path, ...args.relatedPaths];
       if (files.some(f => typeof f !== 'string' || !f.trim() || f.length > 1024 || /[\r\n\0]/.test(f)) ||
           new Set(files.map(f => resolvePath(f, context?.cwd || process.cwd()))).size !== files.length)
@@ -313,7 +314,7 @@ export function createReadFileTool(governor: IGovernor) {
       // slice only forces another lookup. Keep the explicit range limits.
       const fits = context?.compactReads && !ranged && !failure && results.reduce(
         (size, result, i) => size + files[i].length + 12 + (result?.content.length ?? 0), 0) <= PREVIEW_CHARS;
-      return results.map((result, index) => {
+      const sections = results.map((result, index) => {
         const header = '--- ' + files[index] + ' ---\n';
         if (!result) return header + '[Read skipped]';
         const { content, excerpts } = result;
@@ -329,6 +330,11 @@ export function createReadFileTool(governor: IGovernor) {
         const next = (startLine ?? 1) + preview.split('\n').length - 1;
         return header + shown + '\n[Preview only. Last line may be partial. Continue at line ' + next + '.]';
       }).join('\n\n');
+      if (failure?.errorClass === 'not_found' && failures.length < files.length) {
+        const missing = results.flatMap((r, i) => r?.outcome?.errorClass === 'not_found' ? [files[i]] : []);
+        return '[Partial read. Missing: ' + missing.join(', ') + '. Other results follow.]\n' + sections;
+      }
+      return sections;
     },
   };
 }

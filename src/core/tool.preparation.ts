@@ -4,7 +4,7 @@ import { hashFileText } from '../memory/file-state-cache';
 import type { EditEvidence } from '../tools/edit.evidence';
 import { shieldEdit } from '../tools/syntax.check';
 import { checkpointVerificationCommand } from './run.verification';
-import { isShellCheck, singleReport } from '../tools/shell.checks';
+import { isShellCheck, offlineProjectCheck, singleReport } from '../tools/shell.checks';
 
 // A model often asks the shell to truncate a compiler report. The foreground
 // tool already bounds output without losing the producer's exit code. Only
@@ -34,7 +34,7 @@ function withoutDisplayFilter(command: string, request: string): string {
   const preview = display.replace(/ *\| *(?:head|tail) +-(?:n +)?[1-9]\d{0,4} *$/, '');
   if (preview === display && display !== command) return command;
   const unfiltered = preview !== display && !/\b(?:grep|filter)\b/i.test(request)
-    ? preview.replace(/ +2>&1 *\| *grep +(?:-[iEvF]+ +)?(?:"[^"`$\\]*"|'[^']*') *$/, '')
+    ? preview.replace(/ +2>&1 *\| *grep +(?:-[inEvF]+ +)?(?:"[^"`$\\]*"|'[^']*') *$/, '')
     : preview;
   const producer = unfiltered.replace(/ +2>&1 *$/, '');
   if (producer === command) return command;
@@ -45,7 +45,11 @@ function withoutDisplayFilter(command: string, request: string): string {
   // A pipe in a data example or Markdown table doesn't ask for a shell
   // pipeline. Preserve pipes attached to the requested check itself.
   if (request.includes('|') && request.split('|').slice(0, -1).some(part => part.trimEnd().endsWith(check))) return command;
-  if (!/^(?:(?:npx +|(?:\.\/)?node_modules\/\.bin\/)?(?:tsc|jest|vitest|eslint)|(?:npm|yarn|pnpm) +(?:run +)?(?:lint|test|typecheck|build)|node +--test|pytest|go +test|cargo +(?:test|check))(?: |$)/.test(check)) return command;
+  // A project check routed through a display pipeline can lose its exit
+  // status and cause another launch just to see a different part of the log.
+  // Use the same restricted producer check as offline admission, never node -e.
+  const script = check.startsWith('node ') && offlineProjectCheck(check);
+  if (!script && !/^(?:(?:npx +|(?:\.\/)?node_modules\/\.bin\/)?(?:tsc|jest|vitest|eslint)|(?:npm|yarn|pnpm) +(?:run +)?(?:lint|test|typecheck|build)|node +--test|pytest|go +test|cargo +(?:test|check))(?: |$)/.test(check)) return command;
   if (!isShellCheck(check) || /(?:^| )(-w|--watch\S*|--ui|--interactive)(?: |$)/.test(check)) return command;
   return prefix + invocation;
 }

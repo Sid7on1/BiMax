@@ -26,10 +26,18 @@ export class RunState {
   observeRead(read: EditEvidence): number {
     const key = hashFileText(JSON.stringify([read.file, read.hash, read.firstLine ?? 1, hashFileText(read.text)]));
     const count = (this.readCounts.get(key) ?? 0) + 1;
+    // A revisit after eviction also matters: the caller just paid for a
+    // fresh read. Protect the most recently reacquired files during discovery.
+    if (count > 1 && this.discovery === 'reading') this.noteRevisit(read.file);
     this.readCounts.delete(key);
     this.readCounts.set(key, count);
     if (this.readCounts.size > 256) this.readCounts.delete(this.readCounts.keys().next().value!);
     return count;
+  }
+  noteRevisit(file: string): void {
+    this.revisitedFiles.delete(file);
+    this.revisitedFiles.add(file);
+    if (this.revisitedFiles.size > 4) this.revisitedFiles.delete(this.revisitedFiles.values().next().value!);
   }
   // Different shell commands can display the same source after compaction.
   // Count overlap for orientation only. Never skip a command, infer a file
@@ -94,29 +102,44 @@ export class RunState {
       const id = m.tool_call_id;
       if (m.role !== 'tool' || !id || !reads.has(id) || typeof m.content !== 'string') continue;
       const parts = this.editEvidence.get(id);
-      if (!parts?.length || parts.some(p => p.firstLine || p.lineage || p.visibleDiff || p.writtenPath ||
+      if (!parts?.length || parts.some(p => p.lineage || p.visibleDiff || p.writtenPath ||
         !p.resultHash || p.resultHash !== this.resultHash(m))) continue;
       let args;
       try { args = JSON.parse(reads.get(id)!); } catch { continue; }
-      if (!args || args.startLine !== undefined || args.endLine !== undefined) continue;
+      if (!args) continue;
+      const ranged = args.startLine !== undefined || args.endLine !== undefined;
+      if (parts.some(p => !!p.firstLine !== ranged)) continue;
       const paths = Array.isArray(args.paths) ? args.paths
         : Array.isArray(args.relatedPaths) ? [args.path, ...args.relatedPaths] : [args.path];
       const grouped = paths.length > 1 || Array.isArray(args.relatedPaths);
       if (paths.length !== parts.length) continue;
-      const render = (replace: boolean) => parts.map((p, i) => {
-        const header = grouped ? '--- ' + paths[i] + ' ---\n' : '';
-        const note = '[Unchanged since the identical read above.]';
-        return header + (replace && seen.get(p.file)?.hash === p.hash && seen.get(p.file)?.text === p.text && p.text.length > note.length ? note : p.text);
-      }).join('\n\n');
-      const full = render(false);
+      const headers = paths.map((file: string) => grouped ? '--- ' + file + ' ---\n' : '');
+      const sections = parts.map(p => p.firstLine
+        ? p.text.split('\n').map((line, i) => (p.firstLine! + i) + ': ' + line).join('\n') : p.text);
+      const full = sections.map((section, i) => headers[i] + section).join('\n\n');
       // Never shorten a partial read, a diagnostic, or a navigation hint.
       if (!m.content.startsWith('<untrusted source="') || m.content.slice(m.content.indexOf('\n')) !== '\n' + full + '\n</untrusted>') continue;
-      const shortened = render(true);
+      const shortened = parts.map((p, i) => {
+        const prior = seen.get(p.file);
+        let note: string | undefined;
+        if (prior?.hash === p.hash) {
+          if (p.firstLine && prior.firstLine && p.firstLine >= prior.firstLine) {
+            const offset = p.firstLine - prior.firstLine;
+            const count = p.text.split('\n').length;
+            if (prior.text.split('\n').slice(offset, offset + count).join('\n') === p.text)
+              note = '[Lines ' + p.firstLine + '–' + (p.firstLine + count - 1) + ' unchanged in the earlier excerpt.]';
+          } else if (!p.firstLine && !prior.firstLine && prior.text === p.text) {
+            note = '[Unchanged since the identical read above.]';
+          }
+        }
+        if (note && note.length < sections[i].length) return headers[i] + note;
+        seen.set(p.file, p);
+        return headers[i] + sections[i];
+      }).join('\n\n');
       if (shortened !== full) {
         if (projected === messages) projected = messages.slice();
         projected[index] = { ...m, content: m.content.slice(0, m.content.indexOf('\n') + 1) + shortened + '\n</untrusted>' };
       }
-      for (const p of parts) seen.set(p.file, p);
     }
     return projected;
   }

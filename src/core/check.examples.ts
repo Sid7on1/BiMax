@@ -99,12 +99,12 @@ export function exampleContrasts(onExample?: (example: import('./behavior.probe'
     // Do not evaluate arbitrary test setup. Only copy bounded object
     // and array literals, resolving a top-level constant at the call site.
     function literal(node: ts.Expression, depth = 0): unknown {
-      if (--budget < 0 || depth > 5) return;
+      if (--budget < 0 || depth > 5) return undefined;
       if (node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword)
         return node.kind === ts.SyntaxKind.TrueKeyword;
       if (node.kind === ts.SyntaxKind.NullKeyword) return null;
       if (ts.isArrayLiteralExpression(node)) {
-        if (node.elements.length > 8) return;
+        if (node.elements.length > 8) return undefined;
         const array = node.elements.map(e => literal(e, depth + 1));
         return array.includes(undefined) ? undefined : array;
       }
@@ -112,9 +112,9 @@ export function exampleContrasts(onExample?: (example: import('./behavior.probe'
       if (!props) return scalar(node);
       const record = Object.create(null);
       for (const [name, expr] of props) {
-        if (!/^[a-zA-Z_$][\w$]*$/.test(name) || name === '__proto__') return;
+        if (!/^[a-zA-Z_$][\w$]*$/.test(name) || name === '__proto__') return undefined;
         const v = literal(expr, depth + 1);
-        if (v === undefined) return;
+        if (v === undefined) return undefined;
         record[name] = v;
       }
       return record;

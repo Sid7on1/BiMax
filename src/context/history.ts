@@ -76,9 +76,23 @@ export function shareCommandOutput(messages: Message[]): Message[] {
     if (typeof text !== 'string' || !text.startsWith('<untrusted source="shell: ') || !text.endsWith('\n</untrusted>')) continue;
     const start = text.indexOf('\n') + 1;
     const body = text.slice(start);
-    const prior = seen.get(body);
+    // The run adds this diagnostic only on subsequent observations. Compare
+    // the actual displayed result, retaining every other field and stderr.
+    let key = body;
+    // Shell receipts are pretty-printed before the first overlap and compact
+    // JSON afterwards. Normalize the envelope only, never the output strings.
+    if (body.startsWith('{\n') || body.includes('"longLinesSeenEarlierThisTurn":')) {
+      try {
+        const payload = JSON.parse(body.slice(0, -'\n</untrusted>'.length));
+        if (payload?.exitCode === 0 && typeof payload.stdout === 'string') {
+          delete payload.longLinesSeenEarlierThisTurn;
+          key = JSON.stringify(payload) + '\n</untrusted>';
+        }
+      } catch { /* A clipped report can only match verbatim. */ }
+    }
+    const prior = seen.get(key);
     if (!prior) {
-      seen.set(body, m.tool_call_id);
+      seen.set(key, m.tool_call_id);
       continue;
     }
     if (prior === m.tool_call_id || /[<>]/.test(prior)) continue;

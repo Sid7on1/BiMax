@@ -320,6 +320,8 @@ test('only literal display filters, inspection ranges and known timed checks qua
   const inspect = "echo 'header'; sed -n '2,3p' lines | sort | uniq -c";
   const run = (command: string) => shell.execute({command}, {cwd:root});
   governor.mode = 'auto';
+  const count = "find . -name lines -exec wc -l {} + | awk '{print}'";
+  expect(await run(count)).toContain('3 ./lines');
   expect(await run(inspect)).toContain('2 last');
   expect(JSON.parse(await run(check))).toMatchObject({ stdout: expect.stringContaining('offline check'),
     exitCode: 0, verificationProblem: 'failed', checks: [{command:'npm test', exitCode:7}] });
@@ -329,6 +331,7 @@ test('only literal display filters, inspection ranges and known timed checks qua
   governor.mode = 'interactive';
   await expect(run(check)).rejects.toThrow('declined');
   await expect(run(inspect)).rejects.toThrow('declined');
+  await expect(run(count)).rejects.toThrow('declined');
 }, 20000);
 
 test('an arrow inside a literal grep pattern is data only in offline inspection', async () => {
@@ -348,4 +351,33 @@ test('only literal stdin column filters are allowed for offline inspection', asy
   expect(isOfflineInspection("cat notes.md | sed 's/|//g' | sort | uniq -c")).toBe(true);
   for (const cmd of ["sed 's/|//w out'", "sed 's/|//e'", "sed 's/|//g' -i file", 'cut -c1-40 >file',
     'cut -c1-20 --output-delimiter=$(touch out)', 'cut -c1-20; rm file']) expect(isOfflineInspection(cmd)).toBe(false);
+});
+
+test('only fixed inspection actions are eligible under the offline boundary', async () => {
+  const {isOfflineInspection, isApprovalReadOnlyShellCommand} = await import('../tools/shell.readonly');
+  for (const cmd of [
+    "find . -type f \\( -name '*.ts' -o -name '*.js' \\) -not -path '*/node_modules/*' -exec cat {} + | wc -l",
+    'find apps packages -type f -exec wc -l {} + | sort -nr',
+    "find . -type f | sort | awk '{print}' | head -20",
+    'echo "=== files & counts ==="; find . -name "*.ts" | xargs wc -l 2>/dev/null | tail -3',
+  ]) {
+    expect(isOfflineInspection(cmd)).toBe(true);
+    expect(isApprovalReadOnlyShellCommand(cmd)).toBe(false);
+  }
+  for (const cmd of ['find . -exec sh {} +','find . -name * -exec cat {} +','find . -exec cat {} + > out',
+    'find . -exec cat {} + -delete','find . -delete -exec cat {} +','find . -exec ./wc -l {} +',
+    'find . -exec wc -l {} +; git push', "find . -name '*.ts' -exec cat {} \\;", 'find . -exec wc -l {} + &',
+    'find . -exec cat {} + | awk \'{print > "file"}\'', 'echo "a & b" & touch out', 'echo "a & $(id)"'])
+    expect(isOfflineInspection(cmd)).toBe(false);
+});
+
+test('offline inspection handles literal source filters and a trailing terminator without allowing side effects', async () => {
+  const {isOfflineInspection} = await import('../tools/shell.readonly');
+  const range = "sed -n '1,4p;20,24p' src/main.ts";
+  const search = 'grep -rn "<T>" --include="*.ts" --include="*.tsx" src | wc -l';
+  expect(isOfflineInspection(range + '; ' + search + ';')).toBe(true);
+  for (const cmd of [range+';;', range+' |;', range+'; rm file;', "sed -n '2p;3w out' file",
+    "sed -n '2p;e id' file", search+' >file;', 'grep -n "<T>" --include="$(id)" src',
+    'grep -n "<T>" --include="*.ts" --exclude-from=private src', "echo 'broken;"])
+    expect(isOfflineInspection(cmd)).toBe(false);
 });

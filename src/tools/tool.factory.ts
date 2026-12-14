@@ -206,8 +206,11 @@ export function buildTool(def: ToolDef, governor: IGovernor): BuiltTool {
           if (isTypedOutcome(raw)) {
             context?.reportOutcome?.(raw as TypedOutcome);
             result = raw.text;
-            if (raw.status !== 'ok') failure(`Operation ${raw.status}${raw.errorClass ? ` (${raw.errorClass})` : ''}.`);
-            else reportCapability({ id: `tool:${def.name}`, label: def.name, state: 'ready',
+            // A missing path is a per-file result, not an outage of the reader.
+            // Keep the failed receipt, including for a missing grouped member.
+            const missingFile = def.name === 'ReadFileTool' && raw.status === 'error' && raw.errorClass === 'not_found';
+            if (raw.status !== 'ok' && !missingFile) failure(`Operation ${raw.status}${raw.errorClass ? ` (${raw.errorClass})` : ''}.`);
+            else if (raw.status === 'ok') reportCapability({ id: `tool:${def.name}`, label: def.name, state: 'ready',
               reason: 'A subsequent operation completed successfully.', impact: '', action: '' });
           }
           // PostToolUse hooks (A2): react to the result and optionally append to it (e.g. the
