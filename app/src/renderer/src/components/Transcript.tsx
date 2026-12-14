@@ -250,7 +250,9 @@ function StreamFooter(): React.ReactElement {
   if (!store) throw new Error('Transcript engine is missing');
   const { streaming, streamItemId, thinking, busy, status } = useEngineDomain(store.domains.stream);
   return (
-    <div className={busy && !streaming ? 'chat-row chat-progress chat-progress-tip' : 'chat-row'}>
+    <div
+      data-stream-footer={streaming ? 'streaming' : busy ? 'busy' : 'idle'}
+      className={busy && !streaming ? 'chat-row chat-progress chat-progress-tip' : 'chat-row'}>
       {/* While a turn is in flight and no answer text has arrived: a rotating status word, the elapsed
           time, and the tail of the reasoning as it streams. The reasoning used to be hidden outright
           because a looping model rendered its token loop ("ellsellsells…") straight into the transcript;
@@ -385,56 +387,88 @@ export function Transcript({
     scroller.scrollTop = scroller.scrollHeight;
     lastScrollTop.current = scroller.scrollTop;
   }, [scroller]);
+  // Track the *painted* tip in transcript coordinates. A stream temporarily
+  // replaces the dot, and Virtuoso may correct a row's height during the slide.
   const priorTip = useRef<number>();
+  const motion = useRef<{ target: number; stop: () => void }>();
   const followLayout = useCallback(() => {
-    if (!following.current || frame.current !== undefined || !scroller) return;
-    frame.current = requestAnimationFrame(() => {
+    if (!following.current || !scroller) return;
+    const footer = scroller.querySelector<HTMLElement>('[data-stream-footer]');
+    const tip = SMOOTH_ACTIVITY && footer?.dataset.streamFooter === 'busy' && !prefersReducedMotion()
+      ? footer : null;
+    const scrollOffset = () => scroller.scrollTop - scroller.getBoundingClientRect().top;
+    const offset = scrollOffset();
+    const top = tip ? tip.getBoundingClientRect().top + offset : undefined;
+    if (motion.current && top === motion.current.target) return;
+    motion.current?.stop();
+    const advance = top !== undefined && priorTip.current !== undefined ? top - priorTip.current : 0;
+    if (footer?.dataset.streamFooter !== 'streaming') priorTip.current = top;
+    const remaining = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+    if (!tip || top === undefined || advance <= 1 || advance > scroller.clientHeight / 2 || remaining > scroller.clientHeight / 2) {
+      if (frame.current === undefined) {
+        frame.current = requestAnimationFrame(() => {
+          frame.current = undefined;
+          if (following.current) scrollToBottom();
+        });
+      }
+      return;
+    }
+
+    if (frame.current !== undefined) cancelAnimationFrame(frame.current);
+    const dot = tip.querySelector<HTMLElement>('.progress-dot');
+    const bottom = top + 11;
+    const rail = Array.from(scroller.querySelectorAll<HTMLElement>('.chat-progress > .reading-column'))
+      .map(column => ({ column, end: tip.contains(column) ? bottom : column.getBoundingClientRect().bottom + offset }))
+      .filter(({ end }) => end > bottom - advance);
+    const start = performance.now();
+    const from = scroller.scrollTop;
+    const stop = () => {
+      if (frame.current !== undefined) cancelAnimationFrame(frame.current);
       frame.current = undefined;
-      if (!following.current) return;
-      const tip = SMOOTH_ACTIVITY && !prefersReducedMotion()
-        ? scroller.querySelector<HTMLElement>('.chat-progress-tip') : null;
-      const top = tip ? tip.getBoundingClientRect().top + scroller.scrollTop : undefined;
-      const advance = top !== undefined && priorTip.current !== undefined ? top - priorTip.current : 0;
-      priorTip.current = top;
-      const remaining = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
-      // Animate only new activity. History loads, jumps and final answers snap as before.
-      if (!tip || advance <= 1 || advance > scroller.clientHeight / 2 || remaining > scroller.clientHeight / 2) {
-        scrollToBottom();
+      motion.current = undefined;
+      if (dot) dot.style.translate = '';
+      for (const { column } of rail) column.style.removeProperty('--rail-clip');
+    };
+    const move = (now: number) => {
+      if (!following.current || !tip.isConnected || !tip.classList.contains('chat-progress-tip')) {
+        stop();
         return;
       }
-      const dot = tip.querySelector<HTMLElement>('.progress-dot');
-      // Clip only the newly added rail segments to the moving dot. Measure
-      // once in viewport coordinates, before writing any per-frame styles.
-      const bottom = tip.getBoundingClientRect().top + 11;
-      const rail = Array.from(scroller.querySelectorAll<HTMLElement>('.chat-progress > .reading-column'))
-        .map(column => ({ column, end: tip.contains(column) ? bottom : column.getBoundingClientRect().bottom }))
-        .filter(({ end }) => end > bottom - advance);
-      const start = performance.now();
-      const from = scroller.scrollTop;
-      const move = (now: number) => {
-        frame.current = undefined;
-        if (!following.current || !tip.isConnected || !tip.classList.contains('chat-progress-tip')) {
-          if (dot) dot.style.translate = '';
-          for (const { column } of rail) column.style.removeProperty('--rail-clip');
-          if (following.current) scrollToBottom();
-          return;
-        }
-        const lag = Math.pow(1 - Math.min(1, Math.max(0, now - start) / 190), 3);
-        if (dot) dot.style.translate = lag ? '0 ' + (-advance * lag) + 'px' : '';
-        for (const segment of rail) {
-          const clip = segment.end - bottom + advance * lag;
-          if (lag && clip > 0) segment.column.style.setProperty('--rail-clip', clip + 'px');
-          else segment.column.style.removeProperty('--rail-clip');
-        }
-        const end = scroller.scrollHeight - scroller.clientHeight;
+      // A second row can arrive before ResizeObserver runs for this frame.
+      // Retarget from the last painted position before scrolling any farther.
+      if (now !== start && tip.getBoundingClientRect().top + scrollOffset() !== top) {
+        followLayout();
+        return;
+      }
+      const lag = Math.pow(1 - Math.min(1, Math.max(0, now - start) / 190), 3);
+      const end = scroller.scrollHeight - scroller.clientHeight;
+      priorTip.current = top - advance * lag;
+      if (dot) dot.style.translate = '0 ' + (-advance * lag) + 'px';
+      for (const segment of rail) {
+        const clip = segment.end - bottom + advance * lag;
+        if (clip > 0) segment.column.style.setProperty('--rail-clip', clip + 'px');
+        else segment.column.style.removeProperty('--rail-clip');
+      }
+      if (lag < 1) {
         scroller.scrollTop = end - Math.max(0, end - from) * lag;
         lastScrollTop.current = scroller.scrollTop;
-        if (lag) frame.current = requestAnimationFrame(move);
-      };
-      move(start);
-    });
+      }
+      if (lag) frame.current = requestAnimationFrame(move);
+      else stop();
+    };
+    motion.current = { target: top, stop };
+    move(start);
   }, [scroller, scrollToBottom]);
+  const scheduleFollow = useCallback(() => {
+    if (frame.current !== undefined || !following.current) return;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = undefined;
+      followLayout();
+    });
+  }, [followLayout]);
   const resumeFollowing = useCallback(() => {
+    motion.current?.stop();
+    priorTip.current = undefined;
     following.current = true;
     setAtBottom(true);
     scrollToBottom();
@@ -451,8 +485,21 @@ export function Transcript({
     if (!scroller) return undefined;
     const observer = new ResizeObserver(followLayout);
     observer.observe(scroller);
+    // Measure before paint, including when live text becomes a virtual row.
+    const list = scroller.querySelector('[data-testid="virtuoso-item-list"]');
+    const footer = scroller.querySelector('[data-stream-footer]');
+    // Retarget immediately if a new row lands between two animation frames.
+    // Only observe the list's direct children, never streaming text or styles.
+    const rowsChanged = new MutationObserver(followLayout);
+    if (list) {
+      observer.observe(list);
+      rowsChanged.observe(list, { childList: true });
+    }
+    if (footer) observer.observe(footer);
     return () => {
       observer.disconnect();
+      rowsChanged.disconnect();
+      motion.current?.stop();
       if (frame.current !== undefined) cancelAnimationFrame(frame.current);
       frame.current = undefined;
     };
@@ -521,6 +568,7 @@ export function Transcript({
             if (event.target === scroller && scroller.getBoundingClientRect().right - event.clientX <= 12) noteScrollIntent('either');
           }}>
           <Virtuoso
+            skipAnimationFrameInResizeObserver
             data={rows}
             firstItemIndex={FIRST_TRANSCRIPT_INDEX - older.length}
             startReached={before && !error ? loadOlder : undefined}
@@ -530,7 +578,7 @@ export function Transcript({
             onScroll={onScroll}
             tabIndex={0}
             // This includes the footer as it grows and the final row replacing it.
-            totalListHeightChanged={followLayout}
+            totalListHeightChanged={scheduleFollow}
             initialTopMostItemIndex={{ index: Math.max(rows.length - 1, 0), align: 'end' }}
             style={{ overflowAnchor: 'none' }}
             className={cn('h-full overscroll-contain', preview.length > 0 && 'opacity-0')}
