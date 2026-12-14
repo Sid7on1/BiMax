@@ -44,6 +44,7 @@ import { startEpisodeRecording, isReplayActive } from '../mind/episode.recorder'
 import { getTracer } from '../telemetry/trace';
 import { applyImplicitWriteConstraints, applyImplicitDocumentConstraints } from '../tools/write.constraints';
 import { canonicalToolArgs } from './tool.args';
+import { projectInvocation } from '../tools/shell.checks';
 import { directCheck, jsxReplacement } from './tool.preparation';
 import type { SubAgentTeam } from './subagent.context';
 
@@ -958,8 +959,9 @@ export class AgentLoop {
         if (tc.truncated || (tc.name !== 'BashTool' && tc.name !== 'EditFileTool')) continue;
         const args = canonicalToolArgs(tc.args, { closeBrackets: false })?.value;
         if (!args) continue;
-        if (tc.name === 'BashTool' && !args.background && typeof args.command === 'string') {
-          const command = directCheck(args.command, request, cwd);
+        if (tc.name === 'BashTool' && typeof args.command === 'string') {
+          const invocation = projectInvocation(args.command, cwd, request);
+          const command = args.background ? invocation : directCheck(invocation, request, cwd);
           if (command !== args.command) tc.args = JSON.stringify({ ...args, command });
         } else if (tc.name === 'EditFileTool') {
           try {

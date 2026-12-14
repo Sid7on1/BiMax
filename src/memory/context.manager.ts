@@ -380,7 +380,7 @@ export class ContextManager {
     if (ratio > this.COMPACT_THRESHOLD &&
         (messageBudget === undefined || this.requestTokens(msgs) <= messageBudget) &&
         this.effectiveTokens(msgs.filter(m => !this.isRebuiltLater(m))) > this.MAX_TOKENS * this.COMPACT_THRESHOLD &&
-        this.hasSummaryBacklog(msgs)) {
+        this.hasSummaryBacklog(msgs, ratio < this.SNIP_PRESSURE)) {
       Logger.warn(`[ContextManager] ${Math.round(ratio * 100)}% after cheap passes — summarizing older history.`);
       msgs = await this.compact(msgs, signal);
     }
@@ -607,11 +607,11 @@ export class ContextManager {
       // keeps the short stub instead: archiving it would make micro-compaction grow the context it shrinks.
       const archived = typeof m.content === 'string' && (rawHandleIn(m.content)
         ?? (m.content.length >= this.MIN_ARCHIVED_RESULT_CHARS ? this.archive(m.content) : null));
-      const saved = archived ? ` The cleared output is archived as ${archived} (ContextArchiveTool).` : '';
+      const saved = archived ? ` Earlier output: ${archived} (ContextArchiveTool).` : '';
       if (typeof m.content === 'string' && looksLikeCode(m.content)) {
         const file = m.content.match(/^FILE\s+(.+?):/m)?.[1];
         return smaller(file
-            ? `[tool result cleared to save context — code from ${file}; re-read it for the current contents, which may have changed since.${saved}]`
+            ? `[tool result cleared to save context — ${file}; re-read for current contents, which may have changed.${saved}]`
             : `[tool result cleared to save context — code output; re-run the tool for a current result, which may differ from the cleared one.${saved}]`);
       }
       const stub = archived
@@ -695,10 +695,24 @@ export class ContextManager {
     return total;
   }
 
-  private hasSummaryBacklog(messages: Message[]): boolean {
+  private hasSummaryBacklog(messages: Message[], deferCleared = false): boolean {
     const protectedMessages = new Set(retainRecentHistory(messages, this.KEEP_RECENT_MESSAGES));
     const older = messages.filter(m => m.role !== 'system' && !protectedMessages.has(m));
-    return this.requestTokens(older) >= Math.min(4096, Math.ceil(this.MAX_TOKENS * 0.06));
+    const threshold = Math.min(4096, Math.ceil(this.MAX_TOKENS * 0.06));
+    if (!deferCleared) return this.requestTokens(older) >= threshold;
+
+    // Only substantive content can benefit from an optional summary. Counting
+    // the JSON arguments of cleared calls made long shell commands trigger a
+    // provider round even with no results left to summarize. Leave the history
+    // untouched. Near pressure and for hard admission we still count every byte.
+    let content = 0;
+    for (const m of older) {
+      if (m.role === 'tool' && typeof m.content === 'string' &&
+        m.content.startsWith('[tool result cleared to save context') && !m.content.includes('\n')) continue;
+      content += this.countMessageTokens(m);
+      if (content >= threshold) return true;
+    }
+    return false;
   }
 
   /** Keep as much of the usual suffix as fits, reserving room for its summary.

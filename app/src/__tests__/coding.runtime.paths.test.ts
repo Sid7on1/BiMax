@@ -55,3 +55,10 @@ test('native authority cannot be supplied through inherited or explicit environm
   const own = buildEngineChildEnv({ parentEnv: {}, extraEnv: { BIMAX_HOST_CAPABILITIES_JSON: 'app-owned' }, path: '/usr/bin', projectDir: '/project' });
   expect(own.BIMAX_HOST_CAPABILITIES_JSON).toBeUndefined();
 });
+
+test('desktop workers use the engine first-response deadline and preserve explicit overrides', () => {
+  const base = { parentEnv: {}, extraEnv: {}, path: '/usr/bin', projectDir: '/project' };
+  expect(buildEngineChildEnv(base).BGW_FIRST_CHUNK_TIMEOUT_MS).toBeUndefined();
+  const extraEnv = { BGW_FIRST_CHUNK_TIMEOUT_MS: '97000' };
+  expect(buildEngineChildEnv({ ...base, extraEnv }).BGW_FIRST_CHUNK_TIMEOUT_MS).toBe('97000');
+});

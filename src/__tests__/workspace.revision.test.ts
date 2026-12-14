@@ -108,3 +108,50 @@ test('offline replay bookkeeping cannot stale a check, but tracked or unrelated 
   await fs.writeFile(path.join(lab, 'input.js'), 'input');
   expect(await captureWorkspaceRevision(root)).not.toBe(tracked);
 });
+
+test('a single scan distinguishes ignored generated assets from Review inputs, including membership changes', async () => {
+  const { captureWorkspaceRevisions } = await import('../review/workspace.revision');
+  execFileSync('git', ['init', '-q', root]);
+  const asset = path.join(root, 'generated', 'manifest.json');
+  await fs.mkdir(path.dirname(asset));
+  await fs.writeFile(path.join(root, '.gitignore'), 'generated/\n');
+  const review = await captureWorkspaceRevision(root);
+  const scan = () => captureWorkspaceRevisions(root, undefined, [], undefined, true);
+  await fs.writeFile(asset, 'one');
+  const first = await scan();
+  expect(first?.review).toBe(review);
+  expect(first?.current).not.toBe(review);
+  await fs.writeFile(asset, 'two');
+  const second = await scan();
+  expect(second?.current).not.toBe(first?.current);
+  expect(second?.review).toBe(review);
+  execFileSync('git', ['-C', root, 'add', '-f', 'generated/manifest.json']);
+  const tracked = await scan();
+  expect(tracked?.current).toBe(second?.current);
+  expect(tracked?.review).toBe(await captureWorkspaceRevision(root));
+  expect(tracked?.review).toBe(tracked?.current);
+});
+
+(process.platform === 'darwin' ? test : test.skip)('dependency batches isolate writes and preserve workspace links', async () => {
+  const { prepareCheckWorkspace } = await import('../sandbox/check.workspace');
+  const modules = path.join(root, 'node_modules');
+  await fs.mkdir(modules);
+  await fs.mkdir(path.join(root, 'workspace'));
+  await fs.writeFile(path.join(root, 'workspace/index.js'), 'original');
+  await fs.symlink('../workspace', path.join(modules, 'local'));
+  for (let n = 0; n < 64; n++) await fs.writeFile(path.join(modules, 'item ' + n), String(n));
+  const work = await prepareCheckWorkspace(root);
+  try {
+    const copy = path.join(work.work, 'node_modules');
+    expect((await fs.readdir(copy)).sort()).toEqual((await fs.readdir(modules)).sort());
+    expect(await fs.readlink(path.join(copy, 'local'))).toBe('../workspace');
+    await fs.writeFile(path.join(copy, 'local/index.js'), 'inside');
+    await fs.writeFile(path.join(copy, 'item 63'), 'changed');
+    expect(await fs.readFile(path.join(modules, 'item 63'), 'utf8')).toBe('63');
+    expect(await fs.readFile(path.join(root, 'workspace/index.js'), 'utf8')).toBe('original');
+    expect(await work.unchanged()).toBe(true);
+    await fs.writeFile(path.join(root, 'workspace/index.js'), 'outside');
+    expect(await work.unchanged()).toBe(false);
+  } finally { await work.dispose(); }
+  await expect(fs.stat(work.dir)).rejects.toMatchObject({ code: 'ENOENT' });
+});

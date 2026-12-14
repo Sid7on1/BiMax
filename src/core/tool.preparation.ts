@@ -4,6 +4,7 @@ import { hashFileText } from '../memory/file-state-cache';
 import type { EditEvidence } from '../tools/edit.evidence';
 import { shieldEdit } from '../tools/syntax.check';
 import { checkpointVerificationCommand } from './run.verification';
+import { isShellCheck } from '../tools/shell.checks';
 
 // A model often asks the shell to truncate a compiler report. The foreground
 // tool already bounds output without losing the producer's exit code. Only
@@ -24,17 +25,29 @@ function withoutDisplayFilter(command: string, request: string): string {
   if (!request || command.length > 2048 || /2>&1|\b(?:head|tail)\b/i.test(request) || /[\r\n]/.test(command)) return command;
   // Foreground checks already collect both streams. A display-only merge
   // must not disconnect a retry from the original failed check.
-  const producer = command.replace(/ *\| *(?:head|tail) +-(?:n +)?[1-9]\d{0,4} *$/, '').replace(/ +2>&1 *$/, '');
+  // Drop a display-only diagnostic filter when the model chose a final
+  // preview. Keep requested pipelines, time limits, files and extra actions.
+  // An appended echo of $? reports the display filter, and PIPESTATUS
+  // isn't portable. Keep requested output and any non-display action.
+  const display = /\becho\b|\$\?|PIPESTATUS/i.test(request) ? command :
+    command.replace(/ *; *echo +"[\w :_-]*(?:\$\?|\$\{PIPESTATUS\[0\]\})" *$/, '');
+  const preview = display.replace(/ *\| *(?:head|tail) +-(?:n +)?[1-9]\d{0,4} *$/, '');
+  if (preview === display && display !== command) return command;
+  const unfiltered = preview !== display && !/\b(?:grep|filter)\b/i.test(request)
+    ? preview.replace(/ +2>&1 *\| *grep +(?:-[iEvF]+ +)?(?:"[^"`$\\]*"|'[^']*') *$/, '')
+    : preview;
+  const producer = unfiltered.replace(/ +2>&1 *$/, '');
   if (producer === command) return command;
   const match = /^((?:cd +[\w./@+-]+ +&& +)?)([\w./@+=:-]+(?: +[\w./@+=:-]+)*)$/.exec(producer);
   if (!match) return command;
-  const [, prefix, check] = match;
+  const [, prefix, invocation] = match;
+  const check = invocation.replace(/^timeout +\d+[smh]? +/, '');
   // A pipe in a data example or Markdown table doesn't ask for a shell
   // pipeline. Preserve pipes attached to the requested check itself.
   if (request.includes('|') && request.split('|').slice(0, -1).some(part => part.trimEnd().endsWith(check))) return command;
   if (!/^(?:(?:npx +|(?:\.\/)?node_modules\/\.bin\/)?(?:tsc|jest|vitest|eslint)|(?:npm|yarn|pnpm) +(?:run +)?(?:lint|test|typecheck|build)|node +--test|pytest|go +test|cargo +(?:test|check))(?: |$)/.test(check)) return command;
-  if (!checkpointVerificationCommand(check) || /(?:^| )(-w|--watch\S*|--ui|--interactive)(?: |$)/.test(check)) return command;
-  return prefix + check;
+  if (!isShellCheck(check) || /(?:^| )(-w|--watch\S*|--ui|--interactive)(?: |$)/.test(check)) return command;
+  return prefix + invocation;
 }
 
 // JSX quoted attributes are not JS string literals. Repair only one malformed

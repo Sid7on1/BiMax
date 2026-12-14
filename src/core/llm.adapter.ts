@@ -893,7 +893,9 @@ export class LlmAdapter implements LLMProvider {
           // Never assert "provider cold/slow" without evidence: probe the origin in the background so /perf can
           // attribute this stall (provider-side vs DNS vs network path).
           if (!receivedFirstPayload) attributeSlowWait(kr.baseURL || 'https://integrate.api.nvidia.com/v1', Date.now() - requestStartMs, true);
-          return new ProviderStallError(model, phase, chunkTimeoutMs);
+          // Empty preambles can consume most of the first-response deadline.
+          // Report the whole attempt, not just the last iterator wait.
+          return new ProviderStallError(model, phase, receivedFirstPayload ? chunkTimeoutMs : Date.now() - requestStartMs);
         }, () => (stream as any)?.controller?.abort?.(), options.signal);
         if (result.done) { closeUnfinishedStream = undefined; break; }
         const chunk = result.value;
@@ -1191,8 +1193,9 @@ export class LlmAdapter implements LLMProvider {
       if (isRequestTimeout(e)) {
         // Attribute from evidence, not assumption: probe the origin in the background so /perf
         // can say WHERE this stall happened (provider-side vs DNS vs network path).
-        attributeSlowWait(kr.baseURL || 'https://integrate.api.nvidia.com/v1', firstBudgetMs, true);
-        throw new ProviderStallError(model, 'response headers', firstBudgetMs, { cause: e });
+        const waitedMs = Math.max(0, Date.now() - startedAt);
+        attributeSlowWait(kr.baseURL || 'https://integrate.api.nvidia.com/v1', waitedMs, true);
+        throw new ProviderStallError(model, 'response headers', waitedMs, { cause: e });
       }
       throw e;
     }

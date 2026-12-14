@@ -1,7 +1,7 @@
 import { engineEvents } from '../engine/events';
 import { globalTelemetry } from '../telemetry/telemetry';
 import { getFailureMemory } from './failure.memory';
-import { getSelfModel, domainOf, pathOf, labelOutcome, currentModelKey } from '../mind/self.model';
+import { mindSingletonRoot, getSelfModel, domainOf, pathOf, labelOutcome, currentModelKey } from '../mind/self.model';
 import { getEventLedger } from '../mind/event.ledger';
 import { markToolTaint } from '../mind/taint';
 import { getHabitMiner } from '../mind/habit.compiler';
@@ -132,6 +132,21 @@ export function observeToolOutcome(o: ToolOutcome): string {
       const generation = typed?.verificationGeneration;
       const workspaceRevision = typed?.workspaceRevision;
       if (workspaceRevision === null || generation !== undefined && generation !== reviewGeneration()) return result;
+      // A wrapped check has its own exit, independent of any subsequent
+      // filter. Do not award repository coverage from filtered output.
+      if (typed?.shellChecks) {
+        if (!o.background && workspaceRevision && cwd === (process.env.BIMAX_THREAD_ROOT || mindSingletonRoot())) {
+          for (const { command, exitCode } of typed.shellChecks) {
+            // A contradictory runner summary cannot be attributed to a
+            // particular successful command in a combined transcript.
+            const problem = exitCode === 0 && !typed.shellChecks.some(check => check.exitCode !== 0)
+              ? typed.verificationProblem : undefined;
+            engineEvents.emit('review_evidence', { command, ok: exitCode === 0 && !problem, problem, repoWide: false,
+              generation, workspaceRevision, settled: 0 });
+          }
+        }
+        return result;
+      }
       const evidenceOutput = typed?.verificationOutput ?? o.result;
       // A redundant prefix changes neither the script nor its working directory.
       // Match this receipt to a later direct rerun, without altering shell execution.

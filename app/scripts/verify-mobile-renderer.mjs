@@ -45,7 +45,7 @@ try {
  check('raw HTML remains literal and remote images do not load',await phone.evaluate(()=>!window.compromised&&!document.querySelector('img')&&document.body.textContent.includes('<script>'))&&report.requests.length===0);
  check('unsafe links have no navigation target',await phone.evaluate(()=>![...document.querySelectorAll('a')].some(a=>/^javascript:/i.test(a.href))));
  check('phone cannot access Desktop bridge or keep-output actions',await phone.evaluate(()=>!window.bimax&&![...document.querySelectorAll('button')].some(b=>b.textContent==='Keep output')));
- await phone.click('button[title="Copy code"]');await phone.waitForSelector('button[title="Copy code"] .text-moss');
+ await phone.click('button[title="Copy code"]');await phone.waitForSelector('button[aria-label="Copy code"][title="Copied"]');
  check('native Copy receives exact code bytes',bridge.some(m=>m.type==='copy'&&m.text==='const exact = "α 📱";'));
  await phone.click('a[href="https://example.com"]');
  check('HTTP links require native bridge confirmation and never navigate',bridge.some(m=>m.type==='link'&&m.url==='https://example.com/')&&phone.url()==='about:blank');
@@ -114,12 +114,12 @@ try {
  await phone.setViewport({width:320,height:740});await phone.evaluate(()=>new Promise(requestAnimationFrame));
  check('larger phone canvas keeps long code and tables inside the viewport at 320px',await phone.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
  await phone.screenshot({path:path.join(output,'phone-canvas-large-narrow.png'),fullPage:true});
- await desktop.bringToFront();await desktop.setViewport({width:1280,height:900});await desktop.addStyleTag({content:'.canvas-fixture>div{flex:1;min-height:0}.canvas-fixture .h-full{height:100%}.canvas-fixture .px-4{padding-inline:16px}'});
+ await desktop.bringToFront();await desktop.setViewport({width:1280,height:900});await desktop.addStyleTag({content:'.canvas-fixture>[data-chat-transcript]{flex:1;min-height:0}.canvas-fixture .h-full{height:100%}.canvas-fixture .px-4{padding-inline:16px}'});
  await desktop.evaluate(text=>window.renderDesktopCanvas(text),canvasText);await desktop.waitForSelector('[data-message-id="live-response"]');
  const geometry=()=>{const n=document.querySelector('.conversation-message'),rect=n.getBoundingClientRect();return{x:rect.x,width:rect.width,font:getComputedStyle(n.querySelector('.md')).fontSize};};
  const during=await desktop.evaluate(geometry);report.canvasState=await desktop.evaluate(()=>window.finishDesktopCanvas());await desktop.screenshot({path:path.join(output,'desktop-canvas-finishing.png'),fullPage:true});await desktop.waitForSelector('[data-message-id="finished-canvas"]',{timeout:5000});const after=await desktop.evaluate(geometry);
- assert.deepEqual(after,during);assert.ok(after.width>1000&&after.width<=1180);assert.equal(after.font,'13.5px');
- check('actual Desktop Transcript uses the original responsive reading column and 13.5px message layout while streaming and after completion',true);
+ assert.deepEqual(after,during);assert.equal(after.width,720);assert.equal(after.font,'13.5px');
+ check('actual Desktop Transcript keeps the 720px chat column and 13.5px message layout while streaming and after completion',true);
  await desktop.screenshot({path:path.join(output,'desktop-canvas.png'),fullPage:true});
  await phone.bringToFront();
  await render('A [reference][later].',true);await phone.waitForFunction(()=>document.body.textContent.includes('[reference]'));

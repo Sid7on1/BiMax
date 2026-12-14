@@ -11,7 +11,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-async function endpoint(mode: 'headers' | 'stream' | 'success' | 'hedge') {
+async function endpoint(mode: 'preamble' | 'headers' | 'stream' | 'success' | 'hedge') {
   const started = deferred<void>();
   const closed = deferred<void>();
   const requests: string[] = [];
@@ -24,6 +24,11 @@ async function endpoint(mode: 'headers' | 'stream' | 'success' | 'hedge') {
       started.resolve();
       if (mode === 'headers' || (mode === 'hedge' && req.url!.startsWith('/slow/'))) return;
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+      if (mode === 'preamble') {
+        res.flushHeaders();
+        setTimeout(() => res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { role: 'assistant' } }] }) + '\n\n'), 700);
+        return;
+      }
       res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content: 'fixture reply' }, finish_reason: null }] }) + '\n\n');
       if (mode === 'stream') return;
       res.end('data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
@@ -108,13 +113,14 @@ test('real SDK hedge uses exactly two HTTP requests and closes its held loser', 
 
 test('real SDK header deadline closes the held request and reports a stall instead of done', async () => {
   const f = await endpoint('headers');
-  f.adapter.firstChunkTimeoutMs = 80;
+  f.adapter.firstChunkTimeoutMs = 180000;
+  f.adapter.requestTimeout = 80;
   try {
     const events = [];
     for await (const event of f.adapter.chat([], {})) events.push(event);
     await f.closed.promise;
     expect(f.requests).toHaveLength(1);
-    expect(events).toContainEqual(expect.objectContaining({ type: 'error', recoverable: true, message: expect.stringContaining('no response headers') }));
+    expect(events).toContainEqual(expect.objectContaining({ type: 'error', recoverable: true, message: expect.stringMatching(/no response headers for [0-9]s/) }));
     expect(events.some(event => event.type === 'done')).toBe(false);
     expect(f.manager.getStates()[0].hangs).toBe(1);
   } finally { await f.close(); }
@@ -164,3 +170,15 @@ test.each([
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
 }, 10000);
+
+test('a late empty preamble does not shorten the reported first-token wait', async () => {
+  const f = await endpoint('preamble');
+  f.adapter.firstChunkTimeoutMs = 1000;
+  try {
+    const events = [];
+    for await (const event of f.adapter.chat([], {})) events.push(event);
+    await f.closed.promise;
+    expect(events).toContainEqual(expect.objectContaining({ type: 'error', message: expect.stringContaining('no first token for 1s') }));
+    expect(f.requests).toHaveLength(1);
+  } finally { await f.close(); }
+});

@@ -86,3 +86,33 @@ mac('isolated BashTool runs the direct test with disclosure, not a general shell
   expect(sandboxArgv('npm test', cwd, path.join(owner, 'scratch/ipc-123456'))![1]).not.toContain('network-bind');
   expect(JSON.parse(await bash.execute({ command: 'node stream-test.cjs' }, { cwd })).exitCode).not.toBe(0);
 });
+
+mac('disposable checks can reach a sibling Node listener but cannot reach a host TCP server', async () => {
+  const { prepareCheckWorkspace } = await import('../sandbox/check.workspace');
+  const { offlineCheckArgv } = await import('../sandbox/exec.sandbox');
+  const host = createServer(c => c.destroy());
+  await new Promise<void>(resolve => host.listen(0, '127.0.0.1', resolve));
+  const address = host.address();
+  if (!address || typeof address === 'string') throw new Error('Missing host listener');
+  const workspace = await prepareCheckWorkspace(cwd);
+  try {
+    const script = [
+      "const net = require('node:net'), assert = require('node:assert');",
+      "const host = net.connect(" + address.port + ", '127.0.0.1', () => assert.fail('host connection'));",
+      "host.on('error', () => {",
+      "  const server = net.createServer(socket => socket.end('private'));",
+      "  server.listen(0, '127.0.0.1', () => {",
+      "    const child = require('node:child_process').spawn(process.execPath, ['-e', \"require('net').connect(\" + server.address().port + \",'127.0.0.1' ).pipe(process.stdout)\"]);",
+      "    child.stdout.pipe(process.stdout); child.on('close', code => { server.close(); process.exitCode = code; });",
+      "  });",
+      "});",
+    ].join('\n');
+    writeFileSync(path.join(workspace.work, 'check.cjs'), script);
+    const args = offlineCheckArgv('node check.cjs', undefined, workspace.dir, workspace.ipc);
+    expect(execFileSync('/usr/bin/sandbox-exec', args, { cwd: workspace.work, timeout: 8000,
+      env: { ...floorChildEnv(), ...workspace.env }, encoding: 'utf8', stdio: 'pipe' })).toBe('private');
+  } finally {
+    host.close();
+    await workspace.dispose();
+  }
+}, 15000);

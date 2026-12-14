@@ -61,7 +61,7 @@ const UNSAFE_SHELL = /[;&<>`\n\r]|\$\(|\$\{|\|\||&&|>>/;
  * Split a pipeline on `|`, ignoring `|` inside single or double quotes. Returns null when the
  * quoting is unbalanced, which is itself a reason to refuse.
  */
-function splitPipeline(command: string, inspectList = false): string[] | null {
+function splitPipeline(command: string, inspectList = false, offline = false): string[] | null {
   const segments: string[] = [];
   let current = '';
   let quote: '"' | "'" | null = null;
@@ -74,7 +74,11 @@ function splitPipeline(command: string, inspectList = false): string[] | null {
       continue;
     }
     if (c === '"' || c === "'") { quote = c; current += c; continue; }
-    if (inspectList && c === '\\') return null;
+    if (inspectList && c === '\\') {
+      if (!offline || !['(', ')'].includes(command[i + 1])) return null;
+      current += c + command[++i];
+      continue;
+    }
     if (c === '|' || (inspectList && (c === ';' || (c === '&' && command[i + 1] === '&')))) {
       if (c === '&') i++;
       segments.push(current);
@@ -168,6 +172,38 @@ export function isApprovalReadOnlyShellCommand(command: unknown): boolean {
 // Keep compound auto-approval narrower than the single-command rules. In particular no Git,
 // interpreters, hooks, cwd changes, expansions, or arbitrary redirections enter this path.
 const LIST_READERS = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'nl', 'pwd', 'grep', 'fgrep', 'egrep', 'echo']);
+
+/** Compound inspections only eligible for the OS-enforced offline sandbox.
+ * Keep the unconfined approval and parallel execution classifiers unchanged. */
+export function isOfflineInspection(command: string): boolean {
+  if (command.length > 4096 || /[\x00-\x09\x0b-\x1f\x7f]|\\\n/.test(command)) return false;
+  const parts: string[] = [];
+  for (const line of command.trim().split('\n')) {
+    if (!line.trim()) continue;
+    const segments = splitPipeline(line, true, true);
+    if (!segments || parts.length + segments.length > 32) return false;
+    parts.push(...segments);
+  }
+  return parts.length > 0 && parts.every(segment => {
+    const simple = segment.trim().replace(/ +2>(?: *\/dev\/null|&1)$/, '');
+    // Only literal patterns may contain shell punctuation. Double quotes
+    // still evaluate substitutions. Never rewrite the command we execute.
+    const outside = simple.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, token => token.startsWith("'") ? "'literal'" : token);
+    if (/[$\x60]/.test(outside) || /[#()]/.test(outside.replace(/"(?:[^"\\]|\\.)*"/g, '').replace(/\\[()]/g, ''))) return false;
+    if (simple === 'whoami' || /^sleep +(?:[1-9]|[1-5]\d|60)$/.test(simple)) return true;
+    if (/^sort(?: +-[fnru]+)*$/.test(simple)) return true;
+    if (/^xargs +(?:-0 +)?wc +-[clmw]+$/.test(simple)) return true;
+    if (!isReadOnlyShellCommand(simple)) return false;
+    const [program, ...args] = tokenize(simple);
+    if (program === 'find') {
+      // Positive list: no execution, file output, deletion or unknown actions.
+      return args.every(a => a.startsWith('-')
+        ? /^-(?:type|name|iname|path|ipath|prune|o|or|a|and|not|print0?|depth|maxdepth|mindepth)$/.test(a)
+        : !/['"]/.test(a));
+    }
+    return LIST_READERS.has(program);
+  });
+}
 
 function isInspectionList(command: string): boolean {
   // Exclude shell variables, substitutions, comments, control characters and line continuations.

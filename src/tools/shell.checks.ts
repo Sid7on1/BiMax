@@ -1,0 +1,133 @@
+import { checkpointVerificationCommand, javascriptRepairCheck } from '../core/run.verification';
+import { isRepoWideEvidenceCommand } from '../mind/epistemic.ledger';
+import { isApprovalReadOnlyShellCommand, isOfflineInspection } from './shell.readonly';
+
+export type ShellCheck = { command: string; exitCode: number };
+
+// Local package runners have the same exit semantics. Keep the original
+// executable in the approved command and receipt, never promote it to a
+// different runner or a durable checkpoint.
+const scriptCheck = /^node scripts\/(?:test|check|verify)(?:[-.][\w-]+)*\.(?:js|cjs|mjs)$/;
+export function isShellCheck(command: string): boolean {
+  return scriptCheck.test(command) || checkpointVerificationCommand(command) || /^(?:npm|pnpm|yarn) run check$/.test(command) ||
+    /^node (?:[\w.-]+\/)*tests?\/[\w./-]+\.(?:js|cjs|mjs)$/.test(command) ||
+    /^(?:\.\/)?node_modules\/\.bin\/(?:tsc|jest|vitest|eslint)(?: +[\w./@+=:-]+)*$/.test(command);
+}
+
+// Recognize only simple check invocations and their display filters. Do not
+// infer status from stdout, or split arbitrary shell programs into new calls.
+function segments(command: string): string[] | undefined {
+  if (command.length > 4096 || /[\r\n`]|\$(?!\?)/.test(command)) return undefined;
+  const parts: string[] = [];
+  let quote = '', start = 0;
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (quote) {
+      if (c === quote) quote = '';
+      else if (c === '\\' && quote === '"') i++;
+    } else if (c === '"' || c === "'") quote = c;
+    else if (command[i - 1] === ' ' && command.startsWith('2>&1', i) && !/\d/.test(command[i + 4] ?? '')) i += 3;
+    else if (c === '>' && command[i - 1] === ' ') {
+      if (command[i + 1] === '>') i++;
+    } else if (c === ';' || c === '|' || command.startsWith('&&', i)) {
+      const op = c !== ';' && command[i + 1] === c ? c + c : c;
+      parts.push(command.slice(start, i).trim(), op);
+      start = i + op.length;
+      i = start - 1;
+    } else if (/[&(){}#<>\\]/.test(c)) return undefined;
+  }
+  if (quote) return undefined;
+  parts.push(command.slice(start).trim());
+  return parts;
+}
+
+// Keep permission eligibility stricter than exit tracking. A recognized check
+// does not authorize redirects, arbitrary arguments, other scripts or files.
+function offlineProducer(text: string): boolean {
+  return scriptCheck.test(text) || !text.includes('build') && (isRepoWideEvidenceCommand(text) || !!javascriptRepairCheck(text) ||
+    /^(?:npm|pnpm|yarn) run (?:check|lint|typecheck)$/.test(text));
+}
+
+export function offlineProjectCheck(command: string): boolean {
+  if (offlineProducer(command.trim())) return true;
+  const parts = segments(command.startsWith('(') && command.endsWith(')') ? command.slice(1, -1) : command);
+  if (!parts) return false;
+  let checks = 0;
+  for (let i = 0; i < parts.length; i += 2) {
+    const part = parts[i];
+    if (parts[i - 1] === '|') {
+      if (!/^(?:head|tail) +-(?:n +)?[1-9]\d{0,4}$/.test(part) &&
+          !/^grep +-[iEvF]+ +(?:"[^"$`\\]*"|'[^']*')$/.test(part)) return false;
+    } else if (offlineProducer(part.replace(/ +2>&1$/, ''))) checks++;
+    else if (!checks || !/^echo +"[\w =:.-]*"$/.test(part)) return false;
+  }
+  return checks > 0 && !!traceShellChecks(command, true);
+}
+
+/** Only package checks and project scripts need writable build outputs. */
+export function needsCheckWorkspace(command: string): boolean {
+  return offlineProjectCheck(command) && !!traceShellChecks(command, true)?.commands.some(c =>
+    scriptCheck.test(c) || /^(?:npm|pnpm|yarn) (?:run )?(?:test|check|typecheck)\b/.test(c));
+}
+
+// Only remove a literal, redundant directory change before approval. Leave
+// arbitrary shell code, real directory changes and explicit user commands alone.
+export function projectInvocation(command: string, cwd: string, request: string): string {
+  if (!request || request.includes(command) || !/^\/[\w./@+ -]+$/.test(cwd)) return command;
+  for (const literal of [`"${cwd}"`, `'${cwd}'`, ...(cwd.includes(' ') ? [] : [cwd])]) {
+    const prefix = 'cd ' + literal + ' && ';
+    if (!command.startsWith(prefix)) continue;
+    const rest = command.slice(prefix.length);
+    if (isApprovalReadOnlyShellCommand(rest) || isOfflineInspection(rest) || isShellCheck(rest) || traceShellChecks(rest)) return rest;
+  }
+  return command;
+}
+
+/** Preserve the original shell's pipeline, conditional execution, redirects
+ * and final status. Only the supervising shell can write to descriptor 3.
+ * Neither a skipped command nor a line printed by a tool creates a receipt. */
+export function traceShellChecks(command: string, background = false) {
+  if (process.platform === 'win32' || (!background && checkpointVerificationCommand(command))) return undefined;
+  const grouped = command.startsWith('(') && command.endsWith(')');
+  const parts = segments(grouped ? command.slice(1, -1) : command);
+  if (!parts || parts.length > 127) return undefined;
+  const checks: string[] = [];
+  for (let i = 0; i < parts.length; i += 2) {
+    const part = parts[i];
+    const invocation = part.replace(/^timeout +\d+[smh]? +/, '')
+      .replace(/ +2>&1$/, '').replace(/ +> *[\w./+-]+$/, '');
+    if (part.endsWith('>')) return undefined;
+    if (isShellCheck(invocation) && !invocation.startsWith('cd ') && parts[i - 1] !== '|') {
+      const index = checks.push(invocation) - 1;
+      parts[i] = "( " + part + " 3>&-; rc=$?; printf '" + index + ":%s\\n' \"$rc\" >&3; exit \"$rc\" )";
+    } else if (/^(?:echo|printf|grep|rg|head|tail|wc|cat|ls|true|false)(?: |$)/.test(part) ||
+        // A trailing diagnostic script still requires approval. Its exit
+        // cannot verify the preceding check and it cannot write to fd 3.
+        (checks.length && i === parts.length - 1 && /^node -e (?:"[^"$`\\]*"|'[^']*')$/.test(part))) {
+      parts[i] = part + ' 3>&-';
+    } else return undefined;
+  }
+  if (!checks.length) return undefined;
+  const receipts: ShellCheck[] = [];
+  let data = '';
+  return {
+    commands: checks,
+    script: grouped ? '( ' + parts.join(' ') + ' )' : parts.join(' '),
+    receipts,
+    attach(child: import('node:child_process').ChildProcess) {
+      child.stdio[3]?.on('data', chunk => { if (data.length < 4096) data += String(chunk); });
+    },
+    collect() {
+      if (data.length > 4096) return;
+      const seen = new Set<number>();
+      for (const line of data.trimEnd().split('\n')) {
+        const match = /^(\d+):(\d+)$/.exec(line);
+        if (!match) return;
+        const index = Number(match[1]), exitCode = Number(match[2]);
+        if (!checks[index] || seen.has(index) || exitCode > 255) return;
+        seen.add(index);
+        receipts.push({ command: checks[index], exitCode });
+      }
+    },
+  };
+}

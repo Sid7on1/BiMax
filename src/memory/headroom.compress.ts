@@ -309,8 +309,8 @@ export function compressBacklog(
     // similar getters/exports) behind a "(×N elided)" marker. That's fine for log spam, lossy for
     // source. When stacking after the proxy code guard, skipCode keeps the guarantee absolute.
     const isOldTool = m.role === 'tool' && idx < cutoff && typeof m.content === 'string'
-      && !(skipCode && looksLikeCode(m.content));
-    if (!isOldTool || m.content.length < minChars) {
+      && m.content.length >= minChars && !(skipCode && looksLikeCode(m.content));
+    if (!isOldTool) {
       if (typeof m.content === 'string') { before += cheapTokens(m.content); after += cheapTokens(m.content); }
       return m;
     }

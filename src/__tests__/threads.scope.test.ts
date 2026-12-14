@@ -123,7 +123,26 @@ test('an item protected by the folder rules is refused before any approval card,
   expect(await run('npm run lint')).toContain('sandbox verified');
   expect(fs.existsSync(path.join(root, 'changed'))).toBe(false);
   expect(ask).toHaveBeenCalledTimes(1);
-  await expect(run('node --test', true)).rejects.toThrow('declined');
+  const { getTaskRegistry } = await import('../core/task.registry');
+  const registry = getTaskRegistry();
+  const { taskId } = JSON.parse(await run('node --test', true));
+  for (let n = 0; n < 150 && registry.live().some(job => job.id === taskId); n++)
+    await new Promise(resolve => setTimeout(resolve, 20));
+  expect(registry.output(taskId)).toContain('sandbox verified');
+  expect(registry.get(taskId)?.state).toBe('completed');
+  const inspection = String.raw`ls . && echo "---" && find . -type f \( -name '*.js' -o -name '*.ts' \) -print | grep -v '\.d\.ts$' | sort | xargs wc -l 2>/dev/null | tail -5`;
+  expect(await run(inspection)).toContain('test.js');
+  expect(ask).toHaveBeenCalledTimes(1);
+  for (const unsafe of ['find . -delete', 'find . -exec sh {} \\;', 'sort -o changed', 'xargs sh', 'xargs wc -l > changed', 'cat $(id)']) {
+    const { isOfflineInspection } = await import('../tools/shell.readonly');
+    expect(isOfflineInspection(unsafe)).toBe(false);
+  }
+  await expect(run('npm run deploy', true)).rejects.toThrow('declined');
+  await expect(run('npm test | tail -10 > changed', true)).rejects.toThrow('declined');
+  governor.mode = 'interactive';
+  await expect(run(inspection)).rejects.toThrow('declined');
+  await expect(run('npm run lint', true)).rejects.toThrow('declined');
+  governor.mode = 'auto';
   await expect(run('npm run deploy')).rejects.toThrow('declined');
   await expect(run('node --test && echo hi > changed')).rejects.toThrow('declined');
 });
@@ -208,4 +227,59 @@ test('changing mode during a turn rechecks only routine work and Ask revokes ear
       expect(floorChildEnv().PATH).toBe(process.env.PATH);
     }
   } finally { process.env.PATH = previous; }
+});
+
+(process.platform === 'darwin' ? test : test.skip)('automatic package checks build only in disposable snapshots, including background pipelines', async () => {
+  const { createBashTool } = await import('../tools/implementations/bash.tool');
+  const { getTaskRegistry } = await import('../core/task.registry');
+  const governor = new Governor({ emit: jest.fn() } as any);
+  governor.mode = 'auto';
+  const ask = jest.spyOn(GlobalPrompter, 'ask').mockResolvedValue('Deny');
+  const shell = createBashTool(governor);
+  const original = path.join(root, 'source.txt');
+  fs.writeFileSync(original, 'unchanged');
+  fs.mkdirSync(path.join(root, 'scripts'));
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ scripts: { test: 'node scripts/test-all.cjs' } }));
+  fs.writeFileSync(path.join(root, 'scripts/test-all.cjs'), [
+    "const fs = require('node:fs');",
+    "fs.writeFileSync('generated.js', 'output');",
+    "require('node:assert').throws(() => fs.writeFileSync(" + JSON.stringify(original) + ", 'bad'), /EPERM|EACCES/);",
+    "console.log('wrote only in copy'); process.exitCode = 7;",
+  ].join('\n'));
+  const run = async (command: string, background = false) => JSON.parse(await shell.execute({ command, background }, { cwd: root }));
+  expect(await run('npm test')).toMatchObject({ exitCode: 7, stdout: expect.stringContaining('wrote only in copy') });
+  expect(await run('node scripts/test-all.cjs 2>&1 | tail -5')).toMatchObject({ exitCode: 0, checks: [{ command: 'node scripts/test-all.cjs', exitCode: 7 }], verificationProblem: 'failed' });
+  const { taskId } = await run('(npm test 2>&1 | tail -60)', true);
+  const registry = getTaskRegistry();
+  for (let n = 0; n < 250 && registry.live().some(job => job.id === taskId); n++)
+    await new Promise(resolve => setTimeout(resolve, 20));
+  expect(registry.output(taskId)).toContain('wrote only in copy');
+  expect(registry.get(taskId)?.failure).toContain('npm test exited 7 (shell exit 0)');
+  expect(ask).not.toHaveBeenCalled();
+  expect(fs.readFileSync(original, 'utf8')).toBe('unchanged');
+  expect(fs.existsSync(path.join(root, 'generated.js'))).toBe(false);
+}, 15000);
+
+test('offline inspection accepts literal patterns and stderr merging without authorizing mutation', async () => {
+  const { isOfflineInspection } = await import('../tools/shell.readonly');
+  expect(isOfflineInspection('echo "=== flags (read) ===" && grep -n "test(" file 2>&1 | head -5\nls . && whoami')).toBe(true);
+  for (const cmd of ['ls\nchflags nouchg x', 'ls\nrm file', 'ls 2>&1 >file', 'echo "$(id)"', 'echo x\\\nrm file', 'echo "test\nrm file"'])
+    expect(isOfflineInspection(cmd)).toBe(false);
+});
+
+test('an opaque runner needs the same disposable snapshot for its single retry', async () => {
+  const { FailedVerificationCache } = await import('../core/failed.verification');
+  const cache = new FailedVerificationCache();
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ scripts: { test: 'node scripts/test-all.mjs' } }));
+  const attempt = async () => (await cache.inspect('npm test', root))!;
+  const first = await attempt();
+  expect(await first.beforeLaunch('revision-a')).toBeUndefined();
+  first.record(1, 'interrupted');
+  expect(await (await attempt()).beforeLaunch()).toBeDefined();
+  expect(await (await attempt()).beforeLaunch('revision-b')).toBeDefined();
+  const retry = await attempt();
+  expect(await retry.beforeLaunch('revision-a')).toBeUndefined();
+  expect(retry.observedInputs?.()).toBeUndefined();
+  retry.record(1, 'interrupted');
+  expect(await (await attempt()).beforeLaunch('revision-a')).toBeDefined();
 });

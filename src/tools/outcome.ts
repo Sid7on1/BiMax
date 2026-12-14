@@ -43,6 +43,7 @@ export interface TypedOutcome {
    */
   exitCode?: number;
   commandRunning?: true;
+  shellChecks?: import('./shell.checks').ShellCheck[];
   verificationGeneration?: number;
   /** Null means the foreground check ran without a stable workspace identity. */
   workspaceRevision?: string | null;
@@ -65,7 +66,7 @@ export function isTypedOutcome(v: any): v is TypedOutcome {
   return !!v && typeof v === 'object' && v.__typedOutcome === true && typeof v.text === 'string';
 }
 
-export function outcomeOk(text: string, opts?: Pick<TypedOutcome, 'exitCode' | 'moduleExports' | 'commandRunning' | 'verificationGeneration' | 'verificationOutput' | 'verificationProblem' | 'checkedFiles' | 'executionGaps' | 'workspaceRevision' | 'editedFiles' | 'removedPath'>): TypedOutcome {
+export function outcomeOk(text: string, opts?: Pick<TypedOutcome, 'exitCode' | 'shellChecks' | 'moduleExports' | 'commandRunning' | 'verificationGeneration' | 'verificationOutput' | 'verificationProblem' | 'checkedFiles' | 'executionGaps' | 'workspaceRevision' | 'editedFiles' | 'removedPath'>): TypedOutcome {
   return { __typedOutcome: true, status: 'ok', text, confidence: 'high', ...opts };
 }
 

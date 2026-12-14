@@ -35,6 +35,8 @@ export class RunState {
     this.previousScope = typeof message.content === 'string'
       ? { revision, message, content: message.content, receipt } : undefined;
   }
+  // Scoped to this turn. Never mint a new receipt from a previous observation.
+  readonly passedChecks = new Map<string, { revision: string; generation: number }>();
   readonly failedChecks = new FailedVerificationCache();
   readonly editEvidence = new Map<string, EditEvidence[]>();
   private readonly resultHashes = new WeakMap<Message, { content: string; hash: string }>();

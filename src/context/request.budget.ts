@@ -1,4 +1,4 @@
-import { encode } from 'gpt-tokenizer';
+import { clearMergeCache, countTokens as countEncodedTokens } from 'gpt-tokenizer';
 import type { RequestObservation } from '../core/llm.provider';
 
 /**
@@ -44,13 +44,25 @@ export interface RequestRecord extends RequestPlan {
   at: string;
 }
 
+// BPE merge-cache keys can be slices that keep entire request strings alive.
+// Limit their lifetime by source volume per worker, including one-off wire checks.
+let measuredChars = 0;
+const MERGE_CACHE_CHARS = 1024 * 1024;
+
 /** Tokens in `text` under the tokenizer the history is measured with. */
 export function countTokens(text: string): number {
   if (!text) return 0;
   try {
-    return encode(text).length;
+    // Counting uses the same BPE and special-token policy without allocating a token array.
+    return countEncodedTokens(text);
   } catch {
     return Math.ceil(text.length / 4);
+  } finally {
+    measuredChars += text.length;
+    if (measuredChars >= MERGE_CACHE_CHARS) {
+      clearMergeCache();
+      measuredChars = 0;
+    }
   }
 }
 

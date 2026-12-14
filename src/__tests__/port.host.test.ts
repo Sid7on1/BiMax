@@ -146,3 +146,27 @@ test('a lifecycle message posted once the host is live takes its queue, not a si
   expect(c.parsed().filter((m) => m.t === 'boot')).toHaveLength(1);
   c.close();
 });
+
+test('positioned bursts flush in order before discard, across gaps and at the next event-loop turn', async () => {
+  const c = open();
+  const token = (text: string, offset: number, itemId = 'a') =>
+    c.emitter.emit('stream_token', text, { itemId, turnId: 't', sequence: 0, offset, timestamp: 'now' });
+  try {
+    const initial = c.handle.inFlightBytes();
+    token('A', 0);
+    expect(c.handle.inFlightBytes()).toBeGreaterThan(initial);
+    token('🌿', 1);
+    token('B', 3);
+    token('C', 8);
+    token('D', 9, 'b');
+    c.emitter.emit('stream_discard', { itemId: 'b' });
+    token('E', 0, 'c');
+    token('F', 1, 'c');
+    token('G', 2, 'c');
+    await tick();
+    expect(c.parsed().filter(m => m.t === 'event').map(m => {
+      const [text, at] = m.args as [string, { offset: number }];
+      return m.name === 'stream_token' ? [text, at.offset] : m.name;
+    })).toEqual([['A', 0], ['🌿B', 1], ['C', 8], ['D', 9], 'stream_discard', ['E', 0], ['FG', 1]]);
+  } finally { c.close(); }
+});

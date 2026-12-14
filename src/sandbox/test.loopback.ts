@@ -3,10 +3,10 @@ import path from 'node:path';
 import { floorRoot } from './exec.sandbox';
 import { isSovereign } from '../security/sovereign';
 
-// Only an explicitly local, ephemeral Node listener and its own clients share a
-// transport. No TCP exceptions, host service discovery or cross-process port map.
+// Explicit local Node listeners use private Unix sockets. Only disposable
+// snapshots share named sockets across their own child processes. No TCP.
 // This function is serialized into a standalone Node preload. Keep it self-contained.
-function installLoopback(net: typeof import('node:net'), directory: string, monitor: symbol, thread: number) {
+function installLoopback(net: typeof import('node:net'), directory: string, monitor: symbol, thread: number, shared: boolean, fs: typeof import('node:fs')) {
   const servers = new Map<number, { host: string; socket: string }>();
   const { listen, address } = net.Server.prototype;
   const { connect } = net.Socket.prototype;
@@ -14,17 +14,55 @@ function installLoopback(net: typeof import('node:net'), directory: string, moni
   type Options = { port?: number; host?: string; path?: string; fd?: number; handle?: unknown; signal?: AbortSignal; backlog?: number };
   const options = (args: unknown[]) => (typeof args[0] === 'object' ? args[0] : { port: args[0], host: args[1] }) as Options;
   const local = (host?: string): host is string => host === '127.0.0.1' || host === '::1' || host === 'localhost';
+  const named = (host?: string, id?: number) => shared && local(host) && Number.isInteger(id) && id! > 0 && id! <= 65535
+    ? directory + '/' + (host === '::1' ? 'v6-' : 'v4-') + id : undefined;
   net.Server.prototype.listen = function (this: import('node:net').Server, ...args: unknown[]) {
     const opts = options(args);
-    if (opts?.port !== 0 || !local(opts.host) || opts.path || opts.fd != null || opts.handle || port > 65535)
+    const fixed = named(opts?.host, opts?.port);
+    if ((!fixed && opts?.port !== 0) || !local(opts.host) || opts.path || opts.fd != null || opts.handle || port > 65535)
       return Reflect.apply(listen, this, args);
-    const id = port++;
     const host = opts.host;
-    const socket = directory + '/' + process.pid + '-' + thread + '-' + id;
+    let id = fixed ? opts.port! : port++;
+    if (shared && !fixed) {
+      // The parent can use the address advertised by a child listener.
+      // Reserve distinct ephemeral names across concurrent test processes.
+      for (;;) {
+        const name = named(host, id)!;
+        try {
+          fs.mkdirSync(name + '.reserved');
+          if (!fs.existsSync(name)) break;
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+        }
+        if (port > 65535) return Reflect.apply(listen, this, args);
+        id = port++;
+      }
+    }
+    const socket = named(host, id) ?? (directory + '/' + process.pid + '-' + thread + '-' + id);
+    // SIGKILL leaves a Unix socket on disk. Reclaim only that same socket
+    // after its registered owner has exited. A live listener still conflicts.
+    const owner = socket + '.owner';
+    if (fixed) {
+      try {
+        const stat = fs.lstatSync(socket);
+        const [pid, ino] = fs.readFileSync(owner, 'utf8').split(':').map(Number);
+        if (stat.isSocket() && stat.ino === ino && Number.isSafeInteger(pid) && pid > 0) {
+          try { process.kill(pid, 0); } catch (e) {
+            if ((e as NodeJS.ErrnoException).code === 'ESRCH' && fs.lstatSync(socket).ino === ino) fs.unlinkSync(socket);
+          }
+        }
+      } catch { /* New listener or unknown owner: use normal bind semantics. */ }
+    }
     const cb = typeof args.at(-1) === 'function' ? args.at(-1) : undefined;
     const cleanup = () => servers.delete(id);
     const ready = () => {
       this.off(monitor, failed);
+      if (fixed) {
+        try {
+          fs.rmSync(owner, { force: true });
+          fs.writeFileSync(owner, process.pid + ':' + fs.lstatSync(socket).ino, { flag: 'wx' });
+        } catch { /* No proof of ownership means no reclamation. */ }
+      }
       servers.set(id, { host, socket });
       this.once('close', cleanup);
       process.stderr.write('[Bimax] Isolated Node loopback uses a private Unix socket, not TCP.\n');
@@ -55,10 +93,11 @@ function installLoopback(net: typeof import('node:net'), directory: string, moni
     const list = Array.isArray(args[0]) ? args[0] : args;
     const opts = options(list);
     const entry = servers.get(Number(opts?.port));
-    if (!entry || opts.path || !(opts.host === entry.host || entry.host === 'localhost' && opts.host === '127.0.0.1'))
-      return Reflect.apply(connect, this, args);
+    const socket = entry && (opts.host === entry.host || entry.host === 'localhost' && opts.host === '127.0.0.1')
+      ? entry.socket : named(opts?.host, Number(opts?.port));
+    if (!socket || opts.path) return Reflect.apply(connect, this, args);
     const cb = typeof list.at(-1) === 'function' ? list.at(-1) : undefined;
-    return Reflect.apply(connect, this, [{ ...opts, path: entry.socket }, cb]);
+    return Reflect.apply(connect, this, [{ ...opts, path: socket }, cb]);
   };
 }
 
@@ -69,9 +108,13 @@ export function prepareTestLoopback(command: string, cwd: string) {
   const invocation = (command.startsWith(prefix) ? command.slice(prefix.length) : command).trim().replace(/ 2>&1$/, '');
   if (!/^(?:(?:npm|pnpm|yarn) (?:run )?test(?::[\w-]+)*|node (?:--test|[\w./-]*test[\w.-]*\.[cm]?js)|(?:npx )?(?:jest|vitest))(?: +[\w./@+=:-]+)*$/.test(invocation)) return undefined;
 
+  return preparePrivateLoopback(path.join(path.dirname(root), 'scratch'));
+}
+
+export function preparePrivateLoopback(scratch: string, shared = false) {
+  if (process.platform !== 'darwin' || floorRoot() || isSovereign()) return undefined;
   // macOS limits sockaddr_un paths to 103 bytes. Use a short, private alias
   // to an otherwise ordinary directory INSIDE the existing scratch boundary.
-  const scratch = path.join(path.dirname(root), 'scratch');
   let dir: string | undefined;
   let alias: string | undefined;
   const dispose = () => {
@@ -79,13 +122,13 @@ export function prepareTestLoopback(command: string, cwd: string) {
     if (dir) try { rmdirSync(dir); } catch { /* Leftover sockets belong to scratch. */ }
   };
   try {
-    if (!path.isAbsolute(root) || realpathSync(root) !== root || realpathSync(scratch) !== scratch) return undefined;
+    if (!path.isAbsolute(scratch) || realpathSync(scratch) !== scratch) return undefined;
     dir = mkdtempSync(path.join(scratch, 'ipc-'));
     alias = mkdtempSync('/private/tmp/bimax-ipc-');
     const link = path.join(alias, 's');
     symlinkSync(dir, link);
     const preload = path.join(alias, 'local.cjs');
-    writeFileSync(preload, '(' + installLoopback.toString() + ')(require("node:net"),' + JSON.stringify(link) + ',require("node:events").errorMonitor,require("node:worker_threads").threadId);', { flag: 'wx', mode: 0o600 });
+    writeFileSync(preload, '(' + installLoopback.toString() + ')(require("node:net"),' + JSON.stringify(link) + ',require("node:events").errorMonitor,require("node:worker_threads").threadId,' + shared + ',require("node:fs"));', { flag: 'wx', mode: 0o600 });
     return { dir, preload, dispose };
   } catch {
     dispose();

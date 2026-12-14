@@ -131,6 +131,8 @@ test('the displayed shell result keeps both ends and warns about a masked check'
   expect(result.exitCode).toBe(0);
   expect(result.note).toContain('earlier command may have failed');
   expect(isEvidenceCommand('npm test || true')).toBe(false);
+  expect(isEvidenceCommand('echo "npm test"')).toBe(false);
+  expect(isEvidenceCommand('npm test; echo done')).toBe(false);
   expect(isEvidenceCommand("jest -t 'red|blue'")).toBe(true);
 });
 
@@ -802,6 +804,7 @@ test.each([{}, { startLine: 1, endLine: 2 }])('NVIDIA keeps the original human r
 
 async function scriptedTurn(calls: [string, object][], before?: (step: number, messages: Message[]) => void) {
   const tools = new ToolRegistry();
+  if (calls.some(([name]) => name === 'BashTool')) tools.register(createBashTool(governor));
   tools.register(read);
   tools.register(createEditFileTool(governor));
   tools.register(createMultiEditTool(governor));
@@ -1426,4 +1429,150 @@ test('budget cleanup retains the base of a recent patch but hard overflow still 
   expect(state.editEvidence.has('9')).toBe(true);
   state.pruneEditEvidence(context.reactiveDrain(retained).messages);
   expect(state.editEvidence.has('9')).toBe(false);
+});
+
+test('one bounded read covers every requested file with independent revision evidence', async () => {
+  const paths = ['first.ts', 'second.ts'];
+  for (const name of paths) put(name, 'omit\n' + name + '\nkeep\nhidden');
+  const reportEditEvidence = jest.fn();
+  const content = await read.execute({ path: paths[0], relatedPaths: paths.slice(1), startLine: 2, endLine: 3 }, { cwd, reportEditEvidence });
+  expect(content).not.toMatch(/omit|hidden/);
+  for (const name of paths) {
+    expect(content).toContain('2: ' + name + '\n3: keep');
+    expect(reportEditEvidence).toHaveBeenCalledWith(expect.objectContaining({
+      file: path.join(cwd, name), text: name + '\nkeep', firstLine: 2, hash: hashFileText('omit\n' + name + '\nkeep\nhidden'),
+    }));
+  }
+  const [result] = await scriptedTurn([['ReadFileTool', { paths, startLine: 2, endLine: 3 }]]);
+  expect(result).toContain('2: first.ts');
+  expect(result).toContain('2: second.ts');
+  expect(result).not.toContain('hidden');
+});
+
+test('grouped ranges bound each excerpt, reject inverted ranges and never grant hidden text', async () => {
+  put('a.ts', 'first\n' + 'x'.repeat(14000) + 'hidden');
+  put('b.ts', 'second\nshort');
+  const reportEditEvidence = jest.fn();
+  const args = { path: 'a.ts', relatedPaths: ['b.ts'], startLine: 1, endLine: 3 };
+  const context = { cwd, reportEditEvidence };
+  expect(await read.execute({ ...args, endLine: 0 }, context)).toMatch(/ascending/);
+  expect(reportEditEvidence).not.toHaveBeenCalled();
+  const result = await read.execute(args, context);
+  expect(result).toContain('2: short');
+  expect(result).toContain('Preview only');
+  expect(result).not.toContain('hidden');
+  expect(reportEditEvidence.mock.calls[0][0].text).toBe('first\n' + 'x'.repeat(12000 - '1: first\n2: '.length));
+});
+
+test('automatic test display filters retain the producer and deadline without forcing a second call', () => {
+  const command = 'timeout 600 npm test 2>&1 | grep -iE "pass|fail" | head -50';
+  expect(directCheck(command, 'assess this project')).toBe('timeout 600 npm test');
+  expect(directCheck(command, 'run ' + command)).toBe(command);
+  expect(directCheck(command, 'filter the results')).toBe(command);
+  expect(directCheck('npm test 2>&1 | grep "$(pwd)" | head -5', 'check')).toContain('$(pwd)');
+});
+
+test('wrapped check exits survive filters, redirects and a green shell without trusting printed status', async () => {
+  put('test.cjs', 'console.log("EXIT CODE: 0");process.exit(7)');
+  put('check.cjs', 'console.log("ok")');
+  const run = async (command: string) => JSON.parse(await createBashTool(governor).execute({ command }, { cwd }));
+  const fail = { command: 'node test.cjs', exitCode: 7 };
+  const pass = { command: 'node check.cjs', exitCode: 0 };
+  const filtered = await run('node test.cjs 2>&1 | grep -E "EXIT|unexpected" | head -50');
+  expect(filtered).toMatchObject({ exitCode: 0, checks: [fail], verificationProblem: 'failed' });
+  expect(filtered.stdout).toBe('EXIT CODE: 0');
+  const combined = await run('node test.cjs > log 2>&1; echo "result $?"; tail -1 log; node check.cjs; echo "result $?"');
+  expect(combined).toMatchObject({ exitCode: 0, checks: [fail, pass], verificationProblem: 'failed' });
+  expect(combined.stdout).toBe('result 7\nEXIT CODE: 0\nok\nresult 0');
+  expect(await run('node test.cjs && node check.cjs')).toMatchObject({ exitCode: 7, checks: [fail] });
+  expect(await run('echo "node test.cjs; exit 0"')).not.toHaveProperty('checks');
+});
+
+test('review receives separate scoped receipts for compound checks through the agent', async () => {
+  put('test.cjs', 'process.exit(7)');
+  put('check.cjs', 'console.log("ok")');
+  const evidence = jest.fn();
+  const env = process.env;
+  engineEvents.on('review_evidence', evidence);
+  try {
+    process.env = { ...env, BIMAX_THREAD_ROOT: cwd };
+    await scriptedTurn([['BashTool', { command: 'node test.cjs; node check.cjs; echo done' }]]);
+    expect(evidence.mock.calls.map(([event]) => event)).toEqual([
+      expect.objectContaining({ command: 'node test.cjs', ok: false, repoWide: false, workspaceRevision: expect.any(String) }),
+      expect.objectContaining({ command: 'node check.cjs', ok: true, repoWide: false, workspaceRevision: expect.any(String) }),
+    ]);
+  } finally {
+    process.env = env;
+    engineEvents.off('review_evidence', evidence);
+  }
+});
+
+test('local compiler previews preserve the actual runner and exit, including the portable shell case', async () => {
+  const command = 'node_modules/.bin/tsc --noEmit';
+  const runner = put('node_modules/.bin/tsc', '#!/bin/sh\nexit 2\n');
+  await io.chmod(runner, 0o700);
+  for (const status of ['$?', '${PIPESTATUS[0]}']) {
+    const preview = command + ' 2>&1 | tail -25; echo "EXIT:' + status + '"';
+    expect(directCheck(preview, 'assess this project')).toBe(command);
+    expect(directCheck(preview, 'run ' + preview)).toBe(preview);
+  }
+  const shell = createBashTool(governor);
+  const original = command + ' 2>&1 | tail -20; echo "EXIT:$?"';
+  const receipt = { command, exitCode: 2 };
+  expect(JSON.parse(await shell.execute({ command: original }, { cwd }))).toMatchObject({ exitCode: 0, checks: [receipt], verificationProblem: 'failed' });
+  expect(JSON.parse(await shell.execute({ command }, { cwd }))).toMatchObject({ exitCode: 2, checks: [receipt] });
+  expect(directCheck(command + ' | tail -20; echo "done"', 'check')).toContain('echo');
+});
+
+test('a suite of test scripts retains individual exits and never guesses a dynamic loop result', async () => {
+  put('pkg/test/a.mjs', 'process.exit(1)');
+  put('pkg/test/b.mjs', 'console.log("done")');
+  const run = async (command: string) => JSON.parse(await createBashTool(governor).execute({ command }, { cwd }));
+  const suite = await run('node pkg/test/a.mjs 2>&1 | tail -8; echo separator; node pkg/test/b.mjs 2>&1 | tail -6');
+  expect(suite.checks).toEqual([{ command: 'node pkg/test/a.mjs', exitCode: 1 }, { command: 'node pkg/test/b.mjs', exitCode: 0 }]);
+  expect(suite.verificationProblem).toBe('failed');
+  const dynamic = await run('for name in a b; do node pkg/test/$name.mjs | tail -6; done');
+  expect(dynamic).not.toHaveProperty('checks');
+  expect(dynamic.note).toContain('earlier command may have failed');
+});
+
+test('tracing a check before a quoted diagnostic does not authorize the script', async () => {
+  const { traceShellChecks, offlineProjectCheck } = await import('../tools/shell.checks');
+  const command = 'npm test | tail -5; node -e "console.log(1)"';
+  expect(traceShellChecks(command)?.commands).toEqual(['npm test']);
+  expect(offlineProjectCheck(command)).toBe(false);
+  expect(traceShellChecks(command + ' && npm run deploy')).toBeUndefined();
+});
+
+test('only a literal current-directory prefix is removed from project inspections and filtered checks', async () => {
+  const { projectInvocation, offlineProjectCheck } = await import('../tools/shell.checks');
+  const prefix = 'cd ' + cwd + ' && ';
+  for (const command of ['npm run check 2>&1 | tail -60',
+    'npm run lint 2>&1 | tail -20 && echo "=== TEST ===" && npm test 2>&1 | tail -70',
+    'npm test 2>&1 | grep -Ei "pass|fail" | tail -80']) {
+    expect(projectInvocation(prefix + command, cwd, 'inspect')).toBe(command);
+    expect(offlineProjectCheck(command)).toBe(true);
+  }
+  const read = "sed -n '1,60p' scripts/test.mjs";
+  expect(projectInvocation(prefix + read, cwd, 'inspect')).toBe(read);
+  expect(projectInvocation(prefix + read, cwd, prefix + read)).toBe(prefix + read);
+  expect(projectInvocation(prefix + read, cwd + '/other', 'inspect')).toBe(prefix + read);
+  for (const other of ['npm test | tail -7 file', 'npm test && npm run deploy', 'npm test && rm f',
+    'npm test | grep -E "$(touch file)"', 'npm test > file', 'npm test | tail -5; node -e "code"']) {
+    expect(offlineProjectCheck(other)).toBe(false);
+  }
+});
+
+test.each([false, true])('same-turn check reuse validates the live revision (external edit: %s)', async changed => {
+  const env = process.env;
+  try {
+    process.env = { ...env, BIMAX_THREAD_ROOT: cwd };
+    put('package.json', JSON.stringify({ scripts: { lint: 'echo lint-ok' } }));
+    const result = await scriptedTurn([
+      ['BashTool', {command: 'npm run lint'}],
+      ['BashTool', {command: 'cd ' + cwd + ' && npm run lint 2>&1 | tail -10'}],
+    ], step => { if (step === 1 && changed) put('changed.ts', 'export {}'); });
+    expect(result[0]).toContain('lint-ok');
+    expect(result[1]).toContain(changed ? 'lint-ok' : 'No new command ran');
+  } finally { process.env = env; }
 });

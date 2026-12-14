@@ -184,13 +184,7 @@ export class ChatStreamReader {
   }
 }
 
-/**
- * The next chunk, or a rejection when none comes within `timeoutMs`. On a timeout the HTTP stream is aborted, so the
- * socket is released instead of lingering until the provider closes it, and the timer is always cleared, or every chunk
- * would leak one. The pending `next()` left behind cannot become an unhandled rejection even if it later fails (a socket
- * reset on a dead stream): `Promise.race` has already subscribed to it. The explicit `catch` below only says so —
- * measured 2026-09-30, removing it changes nothing (chat.stream.reader.test.ts).
- */
+/** One deadline and one settlement per read. Keep a rejection handler on a late socket result. */
 export async function nextChunkWithin<T>(
   iterator: AsyncIterator<T>,
   timeoutMs: number,
@@ -199,27 +193,24 @@ export async function nextChunkWithin<T>(
   signal?: AbortSignal,
 ): Promise<IteratorResult<T>> {
   signal?.throwIfAborted();
-  const nextPromise = iterator.next();
   let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timeoutHandle = setTimeout(() => reject(onTimeout()), timeoutMs);
-  });
-  let onAbort!: () => void;
-  const aborted = new Promise<never>((_, reject) => {
-    onAbort = () => reject(signal?.reason);
-    signal?.addEventListener('abort', onAbort, { once: true });
-    if (signal?.aborted) onAbort();
-  });
+  let onAbort: (() => void) | undefined;
   try {
-    const result = await Promise.race([nextPromise, timeoutPromise, aborted]);
+    const result = await new Promise<IteratorResult<T>>((resolve, reject) => {
+      timeoutHandle = setTimeout(() => reject(onTimeout()), timeoutMs);
+      if (signal) {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      iterator.next().then(resolve, reject);
+    });
     signal?.throwIfAborted();
     return result;
-  } catch (raceErr) {
-    nextPromise.catch(() => { /* orphaned after timeout — already handled via raceErr */ });
+  } catch (error) {
     try { abortStream(); } catch { /* best-effort close */ }
-    throw raceErr;
+    throw error;
   } finally {
     clearTimeout(timeoutHandle);
-    signal?.removeEventListener('abort', onAbort);
+    if (onAbort) signal?.removeEventListener('abort', onAbort);
   }
 }

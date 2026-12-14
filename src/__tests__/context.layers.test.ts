@@ -314,3 +314,51 @@ it('RepoMap opt-out removes a stale map and stops refresh for the actual context
     expect(out.some(m => m.content === 'fix auth')).toBe(true);
   } finally { if (previous === undefined) delete process.env.BIMAX_REPO_MAP; else process.env.BIMAX_REPO_MAP = previous; }
 });
+
+test('a backlog of archive pointers alone does not trigger an extra summary request', async () => {
+  const llm = summarizerLlm();
+  const chat = jest.spyOn(llm, 'chat');
+  const cm = new ContextManager(llm, 24000);
+  const task: Message = { role: 'user', content: 'Review the architecture in this workspace.' };
+  let messages = [task];
+  await cm.checkAndCompact(messages);
+  cm.updateTokens(10100);
+  for (let i = 0; i < 24; i++) {
+    const file = 'src/widgets/component-' + i + '.ts';
+    const id = 'command-' + i;
+    const output = 'FILE ' + file + ':\n' + Array.from({ length: 112 }, (_, j) =>
+      'const sample' + j + ' = readConfig(' + i + ', ' + j + ');').join('\n');
+    messages = await cm.checkAndCompact([...messages, {
+      role: 'assistant', tool_calls: [{ id, type: 'function', function: { name: 'ReadFileTool', arguments: JSON.stringify({ path: file }) } }],
+    }, { role: 'tool', tool_call_id: id, content: output }]);
+  }
+  expect(chat).not.toHaveBeenCalled();
+  expect(messages).toContain(task);
+  expect(messages[2].content).toContain('archive:');
+  expect(messages.at(-1)?.content).toContain('readConfig(23, 111)');
+  // Real older information still warrants a summary.
+  await cm.checkAndCompact([{ role: 'assistant', content: 'Finding '.repeat(1600) }, ...messages]);
+  expect(chat).toHaveBeenCalledTimes(1);
+});
+
+test('large tool arguments cannot start a soft summary after the corresponding results were cleared', async () => {
+  const llm = summarizerLlm();
+  const chat = jest.spyOn(llm, 'chat');
+  const cm = new ContextManager(llm, 24000);
+  const task: Message = { role: 'user', content: 'Explain the current implementation.' };
+  const history: Message[] = [task];
+  for (let i = 0; i < 18; i++) {
+    const pair = toolExchange('batch' + i, '[tool result cleared to save context]');
+    pair[0].tool_calls![0].function.arguments = JSON.stringify({ command: 'word '.repeat(170) });
+    history.push(...pair);
+  }
+  await cm.checkAndCompact([task]);
+  cm.updateTokens(17000);
+  const kept = await cm.checkAndCompact(history);
+  expect(chat).not.toHaveBeenCalled();
+  expect(kept).toEqual(history);
+  expect(cm.requestTokens(kept)).toBeGreaterThan(3000);
+  cm.updateTokens(22000);
+  await cm.checkAndCompact(kept);
+  expect(chat).toHaveBeenCalledTimes(1);
+});

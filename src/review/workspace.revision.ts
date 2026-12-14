@@ -21,7 +21,7 @@ function workspaceInput(file: string): boolean {
     IGNORED.has(segment) || (segment === '.bimax' && BIMAX_RUNTIME_STATE.test(segments[index + 1] ?? '')));
 }
 
-async function inventory(root: string): Promise<{ head: string; files: string[] }> {
+async function inventory(root: string, includeGenerated: boolean): Promise<{ head: string; files: string[]; generated?: Set<string> }> {
   const opts = { cwd: root, timeout: 2500, maxBuffer: 2 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' } };
   try {
     await git('git', ['rev-parse', '--show-prefix'], opts);
@@ -49,29 +49,41 @@ async function inventory(root: string): Promise<{ head: string; files: string[] 
     }),
     git('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.'], opts),
   ]);
+  // A clean build can still depend on ignored generated assets. Include them
+  // in disposable check identity without indexing caches or installed packages.
+  let generated: Set<string> | undefined;
+  if (includeGenerated) {
+    const extra = await git('git', ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--',
+      ':(glob)**/generated/**', ':(exclude,glob)**/node_modules/**'], opts);
+    generated = new Set(extra.stdout.split('\0').filter(Boolean));
+    listing.stdout += extra.stdout;
+  }
   const files = [...new Set(listing.stdout.split('\0').filter(Boolean))].filter(workspaceInput).sort();
   // The app updates its own untracked state during a turn. A tracked file
   // at that path is project input, as is a file in any nested project.
   if (files.some(runtimeRecord)) {
     const tracked = (await git('git', ['ls-files', '-z', '--cached', '--', '.bimax'], opts)).stdout;
     const projectFiles = new Set(tracked.split('\0'));
-    return { head, files: files.filter(file => !runtimeRecord(file) || projectFiles.has(file)) };
+    return { head, generated, files: files.filter(file => !runtimeRecord(file) || projectFiles.has(file)) };
   }
-  return { head, files };
+  return { head, files, generated };
 }
 
 export interface WorkspaceEditProof { path: string; before: string; after: string; mode: number }
 
 /** Compare the observed revision with the revision before these exact, recorded edits. */
 export async function captureWorkspaceRevisions(folder: string, signal?: AbortSignal, edits: readonly WorkspaceEditProof[] = [],
-  inputs?: Map<string, { hash: string; mode: number }>) {
+  inputs?: Map<string, { hash: string; mode: number }>, includeGenerated = false) {
   try {
     const root = await fs.realpath(folder);
-    const { head, files } = await inventory(root);
+    const { head, files, generated } = await inventory(root, includeGenerated);
     inputs?.set(root, { hash: head, mode: 0 });
     if (files.length > MAX_ENTRIES) return null;
     let bytes = 0;
     const digest = createHash('sha256').update(JSON.stringify(['workspace-v1', head]));
+    // Derive the ordinary Review digest from the same stable scan as the
+    // disposable snapshot. Only ignored generated files are extra inputs.
+    const review = generated?.size ? digest.copy() : undefined;
     const preEdit = createHash('sha256').update(JSON.stringify(['workspace-v1', head]));
     const pending = new Map(edits.map(edit => [edit.path, edit]));
     const states: Array<{ file: string; stamp: string | null }> = [];
@@ -110,13 +122,16 @@ export async function captureWorkspaceRevisions(folder: string, signal?: AbortSi
         }
         const edit = pending.get(file);
         if (edit && hash !== `${edit.after}:${edit.mode}`) return null;
-        digest.update(JSON.stringify([file, hash]));
+        const record = JSON.stringify([file, hash]);
+        digest.update(record);
+        if (review && !generated!.has(file)) review.update(record);
         if (edits.length) preEdit.update(JSON.stringify([file, edit ? `${edit.before}:${edit.mode}` : hash]));
         pending.delete(file);
       }
     }
-    const after = await inventory(root);
-    if (head !== after.head || files.length !== after.files.length || files.some((file, index) => file !== after.files[index])) return null;
+    const after = await inventory(root, includeGenerated);
+    if (head !== after.head || files.length !== after.files.length || files.some((file, index) =>
+      file !== after.files[index] || generated?.has(file) !== after.generated?.has(file))) return null;
     for (let offset = 0; offset < states.length; offset += 32) {
       signal?.throwIfAborted();
       await Promise.all(states.slice(offset, offset + 32).map(async entry => {
@@ -124,7 +139,9 @@ export async function captureWorkspaceRevisions(folder: string, signal?: AbortSi
         if ((current && stamp(current)) !== entry.stamp) throw new Error('File changed during scan');
       }));
     }
-    return pending.size ? null : { current: digest.digest('hex'), before: edits.length ? preEdit.digest('hex') : undefined };
+    if (pending.size) return null;
+    const current = digest.digest('hex');
+    return { current, review: review?.digest('hex') ?? current, before: edits.length ? preEdit.digest('hex') : undefined };
   } catch { return null; }
 }
 

@@ -44,7 +44,7 @@ export function buildEngineChildEnv(input: {
     PATH: input.path,
     BIMAX_HEADLESS: '1',
     BIMAX_CWD: input.projectDir,
-    BGW_FIRST_CHUNK_TIMEOUT_MS: '45000',
+    // Leave the first-response deadline to the engine and explicit overrides.
     ...(input.compileCacheDir ? { NODE_COMPILE_CACHE: input.compileCacheDir } : {}),
   };
   // Legacy Computer Use is retired: neither saved preferences nor injected launch flags may restore it.

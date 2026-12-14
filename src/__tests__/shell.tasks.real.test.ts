@@ -1,4 +1,7 @@
 import * as fs from 'fs';
+import { createBashTool } from '../tools/implementations/bash.tool';
+import { engineEvents } from '../engine/events';
+import type { IGovernor } from '../core/interfaces';
 import * as os from 'os';
 import * as path from 'path';
 import { startShellTask } from '../core/shell.tasks';
@@ -33,6 +36,41 @@ describe('real background shell end states', () => {
     fs.writeFileSync(file, body);
     return startShellTask(`exec ${quote(process.execPath)} ${quote(file)}`, { cwd: dir }).task;
   }
+  it.each([false, true])('tracks the actual background check despite a successful log wrapper (changed: %s)', async changed => {
+    const env = process.env;
+    const evidence = jest.fn();
+    engineEvents.on('review_evidence', evidence);
+    try {
+      const cwd = path.join(fs.realpathSync(dir), 'project');
+      fs.mkdirSync(cwd);
+      process.env = { ...env, BIMAX_THREAD_ROOT: cwd };
+      fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ scripts: { check: changed ? 'echo fresh > changed.txt; exit 7' : 'exit 7' } }));
+      const log = path.join(os.tmpdir(), path.basename(dir) + '.log');
+      try {
+        const command = '(npm run check > ' + log + ' 2>&1; echo "EXIT=$?" >> ' + log + ')';
+        const tool = createBashTool({ approveTaskExecution: async () => {} } as unknown as IGovernor);
+        const { taskId } = JSON.parse(await tool.execute({ command, background: true }, { cwd }));
+        expect(evidence).not.toHaveBeenCalled();
+        await until(() => registry.live().length === 0);
+        const task = registry.get(taskId);
+        expect(task?.state).toBe('failed-resumable');
+        expect(task?.exitCode).toBe(0);
+        expect(task?.failure).toContain('npm run check exited 7');
+        expect(fs.readFileSync(log, 'utf8')).toContain('EXIT=7');
+        if (changed) {
+          expect(fs.existsSync(path.join(cwd, 'changed.txt'))).toBe(true);
+          await delay(100);
+          expect(evidence).not.toHaveBeenCalled();
+        } else {
+          await until(() => evidence.mock.calls.length > 0);
+          expect(evidence).toHaveBeenCalledWith(expect.objectContaining({ command: 'npm run check', ok: false, repoWide: false }));
+        }
+      } finally { fs.rmSync(log, { force: true }); }
+    } finally {
+      process.env = env;
+      engineEvents.off('review_evidence', evidence);
+    }
+  });
   it('cooperative cancellation wakes a genuinely paused job and drains its final output', async () => {
     const task = fixture(`process.on('SIGTERM', () => { console.log('TERM handled'); process.exit(0); });
       console.log('PID=' + process.pid); setInterval(() => {}, 1000);`);

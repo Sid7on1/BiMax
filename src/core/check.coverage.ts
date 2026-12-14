@@ -55,11 +55,12 @@ interface ExecutionGap {
   excerpts?: { line: number; source: string }[];
 }
 
-async function measure(dir: string, root: string, edits: ReadonlyMap<string, string>, tests: ReadonlyMap<string, string>) {
+async function measure(dir: string, root: string, edits: ReadonlyMap<string, string>, tests: ReadonlyMap<string, string>, executionRoot: string) {
   const sources = new Map([...tests, ...edits]);
+  const url = (file: string) => pathToFileURL(path.join(executionRoot, path.relative(root, file))).href;
   const ranges = new Map<string, Functions>();
   for (const file of sources.keys()) {
-    if (file.startsWith(root + path.sep)) ranges.set(pathToFileURL(file).href, new Map());
+    if (file.startsWith(root + path.sep)) ranges.set(url(file), new Map());
   }
   let budget = 16 * 1024 * 1024;
   let reports = 0;
@@ -80,7 +81,7 @@ async function measure(dir: string, root: string, edits: ReadonlyMap<string, str
   const gaps: ExecutionGap[] = [];
   let excerptBudget = 1536;
   for (const [source, hash] of sources) {
-    const seen = ranges.get(pathToFileURL(source).href);
+    const seen = ranges.get(url(source));
     if (!seen) continue;
     const file = path.relative(root, source);
     const bytes = await boundedRead(source, Math.min(budget, 1024 * 1024));
@@ -156,7 +157,7 @@ async function measure(dir: string, root: string, edits: ReadonlyMap<string, str
 // Reuse Isolated's private writable scratch space. No sandbox exceptions,
 // injected scripts, changes to the approved command or additional executions.
 export async function startCheckCoverage(root: string, edits: ReadonlyMap<string, string>,
-  tests: ReadonlyMap<string, string> = new Map()) {
+  tests: ReadonlyMap<string, string> = new Map(), executionRoot = root) {
   if (!edits.size || edits.size > 96 || process.env.BIMAX_ISOLATED_PROJECT !== '1' || root !== process.env.BIMAX_THREAD_ROOT) return undefined;
   const scratch = path.join(path.dirname(root), 'scratch');
   try {
@@ -164,7 +165,7 @@ export async function startCheckCoverage(root: string, edits: ReadonlyMap<string
     const dir = await fs.mkdtemp(path.join(scratch, 'coverage-'));
     return {
       dir,
-      read: () => measure(dir, root, edits, tests).catch(() => undefined),
+      read: () => measure(dir, root, edits, tests, executionRoot).catch(() => undefined),
       dispose: async () => {
         try {
           if (await fs.realpath(dir) === dir) await fs.rm(dir, { recursive: true, force: true });

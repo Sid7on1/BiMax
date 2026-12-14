@@ -194,3 +194,17 @@ test('parallel calls without provider IDs keep distinct identities across partia
     expect(new Set(ids).size).toBe(4);
   } finally { clock.mockRestore(); }
 });
+
+test('a stop during next releases the listener and handles a late rejection', async () => {
+  const controller = new AbortController();
+  const remove = jest.spyOn(controller.signal, 'removeEventListener');
+  const abort = jest.fn();
+  let late!: (reason: Error) => void;
+  const iterator = { next: () => new Promise<IteratorResult<string>>((_, reject) => { late = reject; }) };
+  const pending = nextChunkWithin(iterator, 5000, () => new Error('stall'), abort, controller.signal);
+  controller.abort(new Error('stopped'));
+  await expect(pending).rejects.toThrow('stopped');
+  late(new Error('socket closed'));
+  expect(abort).toHaveBeenCalledTimes(1);
+  expect(remove).toHaveBeenCalledWith('abort', expect.any(Function));
+});

@@ -5,6 +5,7 @@ import { checkpointVerificationCommand, normalizeVerificationCommand } from './r
 import { lintInputs, verificationInputs, verificationInputTarget, type VerificationInputs } from './verification.inputs';
 
 interface Failure {
+  snapshot?: string;
   baseline?: CheckBaseline;
   inputs?: VerificationInputs;
   editGeneration: number;
@@ -23,7 +24,7 @@ export interface VerificationAttempt {
   inputRevision?(): string | undefined;
   baseline?: CheckBaseline;
   observedInputs?(): VerificationInputs | undefined;
-  beforeLaunch(): Promise<CheckRefusal | undefined>;
+  beforeLaunch(snapshot?: string): Promise<CheckRefusal | undefined>;
   record(exitCode: number | undefined, output: string): void;
 }
 
@@ -76,7 +77,10 @@ export class FailedVerificationCache {
     };
     const previous = this.failures.get(key);
     const observed = previous && await capture();
-    const preflight = previous && compare(previous, observed);
+    // An opaque runner can only retry against another verified disposable
+    // snapshot. A revision is never treated as measured test coverage.
+    const preflight = previous && !previous.snapshot ? compare(previous, observed) : undefined;
+    let snapshot: string | undefined;
     let baseline = previous?.baseline;
     let launched = false;
     let inputs: VerificationInputs | undefined;
@@ -95,10 +99,15 @@ export class FailedVerificationCache {
         if (!launched || !nodeCheck || !this.ownEdits.size) return undefined;
         return new Map([...this.ownEdits].map(([file, edit]) => [file, edit.hash]));
       },
-      beforeLaunch: async () => {
+      beforeLaunch: async revision => {
         inputs = await capture();
         signal?.throwIfAborted();
-        if (previous) {
+        if (!inputs && nodeCheck && revision) snapshot = revision;
+        if (previous?.snapshot) {
+          if (!snapshot || snapshot !== previous.snapshot) return { message: CHANGED_INPUTS };
+          if (previous.retries > 0) return { message: RETRY_USED };
+          retries = ++previous.retries;
+        } else if (previous) {
           const { refusal, fresh } = compare(previous, inputs);
           if (refusal) return refusal;
           if (!observed || !inputs || observed.size !== inputs.size || [...observed].some(([file, before]) => {
@@ -117,7 +126,7 @@ export class FailedVerificationCache {
         if (!launched || exitCode === undefined) return;
         const evidence = nodeCheck ? compareCheck(baseline, entryRevision(inputs), commandOutput(output)) : undefined;
         if (exitCode > 0 || (exitCode === 0 && (testReportProblem(output) || evidence?.missing || evidence?.changed))) {
-          this.failures.set(key, { inputs, editGeneration, retries, baseline: evidence?.baseline });
+          this.failures.set(key, { inputs, snapshot, editGeneration, retries, baseline: evidence?.baseline });
         } else if (exitCode === 0) {
           this.failures.delete(key);
           if (evidence?.baseline.required.length && evidence.baseline.entries) this.repaired.set(key, evidence.baseline);

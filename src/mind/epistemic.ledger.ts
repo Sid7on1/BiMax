@@ -76,6 +76,10 @@ export function isPythonUnittestCommand(command: string): boolean {
 
 export function isEvidenceCommand(command: string): boolean {
   if (!command || hasUncertainPipelineExit(command)) return false;
+  // An outer shell exit is not proof that an embedded check ran or passed.
+  // Compound checks with individual exit receipts are handled separately.
+  const invocation = command.trim().replace(/^cd +[\w./@+-]+ +&& +/, '');
+  if (/^(?:echo|printf)\b|[;\r\n]|&&/.test(invocation)) return false;
   if (/^(?:(?:npm|pnpm|yarn) run (?:lint|typecheck)|(?:\.\/)?node_modules\/\.bin\/eslint|eslint)(?: +[\w./@+=:-]+)*$/.test(command.trim())) return true;
   const c = (command || '').toLowerCase();
   if (isPythonUnittestCommand(command) || /\b(node\s+--test|bun\s+test)\b/.test(c)) return true;

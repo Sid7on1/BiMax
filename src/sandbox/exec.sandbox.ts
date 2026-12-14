@@ -119,14 +119,17 @@ export function buildOfflineProfile(cwd: string): string {
 }
 
 /** Routine checks get no project write access and no network. Only the engine's
- * own fresh coverage directory may be writable. Never fall back to a bare shell. */
-export function offlineCheckArgv(command: string, coverage?: string): string[] {
+ * fresh coverage and disposable check directories may be writable. Never fall back to a bare shell. */
+export function offlineCheckArgv(command: string, coverage?: string, scratch?: string, ipc?: string): string[] {
   if (!process.env.BIMAX_THREAD_ROOT || floorRoot() || sandboxBackend() !== 'seatbelt')
     throw new Error('The read-only check sandbox is unavailable.');
   const profile = [
     '(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)',
     '(deny appleevent-send)',
     '(allow file-write* (literal "/dev/null"))',
+    ...(scratch && ipc && path.dirname(ipc) === path.join(scratch, 'scratch') && /^ipc-[a-zA-Z0-9]{6}$/.test(path.basename(ipc))
+      ? ['(allow network-bind network-outbound (subpath ' + JSON.stringify(ipc) + '))'] : []),
+    ...(scratch ? ['(allow file-write* (subpath ' + JSON.stringify(scratch) + '))'] : []),
     ...(coverage ? [`(allow file-write* (subpath ${JSON.stringify(coverage)}))`] : []),
   ].join('\n');
   return ['-p', profile, '/bin/sh', '-c', command];

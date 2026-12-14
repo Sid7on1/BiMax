@@ -27,7 +27,7 @@ function fmtRow(c: SubAgentClaim): string {
 }
 
 function shellRow(task: WorkspaceTask): string {
-  const exit = task.exitCode === undefined ? '' : ` · exit ${task.exitCode}`;
+  const exit = task.exitCode === undefined || task.failure?.includes('(shell exit ') ? '' : ` · exit ${task.exitCode}`;
   return `${task.id} — ${task.title} [${task.state}]${exit}${task.failure ? ` · ${task.failure}` : ''}`;
 }
 

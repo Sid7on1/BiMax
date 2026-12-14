@@ -24,6 +24,8 @@ import { reportedNodeTests } from '../mind/outcome.sensor';
 import { observeToolOutcome } from './tool.outcome.observers';
 import { RunState, type RoundState } from './agent.run.state';
 import type { ToolProgress } from '../protocol/protocol';
+import { offlineProjectCheck, traceShellChecks } from '../tools/shell.checks';
+import { captureWorkspaceRevision } from '../review/workspace.revision';
 import { reviewGeneration } from '../review/review.generation';
 import { normalizePatchArguments } from '../tools/edit.arguments';
 import { hashFileText } from '../memory/file-state-cache';
@@ -223,8 +225,8 @@ async function executeToolCall(
       ...(typed?.exitCode !== undefined ? { exitCode: typed.exitCode } : {}),
       ...(typed?.commandRunning ? { commandRunning: true } : {}),
       ...(typed?.presentation ? { parts: typed.presentation } : {}),
-      ...(typed?.workspaceRevision === null ? { verificationProblem: 'changed' } :
-        typed?.verificationProblem && { verificationProblem: typed.verificationProblem }),
+      ...(typed?.verificationProblem ? { verificationProblem: typed.verificationProblem } :
+        typed?.workspaceRevision === null && { verificationProblem: 'changed' }),
     } as ToolCallEntry;
     engineEvents.emit('tool_call_result', completed);
     options?.activityProgress?.record(completed);
@@ -376,6 +378,29 @@ async function executeToolCall(
       }
       if (signal?.aborted) return finish('Tool call interrupted before it ran.', true, undefined, true);
     }
+    // A passing, revision-bound check can answer a duplicate request in the
+    // same turn. Never elide explicit user commands or a tracked repair/probe.
+    const ordinaryCheck = !isReplayActive() && !checkpoint?.staged && !context?.probeRevision &&
+      !context?.workflowEvidence && !options?.focusedRepair && !options?.requireTool &&
+      tool.name === 'BashTool' && cwd === process.env.BIMAX_THREAD_ROOT && typeof argsObj.command === 'string';
+    const remember = (command: string, revision: string, generation: number, ok: boolean) => {
+      if (ok && generation === reviewGeneration()) st.passedChecks.set(command, { revision, generation });
+      else st.passedChecks.delete(command);
+    };
+    if (ordinaryCheck && offlineProjectCheck(argsObj.command)) {
+      const producers = traceShellChecks(argsObj.command, true)?.commands ?? [argsObj.command];
+      if (producers.length === 1 && !humanText.includes(producers[0])) {
+        const command = producers[0];
+        const prior = st.passedChecks.get(command);
+        if (prior && prior.revision === await captureWorkspaceRevision(cwd, signal) &&
+            prior.generation === reviewGeneration() && st.passedChecks.get(command) === prior) {
+          signal?.throwIfAborted();
+          return { ...finish(JSON.stringify({ command, reused: true,
+            detail: 'Already passed in this turn on the same workspace revision. No new command ran.' }),
+            false, undefined, true), redirected: true };
+        }
+      }
+    }
     const check = !isReplayActive() && tool.name === 'BashTool' && !argsObj.background && typeof argsObj.command === 'string'
       ? await st.failedChecks.inspect(argsObj.command, cwd, signal) : undefined;
     if (check?.refusal) {
@@ -388,6 +413,7 @@ async function executeToolCall(
     phase = 'tool';
     const result = await tool.execute(argsObj, {
       ...toolContext, runCheckpointStep: step, verificationAttempt: check, generatedRead,
+      onProjectCheck: ordinaryCheck ? remember : undefined,
       visibleCheckInputs: check ? () => visibleEditEvidence(host.messages, st) : undefined,
       inspectRelatedRead: tool.name === 'ReadFileTool' && !isReplayActive()
         ? (file: string) => st.generatedSource.inspect(tool.name, { path: file }, cwd, root, humanText, signal)
@@ -498,6 +524,14 @@ async function executeToolCall(
       const trace = await st.generatedSource.traceInResult(resultStr);
       const route = trace && await st.components.forTrace(trace, root);
       if (route) readResult = resultStr + '\n\n' + route.hint;
+    }
+    if (ordinaryCheck && typed?.workspaceRevision && typed.verificationGeneration !== undefined &&
+        !isError && !signal?.aborted && typed.exitCode !== undefined) {
+      for (const receipt of typed.shellChecks ?? [{ command: argsObj.command, exitCode: typed.exitCode }]) {
+        if (offlineProjectCheck(receipt.command))
+          remember(receipt.command, typed.workspaceRevision, typed.verificationGeneration,
+            receipt.exitCode === 0 && typed.exitCode === 0 && !typed.verificationProblem);
+      }
     }
     check?.record(typed?.exitCode, typed?.verificationOutput ?? resultStr);
     if (!isError && typed?.editedFiles) {

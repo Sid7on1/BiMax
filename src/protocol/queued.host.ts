@@ -1,6 +1,6 @@
 import { EventEmitter } from 'events';
 import { ProtocolHost, HostHandlers } from './host';
-import { Outbound } from './protocol';
+import { AssistantStreamPosition, EventMsg, Outbound } from './protocol';
 import { WireQueue, WireQueueStats, outboundClass } from './wire.queue';
 
 /**
@@ -40,6 +40,18 @@ export interface QueuedHost {
   /** Detach from the engine and say what was never delivered. */
   dispose: () => void;
   stats: () => WireQueueStats;
+}
+
+const MAX_BURST_CHARS = 4096;
+type PositionedToken = EventMsg & { args: [string, AssistantStreamPosition & Record<string, string | number>] };
+
+function positioned(msg: Outbound): msg is PositionedToken {
+  if (msg.t !== 'event' || msg.name !== 'stream_token' || msg.args.length !== 2) return false;
+  const [text, at] = msg.args;
+  return typeof text === 'string' && text.length < MAX_BURST_CHARS &&
+    !!at && typeof at === 'object' && !Array.isArray(at) &&
+    typeof at.itemId === 'string' && typeof at.turnId === 'string' && typeof at.timestamp === 'string' &&
+    typeof at.sequence === 'number' && typeof at.offset === 'number';
 }
 
 export function createQueuedHost(sink: QueuedHostSink, opts: QueuedHostOptions, serialize: (msg: Outbound) => string): QueuedHost {
@@ -82,9 +94,46 @@ export function createQueuedHost(sink: QueuedHostSink, opts: QueuedHostOptions, 
     },
   });
 
-  const send = (msg: Outbound): void => {
+  const enqueue = (msg: Outbound): void => {
     if (transportBroken) return;
     queue.enqueue(serialize(msg), outboundClass(msg));
+  };
+
+  // A single network read can deliver many tiny deltas. Post the first immediately,
+  // then combine only adjacent, positioned text from the same event-loop turn.
+  // Every other message (including stop, approval and stream_discard) is a barrier.
+  let scheduled: NodeJS.Immediate | undefined;
+  let buffered: PositionedToken | undefined;
+  const flush = (): void => {
+    if (scheduled) clearImmediate(scheduled);
+    scheduled = undefined;
+    const pending = buffered;
+    buffered = undefined;
+    if (pending) enqueue(pending);
+  };
+  const send = (msg: Outbound): void => {
+    if (transportBroken) return;
+    if (!positioned(msg)) {
+      if (scheduled) flush();
+      enqueue(msg);
+      return;
+    }
+    if (!scheduled) {
+      scheduled = setImmediate(flush);
+      enqueue(msg);
+      return;
+    }
+    const [text, at] = msg.args;
+    if (buffered) {
+      const [prefix, start] = buffered.args;
+      if (start.itemId === at.itemId && start.turnId === at.turnId && start.sequence === at.sequence
+        && start.offset + prefix.length === at.offset && prefix.length + text.length <= MAX_BURST_CHARS) {
+        buffered.args[0] = prefix + text;
+        return;
+      }
+      enqueue(buffered);
+    }
+    buffered = { ...msg, args: [text, at] };
   };
 
   const host = new ProtocolHost(
@@ -95,6 +144,7 @@ export function createQueuedHost(sink: QueuedHostSink, opts: QueuedHostOptions, 
       // ahead of it, so when the channel is genuinely congested the only way to make stop responsive is to discard
       // the queued output for the work being cancelled. Uncongested, nothing is dropped.
       onInterrupt: () => {
+        flush();
         if (queue.congested()) {
           const dropped = queue.dropPendingBulk();
           if (dropped > 0) {
@@ -119,6 +169,7 @@ export function createQueuedHost(sink: QueuedHostSink, opts: QueuedHostOptions, 
     stats: () => queue.snapshot(),
     dispose: () => {
       host.detach();
+      flush();
       const unsent = queue.dispose();
       if (unsent.unsentMessages > 0) {
         sink.reportOverflow(`disposed with ${unsent.unsentMessages} message(s) (${unsent.unsentBytes} bytes) never written.`);

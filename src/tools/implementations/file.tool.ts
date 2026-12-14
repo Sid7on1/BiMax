@@ -138,7 +138,7 @@ async function readSnapshot(file: string, stamp: string, signal?: AbortSignal, p
 
 const singleFileReader = (governor: IGovernor) => buildTool({
   name: 'ReadFileTool',
-  description: 'Read one file or a group of up to four small files. Use startLine and endLine for a single excerpt. Prefer the source that owns the behavior over generated output.',
+  description: 'Read one file or a group of up to four small files. For a group, startLine and endLine together select the same numbered range in each file. Prefer the source that owns the behavior over generated output.',
   isDestructive: false, // Read-only
   workflowReadOnly: true,
   isConcurrencySafe: true,
@@ -151,7 +151,7 @@ const singleFileReader = (governor: IGovernor) => buildTool({
       },
       relatedPaths: {
         type: 'array', items: { type: 'string', minLength: 1 }, maxItems: 3,
-        description: 'Additional small files to inspect together. Omit line ranges when using this.'
+        description: 'Additional files to read with the same optional bounded range.'
       },
       startLine: {
         type: 'number',
@@ -255,12 +255,18 @@ export function createReadFileTool(governor: IGovernor) {
         return outcome.text;
       };
       if (!Array.isArray(args.relatedPaths) || args.relatedPaths.length > 3 ||
-          args.startLine !== undefined || args.endLine !== undefined || context?.workflowEvidence || context?.workflowReuse)
-        return reject('Read up to four small files together. Use individual calls for ranges and workflow reads.');
+          context?.workflowEvidence || context?.workflowReuse)
+        return reject('Read up to four small files together. Use individual calls for workflow reads.');
+      const { startLine, endLine } = args;
+      const ranged = startLine !== undefined || endLine !== undefined;
+      if (ranged && (!Number.isSafeInteger(startLine) || !Number.isSafeInteger(endLine) || startLine < 1 || endLine < startLine))
+        return reject('Both startLine and endLine are required in ascending order for grouped excerpts.');
       const files = [args.path, ...args.relatedPaths];
       if (files.some(f => typeof f !== 'string' || !f.trim() || f.length > 1024 || /[\r\n\0]/.test(f)) ||
           new Set(files.map(f => resolvePath(f, context?.cwd || process.cwd()))).size !== files.length)
         return reject('Supply distinct file paths.');
+      // Keep the same total preview ceiling as four 6k files. Numbering counts towards it.
+      const limit = ranged ? Math.floor(24000 / files.length) : 6000;
       let blocked = false;
       const stopped = () => blocked || context?.signal?.aborted || context?.stopReads?.();
       const read = async (file: string) => {
@@ -268,7 +274,7 @@ export function createReadFileTool(governor: IGovernor) {
         const guide = await context?.inspectRelatedRead?.(file);
         const excerpts: import('../edit.evidence').EditEvidence[] = [];
         let outcome: TypedOutcome | undefined;
-        const value = guide ?? await single.execute({ path: file }, {
+        const value = guide ?? await single.execute({ path: file, ...(ranged && { startLine, endLine }) }, {
           ...context,
           reportOutcome: (result: TypedOutcome) => {
             outcome = result;
@@ -277,9 +283,9 @@ export function createReadFileTool(governor: IGovernor) {
           reportEditEvidence: (excerpt: import('../edit.evidence').EditEvidence) => excerpts.push(excerpt),
         });
         const content = String(value);
-        const limited = content.length > 6000;
-        const shown = limited ? content.slice(0, 6000) : content;
-        return { outcome, excerpts, content, limited, shown };
+        const limited = content.length > limit;
+        const shown = limited ? content.slice(0, limit) : content;
+        return { outcome, excerpts, limited, shown };
       };
       const results = await runWithConcurrencyLimit(files, context?.readConcurrency ?? 1, file => {
         if (!context?.runInSlot) return read(file);
@@ -300,10 +306,11 @@ export function createReadFileTool(governor: IGovernor) {
       return results.map((result, index) => {
         const header = '--- ' + files[index] + ' ---\n';
         if (!result) return header + '[Read skipped]';
-        const { shown, limited, content, excerpts } = result;
+        const { shown, limited, excerpts } = result;
         if (!failure || failure.errorClass === 'not_found') for (const excerpt of excerpts) {
-          if (shown.includes(excerpt.text)) context?.reportEditEvidence?.(excerpt);
-          else if (limited && excerpt.text === content) context?.reportEditEvidence?.({ ...excerpt, text: shown });
+          const visible = ranged ? shown.replace(/^\d+: /gm, '') : shown;
+          if (visible.includes(excerpt.text)) context?.reportEditEvidence?.(excerpt);
+          else if (limited && visible && excerpt.text.startsWith(visible)) context?.reportEditEvidence?.({ ...excerpt, text: visible });
         }
         return header + shown + (limited ? '\n[Preview only. Use a line range for more.]' : '');
       }).join('\n\n');

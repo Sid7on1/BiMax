@@ -70,6 +70,8 @@ function mergeResumedItems(saved: TranscriptItem[], replay: TranscriptItem[], qu
 /** The engine can no longer settle activity left pending at process exit. */
 export function interruptTranscript({ items, streaming, streamPosition }: Pick<EngineUiState, 'items' | 'streaming' | 'streamPosition'>): TranscriptItem[] {
   const settled = items.map((item): TranscriptItem => {
+    if (item.kind === 'tool' && item.call.commandRunning)
+      return { kind: 'tool', call: { ...item.call, commandRunning: undefined, status: 'error', output: 'The run ended before the background result was confirmed.' } };
     if (item.kind === 'tool' && item.call.activityId && item.call.status === 'running')
       return { kind: 'tool', call: { ...item.call, status: 'error', output: 'The run ended before this tool returned a result.' } };
     if (item.kind === 'msg' && item.msg.uiComponent === 'approval-activity' && item.msg.payload?.state === 'waiting')
@@ -188,6 +190,31 @@ type Action =
   | { type: 'menuChosen'; id: string; value: string }
   | { type: 'clearCompletions' };
 
+// A launch and its terminal event can arrive in either order. Match the
+// registry id, never a command title (two identical jobs can overlap).
+function settleShellTasks(items: TranscriptItem[]): TranscriptItem[] {
+  const done = new Map<string, { state: string; exitCode?: number }>();
+  for (const item of items) {
+    if (item.kind !== 'msg' || item.msg.role !== 'system') continue;
+    const task = item.msg.payload?.shellTask;
+    if (typeof task?.id === 'string' && ['completed', 'failed', 'failed-resumable', 'cancelled'].includes(task.state))
+      done.set(task.id, task);
+  }
+  if (!done.size) return items;
+  return items.map((item): TranscriptItem => {
+    if (item.kind !== 'tool' || !item.call.commandRunning || item.call.toolName !== 'BashTool') return item;
+    let id: string;
+    try { id = JSON.parse(item.call.output).taskId; } catch { return item; }
+    const task = done.get(id);
+    if (!task) return item;
+    const ok = task.state === 'completed' && task.exitCode === 0;
+    const exitCode = Number.isInteger(task.exitCode) ? task.exitCode : undefined;
+    return { kind: 'tool', call: { ...item.call, commandRunning: undefined, exitCode,
+      output: JSON.stringify({ taskId: id, state: task.state, exitCode }, null, 2),
+      status: ok ? 'success' : 'error', outcome: ok ? 'ok' : 'error' } };
+  });
+}
+
 function upsertTool(items: TranscriptItem[], call: ToolCallEntry): TranscriptItem[] {
   const key = call.activityId ?? call.id;
   const idx = items.findIndex(it => it.kind === 'tool' && (it.call.activityId ?? it.call.id) === key);
@@ -247,6 +274,8 @@ function onEvent(state: EngineUiState, name: string, args: any[]): EngineUiState
       const msg = incoming.role === 'user' && typeof incoming.content === 'string'
         ? { ...incoming, content: withoutTalkHint(incoming.content) }
         : incoming;
+      if (msg.role === 'system' && msg.payload?.shellTask)
+        return { ...state, items: settleShellTasks([...state.items, { kind: 'msg', msg }]) };
       const notice = msg.role === 'system' ? msg.payload?.capabilityStatus : undefined;
       if (notice && typeof notice.id === 'string' && ['degraded', 'unavailable', 'ready'].includes(notice.state)
         && ['label', 'reason', 'impact', 'action', 'observedAt'].every(key => typeof notice[key] === 'string')) {
@@ -303,8 +332,11 @@ function onEvent(state: EngineUiState, name: string, args: any[]): EngineUiState
         ? { ...state, streaming: '', streamPosition: undefined, discardedStream: { turnId: at.turnId, sequence: at.sequence }, thinking: '' } : state;
     }
     case 'tool_call':
-    case 'tool_call_result':
-      return args[0] ? { ...state, items: upsertTool(state.items, args[0] as ToolCallEntry) } : state;
+    case 'tool_call_result': {
+      if (!args[0]) return state;
+      const items = upsertTool(state.items, args[0] as ToolCallEntry);
+      return { ...state, items: args[0].commandRunning ? settleShellTasks(items) : items };
+    }
     case 'tool_progress': {
       const progress = args[0] as ToolProgress | undefined;
       if (!progress?.activityId || typeof progress.output !== 'string') return state;
@@ -388,7 +420,7 @@ function onEvent(state: EngineUiState, name: string, args: any[]): EngineUiState
           items.push({ kind: 'msg', msg: shown, menuChosen: e.uiComponent === 'menu' ? '__replayed__' : undefined });
         }
       }
-      return { ...state, items: payload?.preserveTranscript ? mergeResumedItems(state.items, items, new Set(payload.queuedIds)) : items,
+      return { ...state, items: settleShellTasks(payload?.preserveTranscript ? mergeResumedItems(state.items, items, new Set(payload.queuedIds)) : items),
         streaming: '', streamPosition: undefined, discardedStream: undefined, thinking: '', awaitingNewTurn: false };
     }
     // Every structured payload is normalized at the boundary rather than trusted downstream — see
