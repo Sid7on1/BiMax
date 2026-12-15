@@ -1,4 +1,4 @@
-import { constants, lstatSync, realpathSync, renameSync, type BigIntStats } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, renameSync, type BigIntStats } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -179,11 +179,26 @@ async function stageFile(target: string, content: string, mode: number): Promise
   } finally { await handle.close(); }
 }
 
-function isCurrent(file: PreparedFile, expected: string): boolean {
+// Same-size writes can share a filesystem timestamp. Compare the actual
+// approved bytes as well as identity, including before restoring a rollback.
+function isCurrent(file: PreparedFile, expected = file.base.stamp, text = file.base.text): boolean {
   try {
-    return realpathSync(file.absolute) === file.absolute &&
-      [...file.paths].every(location => realpathSync(location) === file.absolute) &&
-      stamp(lstatSync(file.absolute, { bigint: true })) === expected;
+    if (realpathSync(file.absolute) !== file.absolute ||
+        [...file.paths].some(location => realpathSync(location) !== file.absolute)) return false;
+    const fd = openSync(file.absolute, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = fstatSync(fd, { bigint: true });
+      if (!stat.isFile() || stat.nlink !== 1n || stamp(stat) !== expected ||
+          stat.size !== BigInt(Buffer.byteLength(text)) || stat.size > MAX_FILE_BYTES) return false;
+      const bytes = Buffer.alloc(Number(stat.size));
+      let offset = 0;
+      while (offset < bytes.length) {
+        const n = readSync(fd, bytes, offset, bytes.length - offset, offset);
+        if (!n) return false;
+        offset += n;
+      }
+      return bytes.equals(Buffer.from(text)) && stamp(lstatSync(file.absolute, { bigint: true })) === expected;
+    } finally { closeSync(fd); }
   } catch { return false; }
 }
 
@@ -277,7 +292,7 @@ export async function applyExactPatch(tool: PatchTool, raw: unknown, governor: I
 
     for (const file of targets) {
       context?.signal?.throwIfAborted();
-      if (!isCurrent(file, file.base.stamp)) throw await stale(file);
+      if (!isCurrent(file)) throw await stale(file);
       writeTarget = file;
       await fs.access(file.absolute, constants.W_OK);
       await globalTransactionManager.trackEdit(resolvePath(file.display, cwd), file.updated, file.absolute);
@@ -285,10 +300,14 @@ export async function applyExactPatch(tool: PatchTool, raw: unknown, governor: I
       file.staged = await stageFile(file.absolute, file.updated, file.base.mode);
       if (targets.length > 1) file.rollback = await stageFile(file.absolute, file.base.text, file.base.mode);
     }
-    for (const file of targets) if (!isCurrent(file, file.base.stamp)) throw await stale(file);
+    // Check the entire batch before publishing any staged file. The per-file
+    // check below also covers changes between renames and single-file patches.
+    if (targets.length > 1) {
+      for (const file of targets) if (!isCurrent(file)) throw await stale(file);
+    }
     for (const file of targets) {
       context?.signal?.throwIfAborted();
-      if (!isCurrent(file, file.base.stamp)) throw await stale(file);
+      if (!isCurrent(file)) throw await stale(file);
       writeTarget = file;
       renameSync(file.staged!, file.absolute);
       mayHaveWritten = true;
@@ -340,7 +359,7 @@ export async function applyExactPatch(tool: PatchTool, raw: unknown, governor: I
     let restored = 0;
     for (const file of written.reverse()) {
       try {
-        if (!file.rollback || !file.writtenStamp || !isCurrent(file, file.writtenStamp)) { left.push(file.display); continue; }
+        if (!file.rollback || !file.writtenStamp || !isCurrent(file, file.writtenStamp, file.updated)) { left.push(file.display); continue; }
         renameSync(file.rollback, file.absolute);
         fileStateCache.invalidate(file.absolute);
         restored++;

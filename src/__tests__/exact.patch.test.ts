@@ -1,3 +1,4 @@
+import native from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -244,4 +245,39 @@ test('an unavailable evidence sink cannot undo or misreport a successful write',
   });
   expect(result).toMatch(/^Edited /);
   expect(await fs.readFile(file, 'utf8')).toBe('final');
+});
+
+test.each(['EditFileTool', 'MultiEditTool'])('%s detects a same-size change even when file timestamps collide', async name => {
+  const file = path.join(root, 'source.txt');
+  await fs.writeFile(file, 'value = 20;\n');
+  const before = native.lstatSync(file, { bigint: true });
+  // Simulate a filesystem whose timestamps did not advance between writes.
+  const collide = (stat: typeof before) => {
+    if (stat.ino === before.ino && stat.dev === before.dev) {
+      stat.mtimeNs = before.mtimeNs;
+      stat.ctimeNs = before.ctimeNs;
+    }
+    return stat;
+  };
+  const byPath = native.lstatSync;
+  const byHandle = native.fstatSync;
+  const pathSpy = jest.spyOn(native, 'lstatSync').mockImplementation((...args) => {
+    const stat = byPath(...args);
+    return stat && 'mtimeNs' in stat ? collide(stat) : stat;
+  });
+  const handleSpy = jest.spyOn(native, 'fstatSync').mockImplementation((...args) => {
+    const stat = byHandle(...args);
+    return 'mtimeNs' in stat ? collide(stat) : stat;
+  });
+  try {
+    decide.mockImplementationOnce(async () => { await fs.writeFile(file, 'value = 30;\n'); return true; });
+    const hunk = { path: file, oldString: '20', newString: '21' };
+    const tool = name === 'EditFileTool' ? createEditFileTool(governor) : createMultiEditTool(governor);
+    const result = await tool.execute(name === 'EditFileTool' ? hunk : { edits: [hunk] }, { cwd: root });
+    expect(result).toMatch(/changed after.*value = 30;/is);
+    expect(await fs.readFile(file, 'utf8')).toBe('value = 30;\n');
+  } finally {
+    pathSpy.mockRestore();
+    handleSpy.mockRestore();
+  }
 });
