@@ -590,8 +590,9 @@ async function executeToolCall(
       ? await checkpoint!.observePlanEdits(step, typed.editedFiles, signal) : undefined;
     if (step) checkpoint!.finish(step, !isError && !signal?.aborted && currentGeneration, typed?.exitCode, typed?.verificationOutput ?? resultStr,
       !signal?.aborted && typed?.editValidationRejected === true, typed?.editedFiles, revisedPlan, typed?.executionGaps,
-      !!context?.probeRevision && typed?.workspaceRevision === context.probeRevision &&
-        !typed?.verificationProblem && !!typed?.verificationOutput?.includes('Examples checked'));
+      !!typed?.workspaceRevision && !typed.verificationProblem && (context?.probeRevision
+        ? typed.workspaceRevision === context.probeRevision && !!typed.verificationOutput?.includes('Examples checked')
+        : !check && !typed.shellChecks?.length && typed.workspaceRevision === checkpoint!.priorVerificationRevision(step)));
     if (step?.kind === 'edit' && step.state === 'failed') st.editEvidence.delete(tc.id);
     if (step?.kind === 'edit' && step.state === 'failed' && !isError && typed?.editedFiles && !checkpoint?.staged)
       return finish('The edited files could not be confirmed on disk. Inspect the current diff before retrying.', true);

@@ -340,7 +340,10 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       if (loopback && sbBin === 'sandbox-exec') execOpts.env.NODE_OPTIONS = '--require=' + loopback.preload;
       if (step?.retryOf && !durable) throw classifiedError('The saved verification no longer meets the conditions for a tracked retry.', 'interrupted');
       if (general && !durable) throw classifiedError('An approved check needs a tracked foreground execution with a positive timeout.', 'invalid_args');
-      if (trace || context?.probeRevision || general || checkpointVerificationCommand(command) || isEvidenceCommand(command)
+      // A model-selected observation can follow a verified check. Bind it to
+      // the same before/after revision without turning it into a test.
+      const priorRevision = step && recorder?.priorVerificationRevision(step);
+      if (priorRevision || trace || context?.probeRevision || general || checkpointVerificationCommand(command) || isEvidenceCommand(command)
         || /^node (?:[\w./-]+)\.(?:js|cjs|mjs)$/.test(command.trim())) {
         revisionRoot = currentCwd;
         workspaceRevision = workspace?.revision ?? await captureWorkspaceRevision(currentCwd, execOpts.signal);

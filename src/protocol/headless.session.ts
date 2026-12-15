@@ -93,6 +93,7 @@ export interface HeadlessDeps {
  */
 export class HeadlessSession {
   private busy = false;
+  private activeRun?: RunRecorder;
   private turnFinished: Promise<void> = Promise.resolve();
   private finishTurn: (() => void) | null = null;
   private clearing: Promise<void> | null = null;
@@ -236,6 +237,18 @@ export class HeadlessSession {
    * Cancel the in-flight turn (the front-end's Ctrl-C / Esc). Cooperative: the agent loop stops at
    * its next safe boundary, then the `finally` in runTurn emits the idle spinner. A no-op when idle.
    */
+  /** Record the stop before the host detaches. The normal turn cleanup may
+   * still recover a check result or confirm that an approval never ran. */
+  shutdown(): Promise<void> {
+    const finished = this.turnFinished;
+    if (this.busy) {
+      try { this.activeRun?.markInterrupted(); }
+      catch { /* The recorder blocks further effects on a failed save. */ }
+      this.interrupt();
+    }
+    return finished;
+  }
+
   interrupt(): void {
     if (!this.busy || !this.turnAbort) return;
     clearSteer();
@@ -256,6 +269,7 @@ export class HeadlessSession {
     }
     cancelPendingEvaluation();
     this.busy = true;
+    this.activeRun = opts.run;
     this.turnFinished = new Promise(resolve => { this.finishTurn = resolve; });
     this.turnAbort = new AbortController();
     const turnStart = Date.now();
@@ -528,6 +542,7 @@ export class HeadlessSession {
           engineEvents.emit('message', this.msg('system', 'The final checkpoint could not be saved. Review the recorded work before continuing.', 'error'));
         }
       }
+      this.activeRun = undefined;
       this.busy = false;
       this.turnAbort = null;
       recordTurn({ firstTokenMs, totalMs: Date.now() - turnStart, streamedChars: totalChars });

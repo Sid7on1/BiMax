@@ -199,30 +199,28 @@ export async function startHeadless(container: any, config: any, transport: Head
     const shutdown = () => {
       if (done) return;
       done = true;
-      // Flush every durable domain directly, so the latest assignment and evidence cannot vanish when the app closes
-      // the port.
-      try {
-        outcomeManager.shutdown();
-      } catch {
-        /* best-effort */
-      }
-      try {
-        reviewManager.shutdown();
-      } catch {
-        /* best-effort */
-      }
-      try {
-        sessionRecorder.shutdown();
-      } catch {
-        /* best-effort */
-      }
       stopHeartbeat();
       stopRecovery();
       stopContinuation();
       stopOnboarding();
       goalEvents.off('goals_changed', onGoals);
-      dispose();
-      resolve();
+      const finished = session.shutdown();
+      dispose(); // Release pending approval waiters without granting access.
+      // Stay inside the desktop worker's three-second shutdown grace period.
+      let flushed = false;
+      const flush = () => {
+        if (flushed) return;
+        flushed = true;
+        for (const manager of [outcomeManager, reviewManager, sessionRecorder]) {
+          try { manager.shutdown(); } catch { /* Flush the other stores too. */ }
+        }
+        resolve();
+      };
+      const limit = setTimeout(flush, 1500);
+      void finished.then(() => {
+        clearTimeout(limit);
+        flush();
+      });
     };
     // The app closing the port emits 'shutdown' (port.host.ts). There is no stdin to watch and no signal to catch: a
     // worker thread receives no signals, so SIGINT/SIGTERM listeners here never ran once the engine became a worker.

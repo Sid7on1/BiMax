@@ -20,10 +20,7 @@ interface Verification {
 const RUN = /^(?:(?:please|then|also|and)\s+)*(?:run|rerun|execute)\s+(?:exactly\s+)?/i;
 const RECEIPT_ONLY = /\s+and report (?:the result|what changed and what passed)[.!]?$/i;
 
-function namedVerification(clauses: string[]): string | undefined {
-  const directives = clauses.map(clause => clause.trim()).filter(clause => RUN.test(clause));
-  if (directives.length !== 1) return undefined;
-  const tail = directives[0].replace(RUN, '').replace(RECEIPT_ONLY, '');
+function namedVerification(tail: string): string | undefined {
   const quoted = /^`([^`]+)`[.!?]?$/.exec(tail);
   const bare = tail.endsWith('...') ? tail : tail.replace(/[.!?]$/, '');
   const command = normalizeVerificationCommand(quoted?.[1] ?? bare);
@@ -32,11 +29,30 @@ function namedVerification(clauses: string[]): string | undefined {
   return undefined;
 }
 
-/** Keep a literally requested command for checking the receipt. It does not select a workflow. */
+/** Evidence labels only. Never dispatch commands from parsed user text.
+ * Carry a directive across a list only while each item is a recognized check. */
+function requestedVerificationCommands(prompt: string): string[] {
+  const commands = new Set<string>();
+  // Timing belongs to the request, not the executable's argument list.
+  const text = prompt.replace(/\s+before\s+and\s+after\b/gi, ' and after');
+  for (const sentence of text.trim().split(/[.!?]\s+|[\n;]/)) {
+    let listing = false;
+    for (let clause of sentence.split(/,\s*|\s+(?:and|then)\s+/i)) {
+      clause = clause.trim().replace(/^(?:(?:please|(?:can|could|would) you)\s+)*/i, '');
+      const ensure = /^(?:then )?(?:make sure|ensure|verify) (?:that )?(.+?) pass(?:es)?[.!?]?$/i.exec(clause);
+      if (!listing && !RUN.test(clause) && !ensure) continue;
+      const command = namedVerification(ensure?.[1] ?? clause.replace(RUN, '').replace(RECEIPT_ONLY, ''));
+      listing = !!command;
+      if (command) commands.add(command);
+    }
+  }
+  return [...commands];
+}
+
+/** A staged repair plan only supports a single named command. */
 export function requestedVerificationCommand(prompt: string): string | undefined {
-  const request = prompt.trim().replace(/^(?:(?:please|(?:can|could|would) you)\s+)*/i, '');
-  const clauses = request.split(/[.!?]\s+|\n|\s+(?=and (?:then )?(?:run|verify|test)\b)/i);
-  return namedVerification(clauses);
+  const commands = requestedVerificationCommands(prompt);
+  return commands.length === 1 ? commands[0] : undefined;
 }
 
 function literal(value: string): string {

@@ -11,7 +11,7 @@ const MAX_INPUTS = 96;
 const MAX_INPUT_BYTES = 1024 * 1024;
 const SOURCE_FILE = /^(?:\.\/)?(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.[cm]?js$/;
 const LOCAL_INPUT = /\.(?:[cm]?js|json)$/;
-const SCOPED_BUILTINS = new Set(['assert', 'assert/strict', 'test', 'test/reporters', 'path', 'path/posix', 'path/win32', 'url', 'util']);
+const SCOPED_BUILTINS = new Set(['assert', 'assert/strict', 'test', 'test/reporters', 'path', 'path/posix', 'path/win32', 'url', 'util', 'stream', 'string_decoder']);
 const DYNAMIC_INPUTS = new Set(['eval', 'Function', 'global', 'globalThis', 'fetch', 'WebSocket', 'Deno', 'Bun', '__non_webpack_require__']);
 
 // Direct, npm and child-process checks share the same static argument parser.
@@ -74,6 +74,8 @@ function forwardedEntries(source: ts.SourceFile, root: string): ImportEdge[] | u
 
 interface ImportEdge {
   file: string;
+  commonJS?: boolean;
+  directoryOnly?: boolean;
   // Only static, named ESM edges can prove a re-export is unused.
   imports?: string[];
   forwards?: string[];
@@ -96,7 +98,7 @@ function localImports(file: string, text: string, root: string, entry: boolean) 
       opaqueBuiltin = true;
       return;
     }
-    if (!/^\.{1,2}\//.test(value) || !LOCAL_INPUT.test(value) || /[?#%\\]/.test(value)) unknown();
+    if (!/^\.{1,2}\//.test(value) || (!edge.commonJS && !LOCAL_INPUT.test(value)) || /[?#%\\\0]/.test(value)) unknown();
     imports.push({ file: path.resolve(path.dirname(file), value), ...edge });
   };
   const visit = (node: ts.Node) => {
@@ -114,7 +116,8 @@ function localImports(file: string, text: string, root: string, entry: boolean) 
     if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
       ts.isIdentifier(node.expression) && node.expression.text === 'require')) {
       if (node.arguments.length !== 1) unknown();
-      add(node.arguments[0]);
+      add(node.arguments[0], { commonJS: ts.isIdentifier(node.expression),
+        directoryOnly: ts.isStringLiteral(node.arguments[0]) && /\/(?:\.{1,2})?$/.test(node.arguments[0].text) });
       return;
     }
     if (ts.isIdentifier(node)) {
@@ -128,7 +131,7 @@ function localImports(file: string, text: string, root: string, entry: boolean) 
     ts.forEachChild(node, visit);
   };
   visit(source);
-  return { imports, opaqueBuiltin };
+  return { imports, opaqueBuiltin, source };
 }
 
 // ESM loads even unused named re-exports. Keep their full dependency hashes.
@@ -189,6 +192,7 @@ export async function verificationInputs(cwd: string, entries: string[] | undefi
       if (!value.isFile() || await fs.realpath(file) !== file) throw new Error('Unsafe check input');
       return stamp(value);
     };
+    const manifests = new Map<string, string>();
     const observe = async (file: string, optional = false) => {
       signal?.throwIfAborted();
       if (stamps.has(file)) return undefined;
@@ -210,8 +214,60 @@ export async function verificationInputs(cwd: string, entries: string[] | undefi
         }
         const content = bytes.subarray(0, bytesRead);
         inputs.set(file, { hash: hashFileBytes(content), mode: Number(stat.mode) });
-        return new TextDecoder('utf-8', { fatal: true }).decode(content);
+        const text = new TextDecoder('utf-8', { fatal: true }).decode(content);
+        if (path.basename(file) === 'package.json') manifests.set(file, text);
+        return text;
       } finally { await handle.close(); }
+    };
+
+    // Resolve local CommonJS imports without loading project code or consulting
+    // the host module cache. Recheck misses as well as hits to catch shadowing.
+    const probes = new Map<string, string | undefined>();
+    const probe = async (file: string) => {
+      if (file !== root && !file.startsWith(root + path.sep)) throw new Error('Import escapes project');
+      if (probes.has(file)) return probes.get(file);
+      if (probes.size >= MAX_INPUTS * 5) throw new Error('Too many module candidates');
+      signal?.throwIfAborted();
+      const stat = await fs.lstat(file, { bigint: true }).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+        return undefined;
+      });
+      if (stat && ((!stat.isDirectory() && !stat.isFile()) || await fs.realpath(file) !== file))
+        throw new Error('Unsafe module candidate');
+      const kind = stat?.isDirectory() ? 'directory' : stat ? 'file' : undefined;
+      probes.set(file, kind);
+      return kind;
+    };
+    const asFile = async (base: string) => {
+      for (const file of [base, base + '.js', base + '.json', base + '.node']) {
+        if (await probe(file) !== 'file') continue;
+        if (!LOCAL_INPUT.test(file)) throw new Error('Opaque CommonJS input');
+        return file;
+      }
+      return undefined;
+    };
+    const asIndex = async (base: string) => {
+      for (const suffix of ['index.js', 'index.json']) {
+        const file = path.join(base, suffix);
+        if (await probe(file) === 'file') return file;
+      }
+      throw new Error('Unresolved directory import');
+    };
+    const resolveRequire = async (edge: ImportEdge) => {
+      const base = edge.file;
+      if (!edge.directoryOnly && base !== root) {
+        const file = await asFile(base);
+        if (file) return file;
+      }
+      if (await probe(base) !== 'directory') throw new Error('Unresolved local module');
+      const manifest = path.join(base, 'package.json');
+      await observe(manifest, true);
+      const main = JSON.parse(manifests.get(manifest) ?? '{}').main;
+      if (!main) return asIndex(base);
+      if (typeof main !== 'string' || path.isAbsolute(main) || main.includes('\\')) throw new Error('Invalid package main');
+      const target = path.resolve(base, main);
+      if (target === base) throw new Error('Ambiguous package main');
+      return await asFile(target) ?? asIndex(target);
     };
 
     // npm's lifecycle hooks and shell wrappers can change the input set. Follow
@@ -243,6 +299,7 @@ export async function verificationInputs(cwd: string, entries: string[] | undefi
       if (forwarded) for (const edge of imports) observedEntries.add(edge.file);
       if (opaqueBuiltin) opaque.add(file);
       for (const edge of imports) {
+        if (edge.commonJS) edge.file = await resolveRequire(edge);
         const links = parents.get(edge.file) ?? [];
         links.push({ ...edge, from: file });
         parents.set(edge.file, links);
@@ -251,6 +308,9 @@ export async function verificationInputs(cwd: string, entries: string[] | undefi
     }
     for (const file of observedEntries) inputs.get(file)!.entry = true;
     for (const file of opaque) if (!unusedReExport(file, main, parents)) return undefined;
+    const candidates = [...probes];
+    probes.clear();
+    for (const [file, kind] of candidates) if (await probe(file) !== kind) return undefined;
     for (const [file, previous] of stamps) {
       signal?.throwIfAborted();
       if (previous !== await fileStamp(file)) return undefined;

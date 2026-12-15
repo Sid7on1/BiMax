@@ -308,6 +308,26 @@ function retryArgs(step: RunStep): VerificationRetry | undefined {
   return { stepId: step.id, command: step.label, timeout };
 }
 
+/** A failed check followed solely by proven edits can be offered again on
+ * explicit Resume. Never infer a command from the prompt or a file hash. */
+function editedSinceFailure(run: RunCheckpoint, steps: RunStep[]) {
+  if (!run.verify || !run.repair || run.stages || !run.verificationCommand ||
+      (run.status !== 'interrupted' && run.status !== 'running')) return;
+  const effects = steps.filter(step => step.kind !== 'read');
+  let index = effects.length - 1;
+  while (index >= 0 && effects[index].kind === 'edit') {
+    const edit = effects[index--];
+    if (edit.state !== 'finished' || !edit.workspaceRevision || !HASH.test(edit.workspaceRevision)) return;
+  }
+  const check = effects[index];
+  if (!check || check.state !== 'finished' || check.retryOf || check.verificationProblem ||
+      !check.exitCode || check.exitCode < 1 || check.exitCode >= 124 ||
+      check.job?.phase !== 'launching' || !check.workspaceRevision || !HASH.test(check.workspaceRevision) ||
+      normalizeVerificationCommand(check.label) !== run.verificationCommand) return;
+  const retry = retryArgs(check);
+  if (retry) return { retry, revision: effects.at(-1)!.workspaceRevision!, original: check.workspaceRevision };
+}
+
 export class RunRecorder {
   private persisted = false;
   private stalePlan = false;
@@ -315,6 +335,10 @@ export class RunRecorder {
   private stoppedVerification = false;
   private readonly priorChecks = new WeakMap<RunStep, RunVerification>();
   private readonly editStarts = new WeakMap<RunStep, EditBaseline[]>();
+  priorVerificationRevision(step: RunStep): string | undefined {
+    const prior = this.priorChecks.get(step);
+    return prior ? this.value.steps.find(entry => entry.id === prior.step)?.workspaceRevision ?? undefined : undefined;
+  }
   previousFailure(step: RunStep) { return previousFailure(this.value, step); }
   get checkpointFile(): string { return this.file; }
   get id(): string { return this.value.id; }
@@ -366,7 +390,9 @@ export class RunRecorder {
 
   async observePlanEdits(step: RunStep, edits: Array<{ path: string; hash: string }>, signal?: AbortSignal): Promise<string | undefined> {
     const approval = this.value.planRevision;
-    if (!approval) return undefined;
+    const previous = approval?.current ?? (this.value.steps.at(-1) === step
+      ? editedSinceFailure(this.value, this.value.steps.slice(0, -1))?.revision : undefined);
+    if (!previous) return undefined;
     const root = await fsp.realpath(this.value.root);
     const before = this.editStarts.get(step) ?? [];
     const proofs = before.flatMap(file => {
@@ -375,8 +401,8 @@ export class RunRecorder {
     });
     const observed = proofs.length === edits.length && proofs.length === before.length && proofs.length
       ? await captureWorkspaceRevisions(root, signal, proofs) : null;
-    if (observed?.before === approval.current) return observed.current;
-    this.stalePlan = true;
+    if (observed?.before === previous) return observed.current;
+    if (approval) this.stalePlan = true;
     return undefined;
   }
 
@@ -506,7 +532,8 @@ export class RunRecorder {
 
   async confirmRetry(step: RunStep): Promise<void> {
     const pending = { ...this.value, steps: this.value.steps.filter(entry => entry !== step) };
-    if ((await reconcileRun(pending)).retry?.stepId !== step.retryOf)
+    const retry = (await reconcileRun(pending)).retry;
+    if (!retry || retry.stepId !== step.retryOf || retry.command !== step.label)
       throw new RunReplayRefusal('The workspace changed before the verification could restart. Review the current diff.');
   }
 
@@ -576,7 +603,10 @@ export class RunRecorder {
       }
     }
     const previousRevision = this.value.planRevision?.current;
-    if (settled && step.kind === 'edit' && this.value.planRevision && revisedPlan) this.value.planRevision.current = revisedPlan;
+    if (settled && step.kind === 'edit' && revisedPlan) {
+      if (this.value.planRevision) this.value.planRevision.current = revisedPlan;
+      else step.workspaceRevision = revisedPlan;
+    }
     try { this.save(); }
     catch (error) {
       if (this.value.planRevision && previousRevision) this.value.planRevision.current = previousRevision;
@@ -634,6 +664,13 @@ export class RunRecorder {
 
   stagedResult() {
     return reconcileRun(this.value);
+  }
+
+  markInterrupted(): void {
+    if (!this.persisted || this.blocked || this.value.status !== 'running') return;
+    this.value.status = 'interrupted';
+    // Keep pending jobs intact until their supervisor reports a result.
+    this.save();
   }
 
   settle(status: RunOutcome, pendingCheck?: string): void {
@@ -840,6 +877,13 @@ export async function reconcileRun(checkpoint: RunCheckpoint): Promise<{
     else if (step.exitCode === 0) pendingChecks.delete(key);
   }
   if (pendingChecks.size) {
+    const afterEdit = !refusedLast && pendingChecks.size === 1 && relevant?.kind === 'edit'
+      ? editedSinceFailure(checkpoint, checkpoint.steps) : undefined;
+    if (afterEdit && afterEdit.revision !== afterEdit.original &&
+        await captureWorkspaceRevision(checkpoint.root) === afterEdit.revision) {
+      return { complete: false, resumable: true, retry: afterEdit.retry,
+        note: 'The earlier check failed. Resume will rerun only that check on the saved edits.' };
+    }
     const status = relevant?.kind === 'command' && relevant.exitCode ? 'The last command exited with code ' + relevant.exitCode + '. ' : '';
     return { complete: false, note: status + 'No successful retry was recorded for ' + [...pendingChecks].join(', ') + '.' };
   }
