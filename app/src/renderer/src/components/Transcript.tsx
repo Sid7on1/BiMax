@@ -1,4 +1,3 @@
-import { readPaths, toolProblem } from '../../../../../src/protocol/tool.activity';
 import type {} from '../global';
 import {ConversationMessage} from './ConversationMessage';
 import { ThinkingIndicator } from './ThinkingIndicator';
@@ -19,7 +18,7 @@ import { cn } from '../lib/cn';
 import type { RunSummary } from '../run.summary.model';
 import { toolDisplayName, computerUseActivity } from '../tool.display';
 import type { ThreadHistoryView } from '../../../shared/threads';
-import { providerAccessMessage } from '../../../../../src/protocol/protocol';
+import { providerAccessMessage, readPaths, toolProblem } from '../../../../../src/protocol/protocol';
 import { Button } from './ui/button';
 import { prefersReducedMotion } from './ui/motion';
 

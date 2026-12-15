@@ -2,7 +2,7 @@ import React from 'react';
 import { CheckCircle2, ChevronRight, CircleSlash, Clock3, Terminal } from 'lucide-react';
 import type { ReviewSnapshot } from '../protocol';
 import type { TranscriptItem } from '../engine.state';
-import { toolProblem } from '../../../../../src/protocol/tool.activity';
+import { toolProblem } from '../../../../../src/protocol/protocol';
 import { ToolCard } from './Transcript';
 
 export function ReviewPanel({ review, activity, items }: {

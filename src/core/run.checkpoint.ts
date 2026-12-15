@@ -312,20 +312,20 @@ function retryArgs(step: RunStep): VerificationRetry | undefined {
  * explicit Resume. Never infer a command from the prompt or a file hash. */
 function editedSinceFailure(run: RunCheckpoint, steps: RunStep[]) {
   if (!run.verify || !run.repair || run.stages || !run.verificationCommand ||
-      (run.status !== 'interrupted' && run.status !== 'running')) return;
+      (run.status !== 'interrupted' && run.status !== 'running')) return undefined;
   const effects = steps.filter(step => step.kind !== 'read');
   let index = effects.length - 1;
   while (index >= 0 && effects[index].kind === 'edit') {
     const edit = effects[index--];
-    if (edit.state !== 'finished' || !edit.workspaceRevision || !HASH.test(edit.workspaceRevision)) return;
+    if (edit.state !== 'finished' || !edit.workspaceRevision || !HASH.test(edit.workspaceRevision)) return undefined;
   }
   const check = effects[index];
   if (!check || check.state !== 'finished' || check.retryOf || check.verificationProblem ||
       !check.exitCode || check.exitCode < 1 || check.exitCode >= 124 ||
       check.job?.phase !== 'launching' || !check.workspaceRevision || !HASH.test(check.workspaceRevision) ||
-      normalizeVerificationCommand(check.label) !== run.verificationCommand) return;
+      normalizeVerificationCommand(check.label) !== run.verificationCommand) return undefined;
   const retry = retryArgs(check);
-  if (retry) return { retry, revision: effects.at(-1)!.workspaceRevision!, original: check.workspaceRevision };
+  return retry ? { retry, revision: effects.at(-1)!.workspaceRevision!, original: check.workspaceRevision } : undefined;
 }
 
 export class RunRecorder {

@@ -317,6 +317,9 @@ export class VectorStore {
         const data = await fs.readFile(this.STORE_PATH, 'utf-8');
         const parsed = JSON.parse(data);
         if (!Array.isArray(parsed)) throw new Error('Invalid memory store');
+        // A cold backend may report its requested width until the first query.
+        // Preserve each vector's space stamp. Scoring checks both space and width,
+        // and backfill replaces embeddings from a different space.
         this.store = parsed;
         for (const doc of this.store) {
           if (pendingRecency?.has(doc.id)) {
@@ -328,14 +331,6 @@ export class VectorStore {
           if (!doc.chunks?.length) {
             const chunks = this.chunk(doc.id, doc.metadata?.content || '').map((c) => ({ id: c.id, text: c.text }));
             doc.chunks = chunks;
-          }
-          if (this.embeddings) {
-            for (const chunk of doc.chunks) {
-              if (chunk.space && chunk.space !== this.embeddings.id) {
-                delete chunk.embedding;
-                delete chunk.space;
-              }
-            }
           }
         }
         this.diskIdentity = identity;

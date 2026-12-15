@@ -99,6 +99,8 @@ jobs:
         working-directory: .deps/bimax-mobile
       - run: npm ci
         working-directory: app
+      - name: Run verification with macOS Seatbelt
+        run: npm exec -- jest --coverage=false --runInBand --runTestsByPath src/__tests__/requested.verification.test.ts
       - name: Build (electron-vite bundles; no packaging)
         run: npm run build
         working-directory: app

@@ -1,3 +1,4 @@
+import { sandboxArgv } from '../sandbox/exec.sandbox';
 import { ReviewManager } from '../review/review.manager';
 import { EpistemicLedger, __setEpistemicLedger } from '../mind/epistemic.ledger';
 import { observeCommandOutcome } from '../mind/outcome.sensor';
@@ -193,14 +194,31 @@ test.each(['plain folder', 'empty Git index'])('a project with %s can edit an ex
   }
 });
 
+// These checks require a real Isolated shell. Exercise the refusal on
+// unsupported platforms and run the coverage cases in the macOS CI job.
+const isolatedChecks: [string, string][] = process.platform === 'darwin' ? [
+  ['partial coverage', 'Fix the incorrect total.'],
+  ['supplement', 'Fix the incorrect total.'],
+  ['supplement with external edit', 'Fix the incorrect total.'],
+] : [];
+
+if (process.platform !== 'darwin') {
+  test('Isolated verification cannot fall back to a Local shell', () => {
+    const env = jest.replaceProperty(process, 'env', { ...process.env, BIMAX_ISOLATED_PROJECT: '1' });
+    try {
+      expect(() => sandboxArgv('true', process.cwd())).toThrow(/macOS shell sandbox/);
+    } finally {
+      env.restore();
+    }
+  });
+}
+
 test.each([
   ['native', prompt], ['text', prompt], ['ignored', prompt], ['first pass', prompt], ['omitted check', prompt],
   ['receipt', 'Fix the bug in calc.cjs. Run `node verify.cjs` and report the result.'],
   ['no coverage', 'Fix the bug in calc.cjs. Run `node verify.cjs` and report the result.'],
   ['vague', 'Fix the incorrect total.'],
-  ['partial coverage', 'Fix the incorrect total.'],
-  ['supplement', 'Fix the incorrect total.'],
-  ['supplement with external edit', 'Fix the incorrect total.'],
+  ...isolatedChecks,
   ['vague', 'The total seems off. Can you sort it out?'],
   ['vague', 'Could you take a look? We are charging one too many.'],
 ])(

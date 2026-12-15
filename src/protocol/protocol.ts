@@ -21,6 +21,7 @@
 // Additive, so the major stays 3 and the `catalog` feature flag gates it.
 export const PROTOCOL_VERSION = 3;
 export { providerAccessMessage } from './provider.access';
+export { readPaths, toolProblem } from './tool.activity';
 
 export const PROVIDER_LABEL: Readonly<Record<string, string>> = {
   ollama: 'Ollama',
