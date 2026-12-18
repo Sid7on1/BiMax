@@ -296,7 +296,12 @@ export function planFileChange(taskType: string, payload: any, cwd: string, root
  */
 export function deletesOutsideBin(command: string, cwd: string): boolean {
   const text = String(command || '');
-  if (!/(^|[\s;&|(`])(rm|rmdir|unlink|shred|srm)(\s|$)|\s-delete(\s|$)|\bgit\s+clean\b/.test(text)) return false;
+  const parsedDelete = segments(text)?.some(segment => {
+    const exe = words(segment)?.[0]?.text;
+    return exe && ['rm', 'rmdir', 'unlink', 'shred', 'srm'].includes(path.basename(exe));
+  });
+  // Also cover wrappers and compound commands the simple parser declines.
+  if (!parsedDelete && !/(^|[\s;&|(\x60/"'])(rm|rmdir|unlink|shred|srm)["']?(\s|$)|\s-delete(\s|$)|\bgit\s+clean\b/.test(text)) return false;
   const plan = planShellChange(text, cwd);
   return !plan || plan.kind === 'command';
 }
@@ -346,6 +351,12 @@ export function declaredEffectLines(mapped: MappedOperation): string[] {
 
 export function approvalCard(plan: ChangePlan | null, taskType: string, payload: any): { question: string; body: string } {
   const command = taskType === 'OS_COMMAND' ? String(payload?.command ?? '').trim() : '';
+  if (taskType === 'OS_COMMAND' && payload?.tool === 'ProjectHook' && payload.requireExplicitApproval === true) {
+    return {
+      question: `Allow a project hook ${payload.hookPhase} ${payload.hookTool}?`,
+      body: `From .bimax/hooks.json in ${payload.context.cwd}\n\n${command}\n\nRuns once with read-only project access and no network.`,
+    };
+  }
   // Pure and side-effect free, so computing it before the approval costs nothing and cannot fail
   // the call. Wrapped anyway: a card that throws would block work the user is watching.
   let declared: string[] = [];

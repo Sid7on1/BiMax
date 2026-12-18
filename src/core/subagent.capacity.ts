@@ -166,6 +166,21 @@ export class SubAgentCapacityCoordinator {
     });
   }
 
+  // Snapshots are advisory only. Reading an atomically published ledger here
+  // avoids taking a write lock or even creating a state dir on every round.
+  available(now = Date.now()): number {
+    try {
+      const stat = fs.lstatSync(this.filePath);
+      if (!stat.isFile() || stat.size > 64 * 1024) return 0;
+      const data: CapacityLedger = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
+      if (data?.version !== 1 || !Array.isArray(data.leases)) return 0;
+      const busy = data.leases.filter(l => l?.id && l.expiresAt > now && pidAlive(Number(l.holderPid)));
+      return Math.max(0, this.max - busy.length);
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code === 'ENOENT' ? this.max : 0;
+    }
+  }
+
   active(): SubAgentCapacityLease[] {
     return this.withLock(ledger => ledger.leases.map(lease => ({ ...lease })));
   }

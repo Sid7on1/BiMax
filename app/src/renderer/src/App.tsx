@@ -1,3 +1,4 @@
+import { isContextDepth, type ContextDepth } from './protocol';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Group, Panel, Separator, type GroupImperativeHandle } from 'react-resizable-panels';
 import { panelTrackWidth, useDockedPane } from './pane.flight';
@@ -292,18 +293,20 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
    * answers `data-reduce-motion`) and the sound when a turn finishes. Both were saved and never read
    * (fix list items 5 and 17). Refreshed when the Settings window closes, where either may change.
    */
+  const [contextDepth, setContextDepth] = useState<ContextDepth>();
   const [turnSound, setTurnSound] = useState(false);
   const engineReady = supervisorStatus?.phase === 'ready' || supervisorStatus?.phase === 'degraded';
   useEffect(() => {
-    if (!engineReady || settingsOpen) return undefined;
+    if (!engineReady || settingsOpen || modelsOpen) return undefined;
     let live = true;
     void configGet().then((config) => {
       if (!live) return;
       if (typeof config.reducedMotion === 'boolean') applyMotionPreference(config.reducedMotion);
+      setContextDepth(isContextDepth(config.contextDepth) ? config.contextDepth : 'medium');
       setTurnSound(config.notificationBell === true);
     }).catch(() => undefined);
     return () => { live = false; };
-  }, [engineReady, settingsOpen, configGet]);
+  }, [engineReady, settingsOpen, modelsOpen, configGet, state.threadId]);
   // "Sound when a task finishes": only while Bimax is in the background — a sound for a reply you are
   // watching arrive is noise.
   const wasBusy = useRef(false);
@@ -653,6 +656,11 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
   const modelsVisited = useVisited(!!modelsOpen);
   const healthVisited = useVisited(machineHealthOpen);
 
+  const lastAnswer = useMemo(() => {
+    const item = state.items.findLast(item => item.kind === 'msg' &&
+      item.msg.role === 'assistant' && item.msg.segment === 'response' && !!item.msg.content.trim());
+    return item?.kind === 'msg' ? item.msg.turnId : undefined;
+  }, [state.items]);
   const hasTranscript = useMemo(() => state.items.some(isVisibleTranscriptItem), [state.items]);
   const showHome = !hasTranscript && !state.history?.before && !state.hasActiveStream && !busy;
   const composerOwner = `${state.project}#${state.threadId ?? ''}`;
@@ -862,7 +870,7 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
                   onOpenSettings={() => setSettingsOpen(true)} onOpenProviders={() => setModelsOpen('providers')} scrollPosition={welcomeScroll} />
               ) : view === 'gallery' ? (
                 <React.Suspense fallback={<div role="status" className="p-4 text-dim">Loading chats…</div>}>
-                  <GalleryView key={state.project} project={state.project} chats={chats} undoBin={threadList?.undoBin}
+                  <GalleryView key={state.project} project={state.project} chats={chats} undoBin={threadList?.undoBin} archiveCount={threadList?.archivedCount}
                     onOpenChat={openProjectChat} onResume={resumeSession} onBack={() => setView('chat')} />
                 </React.Suspense>
               ) : (
@@ -874,7 +882,7 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
                       onOpenSupport={() => setSettingsOpen(true)}
                     />
                   )}
-                  {!openingChat && state.threadId && <RunTimeline compact key={state.threadId} threadId={state.threadId}
+                  {!openingChat && state.threadId && <RunTimeline compact answeredTurn={lastAnswer} key={state.threadId} threadId={state.threadId}
                     needsInput={!!reviewRequest && !chatPermission} onReview={() => openInspector('review')} onEvidence={onRunEvidence} />}
                   {runActionError && runActionError.threadId === state.threadId && (
                     <p role="alert" className="mx-4 my-1 rounded-lg border border-rust/25 bg-rust/10 px-3 py-2 text-xs text-rust [overflow-wrap:anywhere]">{runActionError.message}</p>
@@ -927,6 +935,12 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
                         onQuery={query}
                         onIngest={ingestAttachment}
                         onClearCompletions={clearCompletions}
+                        contextDepth={engineReady ? contextDepth : undefined}
+                        onDepthChange={async next => {
+                          const saved = await configSet({ contextDepth: next });
+                          if (saved.contextDepth !== next) throw new Error('Context depth was not saved');
+                          setContextDepth(next);
+                        }}
                         onOpenModels={() => setModelsOpen(true)}
                         runtime={supervisorStatus}
                       />
@@ -956,6 +970,7 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
                     pendingCheck={pendingCheck}
                     recordedCheck={!!currentRunEvidence?.recordedCheck}
                     items={state.items}
+                    subagents={state.subagents}
                     reviewActivity={reviewVisible && reviewRequest && !state.selectingThread &&
                       <RequestModal key={requestKey + detailFocus} req={reviewRequest} onReply={reply} inline />}
                     gitStatus={gitStatus}

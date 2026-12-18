@@ -1,6 +1,7 @@
+import { previewTerms } from '../tools/read.preview';
 import { RunState } from '../core/agent.run.state';
 import io from 'node:fs/promises';
-import { readFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createEditFileTool } from '../tools/implementations/edit.tool';
 import { createMultiEditTool } from '../tools/implementations/multiedit.tool';
 import { RunRecorder } from '../core/run.checkpoint';
@@ -297,7 +298,7 @@ test('concurrent ranges share one authorized read, then observe an external rewr
   const approveTaskExecution = jest.fn(async () => {});
   const reader = createReadFileTool({ approveTaskExecution } as unknown as IGovernor);
   const pendingReads = new Map();
-  const context = { cwd, pendingReads };
+  const context = { cwd, pendingReads, batchSnapshots: new Map() };
   const load = io.readFile;
   let loads = 0;
   const spy = jest.spyOn(io, 'readFile').mockImplementation(async (...args) => {
@@ -312,10 +313,12 @@ test('concurrent ranges share one authorized read, then observe an external rewr
     expect(await Promise.all([readLine(1), readLine(2)])).toEqual(['1: first', '2: second']);
     expect(loads).toBe(1);
     expect(pendingReads.size).toBe(0);
+    expect(await reader.execute({ path: file, startLine: 1, endLine: 2 }, context)).toBe('1: first\n2: second');
+    expect(loads).toBe(1);
     writeFileSync(file, 'changed\nsecond');
     expect(await readLine(1)).toBe('1: changed');
     expect(loads).toBe(2);
-    expect(approveTaskExecution).toHaveBeenCalledTimes(3);
+    expect(approveTaskExecution).toHaveBeenCalledTimes(4);
   } finally { spy.mockRestore(); }
 });
 
@@ -804,7 +807,8 @@ test.each([{}, { startLine: 1, endLine: 2 }])('NVIDIA keeps the original human r
   expect(rounds[2].filter(m => m.role === 'user').map(m => m.content)).toEqual([query, 'Use the existing format.']);
 });
 
-async function scriptedTurn(calls: [string, object][], before?: (step: number, messages: Message[]) => void) {
+type TestCall = [string, object];
+async function scriptedTurn(calls: (TestCall | TestCall[])[], before?: (step: number, messages: Message[]) => void) {
   const tools = new ToolRegistry();
   if (calls.some(([name]) => name === 'BashTool')) tools.register(createBashTool(governor));
   tools.register(read);
@@ -815,7 +819,11 @@ async function scriptedTurn(calls: [string, object][], before?: (step: number, m
   const llm = { userModel: 'fixture', applyConfig() {}, async *chat(messages: Message[]) {
     before?.(step, messages);
     const call = calls[step++];
-    if (call) yield { type: 'tool_call', id: String(step), name: call[0], args: JSON.stringify(call[1]) };
+    if (call) {
+      const batch = (Array.isArray(call[0]) ? call : [call]) as TestCall[];
+      for (const [index, [name, args]] of batch.entries())
+        yield { type: 'tool_call', id: index ? step + '-' + index : String(step), name, args: JSON.stringify(args) };
+    }
     else yield { type: 'token', text: 'Changes applied.' };
     yield { type: 'done' };
   } } as unknown as LLMProvider;
@@ -1233,7 +1241,7 @@ test('one list-shaped selection preserves wire history, per-file approvals, rang
 });
 
 test.each([{paths:[]},{paths:['one','two'],path:'one'},{paths:['one',2]},{paths:['one','two'],startLine:0},
-  {paths:['one','two','three','four','five']}])('invalid lists never act on a subset %j', async args => {
+  {paths:['one',...Array.from({length:12},(_,i)=>String(i))]}])('invalid lists never act on a subset %j', async args => {
   put('one','private content');
   const results = await scriptedTurn([['ReadFileTool',args]]);
   expect(results).toHaveLength(1);
@@ -1856,4 +1864,165 @@ test('silent rounds summarize distinct areas and exact outcomes without repeatin
   expect(reads()).toBeUndefined();
   for (let i = 0; i < 5; i++) progress.record({toolName:'BashTool',input:'{"command":"npm test"}',status:'error',exitCode:1});
   expect(progress.afterRound()).toContain('npm test reported exit 1');
+});
+
+test('a denied command cannot prompt twice in one turn and a new turn still requires permission', async () => {
+  const { GovernorVetoError } = await import('../core/errors');
+  const ask = jest.spyOn(governor, 'approveTaskExecution').mockRejectedValue(new GovernorVetoError('Action declined.'));
+  try {
+    const denied: [string, object] = ['BashTool', { command: 'touch denied' }];
+    const output = await scriptedTurn([denied, denied, ['BashTool', { command: 'touch other' }]]);
+    expect(output[1]).toContain('already declined');
+    expect(ask).toHaveBeenCalledTimes(2);
+    await scriptedTurn([denied]);
+    expect(ask).toHaveBeenCalledTimes(3);
+    expect(existsSync(path.join(cwd, 'denied'))).toBe(false);
+  } finally { ask.mockRestore(); }
+});
+
+test('search sharing requires a successful, unchanged result still visible in this turn', () => {
+  const state = new RunState({} as LLMProvider, 100);
+  const result = (id: string, text: string, args = '{}'): Message => {
+    const m: Message = { role: 'tool', tool_call_id: id,
+      content: '<untrusted source="file: code">\n' + text.repeat(400) + '\n</untrusted>' };
+    state.rememberSearch(m, 'GrepTool', args);
+    return m;
+  };
+  const first = result('1', 'A');
+  const second = result('2', 'A');
+  const pair = [first, second];
+  const view = state.shareReadOutput(pair);
+  expect(view[1].content).toContain('Same search results');
+  expect(view[1].content).toContain('</untrusted>');
+  expect(second.content).toEqual(first.content);
+  const changed = result('3', 'B');
+  for (const history of [[second], [first, changed], [first, changed, second],
+    [first, result('4', 'A', '{"path":"elsewhere"}')],
+    [first, { role: 'user' as const, content: 'Look again' }, second]]) {
+    expect(state.shareReadOutput(history)).toBe(history);
+  }
+  state.editEvidence.set('5', [{ file: 'source', text: 'A', hash: 'new-revision' }]);
+  const fresh = [first, result('5', 'A')];
+  expect(state.shareReadOutput(fresh)).toBe(fresh);
+  first.content = '[archived]';
+  expect(state.shareReadOutput(pair)).toBe(pair);
+});
+
+test.each(['disjoint', 'introduced', 'compacted', 'ambiguous', 'external'])(
+  'same-response edits reuse only untouched, previously visible source (%s)', async mode => {
+    const file = put('settings.ini', 'left=red\nright=blue\nbottom=gray\n');
+    const edit = (oldString: string, newString: string): TestCall => ['EditFileTool', { path: file, oldString, newString }];
+    const afterEdit = (entry: { toolName: string }) => {
+      if (mode === 'external' && entry.toolName === 'EditFileTool' && !readFileSync(file, 'utf8').includes('external'))
+        writeFileSync(file, readFileSync(file, 'utf8') + 'external\n');
+    };
+    engineEvents.on('tool_call_result', afterEdit);
+    try {
+      const next = mode === 'ambiguous' ? 'right=blue' : 'left=green';
+      const results = await scriptedTurn([
+        ['ReadFileTool', { path: file }],
+        [edit('left=red', next), edit(mode === 'introduced' ? next : 'right=blue', 'right=orange'),
+          edit('bottom=gray', 'bottom=purple')],
+      ], (step, messages) => {
+        if (mode === 'compacted' && step === 1) messages.find(m => m.tool_call_id === '1')!.content = '[pruned]';
+      });
+      const disk = readFileSync(file, 'utf8');
+      expect(results.length).toBeGreaterThanOrEqual(3);
+      expect(disk.includes('right=orange')).toBe(mode === 'disjoint');
+      if (mode === 'disjoint') expect(disk).toBe('left=green\nright=orange\nbottom=purple\n');
+      if (mode === 'compacted') expect(disk).toContain('left=red');
+      if (mode === 'external') expect(disk).toContain('external');
+    } finally { engineEvents.off('tool_call_result', afterEdit); }
+  });
+
+test.each([true, false])('one response shares overlapping numbered reads in request order (forward: %s)', async forward => {
+  const rows = Array.from({ length: 80 }, (_, i) => 'record ' + i + ' ' + 'content'.repeat(7));
+  const file = put('lines.txt', rows.join('\n'));
+  const readRange = (startLine: number): TestCall => ['ReadFileTool', { path: file, startLine, endLine: startLine + 39 }];
+  const anchor = rows.slice(forward ? 38 : 18, forward ? 42 : 22).join('\n');
+  const results = await scriptedTurn([
+    [readRange(forward ? 1 : 21), readRange(forward ? 21 : 1)],
+    ['EditFileTool', { path: file, oldString: anchor, newString: 'crossed' }],
+  ]);
+  expect(results[0]).toContain(rows[25]);
+  expect(results[1]).not.toContain(rows[25]);
+  expect(results[1]).toContain(rows[forward ? 52 : 5]);
+  expect(readFileSync(file, 'utf8')).toBe(rows.join('\n').replace(anchor, 'crossed'));
+});
+
+test('foreground checks with display-only shell status decorations keep one producer identity', () => {
+  for (const producer of ['npm test', 'pnpm run lint', 'node --test verification.cjs']) {
+    for (const suffix of [' 2>&1 | tail -40; echo "=== result: ${PIPESTATUS[0]} ==="',
+      '; echo "exit code: $?"', ' 2>&1 | grep -E "^(ok|not ok)"; echo "status=$?"',
+      ' | tail -n 12; echo $?', ' 2>&1 | grep -E "FAIL|ERROR"']) {
+      const command = producer + suffix;
+      expect(directCheck(command, 'Check the change')).toBe(producer);
+      expect(directCheck(command, 'Run ' + command)).toBe(command);
+    }
+  }
+  for (const command of ['npm test; echo "status $?"; false', 'npm test; echo "$(pwd) $?"',
+    'npm test; echo "$?" > log', 'npm test | tail -5; echo "$HOME $?"', 'npm test && echo "$?"',
+    'npm test; echo "status $?"; node --test other.cjs', 'npm test; echo "done"', 'npm test 2>&1 | grep -E "x" file']) {
+    expect(directCheck(command, 'Check the change')).toBe(command);
+  }
+});
+
+test('a wrapped exit cannot settle an explicit request without its own matching receipt', () => {
+  const evidence = trackTurnEvidence(Date.now(), [], 'npm test');
+  try {
+    engineEvents.emit('review_change', { file: 'a.ts' });
+    engineEvents.emit('review_evidence', { command: 'npm test', ok: true, wrapped: true, workspaceRevision: 'v1' });
+    expect(evidence.report()?.incomplete).toBe(true);
+    expect(evidence.verificationContinuation()).toContain('npm test');
+    engineEvents.emit('review_evidence', { command: 'npm test', ok: true, passes: 3, workspaceRevision: 'v1' });
+    expect(evidence.report()).toMatchObject({ incomplete: false, text: expect.stringContaining('3 passing tests') });
+  } finally { evidence.dispose(); }
+});
+
+test('six requested files share one ordered result across bounded batches', async () => {
+  const paths = Array.from({length:6}, (_,i) => 'part'+i);
+  paths.forEach(file => put(file, 'value-'+file));
+  for (const args of [{paths}, {path:paths[0], relatedPaths:paths.slice(1)}]) {
+    const results = await scriptedTurn([['ReadFileTool',args]]);
+    expect(results).toHaveLength(1);
+    expect(results[0].match(/value-part\d/g)).toEqual(paths.map(file => 'value-'+file));
+  }
+});
+
+test('duplicate provider paths return the requested bytes once', async () => {
+  put('first','first-value');
+  put('second','second-value');
+  const results = await scriptedTurn([['ReadFileTool',{paths:['first','second','first']}]]);
+  expect(results[0].match(/first-value/g)).toHaveLength(1);
+  expect(results[0]).toContain('second-value');
+});
+
+test('display-only exit labels after a successful pipeline do not need a second shell action', () => {
+  const label = 'npm run typecheck 2>&1 | tail -30 && echo "TYPECHECK_EXIT=$?"';
+  expect(directCheck(label, 'Inspect this project')).toBe('npm run typecheck');
+  expect(directCheck(label, 'Please run ' + label)).toBe(label);
+  for (const other of [label + ' && git push', label + ' > file', label.replace('$?', '$(id)')])
+    expect(directCheck(other, 'Inspect this project')).toBe(other);
+});
+
+test('smart grouped previews preserve requested late identifiers and only visible edit evidence', async () => {
+  const body = 'export const header = 1;\n' + '// some filler text\n'.repeat(480) +
+    'privateGap();\nconst queueClock = 47;\n';
+  const files = ['alpha.ts', 'beta.ts'];
+  files.forEach(file => put(file, body));
+  const reportEditEvidence = jest.fn();
+  const args = { path: files[0], relatedPaths: files.slice(1) };
+  const context = { cwd, compactReads: true, reportEditEvidence, previewTerms: () => previewTerms('Find queueClock') };
+  const plain = String(await read.execute(args, { cwd, compactReads: true }));
+  const shown = String(await read.execute(args, context));
+  expect(shown.length).toBeLessThanOrEqual(plain.length);
+  expect(shown.match(/queueClock/g)).toHaveLength(2);
+  expect(shown).not.toContain('privateGap');
+  expect(reportEditEvidence).toHaveBeenCalledTimes(4);
+  for (const [piece] of reportEditEvidence.mock.calls) {
+    expect(shown).toContain(piece.text);
+    expect(piece.text).not.toContain('privateGap');
+    expect(body.split('\n').slice(piece.firstLine - 1).join('\n').startsWith(piece.text)).toBe(true);
+  }
+  expect(await read.execute({ ...args, startLine: 1, endLine: 2 }, context)).not.toContain('queueClock');
 });

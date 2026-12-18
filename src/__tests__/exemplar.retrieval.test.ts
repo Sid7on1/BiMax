@@ -29,7 +29,7 @@ describe('experience retrieval (v2 §9.3) — verified exemplars into the prompt
       { op: 'off-by-one', file: 'src/render/pager.go', testFile: 'pager_test.go', defect: 'pager scroll boundary off by one' },
     ]);
     const block = store.getPromptBlock('fix the session token expiry validation bug in src/auth/session.ts');
-    expect(block).toContain('VERIFIED EXPERIENCE');
+    expect(block).toContain('no current verification');
     expect(block).toContain('src/auth/session.ts');
     expect(block).toContain('session.test.ts'); // the receipts: every line names its verification
   });
@@ -60,7 +60,7 @@ describe('experience retrieval (v2 §9.3) — verified exemplars into the prompt
   it('history-replay exemplars render with their task and recorded evidence', () => {
     seed([{ kind: 'history-replay', outcome: 'verified', task: 'add retry with backoff to the mcp client reconnect path', evidence: 'npx jest mcp.client.test.ts' }]);
     const block = store.getPromptBlock('mcp client reconnect should retry with backoff');
-    expect(block).toContain('re-solved');
+    expect(block).toContain('previously recorded');
     expect(block).toContain('npx jest mcp.client.test.ts');
   });
 });

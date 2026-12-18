@@ -34,5 +34,10 @@ export function createMemoryRetrieval(options: MemoryRetrievalOptions) {
   });
   const localReranker = (options.localRerank ?? process.env.BIMAX_LOCAL_RERANK === '1') ? new LocalReranker() : null;
   const reranker = localReranker ? new ChainedReranker(remoteReranker, localReranker) : remoteReranker;
-  return { embeddings, reranker, localReranker, store: new VectorStore(embeddings, reranker, options.store) };
+  // A chat key alone should never start background memory requests. Code
+  // search has a separate consent gate, so it retains its own backends.
+  const memoryEmbeddings = settings.configured?.embeddings === false ? null : embeddings;
+  const memoryReranker = settings.configured?.rerank === false ? localReranker : reranker;
+  return { embeddings, reranker, localReranker, memoryEmbeddings, memoryReranker,
+    store: new VectorStore(memoryEmbeddings, memoryReranker, options.store) };
 }

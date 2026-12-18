@@ -71,3 +71,17 @@ describe('NotebookEditTool', () => {
     expect(await run({ action: 'read', path: 'bad.ipynb' })).toContain('no "cells" array');
   });
 });
+
+test('read uses a read-only approval payload and writes participate in rollback', async () => {
+  const { globalTransactionManager: tx } = await import('../core/transaction.manager');
+  await run({ action: 'read', path: 'n.ipynb' });
+  expect(governor.approveTaskExecution).toHaveBeenLastCalledWith('TOOL_EXECUTION', expect.objectContaining({ isDestructive: false }));
+  const original = fs.readFileSync(nbPath);
+  tx.begin('notebook-fixture');
+  try {
+    await run({ action: 'edit', cellIndex: 1, path: 'n.ipynb', source: 'new' });
+    expect(governor.approveTaskExecution).toHaveBeenLastCalledWith('FILE_WRITE', expect.objectContaining({ isDestructive: true }));
+    expect(fs.readFileSync(nbPath)).not.toEqual(original);
+  } finally { await tx.rollback(); }
+  expect(fs.readFileSync(nbPath)).toEqual(original);
+});

@@ -1,3 +1,6 @@
+import { realpathSync } from 'node:fs';
+import path from 'node:path';
+
 /**
  * Is one shell command safe to run CONCURRENTLY with its sibling tool calls in the same turn?
  *
@@ -238,6 +241,9 @@ export function isOfflineInspection(command: string): boolean {
     const outside = simple.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, token => token.startsWith("'") ? "'literal'" : token);
     if (/[$\x60]/.test(outside) || /[#()]/.test(outside.replace(/"(?:[^"\\]|\\.)*"/g, '').replace(/\\[()]/g, ''))) return false;
     if (simple === 'whoami' || /^sleep +(?:[1-9]|[1-5]\d|60)$/.test(simple)) return true;
+    // Literal repository reports only. No configuration arguments, aliases,
+    // pathspecs, external diff programs or arbitrary revision expressions.
+    if (/^git +(?:ls-files|log +--oneline(?: +-\d{1,3})?|branch +(?:-a|--show-current)|status +--short)$/.test(simple)) return true;
     if (/^echo +(?:"[\w =:.&-]*"|'[\w =:.&-]*')$/.test(simple)) return true;
     if (/^awk +'\{ *print *\}'$/.test(simple)) return true;
     if (countsOrPrintsFiles(simple)) return true;
@@ -269,6 +275,25 @@ export function isOfflineInspection(command: string): boolean {
     }
     return LIST_READERS.has(program);
   });
+}
+
+// A model may prefix a read with a change into a project package. Resolve
+// only a literal physical directory, never a symlink or a computed path.
+// Keep this separate from the general approval and scheduling classifiers.
+export function scopedInspection(command: string): { dir: string; body: string } | undefined {
+  const root = process.env.BIMAX_THREAD_ROOT;
+  if (!root || command.length > 4096) return undefined;
+  const cd = /^cd +(?:'([\w./@+ -]+)'|"([\w./@+ -]+)"|([\w./@+-]+)) +&& +([\s\S]+)$/.exec(command);
+  if (!cd) return undefined;
+  const folder = cd[1] || cd[2] || cd[3];
+  if (folder.startsWith('-') || folder.split('/').includes('..') || !isOfflineInspection(cd[4]) ||
+      /(?:^|[\s'"])(?:~|\/|\.\.\/)|\/\.\.(?:\/|$)/.test(cd[4])) return undefined;
+  const dir = path.resolve(root, folder);
+  if (!/^\/[\w./@+ -]+$/.test(dir) || (dir !== root && !dir.startsWith(root + path.sep))) return undefined;
+  try {
+    if (realpathSync(dir) === dir) return { dir, body: cd[4] };
+  } catch { /* Unavailable directories require the normal decision. */ }
+  return undefined;
 }
 
 function isInspectionList(command: string): boolean {

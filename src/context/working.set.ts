@@ -1,0 +1,190 @@
+import type { Message } from '../core/llm.provider';
+import { depthPolicy, type ContextDepth } from './depth';
+import { sourceExcerpt } from '../memory/recall';
+import { activeRequestText, isHumanRequest } from './history';
+import { isOfflineInspection, scopedInspection } from '../tools/shell.readonly';
+
+// Work in chunks so appending a small result doesn't invalidate the provider's
+// cached prefix every round. The request budget still owns the hard limit.
+const MIN_RESULT = 3200;
+
+// One entry per live observation. Reuse the exact projected object so the
+// token counter can reuse its weak identity cache too. No project-global
+// text index or reference to a closed thread.
+const excerpts = new WeakMap<Message, {
+  source: string; query: string; width: number; files: string; view: Message;
+}>();
+
+export function readPaths(args: string): string[] {
+  try {
+    const a = JSON.parse(args);
+    const files = a.paths ?? [a.path, ...(a.relatedPaths ?? [])];
+    return Array.isArray(files) ? files.filter(p => typeof p === 'string') : [];
+  } catch { return []; }
+}
+
+function excerpt(text: string, query: string, width: number): string {
+  if (text.length <= width) return text;
+  const gap = '\n[… earlier output abridged …]\n';
+  // With a small allowance, give matching lines priority over file edges.
+  const edge = Math.floor((width - gap.length * 2) / (width < 900 ? 6 : 4));
+  const first = text.lastIndexOf('\n', edge);
+  const last = text.indexOf('\n', text.length - edge);
+  const start = first >= edge / 2 ? first : edge;
+  const end = last !== -1 && last <= text.length - edge / 2 ? last + 1 : text.length - edge;
+  const room = width - 2 * gap.length - start - (text.length - end);
+  const middle = sourceExcerpt(text.slice(start, end), query, room);
+  return text.slice(0, start) + gap + middle + gap + text.slice(end);
+}
+
+// Treat only successful inspections as expendable during investigation.
+// Leave the JSON envelope, exit information, stderr and fence intact.
+function inspectionText(m: Message, args: string) {
+  const result = m.commandResult;
+  const text = m.content;
+  if (result?.exitCode !== 0 || result.running || result.failedToStart || result.stale ||
+      result.verificationProblem || result.unexercisedFiles || typeof text !== 'string' ||
+      !text.startsWith('<untrusted source="shell: ') || !text.endsWith('\n</untrusted>')) return undefined;
+  try {
+    const command = JSON.parse(args).command;
+    if (typeof command !== 'string' || !(isOfflineInspection(command) || scopedInspection(command))) return undefined;
+    const start = text.indexOf('\n') + 1;
+    const body = JSON.parse(text.slice(start, -'\n</untrusted>'.length));
+    if (body.exitCode !== 0 || body.checks || body.stderr || typeof body.stdout !== 'string') return undefined;
+    return (query: string) => {
+      // Multi-file shell reads often label each result. Preserve every
+      // label and evidence from each section, including the ones in the middle.
+      const sections: string[] = body.stdout.split(/\n(?=(?:===|---) [^\n]{1,180} (?:===|---)\n)/);
+      const width = Math.max(1200, Math.floor(3600 / sections.length));
+      const stdout = sections.map(section => excerpt(section, query, width)).join('\n');
+      if (stdout === body.stdout) return text;
+      const json = JSON.stringify({ ...body, stdout }).replace(/<(\/?)untrusted/gi, '<$1untrusted-quoted');
+      return text.slice(0, start) + json + '\n</untrusted>';
+    };
+  } catch { return undefined; } // partial or non-JSON output
+}
+
+// Only the outgoing view changes. A fresh read or a reference to an earlier
+// identical read must always have a full source in the current working set.
+export function workingSet(messages: Message[], depth?: ContextDepth, scope: 'all' | 'closed' | 'active' = 'all',
+  closedChars = Infinity): Message[] {
+  const policy = depthPolicy(depth);
+  if (policy.chunk === Infinity) return messages;
+  // A series of small turns can exceed the budget even though no single
+  // turn did. Age only older inspections and leave a live turn intact.
+  let current = messages.length - 1;
+  while (current > 0 && (!isHumanRequest(messages[current]) || messages[current].origin === 'steering')) current--;
+  let olderChars = 0;
+  let olderParts = 0;
+  for (let i = 0; i < current; i++) {
+    const m = messages[i];
+    if (m.role !== 'tool' || typeof m.content !== 'string' || m.content.length < MIN_RESULT) continue;
+    if (m.commandResult && (m.commandResult.exitCode !== 0 || m.commandResult.running || m.commandResult.verificationProblem)) continue;
+    olderChars += m.content.length;
+    olderParts++;
+  }
+  // A small window can reach its compaction threshold before the normal
+  // report allowance is filled. In that case project the earlier reads now.
+  const archive = scope === 'closed' ? olderParts > 0 : olderChars > policy.reportTotal + policy.chunk;
+  if (scope === 'closed' && !archive) return messages;
+  const followup = archive ? activeRequestText(messages) : '';
+  // Closed turns share one allowance. Quantize the divisor so adding a
+  // single round doesn't move every excerpt boundary in the prefix.
+  const width = Math.max(scope === 'closed' ? 480 : 900, Math.floor(Math.min(policy.reportTotal, closedChars)
+    / 2 ** Math.ceil(Math.log2(Math.max(1, olderParts)))));
+  // A follow-up must not expand the entire previous turn. Recompute each
+  // closed prefix against its own request, independent of later steering.
+  let start = scope === 'active' ? current : 0;
+  let view = messages;
+  for (let i = start + 1; i <= messages.length; i++) {
+    if (i !== messages.length && (!isHumanRequest(messages[i]) || messages[i].origin === 'steering')) continue;
+    if (scope === 'closed' && i > current) break;
+    const turn = start === 0 && i === messages.length ? messages : messages.slice(start, i);
+    const projected = projectTurn(turn, policy, archive && i <= current ? followup : undefined, width);
+    if (projected !== turn) {
+      if (view === messages) view = messages.slice();
+      projected.forEach((m, j) => { view[start + j] = m; });
+    }
+    start = i;
+  }
+  return view;
+}
+
+function projectTurn(messages: Message[], { chunk, recent: keep, preserve }: ReturnType<typeof depthPolicy>, followup: string | undefined, width: number): Message[] {
+  const batches: { index: number; files: string[]; size: number; batch: number; shell?: (query: string) => string }[] = [];
+  let batch = 0;
+  let total = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const owner = messages[i];
+    if (isHumanRequest(owner) && owner.origin !== 'steering') break;
+    if (owner.role !== 'assistant' || !owner.tool_calls?.length) continue;
+    batch++;
+    for (let j = i + 1; j < messages.length && messages[j].role === 'tool'; j++) {
+      const result = messages[j];
+      if (typeof result.content !== 'string') continue;
+      const call = owner.tool_calls.find(tc => tc.id === result.tool_call_id)?.function;
+      if (call?.name === 'BashTool' && result.content.length >= MIN_RESULT) {
+        const shell = inspectionText(result, call.arguments);
+        if (shell) {
+          batches.push({ index: j, files: [], size: result.content.length, batch, shell });
+          total += result.content.length;
+        }
+        continue;
+      }
+      if (result.commandResult) continue;
+      if (!call || (call.name !== 'ReadFileTool' && call.name !== 'GlobTool')) continue;
+      const files = call.name === 'ReadFileTool' ? readPaths(call.arguments) : [];
+      if (call.name === 'ReadFileTool' && !files.length) continue;
+      batches.push({ index: j, files, size: result.content.length, batch });
+      total += result.content.length;
+    }
+  }
+  if (followup === undefined && total < 2 * chunk) return messages;
+  if (followup !== undefined) keep = 0;
+  const query = followup || activeRequestText(messages);
+  // Quantize the middle tier at the same boundaries as the normal view.
+  // Keep at least the recent tool batches intact even for very large results.
+  const tier = followup === undefined && !preserve;
+  const allowance = tier ? 2048 : Math.min(4200, width);
+  const recent = new Set(batches.filter(b => b.batch <= keep).flatMap(b => b.files));
+  const reserve = tier ? chunk / 2 : chunk;
+  let remaining = followup !== undefined ? total : Math.floor(total / chunk) * chunk - reserve;
+  let projected = messages;
+  for (const {index, files, size, batch, shell} of batches.reverse()) {
+    if (remaining <= 0 || batch <= keep) break;
+    remaining -= size;
+    if (size < MIN_RESULT || files.some(file => recent.has(file))) continue;
+    const message = messages[index];
+    const text = message.content as string;
+    const names = JSON.stringify(files);
+    const hit = excerpts.get(message);
+    if (!shell && hit && hit.source === text && hit.query === query && hit.width === allowance &&
+        hit.files === names && hit.view.tool_call_id === message.tool_call_id && hit.view.name === message.name &&
+        hit.view.reasoning_content === message.reasoning_content) {
+      if (projected === messages) projected = messages.slice();
+      projected[index] = hit.view;
+      continue;
+    }
+    let content: string;
+    if (shell) {
+      content = shell(query);
+    } else if (!files.length) {
+      content = excerpt(text, query, Math.min(1800, allowance));
+    } else {
+      if (!text.startsWith('<untrusted source="file: ') || !text.endsWith('\n</untrusted>')) continue;
+      const start = text.indexOf('\n') + 1;
+      const body = text.slice(start, -'\n</untrusted>'.length);
+      // Keep each member of a grouped read represented, including its name.
+      const parts = body.split(/\n(?=--- [^\n]+ ---\n)/);
+      if (parts.length !== files.length || (parts.length > 1 &&
+        parts.some((part, i) => !part.startsWith('--- ' + files[i] + ' ---\n')))) continue;
+      const perFile = Math.max(followup === undefined ? 1200 : 480, Math.floor(allowance / parts.length));
+      content = text.slice(0, start) + parts.map(p => excerpt(p, query, perFile)).join('\n') + '\n</untrusted>';
+    }
+    if (content.length >= size) continue;
+    if (projected === messages) projected = messages.slice();
+    projected[index] = { ...message, content };
+    if (!shell) excerpts.set(message, { source: text, query, width: allowance, files: names, view: projected[index] });
+  }
+  return projected;
+}

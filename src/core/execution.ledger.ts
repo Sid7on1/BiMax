@@ -64,6 +64,7 @@ export interface ReconstructedTask {
   retries: number;
   lastCheckpoint?: Record<string, unknown>;
   failureReason?: string;
+  failureOutput?: string;
   /** True when the ledger holds enough to re-create the work (command + cwd for shell tasks). */
   resumable: boolean;
 }
@@ -167,7 +168,10 @@ export class ExecutionLedger {
       t.updatedAt = r.ts;
       if (r.type === 'transition' && r.state) {
         t.state = r.state;
-        if (r.state === 'failed' || r.state === 'failed-resumable') t.failureReason = r.reason;
+        if (r.state === 'failed' || r.state === 'failed-resumable') {
+          t.failureReason = r.reason;
+          if (typeof r.data?.failureOutput === 'string') t.failureOutput = r.data.failureOutput;
+        }
       } else if (r.type === 'checkpoint') {
         t.lastCheckpoint = r.data;
       } else if (r.type === 'retry') {

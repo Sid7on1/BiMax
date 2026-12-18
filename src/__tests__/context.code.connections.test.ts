@@ -73,6 +73,36 @@ test('relative imports resolve to indexed files in every form; packages and unkn
     return { root, storePath, index };
   };
 
+  test('returns the matching lines, with the same exact range for edits', async () => {
+    const { root, index } = await build('late-match');
+    const lines = Array.from({ length: 65 }, (_, i) => '  // filler ' + i);
+    lines[51] = '  return emitReceiptForInvoice();';
+    fs.writeFileSync(path.join(root, 'late.ts'), lines.join('\n'));
+    await index.sync();
+    const excerpts: Array<{ text: string; firstLine?: number }> = [];
+    const text = String(await createCodeSearchTool(governor, index).execute(
+      { query: 'emitReceiptForInvoice', limit: 1 },
+      { cwd: root, reportEditEvidence: (entry: { text: string }) => excerpts.push(entry) }));
+    expect(text).toContain('late.ts:49-60');
+    expect(text).toContain(lines[51]);
+    expect(excerpts).toHaveLength(1);
+    expect(excerpts[0]).toMatchObject({ firstLine: 49, text: lines.slice(48, 60).join('\n') });
+    expect(text).toContain(excerpts[0].text);
+  });
+
+  test('a natural query surfaces the working line ahead of a matching filename', async () => {
+    const { root, index } = await build('inflected');
+    const lines = Array.from({ length: 65 }, (_, i) => '  // filler ' + i);
+    lines[51] = '  return reconcilePayment();';
+    fs.writeFileSync(path.join(root, 'account.ts'), lines.join('\n'));
+    fs.writeFileSync(path.join(root, 'reconciled.payments.ts'), 'const count = 2;');
+    await index.sync();
+    const text = String(await createCodeSearchTool(governor, index).execute(
+      { query: 'reconciled payments', limit: 1 }, { cwd: root }));
+    expect(text).toContain('account.ts:49-60');
+    expect(text).toContain(lines[51]);
+  });
+
   test('results come with the files they import and the files importing them, within two hops', async () => {
     const { root, index } = await build('connections');
     const text = String(await createCodeSearchTool(governor, index).execute({ query: 'CancellationToken cancel', limit: 1 }, { cwd: root }));

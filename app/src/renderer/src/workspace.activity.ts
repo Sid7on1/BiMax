@@ -25,6 +25,16 @@ export function workspaceRuns(threads: readonly ThreadSummary[]): WorkspaceRun[]
     }).sort((a, b) => Number(b.action === 'approval') - Number(a.action === 'approval') || b.thread.updatedAt - a.thread.updatedAt);
 }
 
+// Welcome has one primary action. Keep the workspace and chat ordering independent.
+export function welcomePriority(runs: readonly WorkspaceRun[]): WorkspaceRun | undefined {
+  return runs.find(run => run.action === 'approval')
+    ?? runs.find(run => run.action === 'resume')
+    ?? runs.find(run => run.action === 'review' && run.group === 'attention')
+    ?? runs.find(run => run.action === 'review' && run.thread.check === 'failed')
+    ?? runs.find(run => run.group === 'active')
+    ?? runs.find(run => run.group === 'attention');
+}
+
 export function workspaceResumeTarget(thread: Pick<ThreadSummary, 'lastInputId'>, run: { id: string; canResume: boolean } | null): string | undefined {
   return run?.canResume && run.id === thread.lastInputId ? run.id : undefined;
 }

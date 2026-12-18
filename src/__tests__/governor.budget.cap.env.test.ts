@@ -64,8 +64,8 @@ describe('daily spend cap', () => {
       await budget.releaseReservation(0.25);
       await expect(budget.executeWithBudget(0.25, async () => ({ actualCostUsd: 0.2, result: 'ok' })))
         .resolves.toBe('ok');
-      const recorded = JSON.parse(readFileSync(path.join(directory, '.breakglass', 'credits', 'spend.json'), 'utf8'));
-      expect(recorded.spend).toBe(0.2);
+      const recorded = JSON.parse(readFileSync(path.join(directory, '.breakglass', 'credits', 'provider-spend.json'), 'utf8'));
+      expect(recorded.total).toBe(0.2);
 
       process.env.MAX_DAILY_SPEND = '0.3';
       await budget.checkVeto(0.05);

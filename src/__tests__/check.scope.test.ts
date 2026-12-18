@@ -157,3 +157,33 @@ test('quoted names are compared only with the matching complete source revision'
   expect(collect(text.slice(0,-1))).toBeUndefined();
   expect(collect(text + ' // RangeError')).toBeUndefined();
 });
+
+test('static CommonJS forwarding tracks the suite and refuses external changes or ambiguous launches', async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'forward-')));
+  const save = (file: string, text: string) => writeFileSync(path.join(root, file), text);
+  const command = 'node verify.cjs';
+  const args = "(process.execPath, ['--test', '--test-reporter=spec', 'unit.cjs'], {stdio:'inherit'})";
+  const requireChild = "require('node:child_process')";
+  try {
+    save('unit.cjs', "require('./math.cjs')");
+    save('math.cjs', 'module.exports = 1');
+    for (const prefix of [requireChild + '.spawnSync', 'const {spawnSync: run} = ' + requireChild + '; run']) {
+      save('verify.cjs', prefix + args);
+      const cache = new FailedVerificationCache();
+      const first = (await cache.inspect(command, root))!;
+      await first.beforeLaunch();
+      expect(first.observedInputs?.()?.get(path.join(root, 'unit.cjs'))?.entry).toBe(true);
+      first.record(1, 'failed');
+      save('unit.cjs', "require('./math.cjs'); // outside edit");
+      expect((await cache.inspect(command, root))?.refusal).toBeDefined();
+      save('unit.cjs', "require('./math.cjs')");
+    }
+    for (const suffix of [args.replace("'unit.cjs'", 'process.argv[2]'), args.replace("stdio:'inherit'", 'shell:true'),
+      args.replace('process.execPath', "'other'"), args + '; extra()']) {
+      save('verify.cjs', requireChild + '.spawnSync' + suffix);
+      const attempt = (await new FailedVerificationCache().inspect(command, root))!;
+      await attempt.beforeLaunch();
+      expect(attempt.observedInputs?.()).toBeUndefined();
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

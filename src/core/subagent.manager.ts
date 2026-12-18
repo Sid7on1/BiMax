@@ -2,17 +2,23 @@ import { activeRunBudget } from './run.budget';
 import { activeTokenRun } from './token.usage';
 import { Worker } from 'worker_threads';
 import * as path from 'path';
-import { existsSync } from 'fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { stateDir } from '../utils/state.dir';
+import { FileClaims } from './file.claims';
+import { reconcileWorker, recordWorker, retireWorker, workerMarker } from './worker.recovery';
+import { existsSync, rmSync } from 'fs';
 import { Logger } from '../utils/logger';
+import { workerApprovals } from './worker.approval';
 import { engineEvents } from '../engine/events';
 import { FLOOR_ENV } from '../sandbox/exec.sandbox';
 import { globalSubAgentBlackboard } from './subagent.blackboard';
 import { getTracer } from '../telemetry/trace';
-import { createWorktree, inspectWorktreeChanges, settleWorktree, validateWorktree, worktreeChangedPaths, WorktreeInfo } from './worktree.manager';
-import { saveCheckpoint, CheckpointedAgent } from './agent.checkpoint';
+import { createWorktree, snapshotWorktree, settleWorktree, validateWorktree, WorktreeInfo, type WorktreeSnapshot } from './worktree.manager';
+
 import { journalSubagent } from './subagent.journal';
 import {
   resolveCapacityContext,
+  runtimeConcurrentSubagentLimit,
   SubAgentCapacityCoordinator,
   SubAgentCapacityLease,
 } from './subagent.capacity';
@@ -36,6 +42,7 @@ interface WorkerHandle {
   on(event: 'message' | 'error' | 'exit', listener: (arg: any) => void): void;
   terminate(): void | Promise<number>;
   shareContext?(context: string): void;
+  postMessage?(message: unknown): void;
 }
 
 export interface SubAgentConfig {
@@ -48,6 +55,7 @@ export interface SubAgentConfig {
   /** Frozen, host-admitted bot assignment; absent for ordinary sub-agent workers. */
   botRun?: import('../bots/worker.policy').BotAssignment;
   runBudget?: SharedArrayBuffer;
+  workerDeadline?: number;
   tokenRunId?: string;
   agentType: string;
   prompt: string;
@@ -56,6 +64,7 @@ export interface SubAgentConfig {
   // What this agent is responsible for (paths/globs/topic) — its claim on the blackboard, used to
   // detect overlap with sibling agents and to show coverage in /subagents and the TUI panel.
   scope?: string;
+  dependencies?: string[];
   // Model this sub-agent runs on. Unset = inherit the parent's configured model. Set per-spawn
   // (SpawnSubagentTool's `model` arg) or globally (config.subagentModel).
   model?: string;
@@ -78,6 +87,7 @@ export interface SubAgentConfig {
   /** Outcome session owning the assignment, so a late result cannot settle a different thread. */
   outcomeSessionId?: string;
   /** Shared cross-process capacity context inherited by nested workers and worktrees. */
+  workerLimit?: number;
   capacityPath?: string;
   capacityRunId?: string;
   capacityLeaseId?: string;
@@ -128,6 +138,7 @@ function translateSentinels(stdout: NodeJS.ReadableStream, emitter: import('even
 }
 
 export class SubAgentManager {
+  private stopping = new Set<string>();
   private activeWorkers = new Map<string, WorkerHandle>();
   private upstreamContext = '';
   private sentContexts = new Map<string, string>();
@@ -214,11 +225,15 @@ export class SubAgentManager {
     });
     const emitter = new EventEmitter();
     translateSentinels(worker.stdout, emitter);
+    worker.on('message', message => {
+      if (message?.type === 'worker_approval') emitter.emit('message', message);
+    });
     worker.on('error', (e: Error) => emitter.emit('error', e));
     worker.on('exit', (code: number) => emitter.emit('exit', code ?? 0));
     return {
       on: (ev, fn) => { emitter.on(ev, fn); },
-      terminate: () => { void worker.terminate().catch(() => undefined); },
+      terminate: () => worker.terminate(),
+      postMessage: message => worker.postMessage(message),
       shareContext: context => worker.postMessage({ type: 'peer_context', context }),
     };
   }
@@ -270,11 +285,11 @@ export class SubAgentManager {
       if (!team) continue;
       const snapshot = peerContext(claims, team.id, id, this.upstreamContext);
       if (this.sentContexts.get(id) === snapshot) continue;
-      this.sentContexts.set(id, snapshot);
       try {
         if (worker.shareContext) worker.shareContext(snapshot);
         else (worker as Worker).postMessage({ type: 'peer_context', context: snapshot });
-      } catch { /* The worker may already be exiting. */ }
+        this.sentContexts.set(id, snapshot);
+      } catch { /* A later board refresh can retry if this worker is still active. */ }
     }
   }
 
@@ -282,19 +297,26 @@ export class SubAgentManager {
    * Snapshot the blackboard onto the event bus (so the /subagents view + TUI panel stay live)
    * AND checkpoint the agent tree to disk (so a crashed parent's swarm is recoverable).
    */
-  private emitBoard(): void {
+  private emitBoard(changed?: string): void {
     try { engineEvents.emit('subagent_update', globalSubAgentBlackboard.all()); } catch { /* best-effort */ }
-    try {
-      const agents: CheckpointedAgent[] = globalSubAgentBlackboard.all()
-        .filter(c => this.spawnConfigs.has(c.taskId))
-        .map(c => ({ claim: c, config: this.spawnConfigs.get(c.taskId)! }));
-      saveCheckpoint(agents);
-    } catch { /* best-effort */ }
+    for (const claim of globalSubAgentBlackboard.active()) {
+      if (claim.taskId!==changed) continue;
+      const config=this.spawnConfigs.get(claim.taskId);
+      if (!config || config.botRun) continue;
+      try { recordWorker({claim,config}); }
+      catch { Logger.warn('[SubAgentManager] Could not refresh the worker checkpoint.'); }
+    }
     this.shareTeamContext();
   }
 
-  public spawnWorker(taskId: string, config: SubAgentConfig): Promise<SubAgentResultEnvelope> {
+  public spawnWorker(taskId: string, config: SubAgentConfig, signal?: AbortSignal): Promise<SubAgentResultEnvelope> {
     return new Promise((resolve, reject) => {
+      signal?.throwIfAborted();
+      if (this.spawnConfigs.has(taskId)) throw new Error('Assignment already running.');
+      const assignment = createHash('sha256').update(config.prompt.trim().replace(/\s+/g,' ')).digest('hex');
+      if (config.team && globalSubAgentBlackboard.overlapping(config.scope || '(unscoped)').some(c =>
+          c.taskId !== taskId && c.teamId===config.team?.id && c.assignment===assignment))
+        throw new Error('An overlapping worker is already handling this assignment.');
       Logger.info(`[SubAgentManager] Spawning worker for task ${taskId} (Agent: ${config.agentType})`);
 
       // WS2.1 — lifecycle instrumentation. All timestamps are parent-side (message arrival),
@@ -311,10 +333,7 @@ export class SubAgentManager {
       const journalSettled = (outcome: 'done' | 'failed' | 'timeout') =>
         journalSubagent({ taskId, phase: 'settled', outcome, ms: Date.now() - t0, toolCalls: toolCallCount });
 
-      // Worktree isolation: give the agent its own checkout + branch BEFORE the config is frozen
-      // into workerData. Creation failing (not a git repo, git missing) falls back to running
-      // unisolated — the pre-worktree behavior — never a spawn failure. A floored episode is
-      // re-floored to the worktree so the OS sandbox confines it to its own copy.
+      // Requested isolation is mandatory, including on recovery.
       const capacityRootCwd = config.recoveryWorktree?.repoRoot || config.cwd;
       if (!config.botRun && !config.sandboxFloorRoot) {
         config = { ...config, projectMemoryRoot: config.projectMemoryRoot || capacityRootCwd };
@@ -322,7 +341,7 @@ export class SubAgentManager {
       let worktree: WorktreeInfo | null = null;
       if (config.isolation === 'worktree') {
         if (config.recoveryWorktree) {
-          if (!validateWorktree(config.recoveryWorktree)) {
+          if (!validateWorktree(config.recoveryWorktree) || config.cwd!==config.recoveryWorktree.path) {
             reject(new Error(`Checkpointed worktree for ${taskId} is missing or no longer matches its recorded branch; refusing to discard interrupted work.`));
             return;
           }
@@ -335,7 +354,7 @@ export class SubAgentManager {
         } else {
           worktree = createWorktree(config.cwd, taskId);
         }
-        if (!worktree && config.isolationRequired) {
+        if (!worktree) {
           reject(new Error(`Required worktree isolation could not be created for ${taskId}.`));
           return;
         }
@@ -349,7 +368,10 @@ export class SubAgentManager {
         }
       }
       const capacityContext = resolveCapacityContext(capacityRootCwd, config.capacityPath, config.capacityRunId);
-      const capacity = new SubAgentCapacityCoordinator(capacityContext.path);
+      const hostLimit = runtimeConcurrentSubagentLimit();
+      const selected = config.workerLimit ?? hostLimit;
+      const limit = Number.isInteger(selected) ? Math.max(1, Math.min(hostLimit, selected)) : hostLimit;
+      const capacity = new SubAgentCapacityCoordinator(capacityContext.path, limit);
       let capacityLease: SubAgentCapacityLease;
       try {
         capacityLease = capacity.acquire({
@@ -364,7 +386,7 @@ export class SubAgentManager {
           capacityLeaseId: capacityLease.id,
         };
       } catch (error: any) {
-        const note = worktree ? settleWorktree(worktree).note : '';
+        const note = worktree && !config.recoveryOf ? settleWorktree(worktree).note : '';
         reject(new Error(`${error?.message || String(error)}${note ? `\n\n${note}` : ''}`));
         return;
       }
@@ -392,6 +414,7 @@ export class SubAgentManager {
         const owned = (config.scope || '').split(/[\s,;]+/)
           .map(value => value.trim().replace(/^\.\//, '').replace(/\/+$/, ''))
           .filter(Boolean);
+        if (owned.some(s=>s==='*'||s==='.'||s.toLowerCase()==='repo')) return [];
         if (owned.length === 0) return changed;
         return changed.filter(file => !owned.some(scope => file === scope || file.startsWith(`${scope}/`)));
       };
@@ -399,6 +422,19 @@ export class SubAgentManager {
       globalSubAgentBlackboard.prune();
       globalSubAgentBlackboard.register(taskId, config.agentType, config.scope || '', config.prompt, config.outcomeTaskId, config.team?.id);
       const { preferredKeyId: _inheritedKey, ...checkpointConfig } = config;
+      const claim=globalSubAgentBlackboard.active().find(c=>c.taskId===taskId)!;
+      claim.assignment=assignment;
+      claim.dependencies=config.dependencies?.slice(0,12).map(id=>id.slice(0,80));
+      try {
+        if (!config.botRun) recordWorker({claim,config:checkpointConfig});
+        if (config.recoveryOf) retireWorker(config.recoveryOf);
+      } catch (error) {
+        globalSubAgentBlackboard.markFailed(taskId,'Worker checkpoint unavailable. No worker started.');
+        releaseCapacity();
+        if (!config.recoveryOf) settleIsolation();
+        reject(error);
+        return;
+      }
       this.spawnConfigs.set(taskId, checkpointConfig);
       this.emitBoard();
 
@@ -419,61 +455,76 @@ export class SubAgentManager {
       });
 
       config.runBudget = activeRunBudget();
+      config.workerDeadline = Date.now() + this.workerTimeoutMs;
       config.tokenRunId = activeTokenRun();
       const preferredKeyId = this.preferredKey(config);
       config = { ...config, preferredKeyId };
+      const owner=randomUUID();
+      const marker=workerMarker(taskId);
+      const state = worktree ? path.join(path.dirname(marker),'state',owner) : process.env.BIMAX_STATE_DIR;
       const workerOpts = {
         workerData: config,
-        // Floored episodes get their own env copy with the floor flag — thread-scoped, so the
-        // parent session and sibling workers are unaffected.
-        ...(config.sandboxFloorRoot
-          ? { env: { ...process.env, [FLOOR_ENV]: config.sandboxFloorRoot } }
-          : {}),
+        env: {
+          ...process.env,
+          BIMAX_WORKER_MEMORY_FILE:worktree && !config.botRun && !config.sandboxFloorRoot
+            ? process.env.BIMAX_WORKER_MEMORY_FILE || path.join(stateDir('.breakglass', config.projectMemoryRoot),'memory','vectors.json') : '',
+          BIMAX_WRITE_OWNER:owner,
+          BIMAX_WRITE_MARKER:config.botRun ? '' : marker,
+          BIMAX_WORKER_ISOLATED:worktree ? '1' : '',
+          ...(worktree ? { BIMAX_THREAD_ROOT:worktree.path, WORKSPACE_ROOT:worktree.path,
+            BIMAX_CWD:worktree.path, BIMAX_STATE_DIR:state } : {}),
+          ...(config.sandboxFloorRoot ? { [FLOOR_ENV]:config.sandboxFloorRoot } : {}),
+        },
+      };
+      const checkpointFailure = (error:string) => {
+        if (config.botRun) return;
+        const agent={claim:{...claim,status:'failed' as const,error,endedAt:Date.now()},config:checkpointConfig};
+        try {
+          const interruption=reconcileWorker(agent,true);
+          if (worktree || interruption.uncertain || interruption.finding) recordWorker({...agent,interruption});
+          else retireWorker(taskId);
+        } catch { Logger.warn('[SubAgentManager] Interrupted worker checkpoint retained.'); }
       };
       let worker: WorkerHandle;
       try {
         worker = this.createHandle(taskId, config, workerOpts);
       } catch (error) {
-        globalSubAgentBlackboard.markFailed(taskId, error instanceof Error ? error.message : String(error));
+        checkpointFailure(error instanceof Error ? error.message : String(error));
+        globalSubAgentBlackboard.markFailed(taskId,error instanceof Error ? error.message : String(error));
         this.spawnConfigs.delete(taskId);
         this.emitBoard();
-        settleIsolation();
         releaseCapacity();
         reject(error);
         return;
       }
 
       this.activeWorkers.set(taskId, worker);
+      const approvals = workerApprovals(config, decision => {
+        if (this.activeWorkers.get(taskId) === worker) worker.postMessage?.(decision);
+      });
       if (preferredKeyId) this.preferredKeys.set(taskId, preferredKeyId);
       this.shareTeamContext();
 
       // Watchdog: terminate and reject if the worker produces no result in time. Cleared
       // the moment the promise settles so a healthy worker never trips it.
       let settled = false;
-      const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        Logger.error(`[SubAgentManager] Worker for task ${taskId} timed out after ${this.workerTimeoutMs}ms. Terminating.`);
-        this.activeWorkers.delete(taskId);
-        this.sentContexts.delete(taskId);
-        this.preferredKeys.delete(taskId);
-        Promise.resolve(worker.terminate()).catch(() => { /* TTL reclaims the lease */ }).finally(releaseCapacity);
-        // Settle the board too — a timed-out agent must not linger as 'running' (it would show
-        // forever in /subagents AND look crash-recoverable to the checkpoint).
-        globalSubAgentBlackboard.markFailed(taskId, `timed out after ${this.workerTimeoutMs}ms`);
-        this.spawnConfigs.delete(taskId);
-        this.emitBoard();
-        span.end('error', `timed out after ${this.workerTimeoutMs}ms`);
-        journalSettled('timeout');
-        const note = settleIsolation();
-        if (note) Logger.warn(`[SubAgentManager] ${taskId} timed out but left changes: ${note}`);
-        reject(new Error(`Worker for task ${taskId} timed out after ${this.workerTimeoutMs}ms`));
-      }, this.workerTimeoutMs);
+      let stoppedReason: string | undefined;
+      const stop = (reason:string) => {
+        if (settled || stoppedReason) return;
+        stoppedReason=reason;
+        approvals.close();
+        this.killWorker(taskId);
+      };
+      const cancel = () => stop('Sub-agent stopped with the parent turn.');
+      const timeout = `Worker for task ${taskId} timed out after ${this.workerTimeoutMs}ms`;
+      const timer = setTimeout(() => stop(timeout),this.workerTimeoutMs);
 
       const finalize = (fn: () => void) => {
         if (settled) return;
         settled = true;
+        approvals.close();
         clearTimeout(timer);
+        signal?.removeEventListener('abort', cancel);
         this.activeWorkers.delete(taskId);
         this.sentContexts.delete(taskId);
         this.preferredKeys.delete(taskId);
@@ -485,11 +536,15 @@ export class SubAgentManager {
         // Post-settlement guard: after a timeout (or any earlier terminal event) a late
         // success/error message must NOT re-write the board — it would flip a timed-out agent to
         // "done" or overwrite the real failure reason and fire a spurious board refresh.
-        if (settled) return;
+        if (settled || stoppedReason || this.stopping.has(taskId) || signal?.aborted) return;
+        if (message.type === 'worker_approval') {
+          if (this.activeWorkers.get(taskId) === worker) approvals.receive(message);
+          return;
+        }
         if (message.type === 'memory_note') {
           if (config.team && typeof message.note === 'string') {
             globalSubAgentBlackboard.setMemoryNote(taskId, teamText(message.note, 320));
-            this.shareTeamContext();
+            this.emitBoard(taskId);
           }
           return;
         }
@@ -501,7 +556,7 @@ export class SubAgentManager {
             // subprocesses: otherwise parent/child PIDs would race in the shared lease record.
             clearInterval(heartbeat);
             globalSubAgentBlackboard.setPhase(taskId, 'working');
-            this.emitBoard();
+            this.emitBoard(taskId);
             journalSubagent({ taskId, phase: 'ready', ms: Date.now() - t0 });
           }
           return;
@@ -509,30 +564,32 @@ export class SubAgentManager {
         journalFirstEvent(); // first substantive message — log, tool event, or immediate result
         if (message.type === 'success') {
           let changed: string[];
+          let snapshot: WorktreeSnapshot | undefined;
           try {
-            changed = worktree
-              ? (config.outcomeTaskId ? inspectWorktreeChanges(worktree) : worktreeChangedPaths(worktree))
-              : [];
+            snapshot = worktree ? snapshotWorktree(worktree) : undefined;
+            changed = snapshot?.files.map(f=>f.path) ?? [];
           } catch (error: any) {
             const detail = `Could not inspect coordinated worktree changes: ${error?.message || error}`;
-            globalSubAgentBlackboard.markFailed(taskId, detail);
+            checkpointFailure(detail);
+            globalSubAgentBlackboard.markFailed(taskId,detail);
             this.spawnConfigs.delete(taskId);
-            this.emitBoard();
+            this.emitBoard(taskId);
             span.end('error', detail);
             journalSettled('failed');
-            const note = settleIsolation();
+            const note = worktree ? 'Checkout retained for review at '+worktree.path : '';
             finalize(() => reject(new Error(`${detail}${note ? `\n\n${note}` : ''}`)));
             return;
           }
           const outside = outsideOwnedScope(changed);
           if (outside.length > 0) {
             const error = `Assignment changed files outside owned scope ${config.scope}: ${outside.join(', ')}`;
-            globalSubAgentBlackboard.markFailed(taskId, error);
+            checkpointFailure(error);
+            globalSubAgentBlackboard.markFailed(taskId,error);
             this.spawnConfigs.delete(taskId);
-            this.emitBoard();
+            this.emitBoard(taskId);
             span.end('error', error);
             journalSettled('failed');
-            const note = settleIsolation();
+            const note = worktree ? 'Checkout retained for review at '+worktree.path : '';
             finalize(() => reject(new Error(`${error}${note ? `\n\n${note}` : ''}`)));
             return;
           }
@@ -555,11 +612,17 @@ export class SubAgentManager {
                 path: worktree.path,
                 branch: worktree.branch,
                 baseCommit: worktree.baseCommit,
+                identity: worktree.identity,
+                parentRef: worktree.parentRef,
+                settled: snapshot,
                 state: 'pending_integration' as const,
               },
             } : {}),
           };
           globalSubAgentBlackboard.markDone(taskId, formatSubAgentResult(result));
+          if (!config.botRun) {
+            try { retireWorker(taskId); } catch { Logger.warn('[SubAgentManager] Could not retire worker checkpoint.'); }
+          }
           this.spawnConfigs.delete(taskId); // settled — no longer crash-recoverable
           this.emitBoard();
           span.end('ok');
@@ -568,25 +631,34 @@ export class SubAgentManager {
           if (note) Logger.info(`[SubAgentManager] ${taskId}: ${note}`);
           finalize(() => resolve(result));
         } else if (message.type === 'error') {
-          globalSubAgentBlackboard.markFailed(taskId, String(message.error));
-          this.spawnConfigs.delete(taskId);
-          this.emitBoard();
-          span.end('error', String(message.error));
-          journalSettled('failed');
-          const note = settleIsolation();
-          if (note) Logger.warn(`[SubAgentManager] ${taskId} failed but left changes: ${note}`);
-          finalize(() => reject(new Error(message.error)));
+          stop(String(message.error || 'Worker stopped without a report.'));
         } else if (message.type === 'log') {
           Logger.info(`[Worker ${taskId}] ${message.content}`);
         } else if (message.type === 'tool_event' && message.call) {
+          // Only explicit public updates. Do not count them as calls or
+          // inject them into another worker's context as a finding.
+          if (message.subtype==='worker_notice') {
+            if (config.team && typeof message.call==='string') {
+              globalSubAgentBlackboard.setNotice(taskId,teamText(message.call,300));
+              this.shareTeamContext();
+            }
+            return;
+          }
+          if (message.subtype === 'worker_progress') {
+            if (typeof message.call === 'string') {
+              globalSubAgentBlackboard.setProgress(taskId, teamText(message.call, 320));
+              this.emitBoard(taskId);
+            }
+            return;
+          }
           if (message.subtype === 'tool_progress') {
             engineEvents.emit('tool_progress', message.call);
             return;
           }
           // T3 — re-emit a sub-agent's tool activity on the main event bus, tagged so the UI nests
           // it under this spawn. Tag-and-forward only; never settles the spawn promise.
-          globalSubAgentBlackboard.incTool(taskId);
           if (message.subtype === 'tool_call') {
+            globalSubAgentBlackboard.incTool(taskId);
             const tool = String(message.call.toolName || '').toLowerCase();
             const input = String(message.call.input || '').toLowerCase();
             const phase = /test|jest|vitest|pytest|cargo test|go test|typecheck|lint/.test(`${tool} ${input}`)
@@ -597,53 +669,52 @@ export class SubAgentManager {
                   ? 'researching'
                   : 'working';
             globalSubAgentBlackboard.setPhase(taskId, phase);
-            this.emitBoard(); // one board refresh per new call, not per result
+            this.emitBoard(taskId); // one board refresh per new call, not per result
             toolCallCount++;
             journalSubagent({ taskId, phase: 'tool_call', tool: message.call.toolName, ms: Date.now() - t0 });
+          }
+          if (config.team && message.subtype==='tool_call_result' && message.call.status==='error') {
+            globalSubAgentBlackboard.setNotice(taskId,teamText('Blocked '+message.call.toolName+': '+message.call.output,240));
+            this.shareTeamContext();
           }
           const call = { ...message.call, parentId: taskId, agentLabel: config.agentType };
           engineEvents.emit(message.subtype === 'tool_call_result' ? 'tool_call_result' : 'tool_call', call);
         }
       });
 
-      worker.on('error', (err) => {
-        if (settled) return; // already resolved/rejected/timed-out — don't clobber the outcome
-        globalSubAgentBlackboard.markFailed(taskId, err?.message || String(err));
+      worker.on('error', err => {
+        if (!settled) stoppedReason ??= err?.message || String(err);
+      });
+      worker.on('exit', (code) => {
+        const stopped=this.stopping.delete(taskId);
+        // Only the exit event proves the isolate can no longer write. Inspect
+        // and release after exit, never while terminate() is still pending.
+        if (existsSync(marker)) {
+          try {
+            const claims=state ? path.join(state,'.bimax','claims.json') : path.join(process.env.BIMAX_THREAD_ROOT || config.cwd,'.bimax','claims.json');
+            if (existsSync(claims)) new FileClaims(path.dirname(path.dirname(claims)),claims).releaseStoppedWorker(owner);
+          } catch { /* Retain rather than release an unverified owner. */ }
+        }
+        if (settled) {
+          // Delete only the scratch state created for this successful isolated
+          // worker. The checkout and private project memory have separate owners.
+          if (state && config.isolation==='worktree' && claim.status==='done') {
+            try { rmSync(state,{recursive:true,force:true}); } catch { /* retain on failure */ }
+          }
+          return;
+        }
+        const detail = stoppedReason || (stopped || signal?.aborted ? 'Sub-agent stopped with the parent turn.'
+          : code===0 ? 'Worker stopped without returning a report.' : 'Worker stopped with exit code '+code);
+        span.end('error',detail);
+        checkpointFailure(detail);
+        globalSubAgentBlackboard.markFailed(taskId,detail);
         this.spawnConfigs.delete(taskId);
         this.emitBoard();
-        span.end('error', err?.message || String(err));
-        settleIsolation();
-        finalize(() => reject(err));
+        journalSettled(detail===timeout ? 'timeout' : 'failed');
+        finalize(()=>reject(new Error(detail)));
       });
-
-      worker.on('exit', (code) => {
-        // A terminate()-driven exit follows every timeout/error/success settle. Bail so it can't
-        // overwrite the recorded reason ("timed out after Nms" → "exited with code 1") or double-emit.
-        if (settled) return;
-        if (code !== 0) {
-          span.end('error', `exit code ${code}`);
-          settleIsolation();
-          // A worker that died without posting an error would otherwise stay 'running' on the
-          // board — settle it so the panel and the crash checkpoint both see the truth.
-          globalSubAgentBlackboard.markFailed(taskId, `worker exited with code ${code}`);
-          this.spawnConfigs.delete(taskId);
-          this.emitBoard();
-          finalize(() => reject(new Error(`Worker stopped with exit code ${code}`)));
-        } else {
-          span.end('ok');
-          const note = settleIsolation();
-          this.spawnConfigs.delete(taskId);
-          // Worker exited cleanly but never posted a 'success' message — settle the
-          // promise so the caller is never left hanging. No-op if already settled.
-          const result: SubAgentResultEnvelope = {
-            version: 1, taskId, outcomeTaskId: config.outcomeTaskId, agentType: config.agentType,
-            report: `Worker exited cleanly with no explicit result.${note ? ` ${note}` : ''}`,
-            claimedScope: config.scope || '', observedChangedFiles: [], startedAt: t0,
-            endedAt: Date.now(), toolCalls: toolCallCount,
-          };
-          finalize(() => resolve(result));
-        }
-      });
+      signal?.addEventListener('abort', cancel, { once: true });
+      if (signal?.aborted) cancel();
     });
   }
 
@@ -654,18 +725,14 @@ export class SubAgentManager {
   public killWorker(taskId: string): void {
     const worker = this.activeWorkers.get(taskId);
     if (worker) {
-      worker.terminate();
-      this.activeWorkers.delete(taskId);
+      this.stopping.add(taskId);
+      void worker.terminate();
       Logger.warn(`[SubAgentManager] Terminated worker for task ${taskId}`);
     }
   }
 
   public killAll(): void {
-    for (const [taskId, worker] of this.activeWorkers) {
-      worker.terminate();
-      Logger.warn(`[SubAgentManager] Terminated worker for task ${taskId}`);
-    }
-    this.activeWorkers.clear();
+    for (const taskId of this.activeWorkers.keys()) this.killWorker(taskId);
   }
 }
 

@@ -23,7 +23,9 @@
 export interface ModelCapabilities {
   /** Anthropic ephemeral prompt caching (`cache_control`). Big cost/latency win on long, stable prefixes. */
   promptCaching: boolean;
-  /** Model emits a structured reasoning channel; we don't need to scrape `<think>` text out of content. */
+  /** Usage can include reasoning even when content streams directly. Independent of effort controls. */
+  reportsReasoningTokens?: boolean;
+  /** Model emits a structured reasoning channel. */
   nativeThinking: boolean;
   /**
    * Model streams chain-of-thought INLINE in the content channel (opener-less `</think>` or
@@ -322,19 +324,13 @@ const RULES: CapabilityRule[] = [
       contextWindow: 128_000,
     },
   },
-  // --- MiniMax (NIM): NOT a reasoning model (confirmed by the user who runs it) — it streams its
-  // answer directly, with no reasoning_content channel and no inline </think>. So inlineReasoning AND
-  // reasoningEffortKnob are FALSE (sending reasoning_effort to a non-reasoning model risks a 400, and
-  // the old inlineReasoning:true buffered the whole answer into one end-of-stream burst). The runtime
-  // reasoning detector (llm.adapter) still auto-handles it correctly if a future variant DOES reason.
+  // MiniMax streams answer text directly. Usage and a separate reasoning
+  // channel are independent of whether content needs a closing tag.
   {
     match: ['minimax'],
     caps: {
       parallelToolCalls: true,
       visionInput: true,
-      // Confirmed non-reasoning on NIM: stream the answer from token 1, never buffer it waiting for a
-      // `</think>` closer that never arrives (that head-of-reply hold is what made minimax feel "very
-      // very slow" — the spinner span with no visible text while the filter sat on the leading chunk).
       plainContent: true,
       // NIM-hosted minimax serves a 128k effective window — not the 1M the model card advertises.
       // The prior 1M made the token-meter bar read ~1% (useless) AND let ContextManager defer
@@ -537,6 +533,9 @@ export function capabilitiesFor(
       break;
     }
   }
+  // NIM M3.1 Flash reports reasoning counts even on tool-only responses.
+  // This does not establish support for reasoning_effort or inline tags.
+  if (provider === 'nvidia' && id.split('/').pop() === 'minimax-m3.1-flash') resolved.reportsReasoningTokens = true;
   return applyOverrides(resolved);
 }
 

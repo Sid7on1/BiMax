@@ -17,7 +17,7 @@
  * ## Why every layer checks, and only the outer layer records
  *
  * One `fetch()` becomes an `https.request`, which becomes a `net.connect`, which becomes a
- * `dns.lookup`. Checking all four is what makes the perimeter airtight — a caller that skips the
+ * `dns.lookup`. Checking each layer provides overlapping JS coverage — a caller that skips the
  * high-level API and opens a socket directly is still caught at the socket. But RECORDING all four
  * would turn one request into four ledger lines and make the headline count ("142 attempts · 0
  * external") meaningless.
@@ -195,6 +195,7 @@ function targetFromRequestArgs(args: unknown[]): string | null {
 /** The destination named by `net.connect` / `tls.connect`, across all three overloads. */
 function targetFromConnectArgs(args: unknown[]): string | null {
   const first = args[0];
+  if (Array.isArray(first)) return targetFromOptions(first[0]);
   if (typeof first === 'number' || (typeof first === 'string' && /^\d+$/.test(first))) {
     const host = typeof args[1] === 'string' ? args[1] : 'localhost';
     return `${host}:${first}`;
@@ -286,6 +287,42 @@ export function installEgressPerimeter(): void {
       function patchedConnect(this: unknown, ...args: unknown[]) {
         const target = targetFromConnectArgs(args);
         if (target) guard(target, 'net.connect');
+        return (original as (...a: unknown[]) => unknown).apply(this, args);
+      });
+  }
+
+  // Direct sockets do not have to go through net.connect. Node also
+  // invokes this method with a normalized [options, callback] tuple.
+  patch(netModule.Socket.prototype as unknown as Record<string, unknown>, 'connect', original =>
+    function patchedSocketConnect(this: unknown, ...args: unknown[]) {
+      const target = targetFromConnectArgs(args);
+      if (target) guard(target, 'net.Socket.connect');
+      return (original as (...a: unknown[]) => unknown).apply(this, args);
+    });
+
+  const http2 = nodeRequire('http2') as typeof import('http2');
+  patch(http2 as unknown as Record<string, unknown>, 'connect', original =>
+    function patchedSession(this: unknown, ...args: unknown[]) {
+      guard(new URL(String(args[0])).origin, 'http2.connect');
+      return (original as (...a: unknown[]) => unknown).apply(this, args);
+    });
+
+  const udp = nodeRequire('dgram') as typeof import('dgram');
+  for (const op of ['connect', 'send', 'sendto']) {
+    patch(udp.Socket.prototype as unknown as Record<string, unknown>, op, original =>
+      function patchedDatagram(this: import('dgram').Socket, ...args: unknown[]) {
+        if (op === 'connect') guard(targetFromConnectArgs(args) ?? 'localhost', 'dgram.connect');
+        else {
+          // Both send signatures end with [port, address, callback].
+          const end = args.length - (typeof args.at(-1) === 'function' ? 1 : 0);
+          const address = args[end - 1];
+          if (end > 1 && typeof address === 'string') guard(address, 'dgram.send');
+          else if (end === 1 || end === 3) {
+            let peer;
+            try { peer = this.remoteAddress(); } catch { /* unconnected socket */ }
+            if (peer) guard(peer.address, 'dgram.send');
+          }
+        }
         return (original as (...a: unknown[]) => unknown).apply(this, args);
       });
   }

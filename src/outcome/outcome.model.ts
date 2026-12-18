@@ -100,6 +100,9 @@ export interface OutcomeAssignmentReceipt {
     path: string;
     branch: string;
     baseCommit: string;
+    identity?: string;
+    parentRef?: string;
+    settled?: import('../core/worktree.manager').WorktreeSnapshot;
   };
 }
 

@@ -156,12 +156,15 @@ function jobFile(checkpoint: string, job: VerificationJob, suffix: string): stri
 }
 
 export async function awaitVerification(
-  checkpoint: string, job: VerificationJob, signal?: AbortSignal, wait = true,
+  checkpoint: string, job: VerificationJob, signal?: AbortSignal, wait = true, helperExited?: () => boolean,
 ): Promise<VerificationExit | null | undefined> {
   const file = jobFile(checkpoint, job, 'json');
   // Wait for this exact receipt only. A missing receipt cannot authorize a new command.
   for (;;) {
     signal?.throwIfAborted();
+    // Snapshot before opening. An exit racing this read always gets one final
+    // receipt lookup. A lost supervisor never counts as a successful check.
+    const finished = helperExited?.();
     try {
       const handle = await fsp.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
       try {
@@ -177,7 +180,7 @@ export async function awaitVerification(
       // Undefined means absent. Invalid or unreadable evidence must not justify a retry.
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return null;
     }
-    if (!wait || Date.now() >= job.deadline) return undefined;
+    if (finished || !wait || Date.now() >= job.deadline) return undefined;
     await delay(100, undefined, { signal });
   }
 }
@@ -290,10 +293,12 @@ export async function runCheckpointVerification(
   });
   const startupFailure = new AbortController();
   child.once('error', error => startupFailure.abort(error));
+  let exited = false;
+  child.once('exit', () => { exited = true; });
   child.unref();
   const cancel = () => { try { cancelVerification(checkpoint, job); } catch { /* the job has a hard deadline */ } };
   options.signal?.addEventListener('abort', cancel, { once: true });
   try {
-    return await awaitVerification(checkpoint, job, AbortSignal.any([startupFailure.signal, ...(options.signal ? [options.signal] : [])]));
+    return await awaitVerification(checkpoint, job, AbortSignal.any([startupFailure.signal, ...(options.signal ? [options.signal] : [])]), true, () => exited);
   } finally { options.signal?.removeEventListener('abort', cancel); }
 }

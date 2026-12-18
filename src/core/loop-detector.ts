@@ -48,7 +48,7 @@ const ERROR_HARD_THRESHOLD = 4;
 
 // Presentation differences in JSON are not evidence of a new operation.
 // Preserve array order and opaque arguments. Never rewrite the dispatched call.
-function canonicalArgs(raw: string): string {
+export function canonicalArgs(raw: string): string {
   try {
     return JSON.stringify(JSON.parse(raw), (_, value) => {
       if (!value || typeof value !== 'object' || Array.isArray(value)) return value;

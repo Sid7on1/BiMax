@@ -18,14 +18,23 @@ const directoryDigest = (entries: Dirent[]) => hash(JSON.stringify(entries.map(e
 const statDigest = (stat: Stats) => hash(JSON.stringify([stat.size, stat.mtimeMs, stat.mode, stat.isFile()]));
 
 /** Bounded actual-byte reads. No mtime cache and no file-sized allocation before the size limit. */
-export async function readEvidenceFile(file: string, signal?: AbortSignal, maxBytes = MAX_FILE_BYTES): Promise<Buffer> {
+export async function readEvidenceFile(file: string, signal?: AbortSignal, maxBytes = MAX_FILE_BYTES,
+  options?: { requireCanonicalPath: boolean }): Promise<Buffer> {
   signal?.throwIfAborted();
   // A FIFO must not hang in open() before we can reject its non-file stat.
-  const handle = await fs.open(file, constants.O_RDONLY | constants.O_NONBLOCK);
+  const handle = await fs.open(file, constants.O_RDONLY | constants.O_NONBLOCK |
+    (options?.requireCanonicalPath ? constants.O_NOFOLLOW : 0));
   try {
     const stat = await handle.stat();
     if (!stat.isFile()) throw new Error('Evidence input is not a regular file');
     if (stat.size > maxBytes) throw new Error('Evidence read byte limit exceeded');
+    if (options?.requireCanonicalPath) {
+      // O_NOFOLLOW covers the final component. Check the parent chain and
+      // bind the opened handle to the file at the canonical name as well.
+      if (await fs.realpath(file) !== file) throw new Error('Source path contains a link');
+      const current = await fs.lstat(file);
+      if (current.dev !== stat.dev || current.ino !== stat.ino) throw new Error('Source path changed during open');
+    }
     const chunks: Buffer[] = [];
     let total = 0;
     for (;;) {

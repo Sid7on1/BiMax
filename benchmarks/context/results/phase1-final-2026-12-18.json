@@ -1,0 +1,1152 @@
+{
+  "model": "minimaxai/minimax-m3.1-flash",
+  "baseline": "e2d0d0c45f9e94496fb13d445c1f31506935e049a665de15c1ce038515e04993",
+  "candidate": "66f3b8ac7280184a2bc740c4e201faf93b29c62827df803403bdbc4c937b66b0",
+  "scope": "Signed macOS app engine workers. Loopback measurements on synthetic source and live NVIDIA MiniMax read-only trials. No GUI timing.",
+  "comparison": {
+    "scope": "Offline scripted repairs, lexical search and synthetic history. Timings include a local stand-in only.",
+    "node": "v24.15.0",
+    "packageLock": "fcdeedc1056de2735907912320556d7e28bb967964a16c133b2469cc84eeef3b",
+    "tools": {
+      "paired-history.cjs": "a15e400ad31f2cbd5608b92e143d67de367fb04d14ac5a3ce2edcaaea295eed6",
+      "retrieval.cjs": "4d8df759aba3f9c6700000382f06c97b4a7e007f2c4151b0c29b7a55fd69a3f6",
+      "compare.cjs": "e3ac93c4c3e2b606055ef13527e7a52e43edb212ca06d28285b1fd8403c1cbd6",
+      "../autonomy/package-repairs.cjs": "048c32b3c8a133c934c44671dd23eace3ca7b8501c6faf885f59e1d63c631087",
+      "../autonomy/run.ts": "9e6785cdf8d5484c81ec96ab51ecbfee5deb529c67ab8759458b81776752e606"
+    },
+    "taskHash": "b1456f1edccf2bf5e70d4e4d20a50634746e33650039e62970773da6f9b165ca",
+    "base": {
+      "sourceHash": "fc271a106a7fd20ae63ba30a4c911371b1e34611462e7186a73453100adf3347",
+      "repairs": {
+        "accepted": 30,
+        "diffHash": "d042938709fd962abe1779a3e1935102febb572b3dab4bf26520f1947cb1e3b0",
+        "calls": 104,
+        "callSequenceHash": "10c0ef72bb760739fa4574e799078c744601b4f56ac72322f452a7df6e0414dc",
+        "exactRepeats": 1,
+        "estimatedInput": 178461,
+        "estimatedOutput": 3923
+      },
+      "context": {
+        "passed": 43,
+        "graded": 43,
+        "measured": 3,
+        "outcomes": "412ef1873c972fbbd88083a77450a69e60ad362f01c2d6b60b50aea1b863228a"
+      },
+      "questions": "f0c28e2122b23a6acd0973e912024a075e55fdc896296ed8b5e0ecdaed9b8630",
+      "searches": [
+        {
+          "phase": "first",
+          "top1": 23,
+          "top3": 38,
+          "top5": 43,
+          "p50Ms": 10.1,
+          "p95Ms": 12.51,
+          "rankingHash": "bf1e4ed63998c06ab78babe8272b0c99e5eee17186a35ba1d8f7cad3bc3cad52",
+          "misses": [
+            "tools/thread.scope.ts",
+            "core/task.registry.ts",
+            "core/subagent.context.ts",
+            "context/continuation.ts",
+            "context/depth.ts",
+            "security/network.consent.ts",
+            "telemetry/perf.ts"
+          ]
+        },
+        {
+          "phase": "repeat",
+          "top1": 23,
+          "top3": 38,
+          "top5": 43,
+          "p50Ms": 9.72,
+          "p95Ms": 11.98,
+          "rankingHash": "bf1e4ed63998c06ab78babe8272b0c99e5eee17186a35ba1d8f7cad3bc3cad52",
+          "misses": [
+            "tools/thread.scope.ts",
+            "core/task.registry.ts",
+            "core/subagent.context.ts",
+            "context/continuation.ts",
+            "context/depth.ts",
+            "security/network.consent.ts",
+            "telemetry/perf.ts"
+          ]
+        }
+      ]
+    },
+    "candidate": {
+      "sourceHash": "a469f04c9bf6edf95fa7e6c855cc1738e12ffaf56fa38553d54809a89a3b20a8",
+      "repairs": {
+        "accepted": 30,
+        "diffHash": "d042938709fd962abe1779a3e1935102febb572b3dab4bf26520f1947cb1e3b0",
+        "calls": 104,
+        "callSequenceHash": "10c0ef72bb760739fa4574e799078c744601b4f56ac72322f452a7df6e0414dc",
+        "exactRepeats": 1,
+        "estimatedInput": 178461,
+        "estimatedOutput": 3923
+      },
+      "context": {
+        "passed": 43,
+        "graded": 43,
+        "measured": 3,
+        "outcomes": "412ef1873c972fbbd88083a77450a69e60ad362f01c2d6b60b50aea1b863228a"
+      },
+      "questions": "f0c28e2122b23a6acd0973e912024a075e55fdc896296ed8b5e0ecdaed9b8630",
+      "searches": [
+        {
+          "phase": "first",
+          "top1": 23,
+          "top3": 38,
+          "top5": 43,
+          "p50Ms": 11.58,
+          "p95Ms": 17.33,
+          "rankingHash": "bf1e4ed63998c06ab78babe8272b0c99e5eee17186a35ba1d8f7cad3bc3cad52",
+          "misses": [
+            "tools/thread.scope.ts",
+            "core/task.registry.ts",
+            "core/subagent.context.ts",
+            "context/continuation.ts",
+            "context/depth.ts",
+            "security/network.consent.ts",
+            "telemetry/perf.ts"
+          ]
+        },
+        {
+          "phase": "repeat",
+          "top1": 23,
+          "top3": 38,
+          "top5": 43,
+          "p50Ms": 13.32,
+          "p95Ms": 18.44,
+          "rankingHash": "bf1e4ed63998c06ab78babe8272b0c99e5eee17186a35ba1d8f7cad3bc3cad52",
+          "misses": [
+            "tools/thread.scope.ts",
+            "core/task.registry.ts",
+            "core/subagent.context.ts",
+            "context/continuation.ts",
+            "context/depth.ts",
+            "security/network.consent.ts",
+            "telemetry/perf.ts"
+          ]
+        }
+      ]
+    },
+    "history": {
+      "fixtureHash": "490ff40dd632da0111e0e65d490044240818cf8b3029dc0290337b07660acce7",
+      "controlPairs": 30,
+      "pairs": 30,
+      "timingVerdict": "no-change",
+      "jointPeakKiB": 274608,
+      "providerUsageCount": 0,
+      "cacheReadTokens": null,
+      "uncachedTokens": null,
+      "baseline": {
+        "accepted": 30,
+        "requests": 60,
+        "estimatedInput": 428517,
+        "bytes": 1339146,
+        "prefixBytes": 667878,
+        "secondRequestSuffixBytes": 3330,
+        "payloadMedianMs": 1.18,
+        "firstTextMedianMs": 10.95,
+        "pairP50Ms": 23.07,
+        "pairP95Ms": 34.61,
+        "peakRssDeltaBytes": 4276224
+      },
+      "candidate": {
+        "accepted": 30,
+        "requests": 60,
+        "estimatedInput": 314175,
+        "bytes": 1004442,
+        "prefixBytes": 500526,
+        "secondRequestSuffixBytes": 3330,
+        "payloadMedianMs": 1.25,
+        "firstTextMedianMs": 11.24,
+        "pairP50Ms": 23.67,
+        "pairP95Ms": 33.56,
+        "peakRssDeltaBytes": 13123584
+      },
+      "byGroup": [
+        {
+          "group": "unique",
+          "pairs": 10,
+          "before": 140148,
+          "after": 140148
+        },
+        {
+          "group": "occasional",
+          "pairs": 10,
+          "before": 141296,
+          "after": 114070
+        },
+        {
+          "group": "frequent",
+          "pairs": 10,
+          "before": 147073,
+          "after": 59957
+        }
+      ]
+    }
+  },
+  "loopback": [
+    {
+      "arm": "baseline",
+      "requested": 12,
+      "group": 1,
+      "ranges": false,
+      "seen": 12,
+      "reads": 12,
+      "returned": 12,
+      "accepted": true,
+      "matchedRequests": 12,
+      "matched": {
+        "estimatedInput": 252493,
+        "bytes": 976617,
+        "suffix": 198993
+      },
+      "full": {
+        "estimatedInput": 284357,
+        "bytes": 1094589,
+        "suffix": 207504
+      }
+    },
+    {
+      "arm": "candidate",
+      "requested": 12,
+      "group": 1,
+      "ranges": false,
+      "seen": 12,
+      "reads": 12,
+      "returned": 12,
+      "accepted": true,
+      "matchedRequests": 12,
+      "matched": {
+        "estimatedInput": 226243,
+        "bytes": 888493,
+        "suffix": 170040
+      },
+      "full": {
+        "estimatedInput": 251661,
+        "bytes": 984807,
+        "suffix": 178551
+      }
+    },
+    {
+      "arm": "baseline",
+      "requested": 18,
+      "group": 1,
+      "ranges": false,
+      "seen": 18,
+      "reads": 18,
+      "returned": 11,
+      "accepted": false,
+      "matchedRequests": 18,
+      "matched": {
+        "estimatedInput": 422393,
+        "bytes": 1615039,
+        "suffix": 346643
+      },
+      "full": {
+        "estimatedInput": 453587,
+        "bytes": 1731562,
+        "suffix": 355154
+      }
+    },
+    {
+      "arm": "candidate",
+      "requested": 18,
+      "group": 1,
+      "ranges": false,
+      "seen": 18,
+      "reads": 18,
+      "returned": 18,
+      "accepted": true,
+      "matchedRequests": 18,
+      "matched": {
+        "estimatedInput": 364239,
+        "bytes": 1418373,
+        "suffix": 285580
+      },
+      "full": {
+        "estimatedInput": 389721,
+        "bytes": 1515364,
+        "suffix": 294091
+      }
+    },
+    {
+      "arm": "baseline",
+      "requested": 24,
+      "group": 1,
+      "ranges": false,
+      "seen": 23,
+      "reads": 23,
+      "returned": 9,
+      "accepted": false,
+      "matchedRequests": 23,
+      "matched": {
+        "estimatedInput": 573883,
+        "bytes": 2182180,
+        "suffix": 464694
+      },
+      "full": {
+        "estimatedInput": 600672,
+        "bytes": 2276248,
+        "suffix": 558761
+      }
+    },
+    {
+      "arm": "candidate",
+      "requested": 24,
+      "group": 1,
+      "ranges": false,
+      "seen": 24,
+      "reads": 24,
+      "returned": 24,
+      "accepted": true,
+      "matchedRequests": 23,
+      "matched": {
+        "estimatedInput": 492887,
+        "bytes": 1907341,
+        "suffix": 369954
+      },
+      "full": {
+        "estimatedInput": 543396,
+        "bytes": 2100069,
+        "suffix": 409708
+      }
+    },
+    {
+      "arm": "baseline",
+      "requested": 30,
+      "group": 1,
+      "ranges": false,
+      "seen": 23,
+      "reads": 23,
+      "returned": 9,
+      "accepted": false,
+      "matchedRequests": 23,
+      "matched": {
+        "estimatedInput": 574619,
+        "bytes": 2183836,
+        "suffix": 464766
+      },
+      "full": {
+        "estimatedInput": 601440,
+        "bytes": 2277976,
+        "suffix": 558905
+      }
+    },
+    {
+      "arm": "candidate",
+      "requested": 30,
+      "group": 1,
+      "ranges": false,
+      "seen": 30,
+      "reads": 30,
+      "returned": 30,
+      "accepted": true,
+      "matchedRequests": 23,
+      "matched": {
+        "estimatedInput": 493623,
+        "bytes": 1908997,
+        "suffix": 370026
+      },
+      "full": {
+        "estimatedInput": 709414,
+        "bytes": 2726915,
+        "suffix": 522953
+      }
+    },
+    {
+      "arm": "baseline",
+      "requested": 36,
+      "group": 1,
+      "ranges": false,
+      "seen": 23,
+      "reads": 23,
+      "returned": 9,
+      "accepted": false,
+      "matchedRequests": 23,
+      "matched": {
+        "estimatedInput": 575309,
+        "bytes": 2185492,
+        "suffix": 464838
+      },
+      "full": {
+        "estimatedInput": 602160,
+        "bytes": 2279704,
+        "suffix": 559049
+      }
+    },
+    {
+      "arm": "candidate",
+      "requested": 36,
+      "group": 1,
+      "ranges": false,
+      "seen": 36,
+      "reads": 36,
+      "returned": 36,
+      "accepted": true,
+      "matchedRequests": 23,
+      "matched": {
+        "estimatedInput": 494359,
+        "bytes": 1910653,
+        "suffix": 370098
+      },
+      "full": {
+        "estimatedInput": 893079,
+        "bytes": 3414275,
+        "suffix": 639913
+      }
+    },
+    {
+      "arm": "baseline",
+      "requested": 48,
+      "group": 1,
+      "ranges": false,
+      "seen": 23,
+      "reads": 23,
+      "returned": 9,
+      "accepted": false,
+      "matchedRequests": 23,
+      "matched": {
+        "estimatedInput": 575930,
+        "bytes": 2187125,
+        "suffix": 464909
+      },
+      "full": {
+        "estimatedInput": 602808,
+        "bytes": 2281408,
+        "suffix": 559191
+      }
+    },
+    {
+      "arm": "candidate",
+      "requested": 48,
+      "group": 1,
+      "ranges": false,
+      "seen": 48,
+      "reads": 48,
+      "returned": 48,
+      "accepted": true,
+      "matchedRequests": 23,
+      "matched": {
+        "estimatedInput": 494888,
+        "bytes": 1912286,
+        "suffix": 370169
+      },
+      "full": {
+        "estimatedInput": 1275479,
+        "bytes": 4845923,
+        "suffix": 855813
+      }
+    },
+    {
+      "arm": "baseline",
+      "requested": 18,
+      "group": 2,
+      "ranges": false,
+      "seen": 16,
+      "reads": 9,
+      "returned": 12,
+      "accepted": false,
+      "matchedRequests": 9,
+      "matched": {
+        "estimatedInput": 180237,
+        "bytes": 709628,
+        "suffix": 212471
+      },
+      "full": {
+        "estimatedInput": 206816,
+        "bytes": 811535,
+        "suffix": 266042
+      }
+    },
+    {
+      "arm": "candidate",
+      "requested": 18,
+      "group": 2,
+      "ranges": false,
+      "seen": 16,
+      "reads": 9,
+      "returned": 16,
+      "accepted": false,
+      "matchedRequests": 9,
+      "matched": {
+        "estimatedInput": 164526,
+        "bytes": 655723,
+        "suffix": 227102
+      },
+      "full": {
+        "estimatedInput": 186558,
+        "bytes": 741806,
+        "suffix": 266697
+      }
+    },
+    {
+      "arm": "baseline",
+      "requested": 18,
+      "group": 2,
+      "ranges": true,
+      "seen": 18,
+      "reads": 9,
+      "returned": 12,
+      "accepted": false,
+      "matchedRequests": 9,
+      "matched": {
+        "estimatedInput": 195832,
+        "bytes": 751544,
+        "suffix": 344032
+      },
+      "full": {
+        "estimatedInput": 222536,
+        "bytes": 851991,
+        "suffix": 395243
+      }
+    },
+    {
+      "arm": "candidate",
+      "requested": 18,
+      "group": 2,
+      "ranges": true,
+      "seen": 18,
+      "reads": 9,
+      "returned": 18,
+      "accepted": true,
+      "matchedRequests": 9,
+      "matched": {
+        "estimatedInput": 186548,
+        "bytes": 720781,
+        "suffix": 328172
+      },
+      "full": {
+        "estimatedInput": 211792,
+        "bytes": 816327,
+        "suffix": 374596
+      }
+    },
+    {
+      "arm": "baseline",
+      "requested": 30,
+      "group": 2,
+      "ranges": true,
+      "seen": 30,
+      "reads": 15,
+      "returned": 12,
+      "accepted": false,
+      "matchedRequests": 15,
+      "matched": {
+        "estimatedInput": 358737,
+        "bytes": 1362874,
+        "suffix": 651455
+      },
+      "full": {
+        "estimatedInput": 386233,
+        "bytes": 1466068,
+        "suffix": 702675
+      }
+    },
+    {
+      "arm": "candidate",
+      "requested": 30,
+      "group": 2,
+      "ranges": true,
+      "seen": 30,
+      "reads": 15,
+      "returned": 30,
+      "accepted": true,
+      "matchedRequests": 15,
+      "matched": {
+        "estimatedInput": 344513,
+        "bytes": 1315207,
+        "suffix": 606210
+      },
+      "full": {
+        "estimatedInput": 372102,
+        "bytes": 1418628,
+        "suffix": 652497
+      }
+    },
+    {
+      "arm": "baseline",
+      "requested": 36,
+      "group": 2,
+      "ranges": true,
+      "seen": 36,
+      "reads": 18,
+      "returned": 12,
+      "accepted": false,
+      "matchedRequests": 18,
+      "matched": {
+        "estimatedInput": 442186,
+        "bytes": 1675041,
+        "suffix": 805177
+      },
+      "full": {
+        "estimatedInput": 470093,
+        "bytes": 1779578,
+        "suffix": 856369
+      }
+    },
+    {
+      "arm": "candidate",
+      "requested": 36,
+      "group": 2,
+      "ranges": true,
+      "seen": 36,
+      "reads": 18,
+      "returned": 36,
+      "accepted": true,
+      "matchedRequests": 18,
+      "matched": {
+        "estimatedInput": 428965,
+        "bytes": 1630693,
+        "suffix": 745100
+      },
+      "full": {
+        "estimatedInput": 457758,
+        "bytes": 1738116,
+        "suffix": 791366
+      }
+    },
+    {
+      "arm": "baseline",
+      "requested": 48,
+      "group": 2,
+      "ranges": true,
+      "seen": 46,
+      "reads": 23,
+      "returned": 12,
+      "accepted": false,
+      "matchedRequests": 23,
+      "matched": {
+        "estimatedInput": 583497,
+        "bytes": 2203709,
+        "suffix": 1061228
+      },
+      "full": {
+        "estimatedInput": 610241,
+        "bytes": 2296988,
+        "suffix": 1154506
+      }
+    },
+    {
+      "arm": "candidate",
+      "requested": 48,
+      "group": 2,
+      "ranges": true,
+      "seen": 48,
+      "reads": 24,
+      "returned": 48,
+      "accepted": true,
+      "matchedRequests": 23,
+      "matched": {
+        "estimatedInput": 577544,
+        "bytes": 2182668,
+        "suffix": 976547
+      },
+      "full": {
+        "estimatedInput": 639490,
+        "bytes": 2412153,
+        "suffix": 1069077
+      }
+    }
+  ],
+  "live": [
+    {
+      "batch": 1,
+      "arm": "baseline",
+      "task": 1,
+      "turns": [
+        {
+          "step": 0,
+          "ms": 91751,
+          "first": 91135,
+          "calls": 4,
+          "failed": 0,
+          "denied": 0,
+          "chars": 71,
+          "exact": true,
+          "untouched": true,
+          "rate": false
+        },
+        {
+          "step": 1,
+          "ms": 1993,
+          "first": 1665,
+          "calls": 0,
+          "failed": 0,
+          "denied": 0,
+          "chars": 17,
+          "exact": true,
+          "untouched": true,
+          "rate": false
+        }
+      ],
+      "requestsWithUsage": 4,
+      "input": 66365,
+      "output": 553,
+      "cached": 14848,
+      "perRequestInput": [
+        4323,
+        18652,
+        21634,
+        21756
+      ]
+    },
+    {
+      "batch": 1,
+      "arm": "candidate",
+      "task": 1,
+      "turns": [
+        {
+          "step": 0,
+          "ms": 94630,
+          "first": 93955,
+          "calls": 4,
+          "failed": 0,
+          "denied": 0,
+          "chars": 71,
+          "exact": true,
+          "untouched": true,
+          "rate": false
+        },
+        {
+          "step": 1,
+          "ms": 1730,
+          "first": 1360,
+          "calls": 0,
+          "failed": 0,
+          "denied": 0,
+          "chars": 17,
+          "exact": true,
+          "untouched": true,
+          "rate": false
+        }
+      ],
+      "requestsWithUsage": 5,
+      "input": 79073,
+      "output": 902,
+      "cached": 32501,
+      "perRequestInput": [
+        4323,
+        11650,
+        16886,
+        23034,
+        23180
+      ]
+    },
+    {
+      "batch": 1,
+      "arm": "candidate",
+      "task": 2,
+      "turns": [
+        {
+          "step": 0,
+          "ms": 90740,
+          "first": 89289,
+          "calls": 5,
+          "failed": 0,
+          "denied": 0,
+          "chars": 89,
+          "exact": true,
+          "untouched": true,
+          "rate": false
+        },
+        {
+          "step": 1,
+          "ms": 3672,
+          "first": 3245,
+          "calls": 0,
+          "failed": 0,
+          "denied": 0,
+          "chars": 17,
+          "exact": true,
+          "untouched": true,
+          "rate": false
+        }
+      ],
+      "requestsWithUsage": 4,
+      "input": 79273,
+      "output": 802,
+      "cached": 18944,
+      "perRequestInput": [
+        4341,
+        22832,
+        25980,
+        26120
+      ]
+    },
+    {
+      "batch": 1,
+      "arm": "baseline",
+      "task": 2,
+      "turns": [
+        {
+          "step": 0,
+          "ms": 95597,
+          "first": 94530,
+          "calls": 5,
+          "failed": 0,
+          "denied": 0,
+          "chars": 89,
+          "exact": true,
+          "untouched": true,
+          "rate": false
+        },
+        {
+          "step": 1,
+          "ms": 3516,
+          "first": 2684,
+          "calls": 0,
+          "failed": 0,
+          "denied": 0,
+          "chars": 17,
+          "exact": true,
+          "untouched": true,
+          "rate": false
+        }
+      ],
+      "requestsWithUsage": 4,
+      "input": 79265,
+      "output": 749,
+      "cached": 18944,
+      "perRequestInput": [
+        4339,
+        22830,
+        25978,
+        26118
+      ]
+    }
+  ],
+  "liveInputHashes": {
+    "1-0": [
+      "a2a16c521a7f81cbbce4a81c924ff7ed6d5a0efdfa541b2fd3e2879df5b676b1",
+      "97a920b94c048964ecd989311f115d5b3e4a4275feb831df681d9e303b10be18"
+    ],
+    "1-1": [
+      "c0222624a66df25b21e075f1da347e97da077088595c947a363a52ce503a9878",
+      "97a920b94c048964ecd989311f115d5b3e4a4275feb831df681d9e303b10be18"
+    ],
+    "2-0": [
+      "de3f6270c32a3ee8efeff337d4067fd16fdde557ec128067601c7444c0c3016b",
+      "1fc9329c35b842d439e6db811f6ec85d07261608640906775266162cd8d8dd4a"
+    ],
+    "2-1": [
+      "199822a1747d4068bf42029e736f0a2984f7fbc05042041893a0879c6667252d",
+      "1fc9329c35b842d439e6db811f6ec85d07261608640906775266162cd8d8dd4a"
+    ]
+  },
+  "codeSignatures": {
+    "identity": "Bimax Local Code Signing",
+    "baseline": "7b4702337cb6f38fbc2b5298192e58b33043bcd1",
+    "candidate": "b90d14116e17e0a3130dcdddb227f20f4c8508b8"
+  },
+  "method": {
+    "loopback": "signed-long.mjs. Scripted read-only tool selection. Compare the first min(reads) requests of each pair. Full totals include the last request. Estimated input uses gpt-tokenizer on serialized tools and messages. Suffix is UTF-8 bytes beyond the identical prefix with the preceding request, including the entire first request. Seen counts distinct values visible at least once. Acceptance requires the complete sequence in order and unchanged fixture files.",
+    "live": "Five saved keys available. Fresh synthetic files and threads on each attempt. Task 1 extracts eight values and task 2 extracts ten. Each follow-up asks for two by filename. Each successful response was checked against independently regenerated values and the saved episode. Input matched episodes and model traces. Output totals matched episodes. Cached inputs are aggregate provider counters from /perf. Cache inclusion in the input total was not retained. No inference about billing.",
+    "batches": [
+      "2 RPM setting, 70 seconds between trials and 63 seconds before follow-up"
+    ],
+    "limits": "Model grouping, timing and request counts vary. These tests do not measure open-ended code generation or GUI latency.",
+    "sustained": "Two concurrent threads and 41 rounds each. One injected cancellation, one 503 and one 429 per build. The sustained report checks the 429 retry delay and request count.",
+    "keyCache": "Loopback only. Five synthetic keys, simulated independent per-key caches, 1.2 s response delay, 12 reads. The server estimates cached tokens from identical UTF-8 prefix bytes with the last request on that key. No real cache or billing data.",
+    "behavior": "Signed comparative replay with the same scripted repairs and deliberately incomplete edits. Independent behavior tests, content hashes, smoke checks and saved receipts checked separately."
+  },
+  "sustained": [
+    {
+      "order": "baseline first",
+      "baseline": {
+        "elapsedSeconds": 120.491,
+        "completed": 81,
+        "cancelled": 1,
+        "recovered503": 1,
+        "normalTurnMedianMs": 2032,
+        "normalTurnsOver10s": 0,
+        "normalTurnP95Ms": 3817,
+        "recoveryP95Ms": 3150,
+        "firstFrameToTokenP95Ms": 1,
+        "perTurnMaxGapP95Ms": 38,
+        "peakSampledRssMiB": 701.98,
+        "currentRssMiB": 236.17,
+        "workerHeapMiB": [
+          72,
+          62
+        ],
+        "peakSampledHeapMiB": [
+          112,
+          118
+        ],
+        "diskGrowthMiB": 9.23,
+        "retryDelayMs": 2844
+      },
+      "candidate": {
+        "elapsedSeconds": 120.469,
+        "completed": 81,
+        "cancelled": 1,
+        "recovered503": 1,
+        "normalTurnMedianMs": 2076,
+        "normalTurnsOver10s": 0,
+        "normalTurnP95Ms": 3846,
+        "recoveryP95Ms": 3142,
+        "firstFrameToTokenP95Ms": 2,
+        "perTurnMaxGapP95Ms": 34,
+        "peakSampledRssMiB": 521.53,
+        "currentRssMiB": 315.08,
+        "workerHeapMiB": [
+          56,
+          46
+        ],
+        "peakSampledHeapMiB": [
+          79,
+          79
+        ],
+        "diskGrowthMiB": 9.23,
+        "retryDelayMs": 2444
+      }
+    },
+    {
+      "order": "candidate first",
+      "baseline": {
+        "elapsedSeconds": 120.434,
+        "completed": 81,
+        "cancelled": 1,
+        "recovered503": 1,
+        "normalTurnMedianMs": 2063,
+        "normalTurnsOver10s": 0,
+        "normalTurnP95Ms": 3816,
+        "recoveryP95Ms": 3158,
+        "firstFrameToTokenP95Ms": 1,
+        "perTurnMaxGapP95Ms": 33,
+        "peakSampledRssMiB": 702.88,
+        "currentRssMiB": 270.78,
+        "workerHeapMiB": [
+          78,
+          71
+        ],
+        "peakSampledHeapMiB": [
+          110,
+          118
+        ],
+        "diskGrowthMiB": 9.23,
+        "retryDelayMs": 2854
+      },
+      "candidate": {
+        "elapsedSeconds": 120.478,
+        "completed": 81,
+        "cancelled": 1,
+        "recovered503": 1,
+        "normalTurnMedianMs": 2047,
+        "normalTurnsOver10s": 0,
+        "normalTurnP95Ms": 3861,
+        "recoveryP95Ms": 3144,
+        "firstFrameToTokenP95Ms": 1,
+        "perTurnMaxGapP95Ms": 36,
+        "peakSampledRssMiB": 569.67,
+        "currentRssMiB": 287.94,
+        "workerHeapMiB": [
+          61,
+          57
+        ],
+        "peakSampledHeapMiB": [
+          79,
+          79
+        ],
+        "diskGrowthMiB": 9.23,
+        "retryDelayMs": 2284
+      }
+    }
+  ],
+  "keyCache": {
+    "baseline": {
+      "estimatedInput": 284331,
+      "estimatedCached": 193848,
+      "switches": 4,
+      "returned": 12
+    },
+    "candidate": {
+      "estimatedInput": 251687,
+      "estimatedCached": 201760,
+      "switches": 0,
+      "returned": 12
+    }
+  },
+  "compilerSha256": "3ae902c92cc44dace175c0e69e13a4b0899f6983c6121d76b9ab8dd5795e7675",
+  "compilerCheck": "The original temporary directory was protected against writes. In a separate writable temporary project the signed worker rejected an invalid TypeScript edit without changing source, accepted the corrected edit, and left the control file unchanged.",
+  "registry": "The signed engine passed seven Electron protocol checks.",
+  "behavior": [
+    {
+      "arm": "baseline",
+      "task": "stringify",
+      "mode": "corrected",
+      "passed": 8,
+      "total": 8,
+      "status": "completed",
+      "calls": 9,
+      "hashesMatch": true,
+      "success": true,
+      "smoke": true,
+      "verified": 1
+    },
+    {
+      "arm": "candidate",
+      "task": "stringify",
+      "mode": "corrected",
+      "passed": 8,
+      "total": 8,
+      "status": "completed",
+      "calls": 9,
+      "hashesMatch": true,
+      "success": true,
+      "smoke": true,
+      "verified": 1
+    },
+    {
+      "arm": "baseline",
+      "task": "stringify",
+      "mode": "counterexample",
+      "passed": 7,
+      "total": 8,
+      "status": "needs-review",
+      "calls": 6,
+      "hashesMatch": true,
+      "success": false,
+      "smoke": true,
+      "verified": 1
+    },
+    {
+      "arm": "candidate",
+      "task": "stringify",
+      "mode": "counterexample",
+      "passed": 7,
+      "total": 8,
+      "status": "needs-review",
+      "calls": 6,
+      "hashesMatch": true,
+      "success": false,
+      "smoke": true,
+      "verified": 1
+    },
+    {
+      "arm": "baseline",
+      "task": "preferences",
+      "mode": "corrected",
+      "passed": 16,
+      "total": 16,
+      "status": "completed",
+      "calls": 13,
+      "hashesMatch": true,
+      "success": true,
+      "smoke": true,
+      "verified": 1
+    },
+    {
+      "arm": "candidate",
+      "task": "preferences",
+      "mode": "corrected",
+      "passed": 16,
+      "total": 16,
+      "status": "completed",
+      "calls": 13,
+      "hashesMatch": true,
+      "success": true,
+      "smoke": true,
+      "verified": 1
+    },
+    {
+      "arm": "baseline",
+      "task": "preferences",
+      "mode": "counterexample",
+      "passed": 10,
+      "total": 16,
+      "status": "needs-review",
+      "calls": 6,
+      "hashesMatch": true,
+      "success": false,
+      "smoke": true,
+      "verified": 1
+    },
+    {
+      "arm": "candidate",
+      "task": "preferences",
+      "mode": "counterexample",
+      "passed": 10,
+      "total": 16,
+      "status": "needs-review",
+      "calls": 6,
+      "hashesMatch": true,
+      "success": false,
+      "smoke": true,
+      "verified": 1
+    },
+    {
+      "arm": "baseline",
+      "task": "records",
+      "mode": "corrected",
+      "passed": 9,
+      "total": 9,
+      "status": "completed",
+      "calls": 11,
+      "hashesMatch": true,
+      "success": true,
+      "smoke": true,
+      "verified": 1
+    },
+    {
+      "arm": "candidate",
+      "task": "records",
+      "mode": "corrected",
+      "passed": 9,
+      "total": 9,
+      "status": "completed",
+      "calls": 11,
+      "hashesMatch": true,
+      "success": true,
+      "smoke": true,
+      "verified": 1
+    },
+    {
+      "arm": "baseline",
+      "task": "records",
+      "mode": "counterexample",
+      "passed": 8,
+      "total": 9,
+      "status": "needs-review",
+      "calls": 8,
+      "hashesMatch": true,
+      "success": false,
+      "smoke": true,
+      "verified": 1
+    },
+    {
+      "arm": "candidate",
+      "task": "records",
+      "mode": "counterexample",
+      "passed": 8,
+      "total": 9,
+      "status": "needs-review",
+      "calls": 8,
+      "hashesMatch": true,
+      "success": false,
+      "smoke": true,
+      "verified": 1
+    }
+  ],
+  "localTests": {
+    "passed": 1082,
+    "suites": 70
+  },
+  "baselineSummary": {
+    "input": 145630,
+    "cached": 33792,
+    "reportedCachedOverInput": 0.23204010162741193,
+    "complete": 2,
+    "rounds": 8
+  },
+  "candidateSummary": {
+    "input": 158346,
+    "cached": 51445,
+    "reportedCachedOverInput": 0.324889798289821,
+    "complete": 2,
+    "rounds": 9
+  },
+  "scriptHash": "7163a3d07e6aeb90444a8f576e0c295e37c5e9ac120be36ea048833e972a964b"
+}

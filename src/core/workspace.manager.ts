@@ -1,4 +1,5 @@
 import { stateDir } from '../utils/state.dir';
+import { createHash } from 'node:crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { execFileSync } from 'child_process';
@@ -40,21 +41,39 @@ interface Manifest { version: 1; repos: WorkspaceRepo[] }
 
 export class WorkspaceManager {
   private manifestPath: string;
+  private readonly scopeRoot?: string;
   private repos: WorkspaceRepo[] = [];
   /** Freshly-detected clone paths awaiting the one-time "register?" ask. */
   private candidates: string[] = [];
 
   constructor(private primaryRoot: string) {
-    this.manifestPath = path.join(stateDir('.bimax', primaryRoot), 'workspace.json');
-    this.load();
+    const dir = stateDir('.bimax', primaryRoot);
+    const legacy = path.join(dir, 'workspace.json');
+    const thread = process.env.BIMAX_THREAD_ROOT;
+    this.scopeRoot = thread && this.canonical(thread);
+    if (!this.inScope(primaryRoot)) throw new Error('Workspace is outside this thread.');
+    // Several folder-bound workers can share the same desktop state directory.
+    // Never refresh a sibling's Git state or advertise its paths to the model.
+    this.manifestPath = this.scopeRoot && process.env.BIMAX_STATE_DIR?.trim()
+      ? path.join(dir, 'workspaces', createHash('sha256').update(this.scopeRoot).digest('hex') + '.json')
+      : legacy;
+    this.load(fs.existsSync(this.manifestPath) ? this.manifestPath : legacy);
+  }
+
+  private inScope(repo: string): boolean {
+    if (!this.scopeRoot) return true;
+    const full = this.canonical(repo);
+    const relative = path.relative(this.scopeRoot, full);
+    return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
   }
 
   // ---- persistence -------------------------------------------------------------------
 
-  private load(): void {
+  private load(file: string): void {
     try {
-      const m = JSON.parse(fs.readFileSync(this.manifestPath, 'utf8')) as Manifest;
-      if (Array.isArray(m.repos)) this.repos = this.dedupe(m.repos);
+      const m = JSON.parse(fs.readFileSync(file, 'utf8')) as Manifest;
+      if (Array.isArray(m.repos)) this.repos = this.dedupe(m.repos.filter(r =>
+        typeof r?.path === 'string' && this.inScope(r.path)));
     } catch { /* first run — no manifest yet */ }
   }
 
@@ -118,6 +137,7 @@ export class WorkspaceManager {
    */
   public refresh(): void {
     this.repos = this.repos.filter(r => {
+      if (!this.inScope(r.path)) return false;
       if (fs.existsSync(r.path)) return true;
       Logger.info(`[Workspace] Repo gone from disk, dropping: ${r.path}`);
       return false;
@@ -146,6 +166,7 @@ export class WorkspaceManager {
 
   /** Scan a directory's direct children for git repos not yet registered/ignored. */
   public scan(dir: string): string[] {
+    if (!this.inScope(dir)) return [];
     try {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'node_modules') continue;
@@ -171,7 +192,7 @@ export class WorkspaceManager {
       : path.basename(m[1].replace(/\.git$/, '').replace(/\/+$/, ''));
     const full = path.resolve(cwd, target);
     // The clone may still be settling; only queue when it really landed as a repo.
-    if (this.isGitRepo(full) && !this.find(full) && !this.candidates.includes(full)) {
+    if (this.inScope(full) && this.isGitRepo(full) && !this.find(full) && !this.candidates.includes(full)) {
       this.candidates.push(full);
       Logger.info(`[Workspace] Detected fresh clone: ${full} — awaiting registration decision.`);
     }
@@ -231,6 +252,7 @@ export class WorkspaceManager {
 
   public register(repoPath: string, opts?: { purpose?: string; scope?: RepoScope; name?: string }): WorkspaceRepo {
     const full = this.canonical(repoPath);
+    if (!this.inScope(full)) throw new Error('Repository is outside this thread.');
     const existing = this.find(full);
     if (existing) {
       if (opts?.purpose) existing.purpose = opts.purpose;
@@ -257,6 +279,7 @@ export class WorkspaceManager {
   /** The ask-once "no": remembered in the manifest so the repo is never suggested again. */
   public ignore(repoPath: string): void {
     const full = this.canonical(repoPath);
+    if (!this.inScope(full)) return;
     const existing = this.find(full);
     if (existing) existing.scope = 'ignored';
     else this.repos.push({
@@ -276,7 +299,7 @@ export class WorkspaceManager {
 
   /** Registered, non-ignored repos (primary first). */
   public active(): WorkspaceRepo[] {
-    return this.repos.filter(r => r.scope !== 'ignored');
+    return this.repos.filter(r => r.scope !== 'ignored' && this.inScope(r.path));
   }
 
   /** Absolute path of the primary project repo (the always-writable one this session opened in). */
@@ -293,6 +316,7 @@ export class WorkspaceManager {
    */
   public checkWrite(filePath: string): { allowed: boolean; reason?: string } {
     const full = this.canonicalFile(filePath);
+    if (!this.inScope(full)) return { allowed: false, reason: 'Path is outside this thread.' };
     // The INNERMOST containing repo governs scope: a read-only repo nested inside the
     // writable primary (a clone landed in a subdir) must win over the primary, or its
     // files would be writable because the primary's root prefix-matches first. Pick the
@@ -323,7 +347,7 @@ export class WorkspaceManager {
       const tag = r.scope === 'write' ? 'WRITABLE' : 'read-only';
       return `- ${r.name} (${tag}) at ${r.path}${r.branch ? ` [${r.branch}]` : ''}${r.purpose ? ` — ${r.purpose}` : ''}`;
     });
-    let block = `### WORKSPACE (${act.length} repos)\nThis session spans multiple repos. Read/cross-reference freely across all of them; edit only WRITABLE ones. Use absolute paths when working outside the primary repo.\n${lines.join('\n')}`;
+    let block = this.scopeRoot ? `### WORKSPACE (within this thread)\n${lines.join('\n')}` : `### WORKSPACE (${act.length} repos)\nThis session spans multiple repos. Read/cross-reference freely across all of them; edit only WRITABLE ones. Use absolute paths when working outside the primary repo.\n${lines.join('\n')}`;
     if (this.candidates.length > 0) {
       block += `\nUNREGISTERED CLONES DETECTED: ${this.candidates.join(', ')} — ask the user ONCE whether to add each to the workspace, then call WorkspaceTool {action:"register"|"ignore"}.`;
     }

@@ -1,0 +1,51 @@
+// Choose only from an already authorized complete snapshot. Keep ranges separate
+// so an omitted span can never become edit evidence by joining its neighbours.
+function identifiers(text: string) {
+  return text.match(/[\p{L}_$][\p{L}\p{N}_$]{3,}/gu) ?? [];
+}
+
+export function previewTerms(request: string) {
+  return new Set(identifiers(request.slice(-16_384)).map(term => term.toLowerCase()));
+}
+
+export function focusedPreview(text: string, limit: number, terms: ReadonlySet<string>) {
+  if (!terms.size || text.length <= limit) return undefined;
+  const remaining = new Set(terms);
+  for (const word of identifiers(text.slice(0, limit))) remaining.delete(word.toLowerCase());
+  if (!remaining.size) return undefined;
+  const offset = text.lastIndexOf('\n', limit - 1) + 1;
+  const lines = text.slice(offset).split('\n');
+  const hits = new Map<string, number>();
+  const candidates = new Map<number, Set<string>>();
+  for (const [i, line] of lines.entries()) {
+    const found = new Set(identifiers(line).map(word => word.toLowerCase()).filter(word => remaining.has(word)));
+    if (!found.size) continue;
+    candidates.set(i, found);
+    for (const word of found) hits.set(word, (hits.get(word) ?? 0) + 1);
+  }
+  if (!candidates.size) return undefined;
+  const first = text.slice(0, offset).split('\n').length;
+  const weight = (words: Set<string>) => [...words].reduce((sum, word) => sum + 1 / hits.get(word)!, 0);
+  const ordered = [...candidates].map(([i, words]) => ({ i, words, weight: weight(words) }))
+    .sort((a, b) => b.weight - a.weight);
+  let used = 0;
+  const excerpts = [];
+  for (const { i, words } of ordered) {
+    if (![...words].some(word => remaining.has(word))) continue;
+    const firstLine = first + i;
+    const display = '\n[Excerpt at line ' + firstLine + ']\n' + lines[i];
+    if (used + display.length > limit / 4) continue;
+    used += display.length;
+    excerpts.push({ text: lines[i], firstLine, display });
+    for (const word of words) remaining.delete(word);
+    if (!remaining.size) break;
+  }
+  if (!used) return undefined;
+  const end = text.lastIndexOf('\n', limit - used - 1) + 1;
+  if (end < limit / 2) return undefined;
+  const head = text.slice(0, end);
+  // Never drop an already visible requested identifier to fit a new one.
+  const kept = new Set(identifiers(head).map(word => word.toLowerCase()));
+  if (identifiers(text.slice(end, limit)).some(word => terms.has(word.toLowerCase()) && !kept.has(word.toLowerCase()))) return undefined;
+  return { head, excerpts: excerpts.sort((a, b) => a.firstLine - b.firstLine) };
+}

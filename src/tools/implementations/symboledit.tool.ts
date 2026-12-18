@@ -1,6 +1,7 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import * as ts from 'typescript';
+import type * as ts from 'typescript';
+import { loadCompiler } from '../../utils/compiler';
 import { resolvePath, workspaceWriteBlock } from '../path.util';
 import { IGovernor } from '../../core/interfaces';
 import { buildTool } from '../tool.factory';
@@ -42,6 +43,7 @@ function push(list: FoundSymbol[], name: string, kind: string, node: ts.Node, sf
  * exported const/let declarations, and class members addressed as `Class.member`.
  */
 export function collectSymbols(fileName: string, content: string): FoundSymbol[] {
+  const ts = loadCompiler();
   const kind = fileName.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
   const sf = ts.createSourceFile(fileName, content, ts.ScriptTarget.Latest, true, kind);
   const out: FoundSymbol[] = [];

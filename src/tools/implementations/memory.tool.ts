@@ -35,7 +35,11 @@ Use this tool when you encounter an unfamiliar error, a weird architectural patt
       if (results.length === 0) {
         return "No relevant memories found in the VectorStore.";
       }
-      return results.map(r => `Memory ID (Path): ${r.id}\nTags: ${r.metadata.tags.join(', ')}\nContent:\n${memoryPassage(r, 1_800, args.query).text}\n---`).join('\n');
+      return results.map(r => {
+        const note = r.metadata.projectNote;
+        const label = note ? `Project note (${note.source}, revision ${note.revision})` : 'Memory ID (Path)';
+        return `${label}: ${r.id}\nTags: ${r.metadata.tags.join(', ')}\nContent:\n${memoryPassage(r, 1_800, args.query).text}\n---`;
+      }).join('\n');
     }
   };
 

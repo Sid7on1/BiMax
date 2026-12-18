@@ -46,6 +46,26 @@ describe('AgentLoop — scoped pure-reasoning output escalation', () => {
     jest.restoreAllMocks();
   });
 
+  it('keeps the desktop request intact through bounded output retries', async () => {
+    const requests: ChatOptions[] = [];
+    const llm: BudgetedProvider = {
+      maxTokens: 4096,
+      async *chat(messages: Message[], options: ChatOptions): AsyncGenerator<ChatEvent> {
+        requests.push(options);
+        expect(messages.some(m => m.content === 'Keep the original constraints.')).toBe(true);
+        yield* pureReasoningTruncation();
+      },
+    };
+    const loop = new AgentLoop(llm, new ToolRegistry(), null as any);
+    let output = '';
+    for await (const token of loop.execute([{ role:'user', content:'Keep the original constraints.' }], 'system prompt',
+      { contextMode:'full', onTextBoundary:jest.fn(), maxIterations:4 })) output += token;
+    expect(requests.map(r=>r.maxTokens ?? llm.maxTokens)).toEqual([4096, 8192, 16384]);
+    expect(requests.every(r => r.system === requests[0].system)).toBe(true);
+    expect(output).toContain('max output limit');
+    expect(output).not.toContain('Still reasoning');
+  });
+
   it('escalates 4096 → 8192 → 16384, caps there, and remains bounded', async () => {
     const requestedBudgets: Array<number | undefined> = [];
     let calls = 0;

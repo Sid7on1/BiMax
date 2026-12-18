@@ -125,3 +125,35 @@ describe('delegated worktree integration gate', () => {
     manager.shutdown();
   });
 });
+
+test('a second edit to a settled path cannot be merged or confirmed even if parent bytes now match', () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'settled-drift-')));
+  const state = fs.mkdtempSync(path.join(os.tmpdir(),'drift-'));
+  const m = new OutcomeManager({ sessionId: () => 'drift', directory: () => state, silent: true });
+  try {
+    git(root,'init','-b','main');
+    fs.writeFileSync(path.join(root,'item.ts'),'base');
+    git(root,'add','item.ts');
+    git(root,'-c','user.name=test','-c','user.email=test@localhost','commit','-m','base');
+    const wt=createWorktree(root,'subagent-drift')!;
+    const file=path.join(wt.path,'item.ts');
+    fs.writeFileSync(file,'first');
+    m.syncSession();
+    m.define('Check drift',[{id:'tests',description:'Tests pass',verification:'build_test'}]);
+    m.setTasks([{id:'build',title:'Edit',execution:'agent',scope:'item.ts',criterionIds:['tests']}]);
+    m.assignTask('build','worker');
+    m.settleAssignment('build','worker',true,{version:1,taskId:'worker',outcomeTaskId:'build',agentType:'BiMax',
+      report:'ok',claimedScope:'item.ts',observedChangedFiles:['item.ts'],startedAt:1,endedAt:2,toolCalls:1,
+      isolation:{kind:'worktree',...wt,state:'pending_integration'}});
+    fs.writeFileSync(file,'second');
+    expect(()=>m.integrateTask('build')).toThrow(/changed after settlement/);
+    expect(fs.readFileSync(path.join(root,'item.ts'),'utf8')).toBe('base');
+    fs.writeFileSync(path.join(root,'item.ts'),'second');
+    expect(()=>m.confirmTaskIntegration('build')).toThrow(/changed after settlement/);
+    expect(fs.readFileSync(file,'utf8')).toBe('second');
+  } finally {
+    m.shutdown();
+    fs.rmSync(root,{recursive:true,force:true});
+    fs.rmSync(state,{recursive:true,force:true});
+  }
+});

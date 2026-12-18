@@ -19,6 +19,25 @@ function fixture(saved: SavedThread[] = [], memory?: () => { freeBytes: number }
 }
 
 describe('steering', () => {
+  test('Stop ignores crossed stream and unused steering frames while accepting a fresh follow-up', () => {
+    const f = fixture();
+    const id = f.manager.create('/fixture/parser', 'Refactor the parser');
+    f.ready(id);
+    f.manager.send(id, { t: 'steer', text: 'Rename this too' });
+    const cancelled = f.sent(id)[1].inputId;
+    f.manager.send(id, { t: 'interrupt' });
+    f.manager.receive(id, { t: 'event', name: 'stream_token', args: ['late output'] } as any);
+    expect(f.manager.get(id).state.streaming).toBe('');
+    f.manager.steer(id, 'New task');
+    f.manager.receive(id, { t: 'event', name: 'steer_unused',
+      args: [{ texts: ['Rename this too'], inputIds: [cancelled] }] } as any);
+    expect(f.sent(id)).toHaveLength(3);
+    f.idle(id);
+    expect(f.sent(id)[3]).toMatchObject({ t: 'input', text: 'New task' });
+    f.idle(id);
+    expect(f.sent(id)).toHaveLength(4);
+  });
+
   test('words for a working task go to the running turn now, recorded as being worked on', () => {
     const f = fixture();
     const id = f.manager.create('/fixture/parser', 'Refactor the parser');

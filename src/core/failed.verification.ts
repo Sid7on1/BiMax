@@ -24,6 +24,7 @@ export interface VerificationAttempt {
   inputRevision?(): string | undefined;
   baseline?: CheckBaseline;
   observedInputs?(): VerificationInputs | undefined;
+  failedInputs?: VerificationInputs;
   beforeLaunch(snapshot?: string): Promise<CheckRefusal | undefined>;
   record(exitCode: number | undefined, output: string): void;
 }
@@ -88,6 +89,7 @@ export class FailedVerificationCache {
     let editGeneration = this.editGeneration;
     return {
       get baseline() { return baseline; },
+      failedInputs: previous?.inputs,
       refusal: preflight?.refusal,
       observedInputs: () => launched && nodeCheck ? inputs : undefined,
       inputRevision: () => launched && inputs
@@ -124,12 +126,12 @@ export class FailedVerificationCache {
       },
       record: (exitCode, output) => {
         if (!launched || exitCode === undefined) return;
-        const evidence = nodeCheck ? compareCheck(baseline, entryRevision(inputs), commandOutput(output)) : undefined;
-        if (exitCode > 0 || (exitCode === 0 && (testReportProblem(output) || evidence?.missing || evidence?.changed))) {
-          this.failures.set(key, { inputs, snapshot, editGeneration, retries, baseline: evidence?.baseline });
+        const evidence = compareCheck(baseline, entryRevision(inputs), commandOutput(output));
+        if (exitCode > 0 || (exitCode === 0 && (testReportProblem(output) || evidence.missing || evidence.changed))) {
+          this.failures.set(key, { inputs, snapshot, editGeneration, retries, baseline: evidence.baseline });
         } else if (exitCode === 0) {
           this.failures.delete(key);
-          if (evidence?.baseline.required.length && evidence.baseline.entries) this.repaired.set(key, evidence.baseline);
+          if (evidence.baseline.required.length && evidence.baseline.entries) this.repaired.set(key, evidence.baseline);
           else this.repaired.delete(key);
         }
       },

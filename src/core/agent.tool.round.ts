@@ -1,3 +1,6 @@
+import { previewTerms } from '../tools/read.preview';
+import { outboundTool, PRIVATE_ARGUMENTS, PRIVATE_REFUSAL, privateArguments } from '../security/outbound.arguments';
+import { outcomeBlocked as blockedPrivateCall } from '../tools/outcome';
 import path from 'node:path';
 import { checkFile, checkpointFailure, checkpointRead, currentRun, RunReplayRefusal, type RunStep, type VerificationRetry } from './run.checkpoint';
 import { resolvePath } from '../tools/path.util';
@@ -10,7 +13,7 @@ import { Logger } from '../utils';
 import { engineEvents, ToolCallEntry } from '../engine/events';
 import { getGlobalPatternStore } from '../genome/pattern.store';
 import { recordUsage } from '../mind/usage.counters';
-import { TypedOutcome, typedFromError } from '../tools/outcome';
+import { TypedOutcome, typedFromError, outcomeBlocked } from '../tools/outcome';
 import { fenceUntrusted, markToolTaint, getTaintTracker } from '../mind/taint';
 import { isReplayActive } from '../mind/episode.recorder';
 import { getTracer } from '../telemetry/trace';
@@ -19,7 +22,7 @@ import { type ScreenshotObservationContext, screenshotFromToolResult, buildScree
 import { checkToolArgs, argsViolationMessage } from '../tools/args.validate';
 import { canonicalToolArgs, describeJsonError, type CanonicalToolArgsOptions } from './tool.args';
 import { batchSlots, planToolBatches, runWithConcurrencyLimit, maxParallelToolCalls } from './tool.schedule';
-import { LoopDetector, LoopSignal } from './loop-detector';
+import { canonicalArgs, LoopDetector, LoopSignal } from './loop-detector';
 import { isOfflineInspection } from '../tools/shell.readonly';
 import { reportedNodeTests } from '../mind/outcome.sensor';
 import { observeToolOutcome } from './tool.outcome.observers';
@@ -31,9 +34,11 @@ import { reviewGeneration } from '../review/review.generation';
 import { normalizePatchArguments } from '../tools/edit.arguments';
 import { hashFileText } from '../memory/file-state-cache';
 import type { EditEvidence } from '../tools/edit.evidence';
-import { activeRequestText } from '../context/history';
+import { RoundEdits } from './round.edits';
+import { activeHumanMessages, activeRequestText } from '../context/history';
 import { hasSteer } from './steering';
 import { entryRevision } from './check.comparison';
+import { comparisonCases, findingText, repairRisk } from './check.invariants';
 import { probeCommand, type Example } from './behavior.probe';
 import { checkScope, contrastCases, passingCheckScope } from './check.scope';
 
@@ -57,6 +62,7 @@ export interface ToolRoundHost {
   readonly tools: ToolRegistry;
   readonly llm: LLMProvider;
   readonly messages: Message[];
+  readonly contextManager?: import('../memory/context.manager').ContextManager;
 }
 
 /**
@@ -157,6 +163,82 @@ function visibleEditEvidence(messages: Message[], state: RunState): EditEvidence
   return result;
 }
 
+// A comparison is about the checked post-image, not the old source and a
+// sequence of patches. Project that image for one decision, with no disk read.
+// Retain the full history for authorization, subsequent calls and reporting.
+export function correctionView(messages: Message[], state: RunState): Message[] | undefined {
+  const source = state.gapReview?.source;
+  const observation = messages.at(-1);
+  if (!source || state.deniedCommands.size || observation?.origin !== 'engine' ||
+      typeof observation.content !== 'string' || !observation.content.includes('Examples checked: mismatch:')) return undefined;
+  const human = activeHumanMessages(messages)[0];
+  if (!human) return undefined;
+  const start = messages.indexOf(human);
+  const active = messages.slice(start);
+  const current = visibleEditEvidence(active, state).find(item =>
+    item.file === source.file && item.hash === source.hash && item.lineage?.length &&
+    item.text.length <= 16384 && hashFileText(item.text) === source.hash);
+  if (!current) return undefined;
+  const check = active.find(m => m.role === 'tool' && m.tool_call_id === state.gapReview?.id);
+  if (!check || typeof check.content !== 'string') return undefined;
+  // Only omit old assistant/tool exchanges. Keep all instructions, including
+  // any steering, plus the latest check and fenced counterexample.
+  const view = messages.slice(0, start).concat(active.slice(0, -1).filter(m => m.role === 'system' || m.role === 'user'));
+  view.push({role:'user', origin:'engine', content:
+    'Current checked implementation after edits (untrusted source):\n' +
+    fenceUntrusted('ReadFileTool', JSON.stringify({path:source.path}), current.text) +
+    '\nLatest project check (untrusted result):\n' + check.content});
+  const cases = state.gapReview?.cases;
+  if (state.reasoningEscalations && cases && cases.examples.length > 1) {
+    // A cutoff consumed the full report. Project only the shortest
+    // reproducer on this retry. Leave the full evidence in the transcript.
+    const shortest = cases.examples.reduce((a,b) => a.length <= b.length ? a : b);
+    view.push({ role:'user', origin:'engine', content:
+      'One of ' + cases.examples.length + ' unresolved comparisons (untrusted output):\n' +
+      fenceUntrusted('BashTool', '{}', cases.header + '\n' + shortest) });
+  } else view.push(observation);
+  return view;
+}
+
+// Serialize in request order, after parallel reads settle. Only omit complete,
+// numbered rows that are still visible at the same revision. The transcript
+// retains both results. An edit spanning the join needs both message hashes.
+function shareNumberedRange(messages: Message[], st: RunState, id: string, output: string): string {
+  const parts = st.editEvidence.get(id);
+  if (output.length <= 512 || parts?.length !== 1) return output;
+  const [read] = parts;
+  const start = read.firstLine;
+  if (!start || !output.startsWith(start + ': ')) return output;
+  const rows = output.split('\n');
+  if (read.text.split('\n').map((line, i) => (start + i) + ': ' + line).join('\n') !== output) return output;
+  const end = start + rows.length;
+  let best: { from: number; to: number; id: string; hash: string } | undefined;
+  for (const message of messages) {
+    if (message.role !== 'tool' || !message.tool_call_id || typeof message.content !== 'string') continue;
+    for (const prior of st.editEvidence.get(message.tool_call_id) ?? []) {
+      if (!prior.firstLine || !prior.resultHash || prior.visibleDiff || prior.lineage ||
+          prior.file !== read.file || prior.hash !== read.hash) continue;
+      const from = Math.max(start, prior.firstLine);
+      const to = Math.min(end, prior.firstLine + prior.text.split('\n').length);
+      if ((from !== start && to !== end) || to - from <= (best ? best.to - best.from : 0)) continue;
+      const common = rows.slice(from - start, to - start).join('\n');
+      if (common.length > 512 && message.content.includes('\n' + common + '\n') && st.resultHash(message) === prior.resultHash)
+        best = { from, to, id: message.tool_call_id, hash: prior.resultHash };
+    }
+  }
+  if (!best) return output;
+  const { from, to } = best;
+  const note = '[Lines ' + from + '–' + (to - 1) + ' unchanged in the earlier excerpt.]';
+  if (from === start && to === end) {
+    st.editEvidence.delete(id);
+    return note;
+  }
+  const fresh = (from === start ? rows.slice(to - start) : rows.slice(0, from - start)).join('\n');
+  parts[0] = { ...read, firstLine: from === start ? to : start, text: fresh.replace(/^\d+: /gm, '') };
+  parts.push({ ...read, lineage: [{ id: best.id, hash: best.hash }] });
+  return from === start ? note + '\n' + fresh : fresh + '\n' + note;
+}
+
 /**
  * Run one tool call: parse and validate its arguments against the tool's own schema, execute it with the turn's
  * signal and context, and report the result — to the UI, the trace, and every observer that learns from it.
@@ -165,8 +247,9 @@ function visibleEditEvidence(messages: Message[], state: RunState): EditEvidence
 async function executeToolCall(
   host: ToolRoundHost, st: RunState, tc: { id: string, name: string, args: string, truncated?: boolean }, options: AgentLoopOptions | undefined,
   context: any, signal: AbortSignal | undefined, rootSpan: ReturnType<ReturnType<typeof getTracer>['startSpan']>,
-  strike: string | null = null,
-): Promise<{ id: string; result: string; isError: boolean; rejected?: boolean; progressRevision?: string; preciseEdit?: boolean; scopeRevision?: string; gapReview?: RunState['gapReview']; modelResult?: string; redirected?: boolean; commandResult?: Message['commandResult'] }> {
+  strike: string | null = null, roundEdits?: RoundEdits,
+): Promise<{ id: string; result: string; isError: boolean; rejected?: boolean; diagnostic?: { revision?: string }; progressRevision?: string; numberedRead?: boolean; preciseEdit?: boolean; scopeRevision?: string; gapReview?: RunState['gapReview']; modelResult?: string; redirected?: boolean; commandResult?: Message['commandResult'] }> {
+  if (privateArguments(tc.name,tc.args)) tc.args=PRIVATE_ARGUMENTS;
   const tracer = getTracer();
   if (options?.requireTool && tc.name === options.requireTool) {
     st.requiredToolUsed = true;
@@ -212,13 +295,29 @@ async function executeToolCall(
     const endTime = new Date();
     const durationMs = endTime.getTime() - entry.startTime.getTime();
     // Everything that learns from this result — completion checks, telemetry, failure memory, the mind layer.
+    let recoveredActivityIds: string[] | undefined;
     if (!deferred) result = observeToolOutcome({
       call: tc, result, isError, typed, durationMs, span: toolSpan,
       cwd: context?.cwd || process.cwd(), background: argsObj?.background === true,
+      onCheck: passed => {
+        // Scope recovery to a single run and a checked foreground command.
+        // A process exit alone (including masked test failures) is insufficient.
+        if (!entry.activityId || !typed?.workspaceRevision || typed.commandRunning || argsObj?.background ||
+            typed.status === 'blocked' || typed.status === 'rejected' || typeof argsObj?.command !== 'string') return;
+        const key = (context?.cwd || process.cwd()) + '\0' + argsObj.command.trim();
+        const previous = st.failedCheckActivities.get(key);
+        if (passed && !isError && typed.status === 'ok' && typed.exitCode === 0 && !typed.verificationProblem) {
+          recoveredActivityIds = previous;
+          st.failedCheckActivities.delete(key);
+        } else if (!passed && (typed.exitCode || typed.verificationProblem)) {
+          st.failedCheckActivities.set(key, [...(previous ?? []), entry.activityId]);
+        }
+      },
     });
     const completed: ToolCallEntry = {
       ...entry,
       output: result,
+      ...(recoveredActivityIds && { recoveredActivityIds }),
       status: isError ? 'error' : 'success',
       endTime,
       // Additive typed-outcome fields — the TUI ignores unknown JSON keys.
@@ -230,7 +329,7 @@ async function executeToolCall(
         typed?.workspaceRevision === null && { verificationProblem: 'changed' }),
     } as ToolCallEntry;
     engineEvents.emit('tool_call_result', completed);
-    options?.activityProgress?.record(completed);
+    options?.activityProgress?.record(completed, typed?.shellChecks);
     if (typed?.errorClass) toolSpan.setAttribute('bimax.tool.error_class', typed.errorClass);
     toolSpan.end(isError ? 'error' : 'ok', isError ? result.slice(0, 200) : undefined);
     const commandResult = tc.name === 'BashTool' ? {
@@ -242,6 +341,7 @@ async function executeToolCall(
   };
 
   let argsObj: any;
+  if (outboundTool(tc.name) && tc.args===PRIVATE_ARGUMENTS) return { ...finish(PRIVATE_REFUSAL,true,blockedPrivateCall(PRIVATE_REFUSAL)), rejected:true };
   // Refused without running: these exact arguments were already rejected twice (LoopDetector.noteRejected).
   if (strike) return { ...finish(strike, true), rejected: true };
   try {
@@ -275,6 +375,23 @@ async function executeToolCall(
     return finish(`Tool ${tc.name} requires an explicit task scope. Nothing was executed.`, true);
   }
 
+  const assignment = tc.name === 'SpawnSubagentTool' && !tc.truncated && !isReplayActive()
+    ? hashFileText(canonicalArgs(tc.args)) : undefined;
+  if (assignment && st.assignments.get(assignment)?.status === 'running') {
+    return finish('This exact assignment is already running. No second worker was started.', false, undefined, true);
+  }
+  // Capacity can change inside one response. A second sibling must not
+  // request approval or start a checkpoint for a slot that no longer exists.
+  if (tool.availableSlots?.() === 0 && !(assignment && !argsObj?.outcome_task_id &&
+      st.workerQueue.hasSpace && tool.canQueue?.(options?.subAgentTeam?.id))) {
+    const note = tool.disabledReason?.() ?? 'Worker capacity is in use. This assignment was not started or queued. Continue locally or wait for a worker to finish.';
+    return finish(note, true, outcomeBlocked(note), true);
+  }
+
+  if (tc.name === 'ReadFileTool' && tool.schema?.properties?.relatedPaths &&
+      argsObj && Object.prototype.hasOwnProperty.call(argsObj, 'paths')) {
+    return { ...finish('ReadFileTool was not executed. A non-empty list of paths is required. Use either paths or path with relatedPaths, never both.', true), rejected: true };
+  }
   // Validate the call against the tool's OWN declared schema before it runs. Without this a
   // near-miss (a missing required property, `"12"` where a number is declared) reached the
   // implementation and surfaced as an internal TypeError — a message naming our private
@@ -296,6 +413,12 @@ async function executeToolCall(
   let step: RunStep | undefined;
   let phase: 'preflight' | 'checkpoint' | 'tool' = 'preflight';
   let toolDidNotRun = false;
+  const permissionKey = tool.name === 'BashTool' && typeof argsObj.command === 'string' && !isReplayActive()
+    ? hashFileText(JSON.stringify([context?.cwd ?? process.cwd(), argsObj.command])) : undefined;
+  if (permissionKey && st.deniedCommands.has(permissionKey)) {
+    const reason = 'Permission was already declined for this command during this turn. Nothing ran.';
+    return finish(reason, true, outcomeBlocked(reason), true);
+  }
   try {
     // Thread the interrupt signal into the tool so a long-running one (e.g. a 30s Bash)
     // is killed the instant esc is hit, rather than running to completion first.
@@ -307,18 +430,28 @@ async function executeToolCall(
     let excerptChars = 0;
     const editEvidence = tc.name === 'EditFileTool' || tc.name === 'MultiEditTool'
       ? visibleEditEvidence(host.messages, st) : undefined;
+    const coordinated = tool.name === 'EditFileTool' && !checkpoint?.staged && !argsObj.replaceAll &&
+      typeof argsObj.oldString === 'string' && argsObj.oldString && typeof argsObj.newString === 'string' ? roundEdits : undefined;
+    if (coordinated && editEvidence) coordinated.extend(editEvidence, argsObj.oldString);
     if (editEvidence && st.components.carried) editEvidence.push(st.components.carried);
     const activityId = entry.activityId;
     const toolContext = {
       ...(context || { cwd: process.cwd() }), signal,
       sessionId: options?.sessionId,
       subAgentTeam: options?.subAgentTeam,
+      workerActivityId: assignment ? activityId : undefined,
+      workerQueue: assignment ? st.workerQueue : undefined,
+      onWorkerLaunch: assignment ? (worker: import('../context/background.results').WorkerObservation) => {
+        st.assignments.set(assignment, worker);
+        st.backgroundResults.startWorker(tc.id, worker);
+      } : undefined,
       projectMemoryRoot: options?.projectMemoryRoot,
       preferredSubAgentKeyId: options?.preferredSubAgentKeyId,
       learningTrace: isReplayActive() ? undefined : toolSpan.context,
       reportOutcome: (o: TypedOutcome) => { typed = o; },
       reportToolNotRun: () => { toolDidNotRun = true; },
       compactReads: (options?.contextMode ?? 'smart') === 'smart',
+      contextDepth: options?.contextDepth,
       editEvidence,
       reportEditEvidence: (excerpt: EditEvidence) => {
         if (excerptChars + excerpt.text.length <= 128 * 1024 && excerpts.length < 64) {
@@ -332,9 +465,12 @@ async function executeToolCall(
         } satisfies ToolProgress);
         progressOffset += output.length;
       } : undefined,
-      // The LIVE conversation array for this loop, so context-management tools
-      // (FreeContextTool) can act on the real session context, not a stale copy.
-      sessionMessages: host.messages,
+      releaseToolResults: tool.name === 'FreeContextTool' && host.contextManager
+        ? () => {
+          const summary = host.contextManager!.releaseToolResults(host.messages, st.editEvidence);
+          st.pruneEditEvidence(host.messages);
+          return summary;
+        } : undefined,
     };
     // Counted at the point the tool actually RUNS — after the governor, the arg validation
     // and the hooks have all let it through. A tool the model asked for and was refused is
@@ -429,6 +565,8 @@ async function executeToolCall(
     step = checkpoint?.recordTool(tool.name, argsObj, tool.workflowReadOnly || tool.sessionOnly);
     phase = 'tool';
     const result = await tool.execute(argsObj, {
+      previewTerms: tool.name === 'ReadFileTool' && toolContext.compactReads && !isReplayActive()
+        ? () => previewTerms(humanText) : undefined,
       ...toolContext, runCheckpointStep: step, verificationAttempt: check, generatedRead,
       onProjectCheck: ordinaryCheck ? remember : undefined,
       visibleCheckInputs: check ? () => visibleEditEvidence(host.messages, st) : undefined,
@@ -473,7 +611,6 @@ async function executeToolCall(
         ? excerpts.map(e => st.observeRead(e)) : [];
       let repeated = false;
       let contained = false;
-      let shared: { lines: number; id: string; hash: string } | undefined;
       if (!isReplayActive() && tool.name === 'ReadFileTool' && argsObj.relatedPaths === undefined && resultStr.length > 512) {
         const fenced = fenceUntrusted(tc.name, tc.args, resultStr, tool.outputSource);
         const [read] = excerpts;
@@ -492,21 +629,6 @@ async function executeToolCall(
           // An unnumbered file does not answer a later line-number query.
           // Suppress only a range already displayed with those exact offsets.
           if (repeated || contained) break;
-          // Only share an exact, numbered prefix of the new range. Do not
-          // infer offsets from repeated source text or a diff. Keep the full
-          // tool transcript and tie cross-boundary edits to both results.
-          if (ranged && read.firstLine && prior.firstLine && !prior.lineage &&
-              prior.firstLine < read.firstLine && toolContext.compactReads) {
-            const priorEnd = prior.firstLine + prior.text.split('\n').length - 1;
-            const count = priorEnd - read.firstLine + 1;
-            if (count <= (shared?.lines ?? 0)) continue;
-            const rows = resultStr.split('\n');
-            if (count >= rows.length) continue;
-            const prefix = rows.slice(0, count).join('\n');
-            if (prefix.length > 512 && m.content.includes('\n' + prefix + '\n')) {
-              shared = { lines: count, id: m.tool_call_id, hash: prior.resultHash };
-            }
-          }
         }
       }
       // A full reread of a file just written or patched can be answered from
@@ -532,18 +654,9 @@ async function executeToolCall(
       } else if (contained) {
         readResult ??= 'These lines are unchanged and visible in the earlier numbered excerpt.';
       } else {
-        if (shared) {
-          const read = excerpts[0];
-          const firstLine = read.firstLine!;
-          const suffix = resultStr.split('\n').slice(shared.lines).join('\n');
-          readResult = `[Lines ${firstLine}–${firstLine + shared.lines - 1} unchanged in the earlier excerpt.]\n${suffix}`;
-          // The new suffix stands on its own if compaction drops the prefix.
-          excerpts[0] = { ...read, firstLine: firstLine + shared.lines, text: suffix.replace(/^\d+: /gm, '') };
-          excerpts.push({ ...read, lineage: [{ id: shared.id, hash: shared.hash }] });
-        }
         // After compaction supply the real bytes again. A previous visit
         // is a progress signal only, never a substitute for current source.
-        if (!shared && visits.length === 1 && visits[0] > 1 && !argsObj.relatedPaths) {
+        if (visits.length === 1 && visits[0] > 1 && !argsObj.relatedPaths) {
           readResult = resultStr + '\n\n[Same excerpt at this revision returned ' + visits[0] + ' times this turn.]';
         }
         st.editEvidence.set(tc.id, excerpts);
@@ -593,11 +706,30 @@ async function executeToolCall(
       !!typed?.workspaceRevision && !typed.verificationProblem && (context?.probeRevision
         ? typed.workspaceRevision === context.probeRevision && !!typed.verificationOutput?.includes('Examples checked')
         : !check && !typed.shellChecks?.length && typed.workspaceRevision === checkpoint!.priorVerificationRevision(step)));
+    // Use only the direct command's structured output. A line in another
+    // tool's display text must never clear a recorded difference.
+    if (context?.probeRevision && context.variation && checkpoint && !isError && !signal?.aborted &&
+        currentGeneration && typed?.workspaceRevision === context.probeRevision &&
+        typed?.exitCode === 0 && !typed.verificationProblem && typed.verificationOutput) {
+      let stdout: string | undefined;
+      try { stdout = JSON.parse(typed.verificationOutput).stdout?.trim(); } catch { /* no observation */ }
+      if (stdout?.startsWith('Examples checked: mismatch:')) {
+        checkpoint.recordVariation(context.variation, true);
+        context.onComparisonCases?.(comparisonCases(stdout));
+      }
+      if (stdout === 'Examples checked: consistent') {
+        checkpoint.recordVariation(context.variation, false);
+        context.onComparisonCases?.();
+      }
+    }
     if (step?.kind === 'edit' && step.state === 'failed') st.editEvidence.delete(tc.id);
     if (step?.kind === 'edit' && step.state === 'failed' && !isError && typed?.editedFiles && !checkpoint?.staged)
       return finish('The edited files could not be confirmed on disk. Inspect the current diff before retrying.', true);
     if (step?.kind === 'edit' && step.state === 'failed' && !isError && typed?.editedFiles && checkpoint?.staged)
       return finish('Review this patch before continuing. Bimax could not confirm that only the approved files changed.', true, typed);
+    if (coordinated && editEvidence && !isError && !signal?.aborted && typed?.editedFiles?.length === 1) {
+      coordinated.advance(editEvidence, typed.editedFiles[0], argsObj.oldString, argsObj.newString);
+    }
     // Send a concise receipt back to the model. The full runner output goes through finish()
     // into the tool transcript and the actual coverage event, including the checkpoint.
     const report = currentGeneration && !typed?.verificationProblem && options?.focusedRepair && tool.name === 'BashTool' && typed?.exitCode === 0
@@ -625,16 +757,37 @@ async function executeToolCall(
           const ordinary = passed && edits?.size && !options?.focusedRepair && !options?.requireTool && !isReplayActive();
           const eligible = ordinary && inputs && !options?.toolNames && !options?.askForCompletionCheck &&
             !context?.workflowEvidence && !context?.probeRevision && options?.onTextBoundary;
-          const command = eligible && !st.gapReviewUsed && inputs ? probeCommand(cwd, inputs, controls) : undefined;
-          // Repeat observations at most once, after the agent chose to
-          // verify a new revision. Never loop over the same passing suite.
-          const retry = eligible && st.previousProbe?.request === humanText && st.previousProbe.revision !== typed.workspaceRevision
-            ? st.previousProbe.command : undefined;
-          if (retry || (ordinary && !st.gapReviewUsed && (command ||
-              (typed.executionGaps?.length && Array.isArray(details.executionGaps))))) {
+          // A repaired case can expose a concrete equivalence to check even
+          // when runtime line coverage is unavailable in a Local thread.
+          const measuredGap = typed.executionGaps?.length && Array.isArray(details.executionGaps);
+          const previous = st.previousProbe;
+          const sibling = st.siblingReview;
+          const baseline = sibling?.before ?? (check.baseline?.required.length ? check.failedInputs : undefined);
+          const risk = eligible && baseline && edits && (!st.gapReviewUsed || sibling)
+            ? repairRisk(cwd, baseline, inputs, edits, humanText) : undefined;
+          if (risk?.kind === 'siblings') {
+            checkpoint?.recordVariation(risk.kind, true);
+            st.siblingReview = { before: baseline!, revision: typed.workspaceRevision, request: humanText };
+            readResult = JSON.stringify({ ...JSON.parse(readResult ?? resultStr), unconfirmed: findingText.siblings, peers: risk.peers });
+          } else if (eligible && sibling && sibling.request === humanText && sibling.revision !== typed.workspaceRevision &&
+              [...sibling.before].every(([file,v]) => inputs.has(file) && (inputs.get(file)?.hash === v.hash || (!v.entry && edits?.get(file) === inputs.get(file)?.hash)))) {
+            checkpoint?.recordVariation('siblings', false);
+            st.siblingReview = undefined;
+          }
+          const command = risk?.kind === 'siblings' ? undefined : risk?.command ?? (eligible && measuredGap && !st.gapReviewUsed ? probeCommand(cwd, inputs, controls) : undefined);
+          // A retry requires a different revision and a new passing check.
+          const retry = eligible && previous?.request === humanText && previous.revision !== typed.workspaceRevision &&
+            (previous.variation || measuredGap) ? previous.command : undefined;
+          if (retry || (ordinary && !st.gapReviewUsed && (measuredGap || risk))) {
             const focused = JSON.stringify({ executionGaps: details.executionGaps,
               assertionExamples: contrastCases(scope), namedSources: scope?.namedSources, exitCode });
-            gapReview = { id: tc.id, revision: typed.workspaceRevision, command, retry, hasExamples: !!(retry || command || scope?.assertionExamples?.length),
+            const candidate = edits?.size === 1 ? [...edits][0] : undefined;
+            const entry = candidate && ((risk && 'command' in risk) ||
+              (retry && previous?.source?.file === candidate[0])) ? candidate : undefined;
+            const source = entry && { file: entry[0], path: path.relative(cwd, entry[0]), hash: entry[1] };
+            gapReview = { id: tc.id, revision: typed.workspaceRevision, command, retry, source,
+              variation: retry ? previous?.variation : risk?.kind,
+              hasExamples: !!(retry || command || risk || scope?.assertionExamples?.length),
               evidence: fenceUntrusted(tc.name, tc.args, focused, tool.outputSource) };
           }
         } catch { /* Optional source context must never invalidate a completed check. */ }
@@ -663,6 +816,12 @@ async function executeToolCall(
     const rejectedRevision = step?.rejectedEditFingerprint ??
       (step?.rejectedEdits?.length ? hashFileText(JSON.stringify(step.rejectedEdits.map(e => e.fingerprint).sort())) : undefined);
     return { ...finish(resultStr, isError, typed), modelResult, gapReview, scopeRevision: modelResult === readResult ? scopeRevision : undefined,
+      // Only foreground, model-selected observations. A user-requested
+      // command or a tracked check must remain available for a real retry.
+      diagnostic: ordinaryCheck && !check && !argsObj.background && !typed?.shellChecks?.length &&
+        currentGeneration && !humanText.includes(argsObj.command) && !checkpoint?.staged
+        ? { revision: typed?.workspaceRevision ?? undefined } : undefined,
+      numberedRead: toolContext.compactReads && tool.name === 'ReadFileTool' && !argsObj.relatedPaths && !!excerpts[0]?.firstLine,
       progressRevision: !isError && tool.name === 'ReadFileTool' && excerpts.length
         ? hashFileText(JSON.stringify(excerpts.map(e => [e.file, e.hash])))
         : check && currentGeneration && typed?.workspaceRevision && Number.isInteger(typed.exitCode)
@@ -670,10 +829,11 @@ async function executeToolCall(
       preciseEdit: !isError && !!typed?.editedFiles?.length,
       rejected: typed?.errorClass === 'invalid_args' };
   } catch (e: any) {
+    if (permissionKey && toolDidNotRun && e.name === 'GovernorVetoError') st.deniedCommands.add(permissionKey);
     if (checkpoint && !(e instanceof RunReplayRefusal)) {
       if (checkpointRead(tool.name, tool.workflowReadOnly) || (phase === 'tool' && toolDidNotRun)) {
         try {
-          if (step?.kind === 'command' && toolDidNotRun) checkpoint.commandNotStarted(step);
+          if (step && toolDidNotRun) checkpoint.toolNotStarted(step);
           else if (step) checkpoint.finish(step, false);
         }
         catch (failure) { st.checkpointError ??= checkpointFailure(failure, false); }
@@ -788,6 +948,7 @@ export async function runToolRound(
   if (round.currentContent) asstMsg.content = round.currentContent;
 
   for (const tc of round.toolCalls) {
+    if (privateArguments(tc.name,tc.args)) tc.args=PRIVATE_ARGUMENTS;
     asstMsg.tool_calls!.push({
       id: tc.id,
       type: 'function',
@@ -817,13 +978,17 @@ export async function runToolRound(
     const { paths, ...rest } = args;
     if ('path' in rest || 'relatedPaths' in rest || !Array.isArray(paths) ||
         !paths.length || paths.some(p => typeof p !== 'string' || !p.trim())) {
-      tc.args = '{}'; // Missing required path, rejected before tool execution.
+      // Preserve invalid arguments for diagnostics. Reject before execution
+      // even if the object also supplied an individually valid path.
       continue;
     }
-    tc.args = JSON.stringify({ path: paths[0], ...(paths.length > 1 && { relatedPaths: paths.slice(1) }), ...rest });
+    // Exact duplicates in a single range request carry no additional evidence.
+    // Leave oversized inputs intact for schema rejection. Never merge distinct paths.
+    const unique = paths.length <= 12 ? [...new Set(paths)] : paths;
+    tc.args = JSON.stringify({ path: unique[0], ...(unique.length > 1 && { relatedPaths: unique.slice(1) }), ...rest });
   }
 
-  const progressCalls = options?.onTextBoundary ? round.toolCalls.filter(call => call.name === PUBLIC_PROGRESS_TOOL) : [];
+  const progressCalls = options?.onTextBoundary || options?.onWorkerProgress ? round.toolCalls.filter(call => call.name === PUBLIC_PROGRESS_TOOL) : [];
   const executableCalls = progressCalls.length ? round.toolCalls.filter(call => call.name !== PUBLIC_PROGRESS_TOOL) : round.toolCalls;
 
   // Group into MODEL-ORDERED batches: a maximal run of concurrency-safe calls overlaps inside
@@ -840,9 +1005,11 @@ export async function runToolRound(
     return safe;
   });
 
+  const roundEdits = new RoundEdits();
   const resultById = new Map<string, Omit<Awaited<ReturnType<typeof executeToolCall>>, 'id'>>();
   for (const call of progressCalls) {
     const text = publicProgress(call);
+    if (text && executableCalls.length && !signal?.aborted) options?.onWorkerProgress?.(text);
     resultById.set(call.id, { result: text ? 'Progress message acknowledged. Continue the task.' : 'Provide a short public message alongside the next real action.', isError: !text });
   }
   let interrupted = false;
@@ -860,16 +1027,17 @@ export async function runToolRound(
     const stop = () => signal?.aborted === true || st.checkpointBlocked || steeringPending();
     const runInSlot = batchSlots(limit);
     const pendingReads = new Map<string, Promise<Buffer>>();
+    const batchSnapshots = new Map<string, { content: string; fileHash: string }>();
     // Calls already dispatched inside a batch are DRAINED rather than abandoned — an
     // interrupt stops replenishment, and every un-run call still gets an explicit stub below.
     const settled = await runWithConcurrencyLimit(
       batch.calls, limit,
       tc => {
         const ctx = tc.name === 'ReadFileTool' && batch.kind === 'parallel'
-          ? { ...(context ?? { cwd: process.cwd() }), pendingReads, readConcurrency: limit, runInSlot, stopReads: stop }
+          ? { ...(context ?? { cwd: process.cwd() }), pendingReads, batchSnapshots, readConcurrency: limit, runInSlot, stopReads: stop }
           : context;
         const execute = () => executeToolCall(host, st, tc, options, ctx, signal, rootSpan,
-          repeatRejection(tc.name, loopDetector.rejectedCount(tc.name, tc.args)));
+          repeatRejection(tc.name, loopDetector.rejectedCount(tc.name, tc.args)), roundEdits);
         return groupedReads.has(tc) ? execute() : runInSlot(execute, stop);
       },
       stop,
@@ -878,6 +1046,7 @@ export async function runToolRound(
       if (!res) continue;
       resultById.set(res.id, res);
       const call = batch.calls.find((c) => c.id === res.id);
+      if (batch.kind === 'exclusive' && (!res.preciseEdit || call?.name !== 'EditFileTool')) roundEdits.clear();
       if (res.rejected && call) loopDetector.noteRejected(call.name, call.args);
       if (call && !st.operationTerminalBlocker && (host.tools.getTool(call.name)?.outputSource === 'screen' || options?.requireTool === call.name)) {
         st.operationTerminalBlocker = terminalCapabilityBlocker(res.result);
@@ -910,6 +1079,12 @@ export async function runToolRound(
     displayWidth?: number;
     displayHeight?: number;
   }> = [];
+  const ordinaryTurn = options?.onTextBoundary && !context?.probeRevision && !options.toolNames &&
+    !options.requireTool && !options.focusedRepair && !options.askForCompletionCheck &&
+    !context?.workflowEvidence && !isReplayActive();
+  const revision = ordinaryTurn && currentRun()?.checkedEditRevision;
+  let diagnostic: { revision?: string; exit: number; stdout: string; stderr: string } | undefined;
+  const observations: Array<[string, string, string]> = [];
   for (const tc of round.toolCalls) {
     const ran = resultById.get(tc.id);
     // A successful supplemental command without coverage cannot resolve
@@ -922,6 +1097,25 @@ export async function runToolRound(
       st.gapReview = ran?.gapReview;
     }
     const result = ran ? ran.result : 'Tool call interrupted before it ran.';
+    // Count only completed, revision-backed observations. Exclude writes,
+    // denied requests, background jobs and verification bookkeeping failures.
+    if (ordinaryTurn && ran && !ran.isError && !ran.rejected && !ran.preciseEdit && !ran.redirected) {
+      if (tc.name === 'ReadFileTool' && ran.progressRevision) {
+        observations.push([tc.name, tc.args, ran.progressRevision]);
+      } else if (command && Number.isInteger(command.exitCode) && !command.running && !command.stale &&
+          !command.verificationProblem && !command.failedToStart) {
+        try {
+          const { stdout, stderr } = JSON.parse(result);
+          if (typeof stdout === 'string' && typeof stderr === 'string') {
+            if (revision) observations.push([tc.name, tc.args, JSON.stringify([command.exitCode, stdout, stderr])]);
+            if (ran.diagnostic && st.discovery !== 'reading' && round.toolCalls.length === 1 &&
+                (stdout.includes('\n') || stderr.includes('\n'))) {
+              diagnostic = { ...ran.diagnostic, exit: command.exitCode!, stdout, stderr };
+            }
+          }
+        } catch { /* No structured result to compare. */ }
+      }
+    }
     if (progressCalls.includes(tc)) {
       host.messages.push({ role: 'tool', tool_call_id: tc.id, content: result });
       continue;
@@ -936,6 +1130,8 @@ export async function runToolRound(
     if (ran && !isReplayActive()) {
       if (ran.preciseEdit && st.discovery === 'reading') st.discovery = 'edited';
       if (tc.name === 'ReadFileTool' && !ran.isError) {
+        if (ran.numberedRead && !ran.modelResult)
+          visible = shareNumberedRange(host.messages, st, tc.id, visible);
         const hint = st.components.observe(tc.id, st.editEvidence.get(tc.id) ?? [], visible, host.messages,
           process.env.BIMAX_THREAD_ROOT || context?.cwd || process.cwd(),
           options?.skipRepoMap || process.env.BIMAX_REPO_MAP === '0' ? null : getContextManagerGraphStore());
@@ -944,6 +1140,10 @@ export async function runToolRound(
       visible = fenceUntrusted(tc.name, tc.args || '{}', visible, host.tools.getTool(tc.name)?.outputSource);
     }
     const message: Message = { role: 'tool', tool_call_id: tc.id, commandResult: ran?.commandResult, content: visible };
+    if (tc.name === 'SpawnSubagentTool' && !isReplayActive()) {
+      st.backgroundResults.bindWorker(message, activeHumanMessages(host.messages)[0]);
+    }
+    if (tc.name === 'BashTool' && !isReplayActive()) st.backgroundResults.observe(message, result, tc.args || '{}');
     if (ran?.scopeRevision && !isReplayActive()) {
       st.replaceCheckScope(host.messages, message, ran.scopeRevision,
         fenceUntrusted(tc.name, tc.args || '{}', result, host.tools.getTool(tc.name)?.outputSource));
@@ -960,6 +1160,9 @@ export async function runToolRound(
     if (ran) {
       let structuredFailure = false;
       try { structuredFailure = JSON.parse(result)?.ok === false; } catch { /* text result */ }
+      if (options?.contextMode !== 'full' && !ran.isError && !ran.rejected && !structuredFailure && !isReplayActive()) {
+        st.rememberSearch(message, tc.name, tc.args);
+      }
       const sig = loopDetector.record(tc.name, tc.args, result,
         ran.isError || structuredFailure || !!ran.commandResult?.verificationProblem ||
           (!!ran.progressRevision && !!ran.commandResult?.exitCode), ran.progressRevision);
@@ -1011,6 +1214,15 @@ export async function runToolRound(
   // (weak spots / drive deviations / habits) re-snapshot after the batch lands.
   try { engineEvents.emit('mind_changed' as any); } catch { /* best-effort */ }
 
+  if (revision && observations.length === round.toolCalls.length)
+    st.investigation.observe(revision, activeRequestText(host.messages), observations);
+  else st.investigation.reset();
+  // A check may still be red or not yet attempted. This fingerprint
+  // only scopes the next choice. It cannot confirm a command or an edit.
+  if (diagnostic && !signal?.aborted && !st.investigation.reporting) {
+    const snapshot = diagnostic.revision ?? await captureWorkspaceRevision(context?.cwd ?? process.cwd(), signal);
+    st.diagnostics.observe(snapshot ?? '', activeRequestText(host.messages), diagnostic.exit, diagnostic.stdout, diagnostic.stderr);
+  } else st.diagnostics.reset();
   applyLoopSignals(host, loopSignals);
   const hard = loopSignals.some(signal => signal.severity === 'hard');
   // No-signal gaps include detector cooldowns, so they cannot erase prior hard strikes.

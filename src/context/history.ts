@@ -1,6 +1,29 @@
 import type { Message } from '../core/llm.provider';
 import { contentToText, isScreenshotObservationMessage } from '../core/multimodal';
 
+// Only trusted, in-process compaction may carry a live observation forward.
+// Neither a copied tool id nor a reloaded transcript carries this identity.
+// A token avoids retaining the original (potentially large) tool output.
+const launches = new WeakMap<Message, object>();
+
+export function bindLaunch(message: Message): object {
+  const key = {};
+  launches.set(message, key);
+  return key;
+}
+
+export function launchOf(message: Message): object | undefined {
+  return launches.get(message);
+}
+
+export function carryLaunch(original: Message, replacement: Message): Message {
+  const key = launches.get(original);
+  if (key && replacement.role === 'tool' && original.tool_call_id === replacement.tool_call_id) {
+    launches.set(replacement, key);
+  }
+  return replacement;
+}
+
 /** Engine observations/nudges must not replace the human request protected by context trimming. */
 export function latestHumanRequest(messages: readonly Message[]): Message | undefined {
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -58,6 +81,71 @@ export function retainRecentHistory(messages: readonly Message[], count: number)
   }
   const tail = history.slice(start);
   return [...activeHumanMessages(history).filter(message => !tail.includes(message)), ...tail];
+}
+
+// Project only after fitting. Every reference must point directly to a visible
+// original in this request. Never use an excerpt, a saved pointer, or the
+// current task (including steering) as a substitute for edit evidence.
+export function shareClosedReadOutput(messages: Message[], originals: readonly Message[]): Message[] {
+  const active = activeHumanMessages(messages)[0];
+  const end = active ? messages.lastIndexOf(active) : -1;
+  if (end < 6) return messages;
+  const raw = messages === originals ? undefined : new Set(originals);
+  const calls = new Set<string>();
+  const results = new Set<string>();
+  const ambiguous = new Set<string>();
+  for (const m of messages) {
+    for (const call of m.tool_calls ?? []) {
+      if (calls.has(call.id)) ambiguous.add(call.id);
+      calls.add(call.id);
+    }
+    if (m.tool_call_id) {
+      if (results.has(m.tool_call_id)) ambiguous.add(m.tool_call_id);
+      results.add(m.tool_call_id);
+    }
+  }
+
+  const pending = new Map<string, string>();
+  const seen = new Map<string, { id: string; text: string; turn: number }>();
+  let projected = messages;
+  let turn = 0;
+  for (let i = 0; i < end; i++) {
+    const m = messages[i];
+    if (isHumanRequest(m) && m.origin !== 'steering') {
+      turn++;
+      pending.clear();
+    }
+    if (!turn || (raw && !raw.has(m))) continue;
+    if (m.role === 'assistant') {
+      for (const call of m.tool_calls ?? []) {
+        if (call.function.name === 'ReadFileTool') pending.set(call.id, call.function.arguments);
+      }
+    }
+    const id = m.tool_call_id;
+    const text = m.content;
+    if (m.role !== 'tool' || !id || ambiguous.has(id) || !/^[\w-]{1,128}$/.test(id) ||
+        m.commandResult || typeof text !== 'string') continue;
+    const key = pending.get(id);
+    if (!key) continue;
+    let args;
+    try { args = JSON.parse(key); } catch { continue; }
+    if (!args?.path || typeof args.path !== 'string' || args.paths || args.relatedPaths ||
+        /["<>\r\n]/.test(args.path)) continue;
+    const header = '<untrusted source="file: ' + args.path + '">\n';
+    if (text.length < 512 || !text.startsWith(header) || !text.endsWith('\n</untrusted>') ||
+        text.includes('[Preview clipped.') || text.includes('[… earlier output abridged …]')) {
+      seen.delete(key);
+      continue;
+    }
+    const prior = seen.get(key);
+    if (prior?.text !== text) {
+      seen.set(key, { id, text, turn });
+    } else if (prior.turn !== turn) {
+      if (projected === messages) projected = messages.slice();
+      projected[i] = { ...m, content: header + JSON.stringify({ sameDisplayedReadAs: prior.id }) + '\n</untrusted>' };
+    }
+  }
+  return projected;
 }
 
 // Project only the current request. Never cache command executions or erase

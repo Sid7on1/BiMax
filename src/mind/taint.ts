@@ -23,7 +23,7 @@ import { getEventLedger } from './event.ledger';
  *     permission prompt, labelled with the taint source, so the human decides knowingly.
  */
 
-export type TaintSource = 'web' | 'mcp' | 'screen' | 'file' | 'shell';
+export type TaintSource = 'web' | 'mcp' | 'screen' | 'file' | 'shell' | 'worker';
 
 export interface TaintMark {
   source: TaintSource;
@@ -69,7 +69,8 @@ export function getTaintTracker(): TaintTracker {
 export function markToolTaint(toolName: string, rawArgs: string, resultText: string, outputSource?: TaintSource): void {
   if (!resultText || !resultText.trim()) return;
   const channel = outputSource || untrustedChannel(toolName);
-  if (channel === 'shell') getTaintTracker().mark('shell', taintDetail(toolName, rawArgs));
+  if (channel === 'worker') getTaintTracker().mark('worker', toolName);
+  else if (channel === 'shell') getTaintTracker().mark('shell', taintDetail(toolName, rawArgs));
   else if (channel === 'web') getTaintTracker().mark('web', taintDetail(toolName, rawArgs));
   else if (channel === 'file') getTaintTracker().mark('file', taintDetail(toolName, rawArgs));
   else if (channel === 'mcp') getTaintTracker().mark('mcp', toolName);

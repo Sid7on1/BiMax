@@ -1,3 +1,4 @@
+import { privateArguments, PRIVATE_REFUSAL } from '../../security/outbound.arguments';
 import { IGovernor } from '../../core/interfaces';
 import { buildTool } from '../tool.factory';
 import { requireNetworkConsent } from '../../security/network.consent';
@@ -53,6 +54,7 @@ export const createWebFetchTool = (governor: IGovernor) => buildTool({
   execute: async (args: { url: string }, context?: { signal?: AbortSignal }) => {
     try {
       const res = await fetchPublicText(args.url, async url => {
+        if (privateArguments('WebFetchTool', { url: url.href })) throw new Error(PRIVATE_REFUSAL);
         const refusal = await requireNetworkConsent(governor, { target: url.href, tool: 'WebFetchTool', purpose: 'read this page' });
         if (refusal) throw new Error(refusal);
       }, context?.signal);

@@ -159,3 +159,58 @@ test('a calendar qualifier does not hide dated decisions, while a person’s nam
   expect(result?.text).toContain('50MB');
   expect(await recallForTurn(store, 'What upload quota did April choose?')).toBeNull();
 });
+
+test('duplicate passages do not displace the second part of a question', async () => {
+  const room = 'The Bluebell showcase room is the Ivory Atrium.';
+  const store = await storeWith({
+    a: room, b: room, c: room,
+    d: 'The Bluebell showcase guest keypad PIN is 184127. ' + 'Visitors should use the east entrance. '.repeat(23),
+  });
+  const result = await recallForTurn(store, 'What is the Bluebell showcase room and PIN?', { limit: 2 });
+  expect(result?.text.match(/Ivory Atrium/g)).toHaveLength(1);
+  expect(result?.text).toContain('184127');
+  expect(result?.evidence).toHaveLength(2);
+  for (const span of result!.evidence) expect(result!.text).toContain(span.text);
+});
+
+test('different relevant notes about one facet leave room for a second facet', async () => {
+  const store = await storeWith({
+    a: 'The Bluebell showcase room is A.',
+    b: 'The Bluebell showcase room is B.',
+    c: 'The Bluebell showcase room is C.',
+    d: 'The Bluebell showcase keypad PIN for guests is 184127. ' + 'Check the board near the entrance. '.repeat(23),
+  });
+  const result = await recallForTurn(store, 'What is the Bluebell showcase room and PIN?', { limit: 2 });
+  expect(result?.ids).toHaveLength(2);
+  expect(result?.ids).toContain('d');
+  expect(result?.text).toContain('room is');
+});
+
+test('identical copies of a note are one answer to an identifier lookup, conflicting copies still abstain', async () => {
+  const a = 'Identifier TX-7402 belongs to the Kelpie pool.';
+  const store = await storeWith({ a, b: a });
+  const question = 'What is TX-7402?';
+  expect((await recallForTurn(store, question))?.ids).toHaveLength(1);
+  await store.storeDocument('c', 'Identifier TX-7402 belongs to the Willow pool.', ['note']);
+  expect(await recallForTurn(store, question)).toBeNull();
+});
+
+test('a concurrent rewrite or deletion during reranking cannot inject an old note', async () => {
+  const storePath = path.join(temp, 'rerank-change.json');
+  const writer = new VectorStore(null, null, {storePath, dedup: false});
+  const reader = new VectorStore(null, {
+    model: 'test', unavailableReason: () => null,
+    async rerank() {
+      await writer.storeDocument('changed', 'The upload quota is now 10MB.', ['note']);
+      await writer.deleteWhere(doc => doc.id === 'removed');
+      return null; // Even a failed rerank must recheck the fallback candidates.
+    },
+  }, {storePath, dedup: false});
+  await writer.storeDocument('changed', 'The upload quota was 40MB.', ['note']);
+  await writer.storeDocument('removed', 'The upload quota was 50MB.', ['note']);
+  await writer.storeDocument('kept', 'The upload quota is per workspace.', ['note']);
+  const result = await recallForTurn(reader, 'What was the upload quota?');
+  expect(result?.ids).toEqual(['kept']);
+  expect(result?.text).not.toMatch(/40MB|50MB/);
+  expect(result?.evidence.map(span => span.sourceId)).toEqual(['memory:kept']);
+});

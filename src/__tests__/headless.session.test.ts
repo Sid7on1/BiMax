@@ -396,7 +396,8 @@ describe('HeadlessSession — clear drains the previous turn', () => {
       expect(events).toEqual([]);
       release();
       await Promise.all([old, clear, next]);
-      expect(events).toEqual(['late old result', 'clear', 'new result']);
+      // Drain the old handler, but suppress tokens delivered after Stop.
+      expect(events).toEqual(['clear', 'new result']);
       expect(other.messages).toEqual([]);
       expect(persona.execute).toHaveBeenCalledTimes(2);
       expect(other.resetContextSession).toHaveBeenCalled();
@@ -435,14 +436,18 @@ test('a host-scoped hello uses the full persona with exactly that scope and sepa
 });
 
 test('repository reports use this turn’s evidence and prose alone does not create a repair report', async () => {
-  const execute = jest.fn(async (prompt: string, onToken: (text: string) => void) => {
+  const execute = jest.fn(async (prompt: string, onToken: (text: string) => void, options: import('../core/agent.loop').AgentLoopOptions) => {
     if (prompt.includes('path.util.ts')) {
       engineEvents.emit('review_change', { tool: 'EditFileTool', file: 'src/tools/path.util.ts' });
+      // A tool round commits progress before the result. A token after the
+      // final result is an answer and must survive alongside the receipt.
+      const progress = 'I will run the tests again.';
+      onToken(progress);
+      options.onTextBoundary?.('commentary', progress);
       engineEvents.emit('review_test_report', {
         command: 'node verify.cjs', passes: 3, reportedCoverageFiles: ['src/tools/path.util.ts'],
       });
       engineEvents.emit('tool_call_result', { id: 'check', toolName: 'BashTool', status: 'success' });
-      onToken('I will run the tests again.');
     } else {
       onToken(prompt.includes('books') ? 'A bookshelf holds books.' : 'Which test is failing?');
     }
@@ -454,8 +459,9 @@ test('repository reports use this turn’s evidence and prose alone does not cre
   });
   const messages: string[] = [];
   const failures: unknown[] = [];
-  const onMessage = (entry: { role: string; content: string }) => {
-    if (entry.role === 'assistant') messages.push(entry.content);
+  const commentary: string[] = [];
+  const onMessage = (entry: { role: string; content: string; segment?: string }) => {
+    if (entry.role === 'assistant') (entry.segment === 'commentary' ? commentary : messages).push(entry.content);
   };
   const onFailure = (event: unknown) => failures.push(event);
   engineEvents.on('message', onMessage);
@@ -468,6 +474,7 @@ test('repository reports use this turn’s evidence and prose alone does not cre
     engineEvents.off('message', onMessage);
     engineEvents.off('turn_failure', onFailure);
   }
+  expect(commentary).toEqual(['I will run the tests again.']);
   expect(messages).toEqual([
     'Changed `src/tools/path.util.ts`.\n\n`node verify.cjs` reported 3 passing tests. The runner reported coverage for `src/tools/path.util.ts`.',
     'Which test is failing?',
@@ -645,7 +652,7 @@ test('silent tool rounds create ordered public progress without extra provider m
   });
   let round = 0;
   const provider: LLMProvider = { chat: async function* (messages) {
-    expect(JSON.stringify(messages)).not.toContain('I’ve checked the code in');
+    expect(JSON.stringify(messages)).not.toContain('I’ve read 5');
     round++;
     if (round <= 10) yield { type: 'tool_call', id: 'r' + round, name: 'ReadFileTool', args: JSON.stringify({ path: 'input' + round + '.ts' }) };
     else yield { type: 'token', text: 'All inputs inspected.' };
@@ -667,7 +674,95 @@ test('silent tool rounds create ordered public progress without extra provider m
   host.attach(engineEvents);
   try { await session.dispatch('Inspect the ten inputs.', { names: ['ReadFileTool'] }, undefined, 'silent-fixture'); }
   finally { host.detach(); }
-  expect(events).toEqual(['r1','r2','r3','r4','r5','commentary:I’ve checked the code in input4.ts and input5.ts.',
-    'r6','r7','r8','r9','r10','commentary:I’ve checked the code in input9.ts and input10.ts.','response:All inputs inspected.']);
+  expect(events).toEqual(['r1','r2','r3','r4','r5','commentary:I’ve read 5 files so far.',
+    'r6','r7','r8','r9','r10','commentary:I’ve read 5 more files (10 total).','response:All inputs inspected.']);
   expect(round).toBe(11);
+});
+
+test('worker shutdown marks interruption immediately and waits for a pending approval to unwind', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'bimax-shutdown-'));
+  const file = path.join(dir, 'checkpoint.json');
+  const env = jest.replaceProperty(process, 'env', { ...process.env, BIMAX_DESKTOP_RUN_CHECKPOINT: file });
+  let ready!: () => void;
+  const waiting = new Promise<void>(resolve => { ready = resolve; });
+  let release!: () => void;
+  const detached = new Promise<void>(resolve => { release = resolve; });
+  const execute = async (_text: string, _stream: unknown, options: { signal: AbortSignal }) => {
+    const run = currentRun()!;
+    const checked = run.begin('BashTool', { command: 'npm test' });
+    run.finish(checked, true, 0);
+    run.verification('npm test', true, 1);
+    const pending = run.begin('BashTool', { command: 'git diff --stat' });
+    ready();
+    await detached;
+    expect(options.signal.aborted).toBe(true);
+    run.toolNotStarted(pending);
+  };
+  const session = new HeadlessSession({
+    personas: { bimax: { messages: [], execute } as any },
+    options: { llmAdapter: {}, governor: { mode: 'default' } }, graphStore: {} as any,
+  });
+  try {
+    const turn = session.dispatch('Run npm test. Inspect the diff.', undefined, undefined, 'shutdown');
+    await Promise.race([waiting, turn.then(() => { throw new Error('Turn ended before the pending approval'); })]);
+    const finished = session.shutdown();
+    expect(readRunCheckpoint(file, process.cwd())).toMatchObject({ status: 'interrupted' });
+    release();
+    await finished;
+    expect(readRunCheckpoint(file, process.cwd())).toMatchObject({
+      status: 'interrupted', verification: { command: 'npm test', passes: 1 },
+      steps: [{ exitCode: 0 }, { notStarted: true }],
+    });
+    await turn;
+  } finally {
+    release();
+    env.restore();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test.each(['provider', 'empty_response'] as const)('%s after commentary is an interruption, never a final answer', async kind => {
+  const notice = kind === 'provider' ? 'Provider rate limit reached.' : 'No response was produced.';
+  const persona = { messages: [], execute: async (_: string, onToken: (text: string) => void, options: any) => {
+    onToken('Checking the first result.');
+    options.onTextBoundary('commentary', 'Checking the first result.');
+    engineEvents.emit('turn_failure', { kind });
+    onToken(notice);
+  } };
+  const session = new HeadlessSession({ personas: { bimax: persona as any }, options: { llmAdapter: {} }, graphStore: {} as any });
+  const seen: any[] = [];
+  const onMessage = (m: any) => seen.push(m);
+  engineEvents.on('message', onMessage);
+  try { await session.dispatchAutonomous('Inspect the fixture now.'); }
+  finally { engineEvents.off('message', onMessage); }
+  expect(seen.filter(m => m.role === 'assistant').map(m => [m.segment, m.content])).toEqual([
+    ['commentary', 'Checking the first result.'], ['interrupted', notice],
+  ]);
+});
+
+test('worker milestones stay separate from the final report, private tokens and the tool count', async () => {
+  const registry = new ToolRegistry();
+  const inspect = jest.fn(async () => 'observed');
+  registry.register({ name: 'InspectTool', description: 'Inspect a fixture', isDestructive: false,
+    isConcurrencySafe: true, schema: { type: 'object', properties: {} }, execute: inspect });
+  const updates: string[] = [];
+  let rounds = 0;
+  const provider: LLMProvider = { chat: async function* (_messages, options) {
+    if (++rounds === 1) {
+      expect(options.tools?.map(tool => tool.name)).toContain('ReportProgress');
+      yield { type: 'thinking', text: 'private reasoning' };
+      yield { type: 'tool_call', id: 'p', name: 'ReportProgress', args: '{"message":"Checking the second input."}' };
+      yield { type: 'tool_call', id: 's', name: 'InspectTool', args: '{}' };
+    } else yield { type: 'token', text: 'The inputs match.' };
+    yield { type: 'done' };
+  } };
+  const loop = new AgentLoop(provider, registry);
+  let answer = '';
+  for await (const text of loop.execute([{ role: 'user', content: 'Compare inputs' }], '', {
+    toolNames: ['InspectTool'], streamToolActivity: true, onWorkerProgress: message => updates.push(message),
+  })) answer += text;
+  expect(updates).toEqual(['Checking the second input.']);
+  expect(answer.trim()).toBe('The inputs match.');
+  expect(inspect).toHaveBeenCalledTimes(1);
+  expect(rounds).toBe(2);
 });

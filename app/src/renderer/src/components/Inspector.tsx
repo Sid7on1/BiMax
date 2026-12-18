@@ -198,7 +198,7 @@ function FileTabs({
 
 export function Inspector({
   tabs, active, onTab, onArtifacts,
-  review, pendingCheck, recordedCheck, items, reviewActivity, gitStatus, checkpoints, onRefreshGit, onCommand, isolated,
+  review, pendingCheck, recordedCheck, items, subagents, reviewActivity, gitStatus, checkpoints, onRefreshGit, onCommand, isolated,
   project, onOpenFile, lastFile,
   openFiles, dirtyFiles, onCloseFile, onCloseFiles, onDirty,
   wide, onToggleWide, threadId, outputSelection,
@@ -213,6 +213,7 @@ export function Inspector({
   pendingCheck?: string;
   recordedCheck?: boolean;
   items: TranscriptItem[];
+  subagents?: import('../protocol').SubAgentClaim[];
   reviewActivity?: React.ReactNode;
   gitStatus: GitStatusResult | null;
   checkpoints: UiSnapshotCheckpoint[] | undefined;
@@ -445,7 +446,7 @@ export function Inspector({
             ) : activeLane.id === 'outputs' ? (
               <React.Suspense fallback={<p>Opening artifacts…</p>}><>{outputSelection?.grant && closedApp!==outputSelection.nonce ? <McpToolWorkspace key={`${threadId}:${outputSelection.nonce}`} threadId={threadId} grant={outputSelection.grant} onClose={()=>setClosedApp(outputSelection.nonce)} /> : <OutputWorkspace key={threadId} threadId={threadId} requested={outputSelection?.grant ? null : outputSelection} />}</></React.Suspense>
             ) : activeLane.id === 'review' ? (
-              <ReviewPanel review={review} items={items} activity={reviewActivity} />
+              <ReviewPanel review={review} items={items} subagents={subagents} activity={reviewActivity} />
             ) : activeLane.id === 'git' ? (
               <GitPanel key={`${project}:${threadId ?? ''}`} project={project} threadId={threadId} status={gitStatus} review={review} pendingCheck={pendingCheck}
                 recordedCheck={recordedCheck}

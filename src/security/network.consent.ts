@@ -2,7 +2,7 @@ import { IGovernor } from '../core/interfaces';
 import { checkEgress } from './egress.guard';
 
 /**
- * One consent for reaching the network, asked once and remembered for the session.
+ * Network consent is scoped to the host and session. Turbo requires fresh consent per request.
  *
  * Web access was ungated: `WebFetchTool` and `WebSearchTool` both declare `isDestructive: false`,
  * so the governor was never consulted and a turn could read the internet without the user ever
@@ -10,9 +10,7 @@ import { checkEgress } from './egress.guard';
  * machine, "did anything leave?" must be answerable, and the answer must not be "look through the
  * transcript".
  *
- * Per-CALL approval is the obvious implementation and the wrong one: a research turn makes dozens
- * of fetches, and a prompt per fetch trains the user to approve without reading — which is worse
- * than not asking. So the grant is per SESSION and per HOST: the first request to a host asks, and
+ * Outside Turbo, the first request to a host asks, and
  * every later request to that same host proceeds silently. A new host asks again, because "I let
  * it read the Python docs" is not "I let it read anything".
  *
@@ -73,7 +71,9 @@ export async function requireNetworkConsent(
 
   const host = hostOf(request.target);
   const standing = decisions.get(host);
-  if (standing === 'granted') return null;
+  // Turbo authorizes local operations only. Do not reuse or create blanket host grants.
+  const turbo = 'mode' in governor && governor.mode === 'turbo';
+  if (!turbo && standing === 'granted') return null;
   if (standing === 'denied') {
     return `Refused: you declined network access to ${host} earlier in this session. `
       + `Ask the user directly if this has changed.`;
@@ -95,6 +95,6 @@ export async function requireNetworkConsent(
       + `${e instanceof Error && e.message ? `(${e.message}) ` : ''}Continue without it, or ask them directly.`;
   }
 
-  decisions.set(host, 'granted');
+  if (!turbo) decisions.set(host, 'granted');
   return null;
 }

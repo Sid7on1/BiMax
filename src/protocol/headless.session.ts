@@ -1,3 +1,4 @@
+import { saveSolution } from '../mind/solution.receipt';
 import { engineEvents, MessageEntry } from '../engine/events';
 import { taskGrants } from '../governor/task.grants';
 import { GlobalPrompter } from '../engine/prompter';
@@ -22,21 +23,21 @@ import type { AgentLoopOptions } from '../core/agent.loop';
 import { cancelPendingEvaluation, scheduleIdleEvaluation } from '../mind/harness.background';
 import { activeRunBudget, createRunBudget, inRunBudget } from '../core/run.budget';
 import type { AssistantSegmentKind, AssistantStreamPosition, ControlsMsg, TurnToolScope } from './protocol';
-import { readRunCheckpoint, reconcileRun, recordedEdits, RunRecorder, type VerificationRetry } from '../core/run.checkpoint';
+import { readRunCheckpoint, reconcileRun, recordedEdits, RunRecorder, type VerificationRetry, type RunStep } from '../core/run.checkpoint';
 import { repairStageLines } from '../core/run.stages';
 import { discoverRepairStages, hasRepairInventory } from '../core/repair.plan';
 import { captureWorkspaceRevision } from '../review/workspace.revision';
 import { latestHumanRequest } from '../context/history';
 import { retrySavedVerification } from '../core/agent.tool.round';
 import { redactForLedger } from '../core/execution.ledger';
-import { requestedVerificationCommand, trackTurnEvidence } from './turn.evidence';
+import { requestedVerificationCommands, trackTurnEvidence } from './turn.evidence';
 import { providerAccessMessage } from './provider.access';
 import { getAgentMode } from '../engine/agentMode';
 import { applyAgentMode } from '../engine/applyMode';
 import { setDiffApprovalEnabled } from '../engine/diffApproval';
 import { getOutcomeManager } from '../outcome/outcome.manager';
 
-interface TurnOptions { autonomous?: boolean; toolScope?: TurnToolScope; displayText?: string; inputId?: string; run?: RunRecorder; recoveredFiles?: string[]; retry?: VerificationRetry; projectCheckpoint?: string }
+interface TurnOptions { autonomous?: boolean; toolScope?: TurnToolScope; displayText?: string; inputId?: string; run?: RunRecorder; recoveredFiles?: string[]; restored?: RunStep[]; retry?: VerificationRetry; projectCheckpoint?: string }
 
 const notifyCheckpointSaved = (id: string): void => { engineEvents.emit('run_checkpoint_changed', id); };
 
@@ -133,7 +134,7 @@ export class HeadlessSession {
       if (autonomy && autonomy !== 'plan') {
         if (!mode && (nextMode === 'explore' || nextMode === 'sketch')) nextMode = 'general';
         if (governor) governor.mode = autonomy === 'full' ? 'bypass'
-          : autonomy === 'auto' && process.env.BIMAX_THREAD_ROOT ? 'auto' : 'interactive';
+          : (autonomy === 'auto' || autonomy === 'turbo') && process.env.BIMAX_THREAD_ROOT ? autonomy : 'interactive';
         if (autonomy === 'ask' && process.env.BIMAX_THREAD_ROOT) taskGrants.clear();
         // Thread writes already pause on their scoped approval card.
         setDiffApprovalEnabled(autonomy === 'ask' && !process.env.BIMAX_THREAD_ROOT);
@@ -176,9 +177,11 @@ export class HeadlessSession {
     }
     if (this.busy) return;
     const instruction = displayText ?? query;
+    const commands = requestedVerificationCommands(instruction);
     const run = new RunRecorder(projectCheckpoint, {
       version: 1, id: inputId, root: process.cwd(), title: redactForLedger(instruction).slice(0, 120),
-      status: 'running', repair: false, verify: false, verificationCommand: requestedVerificationCommand(instruction), steps: [],
+      status: 'running', repair: false, verify: !!commands.length, verificationCommand: commands[0],
+      ...(commands.length > 1 && { verificationCommands: commands }), steps: [],
     }, false, undefined, notifyCheckpointSaved, true);
     await run.within(() => this.runTurn(query, { displayText, inputId, run, projectCheckpoint }));
   }
@@ -192,19 +195,27 @@ export class HeadlessSession {
         throw new Error('The saved checkpoint cannot safely dispatch more work.');
       if (checkpoint.planApproval === 'approved' && !checkpoint.planRevision)
         throw new Error('The saved plan has no approved workspace revision. Review a fresh plan before resuming.');
-      checkpoint.verificationCommand ??= requestedVerificationCommand(original);
+      const beforeRecovery = JSON.stringify(checkpoint);
+      const commands = requestedVerificationCommands(original);
+      if (checkpoint.verificationCommands && JSON.stringify(commands) !== JSON.stringify(checkpoint.verificationCommands))
+        throw new Error('The requested checks no longer match the saved task.');
+      if (!checkpoint.stages && !checkpoint.verificationCommand) {
+        checkpoint.verificationCommand = commands[0];
+        if (commands.length > 1) checkpoint.verificationCommands = commands;
+      }
       checkpoint.verify ||= !!checkpoint.verificationCommand;
       const recovery = await reconcileRun(checkpoint);
       if (!recovery.resumable) throw new Error('The saved checkpoint cannot safely dispatch more work.');
-      if (this.busy || readRunCheckpoint(file, process.cwd())?.id !== id) throw new Error('The active run changed.');
+      if (this.busy || JSON.stringify(readRunCheckpoint(file, process.cwd())) !== beforeRecovery) throw new Error('The active run changed.');
       const files = [...new Set(checkpoint.steps.flatMap(recordedEdits).map(edit => edit.path))];
       const summary = checkpoint.stages ? recovery.note
+        : checkpoint.verificationCommands ? [files.length && 'Saved edits match the files on disk. Do not repeat them.', recovery.note].filter(Boolean).join(' ')
         : files.length ? `Saved edits match the files on disk: ${files.join(', ')}. Do not repeat those edits. No current verification was confirmed. ${checkpoint.verificationCommand ? 'The requested check is pending.' : 'Continue any unfinished work from the request.'}`
         : 'No completed edits were recorded. Continue the original request.';
       const run = new RunRecorder(file, { ...checkpoint, status: 'running' }, true, recovery.retry, notifyCheckpointSaved);
       const plan = checkpoint.planApproval === 'approved' && checkpoint.stages ? `\n\nApproved repair plan\n${repairStageLines(checkpoint.stages)}` : '';
       await run.within(() => this.runTurn(`Continue the interrupted run. ${summary}${plan}\n\nThe original request follows.\n\n${original}`,
-        { displayText: original, run, recoveredFiles: files, retry: recovery.retry }));
+        { displayText: original, run, recoveredFiles: files, restored: recovery.restored, retry: recovery.retry }));
     } catch (error) {
       engineEvents.emit('turn_failure', { kind: 'error' });
       engineEvents.emit('message', this.msg('system', (error as Error).message, 'error'));
@@ -250,7 +261,7 @@ export class HeadlessSession {
   }
 
   interrupt(): void {
-    if (!this.busy || !this.turnAbort) return;
+    if (!this.busy || !this.turnAbort || this.turnAbort.signal.aborted) return;
     clearSteer();
     this.turnAbort.abort();
     engineEvents.emit('status', 'Interrupting…');
@@ -272,12 +283,14 @@ export class HeadlessSession {
     this.activeRun = opts.run;
     this.turnFinished = new Promise(resolve => { this.finishTurn = resolve; });
     this.turnAbort = new AbortController();
+    const turnSignal = this.turnAbort.signal;
     const turnStart = Date.now();
     // A fresh user instruction legitimizes repetition — failure-memory counters reset so the
     // system never blocks something the human explicitly re-asked for.
     if (!opts.autonomous) { try { require('../core/failure.memory').getFailureMemory().newUserTurn(); } catch { /* observer */ } }
     let firstTokenMs = 0; // set on the first streamed token (perf: time-to-first-token)
-    const requestedCheck = requestedVerificationCommand(opts.displayText ?? query);
+    const commands = opts.run?.requiredChecks ?? requestedVerificationCommands(opts.displayText ?? query);
+    const requestedCheck = commands[0];
     const canReplyDirectly = !requestedCheck && (!opts.run || !!opts.projectCheckpoint) && !opts.toolScope && !opts.autonomous;
     const inlineCode = canReplyDirectly && isInlineCodeRequest(query);
     const actionStatus = canReplyDirectly && isActionStatusQuestion(query);
@@ -309,7 +322,7 @@ export class HeadlessSession {
       timestamp: new Date().toISOString(),
     });
     const onToken = (token: string) => {
-      if (!token) return;
+      if (!token || turnSignal.aborted || this.turnAbort?.signal !== turnSignal) return;
       if (firstTokenMs === 0) { firstTokenMs = Date.now() - turnStart; markFirstVisibleToken(); }
       const at = position();
       totalChars += token.length;
@@ -326,6 +339,7 @@ export class HeadlessSession {
       sequence++;
     };
     const onTextBoundary: NonNullable<AgentLoopOptions['onTextBoundary']> = (boundary, text) => {
+      if (turnSignal.aborted || this.turnAbort?.signal !== turnSignal) return;
       if (boundary === 'commentary') settleText('commentary', this.cleanTurnText(text ?? ''));
       else settleText('commentary', '');
     };
@@ -335,9 +349,14 @@ export class HeadlessSession {
     const onNightFinish = () => { nightFinish = true; };
     if (process.env.BIMAX_UNATTENDED === '1') engineEvents.on('night_shift_finish_requested', onNightFinish);
     let pendingCheck: string | undefined;
-    const evidence = trackTurnEvidence(Date.now(), opts.recoveredFiles, requestedCheck);
+    const evidence = trackTurnEvidence(Date.now(), opts.recoveredFiles, commands, opts.restored?.map(step => ({
+      command: step.label, ok: true, workspaceRevision: step.workspaceRevision ?? undefined, passes: step.passedTests, executionGaps: step.executionGaps,
+    })), opts.run?.id);
     const enforceEvidence = !conversational && !opts.autonomous && !opts.toolScope && this.deps.options.governor?.mode !== 'plan';
-    const onCheck = (event: { command: string; ok: boolean; passes?: number }) => opts.run?.verification(event.command, event.ok, event.passes);
+    const onCheck = (event: { command: string; ok: boolean; passes?: number; backgroundRunId?: string; wrapped?: boolean }) => {
+      // A background job cannot certify a different foreground checkpoint step.
+      if (!event.backgroundRunId && !event.wrapped) opts.run?.verification(event.command, event.ok, event.passes);
+    };
     const onReport = (event: { command: string; passes: number; reportedCoverageFiles?: string[] }) =>
       opts.run?.verification(event.command, true, event.passes, event.reportedCoverageFiles);
     if (opts.run) {
@@ -369,7 +388,7 @@ export class HeadlessSession {
         }
       } else {
         let requestedRepair: readonly string[] | undefined;
-        const canPlanRepair = !!opts.projectCheckpoint && await hasRepairInventory(process.cwd(), this.turnAbort.signal);
+        const canPlanRepair = commands.length <= 1 && !!opts.projectCheckpoint && await hasRepairInventory(process.cwd(), this.turnAbort.signal);
         const requestProjectRepair = canPlanRepair ? (files: readonly string[]) => { requestedRepair = files; } : undefined;
         const finishVerifiedRepair = enforceEvidence ? async () => {
           if (!opts.run?.approvedCompactRepair) return undefined;
@@ -377,7 +396,19 @@ export class HeadlessSession {
           const receipt = await opts.run.confirmedCompactRepairReceipt();
           return !evidence.failed && !evidence.hasSteering ? receipt : undefined;
         } : undefined;
-        const verify = enforceEvidence && (requestedCheck || opts.projectCheckpoint) ? evidence.verificationContinuation : undefined;
+        const verificationSignal = this.turnAbort.signal;
+        const verify = enforceEvidence && (requestedCheck || opts.projectCheckpoint) ? async () => {
+          if (opts.run?.repairBlocker) return undefined;
+          const continuation = evidence.verificationContinuation();
+          // The loop discards the visible draft before running more tools.
+          // Save only a complete answer awaiting a requested check, never
+          // intermediate narration, a failed repair or a cancelled stream.
+          if (continuation && streamed && evidence.needsExplanation && !verificationSignal.aborted) {
+            const revision = await captureWorkspaceRevision(process.cwd(), verificationSignal);
+            if (revision) evidence.saveExplanation(this.cleanTurnText(streamed), revision);
+          }
+          return continuation;
+        } : undefined;
         if (opts.recoveredFiles && opts.displayText) {
           const last = latestHumanRequest(active.messages);
           if ((last?.humanText ?? last?.content) !== opts.displayText)
@@ -448,19 +479,31 @@ export class HeadlessSession {
       const fallback = sequence === 0 ? this.collectTurnText(active, before)
         : last?.role === 'assistant' && !last.tool_calls?.length && typeof last.content === 'string'
           ? this.cleanTurnText(last.content) : '';
-      const observedText = this.cleanTurnText(streamed) || fallback;
+      const finalText = this.cleanTurnText(streamed) || (turnSignal.aborted ? '' : fallback);
       const staged = opts.run?.staged && !this.turnAbort.signal.aborted ? await opts.run.stagedResult() : undefined;
       const report = staged ? { text: staged.note, incomplete: !staged.complete, pendingCheck: undefined }
         : enforceEvidence && !this.turnAbort.signal.aborted && evidence.canReport ? evidence.report() : undefined;
       pendingCheck = report?.pendingCheck;
+      const explanation = report && !report.incomplete && !staged ? evidence.verifiedExplanation : undefined;
+      const originalText = explanation && !finalText.includes(explanation)
+        ? !finalText || explanation.includes(finalText) ? explanation
+          : explanation + '\n\n**Verification update**\n\n' + finalText
+        : finalText;
+      const observedText = report && !staged ? evidence.qualifyCounts(originalText) : originalText;
       // When the check missed code, keep the actual edits and command result
       // together with the limitation, independently of the assistant's claims.
       // An incidental check can fail during read-only analysis. Keep the
       // streamed answer alongside the receipt and retain the failed status.
-      const content = staged || requestedCheck || (report?.incomplete && evidence.hasRecordedChanges) || !observedText
+      // A successful requested check verifies the work. Its receipt should
+      // accompany the final explanation, never replace it.
+      const includeReceipt = requestedCheck || report?.incomplete || report?.coverageNote || report?.commandNote;
+      const content = staged || (report?.incomplete && (requestedCheck || evidence.hasRecordedChanges)) || !observedText
         ? report?.text ?? observedText
-        : [observedText, (report?.incomplete || report?.coverageNote || report?.commandNote) && report.text].filter(Boolean).join('\n\n');
-      settleText(this.turnAbort.signal.aborted ? 'interrupted' : 'response', content);
+        : includeReceipt && report?.text && !observedText.includes(report.text)
+          ? observedText + '\n\n' + report.text : observedText;
+      const warning = [opts.run?.repairBlocker,opts.run?.behaviorWarning].filter(Boolean).join('\n');
+      settleText(this.turnAbort.signal.aborted || evidence.providerInterrupted ? 'interrupted' : 'response',
+        warning ? [warning, report?.text].filter(Boolean).join('\n\n') : content);
       const access = process.env.BIMAX_DESKTOP_ONE_MODEL === '1' ? evidence.providerAccess : undefined;
       if (access && !this.turnAbort.signal.aborted) {
         engineEvents.emit('message', { ...this.msg('system', providerAccessMessage(access), 'error'),
@@ -476,7 +519,7 @@ export class HeadlessSession {
       engineEvents.emit('cost_update', totalChars);
       // Whatever partial work streamed before the interrupt is kept; tell the user it stopped early.
       if (this.turnAbort.signal.aborted) engineEvents.emit('message', this.msg('system', '⏹ Turn interrupted.'));
-      const incomplete = !content || report?.incomplete;
+      const incomplete = !content || report?.incomplete || !!warning;
       if (incomplete && !evidence.failed && !this.turnAbort.signal.aborted) {
         engineEvents.emit('turn_failure', { kind: 'incomplete' });
       }
@@ -533,9 +576,13 @@ export class HeadlessSession {
         engineEvents.off('review_evidence', onCheck);
         engineEvents.off('review_test_report', onReport);
         try {
-          if (enforceEvidence && requestedCheck && (this.turnAbort.signal.aborted || result === 'interrupted'))
+          if (enforceEvidence && requestedCheck && result !== 'completed')
             pendingCheck = evidence.report()?.pendingCheck;
-          opts.run.settle(this.turnAbort.signal.aborted ? 'interrupted' : result, pendingCheck);
+          opts.run.settle(this.turnAbort.signal.aborted ? 'interrupted'
+            : opts.run.behaviorWarning ? 'needs-review' : result, pendingCheck);
+          // Opportunistic memory only. A failed cache write cannot affect settlement.
+          const completed = opts.run.completedSolution;
+          if (completed) void saveSolution(completed).catch(() => {});
         }
         catch {
           engineEvents.emit('turn_failure', { kind: 'error' });
@@ -602,7 +649,7 @@ export class HeadlessSession {
   }
 
   private async runFullHarness(active: AgentPersona, query: string, autonomous: boolean, onToken: (t: string) => void, forceHeavy = false,
-    toolScope?: TurnToolScope, verificationContinuation?: () => string | undefined,
+    toolScope?: TurnToolScope, verificationContinuation?: AgentLoopOptions['verificationContinuation'],
     finishVerifiedRepair?: (files: readonly string[]) => Promise<string | undefined>,
     repairOptions?: Pick<AgentLoopOptions, 'requestProjectRepair' | 'askForCompletionCheck' | 'onTextBoundary'>, humanText?: string): Promise<void> {
     // Routing is local and deterministic (no model call) — it resolves in ~0ms. Kicked off before

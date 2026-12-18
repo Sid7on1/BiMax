@@ -1,14 +1,17 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { engineEvents, type ToolCallEntry } from '../engine/events';
-import { checkpointVerificationCommand, normalizeVerificationCommand } from '../core/run.verification';
+import { normalizeVerificationCommand } from '../core/run.verification';
 import { redactForLedger } from '../core/execution.ledger';
-import { isEvidenceCommand, isRepoWideEvidenceCommand } from '../mind/epistemic.ledger';
+import { isEvidenceCommand } from '../mind/epistemic.ledger';
 import { hasUncertainPipelineExit } from '../tools/shell.readonly';
 import type { CheckSnapshot } from '../outcome/completion.check';
 import type { ProviderAccessStatus } from './provider.access';
 
 interface Verification {
+  backgroundRunId?: string;
+  wrapped?: boolean;
+  workspaceRevision?: string;
   command: string;
   ok: boolean;
   problem?: 'failed' | 'empty' | 'missing' | 'changed';
@@ -17,43 +20,7 @@ interface Verification {
   files?: string[];
 }
 
-const RUN = /^(?:(?:please|then|also|and)\s+)*(?:run|rerun|execute)\s+(?:exactly\s+)?/i;
-const RECEIPT_ONLY = /\s+and report (?:the result|what changed and what passed)[.!]?$/i;
-
-function namedVerification(tail: string): string | undefined {
-  const quoted = /^`([^`]+)`[.!?]?$/.exec(tail);
-  const bare = tail.endsWith('...') ? tail : tail.replace(/[.!?]$/, '');
-  const command = normalizeVerificationCommand(quoted?.[1] ?? bare);
-  if (command.length > 400 || !checkpointVerificationCommand(command) || redactForLedger(command) !== command) return undefined;
-  if (quoted || isRepoWideEvidenceCommand(command) || /^(?:npm|pnpm|yarn) run (?:lint|typecheck)$/.test(command) || /^node (?:\.\/)?[\w./-]+\.[cm]?js$/.test(command)) return command;
-  return undefined;
-}
-
-/** Evidence labels only. Never dispatch commands from parsed user text.
- * Carry a directive across a list only while each item is a recognized check. */
-function requestedVerificationCommands(prompt: string): string[] {
-  const commands = new Set<string>();
-  // Timing belongs to the request, not the executable's argument list.
-  const text = prompt.replace(/\s+before\s+and\s+after\b/gi, ' and after');
-  for (const sentence of text.trim().split(/[.!?]\s+|[\n;]/)) {
-    let listing = false;
-    for (let clause of sentence.split(/,\s*|\s+(?:and|then)\s+/i)) {
-      clause = clause.trim().replace(/^(?:(?:please|(?:can|could|would) you)\s+)*/i, '');
-      const ensure = /^(?:then )?(?:make sure|ensure|verify) (?:that )?(.+?) pass(?:es)?[.!?]?$/i.exec(clause);
-      if (!listing && !RUN.test(clause) && !ensure) continue;
-      const command = namedVerification(ensure?.[1] ?? clause.replace(RUN, '').replace(RECEIPT_ONLY, ''));
-      listing = !!command;
-      if (command) commands.add(command);
-    }
-  }
-  return [...commands];
-}
-
-/** A staged repair plan only supports a single named command. */
-export function requestedVerificationCommand(prompt: string): string | undefined {
-  const commands = requestedVerificationCommands(prompt);
-  return commands.length === 1 ? commands[0] : undefined;
-}
+export { requestedVerificationCommand, requestedVerificationCommands } from '../core/run.requirements';
 
 function literal(value: string): string {
   // eslint-disable-next-line no-control-regex -- Replace ASCII control characters before rendering a command or path.
@@ -64,38 +31,60 @@ function literal(value: string): string {
 }
 
 /** Collect the engine's own evidence for the current turn, in event order. */
-export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = [], requested?: string) {
+export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = [], requested?: string | readonly string[], restored: Verification[] = [], runId?: string) {
+  const required = typeof requested === 'string' ? [requested] : requested ?? [];
   const files = new Set(recoveredFiles);
   const checks = new Map<string, Verification>();
   // An ad hoc probe may have no test-runner receipt. Keep only an exact
   // identity and exit status. A nonzero exit alone need not mean a failing test.
+  const diagnostics = new Set<string>();
   const otherExits = new Map<string, number>();
   const commandId = (command: string) => createHash('sha256').update(command).digest('hex');
   // Keep failed post-edit checks across further edits. A different green check
   // does not establish that the original problem went away.
-  const unresolved = new Set<string>();
+  const unresolved = new Map<string, Verification['problem']>();
   // An input-safety refusal is not a new process result. Keep the reason
   // separate from tool output, even if the original failure preceded the edit.
   const refusedRetries = new Map<string, string>();
   const onRetryBlocked = ({ command, reason }: { command: string; reason: string }) => {
     refusedRetries.set(normalizeVerificationCommand(command), reason);
   };
-  let correctionOffered = false;
-  let requestedReminder = false;
+  // Each failure gets one opportunity, even if another command failed first.
+  // Bound the turn as well so varying command strings cannot sustain a loop.
+  const offered = new Set<string>();
+  let correctionRounds = 0;
+  const reminded = new Set<string>();
   let lastCompletionAt = 0;
-  let blocked = false;
-  let requestedBlocked = false;
+  const blocked = new Set<string>();
+  const unavailable = (command: string) => blocked.has(command) || refusedRetries.has(command);
+  const missingChecks = () => required.filter(command => !checks.has(command));
   let sawTool = recoveredFiles.length > 0;
   let failure: string | undefined;
   let providerAccess: ProviderAccessStatus | undefined;
   let limited = false;
-  let attempted = false;
+  const attempted = new Set<string>();
   let maskedCheck = false;
   let steered = false;
   let latestChangeAt = startedAt - 1;
   const onSteer = () => { steered = true; };
-  const onStart = ({ command }: { command: string }) => {
-    if (requested && normalizeVerificationCommand(command) === requested) attempted = true;
+  let revision: string | undefined;
+  // A follow-up check may supplement an answer only while its evidence is
+  // still current. Never restore the explanation of a rejected repair.
+  let explanation: { text: string; revision: string } | undefined;
+  const observeRevision = (current?: string | null) => {
+    if (current === undefined) return;
+    if (current === null || (revision && current !== revision)) {
+      explanation = undefined;
+      checks.clear();
+      diagnostics.clear();
+      attempted.clear();
+      otherExits.clear();
+    }
+    revision = current ?? undefined;
+  };
+  const onStart = ({ command, workspaceRevision }: { command: string; workspaceRevision?: string | null }) => {
+    observeRevision(workspaceRevision);
+    attempted.add(normalizeVerificationCommand(command));
     if (command && hasUncertainPipelineExit(command)) {
       const first = command.split('|', 1)[0];
       if (isEvidenceCommand(first) || /\bnpm run (?:lint|typecheck)\b/.test(first)) maskedCheck = true;
@@ -104,6 +93,12 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
   const onTool = (call: ToolCallEntry) => {
     sawTool = true;
     if (call?.toolName !== 'BashTool' || call.parentId) return;
+    if (call.verificationProblem === 'changed' && !call.commandRunning) {
+      // A changed test entry is a negative receipt in its own right. Drop
+      // stale successes without erasing the explanation for the failure.
+      for (const [key, check] of checks) if (check.ok) checks.delete(key);
+      otherExits.clear();
+    }
     if (call.outcome !== 'rejected' && call.outcome !== 'blocked') {
       if (files.size && call.status === 'success' && !call.commandRunning && Number.isInteger(call.exitCode)) {
         try {
@@ -116,12 +111,9 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
       }
       return;
     }
-    blocked = true;
     try {
-      const args = JSON.parse(call.input);
-      if (requested && typeof args.command === 'string' && normalizeVerificationCommand(args.command) === requested)
-        requestedBlocked = true;
-      onStart(args);
+      const { command } = JSON.parse(call.input);
+      if (typeof command === 'string') blocked.add(normalizeVerificationCommand(command));
     } catch { /* No command to match. */ }
   };
   const onFailure = ({ kind, accessStatus }: { kind?: string; accessStatus?: ProviderAccessStatus } = {}) => {
@@ -130,23 +122,37 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
   };
   const onLimit = () => { limited = true; };
   const onChange = ({ file }: { file?: string }) => {
+    explanation = undefined;
+    diagnostics.clear();
     files.add(file ?? '');
     checks.clear();
     otherExits.clear();
-    attempted = false;
+    attempted.clear();
+    maskedCheck = false;
+    revision = undefined;
     latestChangeAt = Date.now();
   };
-  const onEvidence = ({ command, ok, passes, files: scope, problem, executionGaps }: Verification) => {
+  const onEvidence = ({ command, ok, passes, files: scope, problem, executionGaps, workspaceRevision, backgroundRunId, wrapped }: Verification) => {
+    if (backgroundRunId && runId !== backgroundRunId) return;
+    observeRevision(workspaceRevision);
     const key = normalizeVerificationCommand(command);
+    // A separate shell status is useful diagnostic evidence. Filtered
+    // output cannot certify a named check or supersede a real failure.
+    if (wrapped && ok && (required.includes(key) || unresolved.has(key) || checks.get(key)?.ok === false)) {
+      if (!checks.get(key)?.ok) diagnostics.add(key);
+      return;
+    }
+    diagnostics.delete(key);
+    if (!ok) explanation = undefined;
     refusedRetries.delete(key);
     checks.delete(key);
-    checks.set(key, { command, ok, passes, files: scope, problem, executionGaps });
+    checks.set(key, { command, ok, passes, files: scope, problem, executionGaps, workspaceRevision, wrapped });
     if (ok) unresolved.delete(key);
-    else if (files.size) unresolved.add(key);
+    else if (files.size) unresolved.set(key, problem);
   };
-  const onReport = ({ command, passes, reportedCoverageFiles, executionGaps }: {
-    command: string; passes: number; reportedCoverageFiles?: string[]; executionGaps?: string[];
-  }) => onEvidence({ command, ok: true, passes, files: reportedCoverageFiles, executionGaps });
+  const onReport = ({ command, passes, reportedCoverageFiles, executionGaps, workspaceRevision }: {
+    command: string; passes: number; workspaceRevision?: string; reportedCoverageFiles?: string[]; executionGaps?: string[];
+  }) => onEvidence({ command, ok: true, passes, files: reportedCoverageFiles, executionGaps, workspaceRevision });
   const onCompletion = (snapshot: CheckSnapshot) => {
     if (!snapshot.checkedAt || snapshot.checkedAt < startedAt || snapshot.checkedAt <= latestChangeAt ||
       (snapshot.state !== 'passed' && snapshot.state !== 'failed')) return;
@@ -155,10 +161,13 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
     for (const { check, ok } of snapshot.results) {
       if (check.kind !== 'command') continue;
       const key = normalizeVerificationCommand(check.command);
-      if (refusedRetries.has(key) && !ok) continue;
+      // A boolean snapshot has no case identities or entry revision. Only a
+      // fresh runner receipt can clear a contradictory test report.
+      if (refusedRetries.has(key) || (ok && (unresolved.get(key) || checks.get(key)?.problem))) continue;
       if (checks.get(key)?.ok !== ok) onEvidence({ command: check.command, ok });
     }
   };
+  for (const check of restored) onEvidence(check);
   engineEvents.on('tool_call_result', onTool);
   engineEvents.on('verification_started', onStart);
   engineEvents.on('verification_retry_blocked', onRetryBlocked);
@@ -171,27 +180,82 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
   engineEvents.on('completion_check', onCompletion);
 
   return {
+    // Runner totals count tests, not individual assertions or console
+    // examples. Limit corrections to explicit counts in prose, not code.
+    qualifyCounts(text: string): string {
+      if (!sawTool && !checks.size) return text;
+      const totals = new Set([...checks.values()].filter(c => c.ok && !c.wrapped).map(c => c.passes));
+      let fence = '';
+      return text.split('\n').map(line => {
+        const marker = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+        if (marker) {
+          if (!fence) fence = marker;
+          else if (marker.startsWith(fence)) fence = '';
+          return line;
+        }
+        if (fence) return line;
+        let unconfirmed = false;
+        // A probe may print comparisons and exit zero without enforcing any
+        // assertions. Keep its description, but don't certify a made-up total.
+        return line.replace(/`[^`]*`|\b(all passed)\b|\b(?:(ran|executed)\s+)?(?:all\s+)?(\d+)\s+((?:ad[- ]hoc|manual|additional|extra)\s+)?(tests?|assertions?|checks?)\b(\s+(?:have\s+)?passed\b)?/gi,
+          (whole, allPassed, verb, count, qualifier, unit, passed) => {
+            if (allPassed && unconfirmed) return 'The recorded results do not confirm a pass count for those checks';
+            if (!count || (!verb && !passed)) return whole;
+            unconfirmed = !!qualifier || !/^tests?$/i.test(unit) || !totals.has(Number(count));
+            if (!unconfirmed) return whole;
+            if (verb) return verb + ' checks (count unconfirmed)';
+            return /^assertion/i.test(unit) ? 'The number of passing assertions was not independently verified'
+              : 'That passing check count was not confirmed by the recorded results';
+          });
+      }).join('\n');
+    },
     get hasRecordedChanges() { return files.size > 0; },
     get failed() { return failure !== undefined || limited; },
     get loopStopped() { return failure === 'loop_limit'; },
+    get providerInterrupted() { return failure === 'provider' || failure === 'empty_response'; },
     get providerAccess() { return providerAccess; },
     get canReport() { return !limited && (failure === undefined || (failure === 'empty_response' && !sawTool)); },
     get limited() { return limited; },
     get hasSteering() { return steered; },
+    get needsExplanation() {
+      return !explanation && !unresolved.size && missingChecks().length > 0;
+    },
+    saveExplanation(text: string, at: string) {
+      if (!steered && !failure && !unresolved.size && missingChecks().length && (!revision || revision === at))
+        explanation ??= { text, revision: at };
+    },
+    get verifiedExplanation() {
+      if (!explanation || steered || limited || failure || explanation.revision !== revision ||
+          !required.every(key => checks.get(key)?.ok && checks.get(key)?.workspaceRevision === revision)) return undefined;
+      return explanation.text;
+    },
     verificationContinuation(): string | undefined {
-      if (steered || failure || limited || blocked || refusedRetries.size) return undefined;
-      // A requested check that ran and failed needs the same opportunity
-      // for correction as a model-selected check. Never repeat a denial.
-      if (files.size && (unresolved.size || (maskedCheck && !checks.size && !requested))) {
-        if (correctionOffered) return undefined;
-        correctionOffered = true;
-        return unresolved.size
-          ? 'A check failed after your edit. Use the recorded diagnostics to correct issues caused by your changes and rerun the failed check if allowed. If blocked or unrelated, report what remains. Do not change unrelated files.'
+      if (steered || failure || limited) return undefined;
+      const failures = [...unresolved.keys()].filter(key => !unavailable(key) && !offered.has(key));
+      const masked = !correctionRounds && maskedCheck && !checks.size && !required.length && !blocked.size;
+      if (files.size && correctionRounds < 3 && (failures.length || masked)) {
+        correctionRounds++;
+        const reasons = {
+          empty: 'no passing tests were reported',
+          missing: 'previously failing cases were not confirmed passing',
+          changed: 'the original test inputs changed',
+          failed: 'the runner reported failed or cancelled tests',
+        };
+        const diagnostics = failures.map(key => {
+          offered.add(key);
+          const problem = unresolved.get(key);
+          return literal(redactForLedger(key)) + (problem ? ' — ' + reasons[problem] : '');
+        });
+        return failures.length
+          ? 'A check failed after your edit. Use the recorded diagnostics to correct issues caused by your changes and rerun only the allowed failed checks (' +
+            diagnostics.join(', ') + '). If blocked or unrelated, report what remains. Do not change unrelated files.'
           : 'The verification pipeline can hide failures. Run the check directly if allowed, or report that verification is incomplete.';
       }
-      if (!requested || requestedReminder || attempted || checks.has(requested)) return undefined;
-      requestedReminder = true;
-      return `The user requested ${literal(requested)}. No current result was recorded. If permitted, complete that check without repeating finished work. Otherwise explain what prevented it.`;
+      const outstanding = missingChecks().filter(key => !unavailable(key) && !attempted.has(key) && !reminded.has(key));
+      if (!outstanding.length) return undefined;
+      for (const key of outstanding) reminded.add(key);
+      return 'The user requested ' + outstanding.map(literal).join(', ') +
+        '. No current result was recorded. If permitted, complete the missing checks without repeating finished work. Otherwise explain what prevented it.';
     },
     dispose() {
       engineEvents.off('tool_call_result', onTool);
@@ -206,9 +270,10 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
       engineEvents.off('completion_check', onCompletion);
     },
     report(): { text: string; incomplete: boolean; pendingCheck?: string; coverageNote?: string; commandNote?: string } | undefined {
-      if (!requested && !files.size && !checks.size && !refusedRetries.size) return undefined;
-      if (requested && !sawTool && !files.size && !checks.size)
-        return { text: `No tools ran. The requested check ${literal(requested)} has no result.`, incomplete: true, pendingCheck: requested };
+      if (!required.length && !files.size && !checks.size && !refusedRetries.size) return undefined;
+      if (required.length && !sawTool && !files.size && !checks.size)
+        return { text: 'No tools ran. ' + required.map(key => 'The requested check ' + literal(key) + ' has no result.').join(' '),
+          incomplete: true, pendingCheck: required[0] };
       const changes = [...files].filter(Boolean).map(file => {
         const relative = path.relative(process.cwd(), file);
         return relative && !relative.startsWith('..' + path.sep) ? relative : file;
@@ -221,11 +286,13 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
       } else if (files.size) summary.push('A repository change was recorded.');
       for (const [command, reason] of refusedRetries)
         summary.push(`Retry of ${literal(command)} was blocked. ${reason}`);
-      for (const key of [...unresolved].filter(k => !checks.has(k) && !refusedRetries.has(k)).slice(-3))
+      for (const key of [...unresolved.keys()].filter(k => !checks.has(k) && !refusedRetries.has(k)).slice(-3))
         summary.push(`${literal(key)} failed earlier and has not been verified after the latest change.`);
       const recent = [...checks.values()].slice(-5);
-      const named = requested && checks.get(requested);
-      if (named && !recent.includes(named)) recent.unshift(named);
+      for (const key of required) {
+        const named = checks.get(key);
+        if (named && !recent.includes(named)) recent.unshift(named);
+      }
       const omittedFailures = [...checks.values()].filter(check => !check.ok && !recent.includes(check));
       for (const check of [...omittedFailures, ...recent]) {
         if (check.problem === 'empty') summary.push(`${literal(check.command)} reported no passing tests.`);
@@ -240,14 +307,11 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
           summary.push(`${literal(check.command)} reported ${check.passes} passing test${check.passes === 1 ? '' : 's'}.` +
             (scope ? ` The runner reported coverage for ${scope}${more > 0 ? ` and ${more} more files` : ''}.` : ''));
         }
-        if (check.ok && check.executionGaps) {
-          coverageNote = undefined;
-          if (check.executionGaps.length) {
-            const shown = check.executionGaps.slice(0, 5).map(literal).join(', ');
-            coverageNote = literal(redactForLedger(check.command)) + ' left code unexercised in ' + shown +
-              (check.executionGaps.length > 5 ? ' and other edited files.' : '.');
-            summary.push(coverageNote);
-          }
+        if (check.ok && check.executionGaps?.length) {
+          const shown = check.executionGaps.slice(0, 5).map(literal).join(', ');
+          coverageNote = literal(redactForLedger(check.command)) + ' left code unexercised in ' + shown +
+            (check.executionGaps.length > 5 ? ' and other edited files.' : '.');
+          summary.push(coverageNote);
         }
       }
       let commandNote: string | undefined;
@@ -260,16 +324,19 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
           summary.push(commandNote);
         }
       }
-      const missing = requested ? !checks.has(requested) : !checks.size;
-      if (requested && missing && requestedBlocked) summary.push('The requested check ' + literal(requested) + ' was blocked or declined. No result was recorded.');
-      else if (requested && missing) summary.push(`The requested check ${literal(requested)} has no result after the latest work. The task still needs verification.`);
-      else if (!checks.size) summary.push('No verification result was recorded after the latest work.');
+      const missing = missingChecks();
+      for (const key of missing) {
+        if (unavailable(key)) summary.push('The requested check ' + literal(key) + ' was blocked or declined. No result was recorded.');
+        else if (diagnostics.has(key)) summary.push(literal(key) + ' exited with code 0 inside a shell command. No independent test report was confirmed.');
+        else summary.push('The requested check ' + literal(key) + ' has no result after the latest work. The task still needs verification.');
+      }
+      if (!required.length && !checks.size) summary.push('No verification result was recorded after the latest work.');
       const unverified = maskedCheck && !!files.size && !checks.size;
       if (unverified) summary.push('A shell pipeline can hide the check’s exit code. Run the check directly to verify the edit.');
       return {
         text: summary.join('\n\n'),
-        incomplete: unverified || refusedRetries.size > 0 || unresolved.size > 0 || (!!requested && missing) || [...checks.values()].some(check => !check.ok),
-        pendingCheck: missing ? requested : undefined,
+        incomplete: unverified || refusedRetries.size > 0 || unresolved.size > 0 || (missing.length > 0) || [...checks.values()].some(check => !check.ok),
+        pendingCheck: missing[0],
         ...(coverageNote && { coverageNote }),
         ...(commandNote && { commandNote }),
       };

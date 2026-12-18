@@ -1,9 +1,12 @@
+import { privateArguments, PRIVATE_REFUSAL } from '../security/outbound.arguments';
+import { leaseToolWrite } from './write.lease';
 import { IGovernor, OFFLINE_CHECK } from '../core/interfaces';
 import { Logger } from '../utils/logger';
 import { engineEvents } from '../engine/events';
 import { runPreHooks, runPostHooks } from './hooks';
 import { classifiedError, isTypedOutcome, outcomeBlocked, outcomeError, TypedOutcome } from './outcome';
 import { recordGuard } from './guard.timing';
+import { isNotebookRead } from './edit.capabilities';
 import { activeTaskGuard } from '../evidence/task.guard';
 import { reportCapability } from '../core/capability.status';
 import { enforceThreadScope } from './thread.scope';
@@ -49,6 +52,10 @@ export interface ToolDef<TArgs = any> {
 }
 
 export interface BuiltTool {
+  /** Advisory availability for this request. Execution still acquires a real lease. */
+  availableSlots?: () => number;
+  canQueue?: (teamId?: string) => boolean;
+  disabledReason?: () => string | undefined;
   scopeOnly?: boolean;
   name: string;
   description: string;
@@ -106,7 +113,7 @@ export function buildTool(def: ToolDef, governor: IGovernor): BuiltTool {
     // call to parallel — an exclusive call is always a correct (just slower) answer.
     try { return declaredConcurrency(args ?? {}) === true; } catch { return false; }
   };
-  const taskType = TASK_TYPE_MAP[def.name] || 'TOOL_EXECUTION';
+  const defaultTaskType = TASK_TYPE_MAP[def.name] || 'TOOL_EXECUTION';
 
   return {
     name: def.name,
@@ -126,6 +133,11 @@ export function buildTool(def: ToolDef, governor: IGovernor): BuiltTool {
         action: 'Inspect the tool result before continuing.' });
       try {
         context?.signal?.throwIfAborted();
+        if (privateArguments(def.name,args)) {
+          context?.reportOutcome?.(outcomeBlocked(PRIVATE_REFUSAL));
+          context?.reportToolNotRun?.();
+          return PRIVATE_REFUSAL;
+        }
         try { args = normalizePatchArguments(def.name, args); }
         catch (error) {
           const outcome = outcomeError('invalid_args', (error as Error).message);
@@ -136,11 +148,14 @@ export function buildTool(def: ToolDef, governor: IGovernor): BuiltTool {
         if (refusal) throw classifiedError(refusal, 'permission', 'blocked');
         await enforceThreadScope(args, context?.cwd || process.cwd());
         let offlineCommand: string | undefined;
+        const readingNotebook = isNotebookRead(def.name, args);
+        const taskType = def.name === 'NotebookEditTool' && !readingNotebook ? 'FILE_WRITE' : defaultTaskType;
         const payload = taskType === 'OS_COMMAND'
           ? { tool: def.name, command: args.command, context, isDestructive,
               ...(process.env.BIMAX_THREAD_ROOT && def.canRunOfflineCheck?.(args)
                 ? { [OFFLINE_CHECK]: () => { offlineCommand = args.command; } } : {}) }
-          : { tool: def.name, ...args, targetPath: typeof args.path === 'string' ? resolvePath(args.path, context?.cwd || process.cwd()) : args.path, isDestructive };
+          : { ...args, tool: def.name, ...(process.env.BIMAX_THREAD_ROOT && { context: { cwd: context?.cwd || process.cwd() } }),
+              targetPath: typeof args.path === 'string' ? resolvePath(args.path, context?.cwd || process.cwd()) : args.path, isDestructive: isDestructive && !readingNotebook };
 
         // WS5 step 3: time each guard phase so a slow guard is visible before it's blamed (see /perf).
         if (!def.approvalHandledInternally) {
@@ -184,7 +199,6 @@ export function buildTool(def: ToolDef, governor: IGovernor): BuiltTool {
           return text;
         }
 
-        const restoreScope = verdict && guard ? guard.enter(verdict.operation.id) : null;
         try {
           // Show which tool is running, but do NOT emit 'idle' when it finishes — the TURN is still
           // active (more tools / more text may follow, and tools run in parallel). Only runTurn's
@@ -194,8 +208,16 @@ export function buildTool(def: ToolDef, governor: IGovernor): BuiltTool {
           // Reuse is offered only by the workflow runtime, after all current guards/pre-hooks ran.
           // Cache raw implementation output so post-hooks still execute exactly once on every call.
           const reused = def.workflowReadOnly === true ? await context?.workflowReuse?.() : undefined;
-          implementationStarted = true;
-          const implementationResult = reused === undefined ? await def.execute(args, context) : reused;
+          const release = await leaseToolWrite(def.name, args, context?.cwd || process.cwd(),
+            def.name === 'GitTool' && concurrencySafeFor(args), offlineCommand !== undefined);
+          const execute = () => def.execute(args, context);
+          let implementationResult;
+          try {
+            context?.signal?.throwIfAborted();
+            implementationStarted = true;
+            implementationResult = reused !== undefined ? reused
+              : await (verdict && guard ? guard.withOperation(verdict.operation.id, execute) : execute());
+          } finally { release?.(); }
           // Legacy tools still return explicit Error: prose. Preserve it but do not paint success.
           const raw = typeof implementationResult === 'string' && /^Error:/i.test(implementationResult.trim())
             ? { ...outcomeError('unknown', implementationResult), confidence: 'low' as const } : implementationResult;
@@ -236,8 +258,6 @@ export function buildTool(def: ToolDef, governor: IGovernor): BuiltTool {
           }
           Logger.error(`[Tool:${def.name}] ❌ ${error.message}`);
           throw error;
-        } finally {
-          restoreScope?.();
         }
       } catch (error: any) {
         if (!implementationStarted) context?.reportToolNotRun?.();

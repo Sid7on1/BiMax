@@ -88,3 +88,20 @@ describe('local model discovery', () => {
     expect(report.servable.map((m: { id: string }) => m.id)).toEqual(['qwen2.5:0.5b']);
   });
 });
+
+test('discovery honors absolute PATH entries and requires executable files', () => {
+  const { onPath } = require('../main/local.models');
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'model-path-'));
+  const before = process.env.PATH;
+  try {
+    process.env.PATH = bin;
+    const exe = path.join(bin, 'fixture-model');
+    fs.writeFileSync(exe, '', { mode: 0o600 });
+    expect(onPath('fixture-model')).toBe(false);
+    fs.chmodSync(exe, 0o700);
+    expect(onPath('fixture-model')).toBe(true);
+  } finally {
+    if (before === undefined) delete process.env.PATH; else process.env.PATH = before;
+    fs.rmSync(bin, { recursive: true, force: true });
+  }
+});

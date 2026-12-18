@@ -1,5 +1,6 @@
 import path from 'node:path';
-import * as ts from 'typescript';
+import type * as ts from 'typescript';
+import { loadCompiler } from '../utils/compiler';
 
 export interface ModuleExportChange {
   file: string;
@@ -10,10 +11,12 @@ export interface ModuleExportChange {
 const sourceExtensions = new Set(['.js', '.jsx', '.ts', '.tsx', '.cjs', '.cts', '.mjs', '.mts']);
 
 function propertyName(node: ts.Node): string | undefined {
+  const ts = loadCompiler();
   return ts.isIdentifier(node) || ts.isStringLiteral(node) || ts.isNumericLiteral(node) ? node.text : undefined;
 }
 
 function member(node: ts.Expression): { object: string; name: string } | undefined {
+  const ts = loadCompiler();
   if (ts.isPropertyAccessExpression(node)) return { object: node.expression.getText(), name: node.name.text };
   if (ts.isElementAccessExpression(node) && ts.isStringLiteral(node.argumentExpression)) {
     return { object: node.expression.getText(), name: node.argumentExpression.text };
@@ -22,6 +25,7 @@ function member(node: ts.Expression): { object: string; name: string } | undefin
 }
 
 export function exportNames(file: string, text: string): Set<string> {
+  const ts = loadCompiler();
   const ast = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const named = new Set<string>();
   let common = new Set<string>();

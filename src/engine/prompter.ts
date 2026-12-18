@@ -14,6 +14,11 @@ export class GlobalPrompter {
   }
 
   public static async ask(question: string, options: string[] = ['Yes', 'No', 'Always'], extra?: { body?: string; canResumeAutomatically?: () => boolean }): Promise<string> {
+    // Workers without an interactive parent cannot resolve a local prompt.
+    // Fail closed instead of leaving the worker waiting for its watchdog.
+    if (Number(process.env.BIMAX_SUBAGENT_DEPTH) > 0 && !engineEvents.listenerCount('veto_prompt')) {
+      throw new Error('Approval required in the parent chat. The sub-agent did not run this action.');
+    }
     if (this.isPrompting) {
       throw new Error('[GlobalPrompter] Cannot prompt while another prompt is active.');
     }

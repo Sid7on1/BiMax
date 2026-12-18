@@ -45,9 +45,12 @@ export interface EngineConfig {
   timeout?: number;
   reasoningEffort?: string;
   contextMode?: 'smart' | 'full';
+  contextDepth?: import('../../../../src/protocol/protocol').ContextDepth;
   contextWindowTokens?: number;
   parallelToolCalls?: boolean;
   maxToolIterations?: number;
+  subAgentsEnabled?: boolean;
+  subAgentHostLimit?: number;
   maxSubAgents?: number;
   taskCheckRetries?: number;
   taskMaxMinutes?: number;
@@ -73,6 +76,9 @@ export interface EngineConfig {
 
 export interface ToolCallEntry {
   verificationProblem?: 'failed' | 'empty' | 'missing' | 'changed';
+  /** Earlier attempts of this exact check resolved by this receipt. */
+  recoveredActivityIds?: string[];
+  recovered?: boolean;
   outcome?: 'ok' | 'error' | 'rejected' | 'blocked';
   exitCode?: number;
   commandRunning?: true;
@@ -136,6 +142,8 @@ export interface SubAgentClaim {
   status: 'running' | 'done' | 'failed';
   startedAt: number;
   toolCalls: number;
+  progress?: string;
+  queued?: boolean;
   endedAt?: number;
   result?: string;
   error?: string;
@@ -178,6 +186,7 @@ export interface ReviewChange {
 
 export interface ReviewVerification {
   commandHash?: string;
+  testPasses?: number; // Direct runner count, independent of the files it covered.
   reportedPasses?: number;
   reportedCoverageFiles?: string[];
   command: string;
@@ -272,7 +281,7 @@ export interface UiSnapshot {
    * The engine's live approval gates (src/protocol/ui.snapshot.ts): the permission pill states these
    * rather than what it last sent. Absent from an engine older than this field.
    */
-  approvals?: { askBeforeEdits: boolean; readOnly: boolean; unattended: boolean };
+  approvals?: { turbo?: boolean; askBeforeEdits: boolean; readOnly: boolean; unattended: boolean };
 }
 
 // Phase 4 moved every Computer Use owner out of the engine, so `ui_snapshot` no longer carries a

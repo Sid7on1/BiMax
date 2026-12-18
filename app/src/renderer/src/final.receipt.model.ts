@@ -1,4 +1,4 @@
-import type { ReviewSnapshot } from './protocol';
+import { currentEvidence, describesCurrentChanges, verificationState, requiresBuildVerification, type ReviewSnapshot } from './protocol';
 
 /**
  * The final receipt: what Bimax claims, and the evidence each claim rests on.
@@ -53,14 +53,14 @@ export function buildFinalReceipt(input: FinalReceiptInput): FinalReceipt {
 
   if (review && review.changes.length > 0) {
     const verifications = review.verifications;
-    const passing = verifications.filter(check => check.ok && !check.stale);
-    const failing = verifications.filter(check => !check.ok && !check.stale);
+    const current = currentEvidence(review.changes, verifications);
+    const failing = current.filter(check => !check.ok);
+    const proven = review.changes.some(change => requiresBuildVerification(change.file))
+      && verificationState(review.changes, verifications) === 'verified';
     claims.push({
       id: 'code-changes',
       claim: `Changed ${review.changes.length} file${review.changes.length === 1 ? '' : 's'}`,
-      // A change is proven by a check that passed AND nothing that failed. A green check beside a
-      // red one is not a proof; it is a contradiction the user has to see.
-      proven: passing.length > 0 && failing.length === 0,
+      proven,
       evidence: [
         ...review.changes.map((change): ReceiptEvidence => ({
           lane: 'code',
@@ -73,15 +73,15 @@ export function buildFinalReceipt(input: FinalReceiptInput): FinalReceipt {
         ...verifications.map((check): ReceiptEvidence => ({
           lane: 'code',
           label: check.command,
-          detail: check.stale ? 'out of date' : check.ok ? 'passed' : 'failed',
-          ok: check.stale ? null : check.ok,
+          detail: !describesCurrentChanges(review.changes, check) ? 'out of date'
+            : !current.includes(check) ? 'superseded' : check.reportedPasses !== undefined ? 'reported passing' : check.ok ? 'passed' : 'failed',
+          ok: current.includes(check) && check.reportedPasses === undefined ? check.ok : null,
         })),
       ],
       gap: failing.length > 0
         ? `${failing.length} check${failing.length === 1 ? '' : 's'} failed after these edits`
-        : passing.length === 0
-          ? 'no verification command was run against these edits'
-          : '',
+        : proven ? '' : current.length ? 'checks do not establish coverage of these edits'
+          : 'no current verification result for these edits',
     });
   }
 

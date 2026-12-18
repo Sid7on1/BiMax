@@ -2,7 +2,9 @@ import { constants, type BigIntStats } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { isBuiltin } from 'node:module';
-import * as ts from 'typescript';
+import type * as ts from 'typescript';
+import { loadCompiler } from '../utils/compiler';
+import { observeShape } from './check.invariants';
 import { hashFileBytes } from '../memory/file-state-cache';
 import { javascriptRepairCheck, normalizeVerificationCommand } from './run.verification';
 import { captureWorkspaceRevisions } from '../review/workspace.revision';
@@ -18,7 +20,7 @@ const DYNAMIC_INPUTS = new Set(['eval', 'Function', 'global', 'globalThis', 'fet
 // No shell expansion, discovery globs, loader hooks or implicit test discovery.
 function nodeEntries(argv: string[]) {
   const test = argv[0] === '--test';
-  const start = test ? (argv[1] === '--test-reporter=tap' ? 2 : 1) : 0;
+  const start = test ? (['--test-reporter=tap', '--test-reporter=spec'].includes(argv[1]) ? 2 : 1) : 0;
   const files = argv.slice(start);
   if (!files.length || files.length > MAX_INPUTS || (!test && files.length !== 1)
     || files.some(file => !SOURCE_FILE.test(file))) return undefined;
@@ -42,18 +44,39 @@ export function verificationInputTarget(command: string) {
 // using the inherited working directory. Unrecognized code falls back to
 // normal dependency analysis, which rejects opaque child processes.
 function forwardedEntries(source: ts.SourceFile, root: string): ImportEdge[] | undefined {
-  const [decl, ...body] = source.statements;
-  if (!decl || !ts.isImportDeclaration(decl) || !ts.isStringLiteral(decl.moduleSpecifier)
-    || decl.moduleSpecifier.text !== 'node:child_process' || decl.importClause?.name || !body.length) return undefined;
-  const named = decl.importClause?.namedBindings;
-  if (!named || !ts.isNamedImports(named) || named.elements.length !== 1) return undefined;
-  const binding = named.elements[0];
-  if ((binding.propertyName ?? binding.name).text !== 'spawnSync' || binding.name.text === 'process') return undefined;
+  const ts = loadCompiler();
+  const [decl, ...rest] = source.statements;
+  const childProcess = (expr: ts.Expression) => ts.isCallExpression(expr) &&
+    ts.isIdentifier(expr.expression) && expr.expression.text === 'require' && expr.arguments.length === 1 &&
+    ts.isStringLiteral(expr.arguments[0]) && expr.arguments[0].text === 'node:child_process';
+  let local: string | undefined;
+  if (decl && ts.isImportDeclaration(decl)) {
+    if (!ts.isStringLiteral(decl.moduleSpecifier) || decl.moduleSpecifier.text !== 'node:child_process' || decl.importClause?.name) return undefined;
+    const named = decl.importClause?.namedBindings;
+    if (!named || !ts.isNamedImports(named) || named.elements.length !== 1) return undefined;
+    const binding = named.elements[0];
+    if ((binding.propertyName ?? binding.name).text !== 'spawnSync') return undefined;
+    local = binding.name.text;
+  } else if (decl && ts.isVariableStatement(decl)) {
+    const list = decl.declarationList;
+    if (!(list.flags & ts.NodeFlags.Const) || list.declarations.length !== 1) return undefined;
+    const { name, initializer } = list.declarations[0];
+    if (!initializer || !childProcess(initializer) || !ts.isObjectBindingPattern(name) || name.elements.length !== 1) return undefined;
+    const binding = name.elements[0];
+    if (binding.initializer || binding.dotDotDotToken || !ts.isIdentifier(binding.name) ||
+        (binding.propertyName ?? binding.name).getText(source) !== 'spawnSync') return undefined;
+    local = binding.name.text;
+  }
+  const body = local ? rest : source.statements;
+  if (!body.length || local === 'process') return undefined;
   const imports: ImportEdge[] = [];
   for (const statement of body) {
     if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) return undefined;
     const call = statement.expression;
-    if (!ts.isIdentifier(call.expression) || call.expression.text !== binding.name.text || call.arguments.length > 3) return undefined;
+    const callee = call.expression;
+    const matches = local ? ts.isIdentifier(callee) && callee.text === local
+      : ts.isPropertyAccessExpression(callee) && callee.name.text === 'spawnSync' && childProcess(callee.expression);
+    if (!matches || call.arguments.length > 3) return undefined;
     const [exe, args, options] = call.arguments;
     if (!exe || !ts.isPropertyAccessExpression(exe) || !ts.isIdentifier(exe.expression)
       || exe.expression.text !== 'process' || exe.name.text !== 'execPath' || !args || !ts.isArrayLiteralExpression(args)) return undefined;
@@ -82,6 +105,7 @@ interface ImportEdge {
 }
 
 function localImports(file: string, text: string, root: string, entry: boolean) {
+  const ts = loadCompiler();
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
   const forwarded = entry && forwardedEntries(source, root);
   if (forwarded) return { imports: forwarded, opaqueBuiltin: false, forwarded: true };
@@ -295,7 +319,10 @@ export async function verificationInputs(cwd: string, entries: string[] | undefi
         if (directory === root) break;
       }
       if (file.endsWith('.json')) continue;
-      const { imports, opaqueBuiltin, forwarded } = localImports(file, text, path.resolve(root, packageDir ?? '.'), main.has(file));
+      const { imports, opaqueBuiltin, forwarded, source } = localImports(file, text, path.resolve(root, packageDir ?? '.'), main.has(file));
+      if (source && !file.endsWith('.mjs')) {
+        try { observeShape(inputs.get(file)!, source); } catch { /* Optional observations never grant verification. */ }
+      }
       if (forwarded) for (const edge of imports) observedEntries.add(edge.file);
       if (opaqueBuiltin) opaque.add(file);
       for (const edge of imports) {

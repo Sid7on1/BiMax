@@ -12,6 +12,8 @@
  */
 
 export interface MemoryModelSettings {
+  /** Absent on caller-supplied backends. Defaults alone never opt in. */
+  configured?: { embeddings: boolean; rerank: boolean };
   embeddingModel: string;
   /** Matryoshka truncation; 0 means the built-in default. One of 384/512/768/1024/2048. */
   embeddingDimensions: number;
@@ -168,6 +170,12 @@ export function resolveMemorySettings(
     || DEFAULT_EMBEDDING_DIMENSIONS;
 
   return {
+    configured: {
+      embeddings: !!(fromEnv(env.BIMAX_EMBED_MODEL) || fromEnv(env.BIMAX_EMBED_BASE_URL)
+        || configView.memoryEmbeddingModel?.trim() || configView.memoryEmbeddingBaseURL?.trim()),
+      rerank: !!(fromEnv(env.BIMAX_RERANK_MODEL) || fromEnv(env.BIMAX_RERANK_URL)
+        || configView.memoryRerankModel?.trim()),
+    },
     embeddingModel: fromEnv(env.BIMAX_EMBED_MODEL) || String(configView.memoryEmbeddingModel || '').trim() || DEFAULT_EMBEDDING_MODEL,
     // A dimension the model does not emit prefixes of is a 400 on every call, so an invalid value
     // resolves to the default rather than disabling embeddings entirely.

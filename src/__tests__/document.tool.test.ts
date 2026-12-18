@@ -109,3 +109,18 @@ describe('DocumentTool produces real, openable files', () => {
     expect(fs.existsSync(path.join(dir, 'b.docx'))).toBe(false);
   });
 });
+
+test('binary document creation can be rolled back', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'doc-undo-'));
+  const { globalTransactionManager: tx } = await import('../core/transaction.manager');
+  const file = path.join(dir, 'sample.pdf');
+  try {
+    tx.begin('document-fixture');
+    try {
+      await createDocumentTool(governor).execute({ format: 'pdf', path: 'sample.pdf',
+        spec: { title: 'Test', blocks: [{ kind: 'paragraph', text: 'Sample' }] } }, { cwd: dir });
+      expect(fs.readFileSync(file).subarray(0, 5)).toEqual(PDF_MAGIC);
+    } finally { await tx.rollback(); }
+    expect(fs.existsSync(file)).toBe(false);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

@@ -1,4 +1,6 @@
-import { buildRows } from '../renderer/src/components/Transcript';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { buildRows, workerActivity, WorkerActivityList } from '../renderer/src/components/Transcript';
 import { EngineStore } from '../renderer/src/engine.store';
 import type { Outbound } from '../renderer/src/protocol';
 import type { TranscriptItem } from '../renderer/src/engine.state';
@@ -141,4 +143,26 @@ test('folding keeps errors, pending decisions and interrupted turns visible acro
   ]);
   expect(rows.map(row => row.key)).toEqual(['past', 'ask', 'calls-new', 'wait', 'warning', 'final']);
   expect(rows[2]).toMatchObject({ entries: [{ call: { exitCode: 2 } }] });
+});
+
+test('live workers show separate activity without command text, prompts, private results or stale workers', () => {
+  const store = new EngineStore();
+  const agents = ['a','b','c'].map((taskId, i) => ({ taskId, status: i === 2 ? 'failed' : 'running',
+    scope: 'area-' + i, prompt: 'private prompt', result: 'private result', toolCalls: 1,
+    progress: i === 0 ? 'Checking inputs.' : undefined }));
+  store.dispatch({ type: 'outbound', msg: { t: 'event', name: 'subagent_update', args: [agents] } as unknown as Outbound });
+  const items: TranscriptItem[] = agents.map(({ taskId }) => ({ kind: 'tool', call: {
+    parentId: taskId, id: taskId, toolName: taskId === 'a' ? 'ReadFileTool' : 'BashTool',
+    input: taskId === 'a' ? '{"path":"src/input.ts"}' : '{"command":"private command"}',
+    status: 'success', output: 'private output', startTime: '',
+  } }));
+  const rows = workerActivity(store.getState().subagents, items);
+  expect(rows).toMatchObject([{ scope: 'area-0', action: 'Read input.ts', progress: 'Checking inputs.', count: 1 },
+    { scope: 'area-1', count: 1 }]);
+  expect(JSON.stringify(rows)).not.toContain('private');
+  const html = renderToStaticMarkup(<WorkerActivityList workers={rows}/>);
+  expect(html).toContain('Checking inputs.');
+  expect(html).toContain('Ran a command');
+  expect(html).not.toContain('area-2');
+  expect(renderToStaticMarkup(<WorkerActivityList workers={workerActivity([], items)}/>)).toBe('');
 });

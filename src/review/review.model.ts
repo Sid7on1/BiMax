@@ -47,6 +47,7 @@ export interface ReviewChange {
 export interface ReviewVerification {
   /** Full command identity when the display label had to be shortened. */
   commandHash?: string;
+  testPasses?: number; // Direct runner count, independent of the files it covered.
   reportedPasses?: number;
   reportedCoverageFiles?: string[];
   command: string;

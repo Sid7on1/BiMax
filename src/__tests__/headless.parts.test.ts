@@ -60,6 +60,17 @@ test('recovery never moves a fresh session onto an old crashed one; it says how 
   log.stop();
 });
 
+test('disabling sub-agents leaves interrupted assignments alone even in their original session', async () => {
+  const session = { isBusy: false, dispatch: jest.fn() } as any;
+  const stop = startAssignmentRecovery({ session, outcomeManager: { activeSessionId: () => 'old-session' } as any,
+    config: { subAgentsEnabled: false } });
+  try {
+    engineEvents.emit('agent_recovery_available');
+    await new Promise(r => setImmediate(r));
+    expect(session.dispatch).not.toHaveBeenCalled();
+  } finally { stop(); }
+});
+
 test('recovery in the crashed session itself resumes it, then its assignments', async () => {
   const dispatched: string[] = [];
   const session = { isBusy: false, dispatch: async (t: string) => { dispatched.push(t); } } as any;

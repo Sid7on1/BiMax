@@ -21,6 +21,18 @@ describe('network consent', () => {
     expect(g.approveTaskExecution).toHaveBeenCalledTimes(1);
   });
 
+  test('Turbo asks on every outbound request even after an earlier host grant', async () => {
+    const g = approving();
+    const request = { target: 'https://example.test', tool: 'WebFetchTool', purpose: 'read' };
+    await requireNetworkConsent(g, request);
+    g.mode = 'turbo';
+    await requireNetworkConsent(g, request);
+    resetNetworkConsent();
+    await requireNetworkConsent(g, request);
+    await requireNetworkConsent(g, request);
+    expect(g.approveTaskExecution).toHaveBeenCalledTimes(4);
+  });
+
   test('a second request to the SAME host does not ask again', async () => {
     const g = approving();
     await requireNetworkConsent(g, { target: 'https://docs.python.org/3/', tool: 'WebFetchTool', purpose: 'a' });

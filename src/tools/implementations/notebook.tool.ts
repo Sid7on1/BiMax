@@ -1,7 +1,8 @@
 import * as fs from 'fs';
 import { IGovernor } from '../../core/interfaces';
 import { buildTool } from '../tool.factory';
-import { resolvePath } from '../path.util';
+import { globalTransactionManager } from '../../core/transaction.manager';
+import { resolvePath, workspaceWriteBlock } from '../path.util';
 
 // Jupyter notebook editing — .ipynb files are JSON, so the plain Edit/Write tools would force the
 // model to hand-splice a large JSON document (brittle, easy to corrupt outputs/metadata). This tool
@@ -82,7 +83,14 @@ export const createNotebookEditTool = (governor: IGovernor) => buildTool({
       return `${args.path} — ${n} cell(s):\n\n${rows.join('\n')}`;
     }
 
-    const save = () => fs.writeFileSync(abs, JSON.stringify(nb, null, 1) + '\n', 'utf-8');
+    const blocked = workspaceWriteBlock(abs);
+    if (blocked) return `Error: ${blocked}`;
+    const save = async () => {
+      const next = JSON.stringify(nb, null, 1) + '\n';
+      const tracked = await globalTransactionManager.trackEdit(abs, next);
+      if (tracked.tracked && !tracked.protectedByTx) throw Error('Could not protect the existing notebook for undo.');
+      fs.writeFileSync(abs, next, 'utf-8');
+    };
     const idx = args.cellIndex;
 
     if (action === 'edit') {
@@ -90,7 +98,7 @@ export const createNotebookEditTool = (governor: IGovernor) => buildTool({
       if (args.source == null) return 'Error: edit needs a `source` (the new cell contents).';
       nb.cells[idx].source = toSourceLines(args.source);
       if (nb.cells[idx].cell_type === 'code') { nb.cells[idx].outputs = []; nb.cells[idx].execution_count = null; }
-      save();
+      await save();
       return `Edited cell [${idx}] of ${args.path} (its stale outputs were cleared).`;
     }
 
@@ -98,14 +106,14 @@ export const createNotebookEditTool = (governor: IGovernor) => buildTool({
       const at = idx == null ? n : Math.max(0, Math.min(idx, n));
       const cell = newCell(args.cellType || 'code', args.source || '');
       nb.cells.splice(at, 0, cell);
-      save();
+      await save();
       return `Inserted a ${cell.cell_type} cell at [${at}] of ${args.path} (now ${nb.cells.length} cells).`;
     }
 
     if (action === 'delete') {
       if (idx == null || idx < 0 || idx >= n) return `Error: delete needs a valid cellIndex 0..${n - 1} (got ${idx}).`;
       const removed = nb.cells.splice(idx, 1)[0];
-      save();
+      await save();
       return `Deleted ${removed.cell_type} cell [${idx}] of ${args.path} (now ${nb.cells.length} cells).`;
     }
 

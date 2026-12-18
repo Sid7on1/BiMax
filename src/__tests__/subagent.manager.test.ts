@@ -37,6 +37,27 @@ describe('SubAgentManager — worker watchdog timeout', () => {
     expect(mgr.workerExecArgv).toEqual([]);
   });
 
+  it('a clean exit without a worker report leaves no ghost worker or passing receipt', async () => {
+    const script = path.join(dir, 'silent.js');
+    fs.writeFileSync(script, 'process.exit(0);');
+    const mgr = new SubAgentManager({ workerScriptPath: script, timeoutMs: 5000 });
+    await expect(mgr.spawnWorker('t-silent', cfg)).rejects.toThrow(/without returning a report/);
+    expect(mgr.activeCount()).toBe(0);
+    expect(globalSubAgentBlackboard.all().find(c => c.taskId === 't-silent')?.status).toBe('failed');
+  });
+
+  it('parent stop terminates its running worker before the watchdog', async () => {
+    const mgr = new SubAgentManager({ workerScriptPath: hangScript, timeoutMs: 60_000 });
+    const stop = new AbortController();
+    const worker = mgr.spawnWorker('t-stop', cfg, stop.signal);
+    expect(mgr.activeCount()).toBe(1);
+    stop.abort();
+    await expect(worker).rejects.toThrow(/parent turn/);
+    expect(mgr.activeCount()).toBe(0);
+    expect(globalSubAgentBlackboard.active().some(c => c.taskId === 't-stop')).toBe(false);
+    await expect(mgr.spawnWorker('t-never', cfg, stop.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
   it('terminates and rejects a worker that exceeds the timeout', async () => {
     const mgr = new SubAgentManager({ workerScriptPath: hangScript, timeoutMs: 300 });
     const start = Date.now();
@@ -54,6 +75,41 @@ describe('SubAgentManager — worker watchdog timeout', () => {
     expect(mgr.activeCount()).toBe(0);
     // Give any (incorrectly uncleared) timer a chance to fire — it must not.
     await new Promise(r => setTimeout(r, 50));
+  });
+
+  it('relays a live note and the settled report between scoped Node workers', async () => {
+    const script = path.join(dir, 'handoff.js');
+    fs.writeFileSync(script, `
+      const { parentPort, workerData } = require('worker_threads');
+      const publisher = workerData.scope === 'publisher';
+      let sent = false;
+      parentPort.on('message', ({ type, context }) => {
+        if (type !== 'peer_context' || !context) return;
+        const peers = JSON.parse(context);
+        if (peers.some(p => p.scope === workerData.scope || p.scope === 'unrelated')) throw Error('crossed scope');
+        if (publisher && !sent && peers.some(p => p.scope === 'consumer')) {
+          sent = true;
+          parentPort.postMessage({ type: 'memory_note', note: 'inspect this location' });
+        } else if (publisher && peers.some(p => p.savedNote === 'seen')) {
+          parentPort.postMessage({ type: 'success', result: 'complete finding' });
+          parentPort.close();
+        } else if (!publisher && !sent && peers.some(p => p.savedNote === 'inspect this location')) {
+          sent = true;
+          parentPort.postMessage({ type: 'memory_note', note: 'seen' });
+        } else if (!publisher && sent && peers.some(p => p.status === 'done' && p.report === 'complete finding')) {
+          parentPort.postMessage({ type: 'success', result: 'handoff received' });
+          parentPort.close();
+        }
+      });
+    `);
+    const manager = new SubAgentManager({ workerScriptPath: script, timeoutMs: 4000 });
+    const team = { id: 'handoff', request: 'Test two independent assignments' };
+    globalSubAgentBlackboard.register('unrelated-peer', 'test', 'unrelated', '', undefined, 'other');
+    globalSubAgentBlackboard.markDone('unrelated-peer', 'out of scope');
+    const [, consumer] = await Promise.all(['publisher', 'consumer'].map(scope =>
+      manager.spawnWorker('handoff-' + scope, { ...cfg, cwd: dir, scope, team, capacityPath: path.join(dir, 'slots.json') })));
+    expect(consumer.report).toBe('handoff received');
+    expect(manager.activeCount()).toBe(0);
   });
 
   // Regression: after a timeout, terminate() fires an 'exit' event. The exit handler used to run
@@ -81,6 +137,7 @@ describe('SubAgentManager — T3 sub-agent tool-event relay', () => {
     // A worker that forwards one tool_call event, then reports success.
     fs.writeFileSync(toolScript,
       "const { parentPort } = require('worker_threads');\n" +
+      "parentPort.postMessage({ type: 'tool_event', subtype: 'worker_progress', call: 'Checking inputs.' });\n" +
       "parentPort.postMessage({ type: 'tool_event', subtype: 'tool_call', call: { id: 'c1', toolName: 'BashTool', input: 'ls', output: '', status: 'running', startTime: new Date() } });\n" +
       "parentPort.postMessage({ type: 'tool_event', subtype: 'tool_call_result', call: { id: 'c1', toolName: 'BashTool', input: 'ls', output: 'done', status: 'success', startTime: new Date(), endTime: new Date() } });\n" +
       "parentPort.postMessage({ type: 'success', result: 'ok' });\n");
@@ -109,6 +166,7 @@ describe('SubAgentManager — T3 sub-agent tool-event relay', () => {
     expect(tagged).toBeDefined();
     expect(tagged!.parentId).toBe('t-relay');
     expect(tagged!.agentLabel).toBe('Hermes');
+    expect(globalSubAgentBlackboard.all().find(c => c.taskId === 't-relay')).toMatchObject({ toolCalls: 1, progress: 'Checking inputs.' });
     expect(results.find(c => c.id === 'c1')?.status).toBe('success');
   });
 });
@@ -179,4 +237,16 @@ describe('SubAgentManager — sub-agents run the engine bundle the app started (
     expect(report.heapMb).toBeLessThanOrEqual(SUBAGENT_WORKER_HEAP_MB + 64);
     expect(mgr.activeCount()).toBe(0);
   });
+});
+
+test('a provider interruption cannot turn a partial worker draft into a successful report', async () => {
+  const { workerReport } = await import('../engine/worker.report');
+  const before = engineEvents.listenerCount('turn_failure');
+  await expect(workerReport(async () => {
+    engineEvents.emit('turn_failure', { kind: 'provider' });
+    return 'Starting the inspection...';
+  })).rejects.toThrow(/provider interrupted/);
+  await expect(workerReport(async () => '  ')).rejects.toThrow(/without returning/);
+  await expect(workerReport(async () => 'The rate limit test passed.')).resolves.toBe('The rate limit test passed.');
+  expect(engineEvents.listenerCount('turn_failure')).toBe(before);
 });

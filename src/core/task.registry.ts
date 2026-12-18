@@ -1,5 +1,5 @@
 import { engineEvents } from '../engine/events';
-import { getExecutionLedger, TaskState, TERMINAL_STATES } from './execution.ledger';
+import { getExecutionLedger, redactLedgerText, TaskState, TERMINAL_STATES } from './execution.ledger';
 
 // ─── Task registry: the live half of task workspaces ────────────────────────────────────────────
 // The execution ledger is the durable record; this registry is the in-memory truth for tasks in
@@ -11,6 +11,17 @@ import { getExecutionLedger, TaskState, TERMINAL_STATES } from './execution.ledg
 // conversation stays primary; tasks get a focusable panel, not stolen tabs).
 
 export type TaskKind = 'shell' | 'browser' | 'subagent' | 'build' | 'test' | 'generic';
+
+// The beginning identifies the check, the end often contains its error.
+// Reapplying this to an already clipped line keeps exactly the same edges
+// regardless of how the pipe split it, with no unbounded partial-line buffer.
+function outputLine(previous: string, next: string): string {
+  const edge = 250;
+  if (previous.length + next.length <= edge * 2) return previous + next;
+  const head = previous.slice(0, edge) + next.slice(0, Math.max(0, edge - previous.length));
+  const tail = next.length >= edge ? next.slice(-edge) : previous.slice(next.length - edge) + next;
+  return head + '…' + tail;
+}
 
 export interface TaskCapabilities {
   cancel: boolean;
@@ -141,7 +152,12 @@ export class TaskRegistry {
     if (to === 'waiting-user') t.attention = true;
     if (to === 'completed') t.attention = (Date.now() - t.createdAt) > 30_000; // long tasks announce completion
     if (reason) t.lastEvent = reason.slice(0, 120);
-    getExecutionLedger().append({ taskId: id, type: 'transition', state: to, reason });
+    // Keep only bounded diagnostics for failed checks, never the full shell transcript.
+    const failureOutput = t.kind === 'shell' && (to === 'failed' || to === 'failed-resumable')
+      ? this.diagnostics(id)
+      : '';
+    getExecutionLedger().append({ taskId: id, type: 'transition', state: to, reason,
+      ...(failureOutput && { data: { failureOutput } }) });
     this.changed();
     return true;
   }
@@ -174,7 +190,7 @@ export class TaskRegistry {
     let buf = this.outputs.get(id);
     if (!buf) { buf = []; this.outputs.set(id, buf); }
     for (const line of chunk.split('\n')) {
-      buf.push(line.length > 500 ? line.slice(0, 500) + '…' : line);
+      buf.push(outputLine('', line));
     }
     // Bounded storage: keep the newest OUTPUT_MAX_LINES lines (virtualized tail, not the world).
     if (buf.length > TaskRegistry.OUTPUT_MAX_LINES) buf.splice(0, buf.length - TaskRegistry.OUTPUT_MAX_LINES);
@@ -190,9 +206,7 @@ export class TaskRegistry {
       const newline = chunk.indexOf('\n', start);
       const end = newline === -1 ? chunk.length : newline;
       const previous = continues ? buf.pop() || '' : '';
-      const available = Math.max(0, 500 - previous.length);
-      const text = previous + chunk.slice(start, Math.min(end, start + available));
-      buf.push(previous.length > 500 || end - start > available ? text.slice(0, 500) + '…' : text);
+      buf.push(outputLine(previous, chunk.slice(start, end)));
       if (buf.length > TaskRegistry.OUTPUT_MAX_LINES) buf.shift();
       continues = false;
       start = end + 1;
@@ -200,6 +214,19 @@ export class TaskRegistry {
     if (chunk.endsWith('\n')) this.streamTails.delete(id);
     else this.streamTails.set(id, channel);
   }
+  private diagnostics(id: string): string {
+    return this.output(id, TaskRegistry.OUTPUT_MAX_LINES).split('\n').filter(line =>
+        /\b(?:error|failed|fatal|exception|[a-zA-Z]+Error|TS\d{4})\b/i.test(line) || /\bE[A-Z]{3,}\b/.test(line)).slice(-8).join('\n');
+  }
+
+  displayOutput(id: string, lastN = 40): string {
+    const tail = this.output(id, lastN);
+    const state = this.get(id)?.state;
+    if (state !== 'failed' && state !== 'failed-resumable') return tail;
+    const prior = this.diagnostics(id).split('\n').filter(line => line && !tail.includes(line));
+    return prior.length ? redactLedgerText(prior.join('\n')) + '\n…\n' + tail : tail;
+  }
+
   output(id: string, lastN = 40): string {
     const buf = this.outputs.get(id) || [];
     return buf.slice(-lastN).join('\n');

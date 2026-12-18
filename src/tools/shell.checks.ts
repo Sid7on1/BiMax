@@ -148,7 +148,14 @@ export function projectInvocation(command: string, cwd: string, request: string)
  * Neither a skipped command nor a line printed by a tool creates a receipt. */
 export function traceShellChecks(command: string, background = false) {
   if (process.platform === 'win32' || (!background && checkpointVerificationCommand(command))) return undefined;
-  const parsed = checkParts(command);
+  // A literal diagnostic can mask the producer's status. Trace the producer
+  // on fd 3, never trust the printed value. Keep this outside permission parsing.
+  const diagnostic = /; *(echo +"[\w =:.-]*\$\{PIPESTATUS\[0\]\}[\w =:.-]*")$/.exec(command);
+  const parsed = checkParts(diagnostic ? command.slice(0, diagnostic.index) : command);
+  if (diagnostic && parsed) {
+    if (parsed.grouped || parsed.ranges.length || command.length > 4096) return undefined;
+    parsed.parts.push(';', diagnostic[1]);
+  }
   if (!parsed || parsed.parts.length > 127) return undefined;
   const { parts, grouped, ranges } = parsed;
   const checks: string[] = [];
@@ -161,9 +168,10 @@ export function traceShellChecks(command: string, background = false) {
       const index = checks.push(invocation) - 1;
       parts[i] = "( " + part + " 3>&-; rc=$?; printf '" + index + ":%s\\n' \"$rc\" >&3; exit \"$rc\" )";
     } else if (/^(?:echo|printf|grep|rg|head|tail|wc|cat|ls|true|false)(?: |$)/.test(part) ||
+        /^(?:node|npm|yarn|pnpm|bun) +(?:--version|-v)$/.test(part) ||
         // A trailing diagnostic script still requires approval. Its exit
         // cannot verify the preceding check and it cannot write to fd 3.
-        (checks.length && i === parts.length - 1 && /^node -e (?:"[^"$`\\]*"|'[^']*')$/.test(part))) {
+        (checks.length && i === parts.length - 1 && /^node (?:[\w./-]+\.[cm]?js|-e (?:"[^"$`\\]*"|'[^']*'))$/.test(part))) {
       parts[i] = part + ' 3>&-';
     } else return undefined;
   }

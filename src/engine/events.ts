@@ -90,6 +90,8 @@ export interface LogEntry {
 
 export interface ToolCallEntry {
   verificationProblem?: 'failed' | 'empty' | 'missing' | 'changed';
+  /** Earlier attempts of this exact check resolved by this receipt. */
+  recoveredActivityIds?: string[];
   outcome?: import('../tools/outcome').OutcomeStatus;
   exitCode?: number;
   commandRunning?: true;

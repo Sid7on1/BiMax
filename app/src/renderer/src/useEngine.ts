@@ -125,13 +125,14 @@ export function useEngine() {
     // The text already arrived from the engine; the user should see it. Flush at the boundary
     // rather than discarding a frame's worth of the reply they just stopped.
     coalescer.current?.flush();
+    store.revealStream();
     window.bimax.send({ t: 'interrupt' });
-  }, []);
+  }, [store]);
 
   const setControls = useCallback((controls: Omit<ControlsMsg, 't'>) => {
     const pending = store.getState().request as { id: number; approvalToken?: string } | null;
     window.bimax.send({ t: 'controls', ...controls,
-      ...(controls.autonomy === 'auto' && pending?.approvalToken
+      ...((controls.autonomy === 'auto' || controls.autonomy === 'turbo') && pending?.approvalToken
         ? { reconsiderId: pending.id, approvalToken: pending.approvalToken } : {}),
     });
   }, [store]);

@@ -13,15 +13,20 @@ import type { OutcomeManager } from '../outcome/outcome.manager';
 export function startAssignmentRecovery(deps: {
   session: HeadlessSession;
   outcomeManager: OutcomeManager;
-  config: { autoResumeAgents?: boolean };
+  config: { autoResumeAgents?: boolean; subAgentsEnabled?: boolean };
 }): () => void {
   const { session, outcomeManager, config } = deps;
   let recoveryStarted = false;
   let recoveryTimer: ReturnType<typeof setTimeout> | null = null;
   const attemptAutomaticRecovery = async (attempt = 0): Promise<void> => {
-    if (recoveryStarted) return;
+    if (recoveryStarted || config.subAgentsEnabled === false) return;
     const checkpoint = require('../core/agent.checkpoint') as typeof import('../core/agent.checkpoint');
-    const plan = checkpoint.planAutomaticRecovery(checkpoint.crashedAgents(), {
+    const interrupted = checkpoint.crashedAgents();
+    if (interrupted.length && interrupted.every(a=>a.interruption?.reason)) {
+      engineEvents.emit('status','Interrupted work requires review. Open /subagents to inspect it. No worker restarted.');
+      return;
+    }
+    const plan = checkpoint.planAutomaticRecovery(interrupted.filter(a => !a.interruption?.reason), {
       enabled: config.autoResumeAgents !== false && process.env.BIMAX_AUTO_RESUME_AGENTS !== '0',
     });
     if (!plan.automatic || !plan.sessionId) {
@@ -66,7 +71,6 @@ export function startAssignmentRecovery(deps: {
       return;
     }
     await session.dispatch('/subagents resume');
-    engineEvents.emit('status', `${plan.agents.length} interrupted assignment(s) resumed safely.`);
   };
   const onAgentRecoveryAvailable = () => {
     void attemptAutomaticRecovery();

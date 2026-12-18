@@ -27,7 +27,7 @@ const THREAD_DELETE_GUIDANCE = 'In a Bimax thread, deletes go to the Bin so the 
  * sensitive-target refusals, the spend cap (unlike `bypass`, which lifts it) and the taint block, which turns into a
  * refusal because nobody can knowingly allow it. Computer control is refused outright.
  */
-export type SessionPermissionMode = 'interactive' | 'plan' | 'auto' | 'strict' | 'bypass' | 'unattended';
+export type SessionPermissionMode = 'interactive' | 'plan' | 'auto' | 'turbo' | 'strict' | 'bypass' | 'unattended';
 
 export interface ToolPermissionRule {
   tool: string;
@@ -124,39 +124,56 @@ export class Governor implements IGovernor {
         throw new GovernorVetoError(THREAD_DELETE_GUIDANCE);
       }
       let automatic = false;
+      let localOverwrite = false;
       let routine = payload.isDestructive === false;
       if (taskType === 'OS_COMMAND') routine = isApprovalReadOnlyShellCommand(payload.command) && !taintCut;
       if (taskType === 'FILE_WRITE' && typeof payload.targetPath === 'string') {
         routine = false;
         try {
           const target = await fsp.lstat(payload.targetPath);
+          // Turbo can replace a local file, never follow a link or modify another hard link.
+          const clearsFile = payload.tool === 'WriteFileTool' && target.size > 0
+            && typeof payload.content === 'string' && !payload.content.trim();
+          localOverwrite = (target.isFile() && target.nlink === 1 && !clearsFile)
+            || (target.isDirectory() && payload.tool === 'CreateDirectoryTool');
           automatic = (payload.tool === 'EditFileTool' || payload.tool === 'MultiEditTool')
             && payload[EXACT_PROJECT_EDIT] === true && target.isFile() && target.nlink === 1;
         }
         catch (error: any) {
           if (error.code !== 'ENOENT') throw error;
           automatic = true;
-          routine = this.mode === 'unattended' || this.mode === 'bypass';
+          routine = this.mode === 'unattended';
         }
       }
-      if (taskType === 'FILE_DELETE' || payload.requireExplicitApproval) routine = false;
       if (taskType === 'OS_COMMAND' && !routine && !taintCut)
         automatic = typeof payload[OFFLINE_CHECK] === 'function';
-      if (payload.requireExplicitApproval) automatic = false;
-      if (automatic && this.mode === 'auto') {
+      const deleting = taskType === 'FILE_DELETE' || (taskType === 'FILE_WRITE' && String(payload.action).toLowerCase() === 'delete');
+      if (deleting || payload.requireExplicitApproval) {
+        routine = false;
+        automatic = false;
+        localOverwrite = false;
+      }
+      const mayRecheck = automatic || localOverwrite;
+      const allowedByMode = () => (automatic && this.mode === 'auto') || (mayRecheck && this.mode === 'turbo');
+      if (allowedByMode()) {
         if (taskType === 'OS_COMMAND') payload[OFFLINE_CHECK]();
         routine = true;
       }
       // Say what will happen in words, list every affected item, and say whether it can be undone. The raw
       // command is still on the card, but it is no longer the whole question.
       const change = planFileChange(taskType, payload, threadCwd);
+      // Reject out-of-scope Bin targets before granting or recording a
+      // dispatch. The desktop still checks each actual move independently.
+      if (change?.kind === 'trash') {
+        await enforceThreadScope({ edits: change.trash.map(path => ({ path })) }, threadCwd);
+      }
       // The user's folder rules protect some items outright: refused before any card, so no approval can override them.
       const guarded = protectedTouchedBy(change, taskType === 'OS_COMMAND' ? String(payload.command || '') : '', protectedPaths(), process.env.BIMAX_THREAD_ROOT);
       if (guarded) throw new GovernorVetoError(protectedRefusal(guarded));
       if (!routine) {
         // N13: every floor above has already run. A change the user allowed for this task — the same file, the same
         // command, or an undoable change inside the folder — is not asked about again; anything else is.
-        const grant = !payload.requireExplicitApproval && grantFor(taskType, change, payload, process.env.BIMAX_THREAD_ROOT, threadCwd);
+        const grant = this.mode !== 'turbo' && !(Number(process.env.BIMAX_SUBAGENT_DEPTH) > 0) && !payload.requireExplicitApproval && grantFor(taskType, change, payload, process.env.BIMAX_THREAD_ROOT, threadCwd);
         const granted = grant && !taintCut ? taskGrants.use(grant.key) : null;
         if (granted) {
           engineEvents.emit('status', `Allowed for this task: ${granted.label}`);
@@ -174,9 +191,9 @@ export class Governor implements IGovernor {
             body,
             // Changing mode is not an Allow reply. Recheck scope, the target
             // and any offline sandbox requirement before proceeding.
-            ...(automatic && { canResumeAutomatically: () => this.mode === 'auto' }),
+            ...(mayRecheck && { canResumeAutomatically: allowedByMode }),
           });
-          if (automatic && answer === 'Recheck') {
+          if (mayRecheck && answer === 'Recheck') {
             await this.approveTaskExecution(taskType, payload);
             return;
           }

@@ -8,6 +8,11 @@ import type { MobileResult, MobileStatus } from '../../shared/mobile';
 import type { ThreadManagerLike, RealEngineAdapter } from './adapter';
 import type { SecureResponderHandle } from './pairing-ui';
 
+function connectionError(error: unknown): string {
+  return String((error as Error)?.message || 'Phone connection failed.')
+    .replace(/([?&](?:lanToken|ticket)=)[^&#\s]+/gi, '$1[redacted]');
+}
+
 type Running = NonNullable<Awaited<ReturnType<typeof import('./index').initResponderIfEnabled>>>;
 interface Config {
   cloud?: CloudGrant;
@@ -65,7 +70,7 @@ export class MobileConnection {
       this.config = value;
       if (value.enabled) await this.enable(this.status().addresses.some(a=>a.address===value.address)?value.address:this.status().addresses[0]?.address);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.error = (error as Error).message;
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.error = connectionError(error);
     }
   }
   private async save(config: Config): Promise<void> {
@@ -139,7 +144,7 @@ export class MobileConnection {
         await action();
         return { ok: true };
       } catch (error) {
-        this.error = (error as Error).message;
+        this.error = connectionError(error);
         return { ok: false, error: this.error };
       } finally {
         this.busy = false;
@@ -293,7 +298,7 @@ export class MobileConnection {
       }
       return { ok: true };
     })().catch((error) => {
-      this.error = (error as Error).message;
+      this.error = connectionError(error);
       return { ok: false, error: this.error };
     });
     return this.stopJob;

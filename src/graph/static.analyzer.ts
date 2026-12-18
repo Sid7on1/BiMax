@@ -1,4 +1,5 @@
-import * as ts from 'typescript';
+import type * as ts from 'typescript';
+import { loadCompiler } from '../utils/compiler';
 import * as path from 'path';
 import { minimatch } from 'minimatch';
 import { IGraphStore, GraphNode, GraphEdge, NodeType, EdgeType } from './models';
@@ -7,6 +8,7 @@ import { GraphStore } from './graph.store';
 import { publishFileGraph } from './file.graph';
 
 function isTextValue(node: ts.Expression): boolean {
+  const ts = loadCompiler();
   if (ts.isParenthesizedExpression(node)) return isTextValue(node.expression);
   if (ts.isConditionalExpression(node)) return isTextValue(node.whenTrue) && isTextValue(node.whenFalse);
   return ts.isStringLiteralLike(node);
@@ -44,6 +46,7 @@ export class StaticAnalyzer implements IStaticAnalyzer {
 
   /** Config discovery only: no Program, type checker or AST extraction for unchanged files. */
   public getProjectFiles(): string[] {
+    const ts = loadCompiler();
     const configPath = ts.findConfigFile(this.projectRoot, ts.sys.fileExists, 'tsconfig.json');
     if (!configPath) return [];
     const config = ts.readConfigFile(configPath, ts.sys.readFile);
@@ -54,6 +57,7 @@ export class StaticAnalyzer implements IStaticAnalyzer {
 
   /** One compiler snapshot may serve a bounded batch; each refresh constructs a fresh one. */
   public createProgram(): ts.Program {
+    const ts = loadCompiler();
     const configPath = ts.findConfigFile(this.projectRoot, ts.sys.fileExists, 'tsconfig.json');
     if (!configPath) throw new Error(`Could not find a valid tsconfig.json at ${this.projectRoot}.`);
     const configFile = ts.readConfigFile(configPath, ts.sys.readFile);
@@ -126,6 +130,7 @@ export class StaticAnalyzer implements IStaticAnalyzer {
    * exact span of a symbol so it can read just that symbol instead of the whole file.
    */
   private locOf(node: ts.Node, sourceFile: ts.SourceFile): { startLine: number; endLine: number; signature: string; jsxTags?: string[] } {
+    const ts = loadCompiler();
     const start = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
     const end = sourceFile.getLineAndCharacterOfPosition(node.getEnd());
     const declaration = node.getText(sourceFile);
@@ -155,6 +160,7 @@ export class StaticAnalyzer implements IStaticAnalyzer {
   }
 
   private extractNodes(sourceFile: ts.SourceFile) {
+    const ts = loadCompiler();
     const relPath = this.getRelativePath(sourceFile.fileName);
     const fileNodeId = `file:${relPath}`;
 
@@ -264,6 +270,7 @@ export class StaticAnalyzer implements IStaticAnalyzer {
   }
 
   private findNearestContainerId(node: ts.Node, relPath: string, defaultId: string): string {
+    const ts = loadCompiler();
     let current: ts.Node | undefined = node;
     while (current) {
       if (ts.isBlock(current)) return `block:${relPath}:${current.pos}`;
@@ -282,6 +289,7 @@ export class StaticAnalyzer implements IStaticAnalyzer {
 
   // A checker owns compiler state; keep it scoped to extraction, never the long-lived analyzer.
   private extractEdges(sourceFile: ts.SourceFile, typeChecker: ts.TypeChecker) {
+    const ts = loadCompiler();
     const relPath = this.getRelativePath(sourceFile.fileName);
     const fileNodeId = `file:${relPath}`;
 

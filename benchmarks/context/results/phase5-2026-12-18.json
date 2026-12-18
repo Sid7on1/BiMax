@@ -1,0 +1,105 @@
+{
+  "date": "2026-12-18",
+  "scope": "Local Mac signature. Packaged engine with loopback responses and disposable profiles. No live provider or installed app test.",
+  "signed": {
+    "cdhash": "bffd38f76088a7ed1f40fc9860be4f12a381b622",
+    "engineSha256": "52df3c8382619a4b9fa7441d8603a87c83737b647c53b129944d711dc9b483f7",
+    "workerGraderSha256": "7b5a40cc986fedb585773af6bd1aea00e0084dac9469d1d39f085ed24af9a0cc",
+    "engineExchanges": 7,
+    "completed": {
+      "interrupt": false,
+      "restartRefused": false,
+      "workerEdit": true,
+      "parentUntouched": true
+    },
+    "interruptedAfterEdit": {
+      "interrupt": true,
+      "restartRefused": true,
+      "workerEdit": true,
+      "parentUntouched": true
+    },
+    "memory": {
+      "workers": 10,
+      "recalls": 6,
+      "explicitQueries": 6,
+      "accepted": true
+    },
+    "retrieval": {
+      "questionsHash": "f0c28e2122b23a6acd0973e912024a075e55fdc896296ed8b5e0ecdaed9b8630",
+      "top1": 23,
+      "top3": 42,
+      "top5": 50,
+      "duplicates": 0
+    },
+    "longContext": [
+      {
+        "count": 48,
+        "reads": 48,
+        "group": 1,
+        "ranges": false,
+        "seen": 48,
+        "returned": 48,
+        "unchanged": true,
+        "accepted": true
+      },
+      {
+        "count": 48,
+        "reads": 24,
+        "group": 2,
+        "ranges": true,
+        "seen": 48,
+        "returned": 48,
+        "unchanged": true,
+        "accepted": true
+      }
+    ],
+    "bundle": "Bimax.app",
+    "appAsarSha256": "a6f4e11978d9ab05a3f16af2d1900225ed9dd362105da3818bafb8caef28ae3e",
+    "privacy": {
+      "synthetic": [
+        "WebSearchTool",
+        "BashTool",
+        "WebFetchTool"
+      ],
+      "blockedFreshProfiles": 3,
+      "blockedSharedProfile": 3,
+      "payloadEchoInEventsOrFollowups": false
+    },
+    "verification": {
+      "command": "npm test",
+      "reportedPasses": 1,
+      "independentNodeTestPassed": true,
+      "trackedChanges": 0
+    },
+    "renderer": "Archive-matched assets in headless Chrome with fixture bridge. Git change focus moved with arrows and returned after Enter and Escape."
+  },
+  "source": {
+    "suites": 141,
+    "passed": 1769,
+    "skipped": 1,
+    "finalFocusedRerun": {
+      "passed": 12,
+      "includesAdditionalMeasuredCoverageCase": true
+    },
+    "coverage": [
+      "current verification and retry scope",
+      "synthetic web, shell and permitted MCP stub",
+      "Welcome priority",
+      "expandable counts",
+      "folder rule confirmation binding"
+    ]
+  },
+  "offline": {
+    "taskHash": "b1456f1edccf2bf5e70d4e4d20a50634746e33650039e62970773da6f9b165ca",
+    "matchedRepairDiffSha256": "d042938709fd962abe1779a3e1935102febb572b3dab4bf26520f1947cb1e3b0",
+    "acceptedRepairs": 30,
+    "acceptedUnchangedControls": 0,
+    "context": {
+      "passed": 43,
+      "graded": 43,
+      "measured": 3,
+      "outcomes": "412ef1873c972fbbd88083a77450a69e60ad362f01c2d6b60b50aea1b863228a"
+    },
+    "acceptedHistoryPairs": 30
+  }
+}

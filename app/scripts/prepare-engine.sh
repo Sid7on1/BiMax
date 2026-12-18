@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the engine Bimax ships: a single JavaScript bundle of src/index.ts, written to app/engine/,
+# Build the engine Bimax ships: the entry bundle and its lazy compiler, written to app/engine/,
 # which electron-builder copies into <resources>/engine/ (see electron-builder.yml extraResources).
 #
 # This replaces downloading a pinned `bun --compile` binary from a GitHub release. That pipeline
@@ -40,10 +40,15 @@ command -v bun >/dev/null 2>&1 || {
 out="$(pwd)/engine"
 rm -rf "$out"
 mkdir -p "$out"
-( cd "$repo" && bun build src/index.ts --target=node --outdir "$out" )
+( cd "$repo" && bun build src/index.ts --target=node --external typescript --outdir "$out" )
 
 [ -f "$out/index.js" ] || { echo "error: engine bundle missing at $out/index.js" >&2; exit 1; }
 node scripts/relocate-engine-paths.mjs "$out/index.js" "$repo"
+
+# The bundled OCR backend resolves its local Vision source relative to
+# src/documents inside the packaged engine.
+mkdir -p "$out/src/documents/native"
+cp "$repo/src/documents/native/ocr.swift" "$out/src/documents/native/ocr.swift"
 
 # The on-device reranker's model and runtime (record 61), only when asked for: BIMAX_LOCAL_RERANK=1. The engine itself
 # is never downloaded; the model is data, pulled in by its own script at a pinned revision and checked by SHA-256.

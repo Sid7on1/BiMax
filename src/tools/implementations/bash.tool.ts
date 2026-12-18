@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { getSessionRecorder } from '../../engine/session.recorder';
 import { prepareCheckWorkspace, type CheckWorkspace } from '../../sandbox/check.workspace';
 import { needsCheckWorkspace, offlineBrowserIssue, offlineProjectCheck, traceShellChecks } from '../shell.checks';
@@ -13,10 +15,10 @@ import { spawn, type ChildProcess } from 'child_process';
 import * as os from 'os';
 import { IGovernor, OFFLINE_CHECK } from '../../core/interfaces';
 import { buildTool } from '../tool.factory';
-import { offlineCheckArgv, sandboxBackend, sandboxArgv, sandboxBin, floorRoot, floorArgv, floorChildEnv, floorBlockedReason, sovereignShellBlockedReason } from '../../sandbox/exec.sandbox';
+import { checkCache, offlineCheckArgv, sandboxBackend, sandboxArgv, sandboxBin, floorRoot, floorArgv, floorChildEnv, floorBlockedReason, sovereignShellBlockedReason } from '../../sandbox/exec.sandbox';
 import { outcomeError, outcomeOk, classifiedError } from '../outcome';
 import { guiAutomationRefusal } from '../gui.automation.guard';
-import { hasUncertainPipelineExit, isOfflineInspection, isReadOnlyShellCommand } from '../shell.readonly';
+import { hasUncertainPipelineExit, isOfflineInspection, isReadOnlyShellCommand, scopedInspection } from '../shell.readonly';
 import { planShellChange } from '../thread.changes';
 import { binLookNote, moveToBin, movedToBinText } from '../thread.bin';
 import { recordTrash } from '../thread.journal';
@@ -201,7 +203,8 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
    * Governor, sandbox and task guard still run for the call either way.
    */
   canRunOfflineCheck: (args: any) => typeof args.command === 'string' &&
-    !floorRoot() && sandboxBackend() === 'seatbelt' && (offlineProjectCheck(args.command) || isOfflineInspection(args.command)),
+    !floorRoot() && sandboxBackend() === 'seatbelt' &&
+    (offlineProjectCheck(args.command) || isOfflineInspection(args.command) || !!scopedInspection(args.command)),
   isConcurrencySafe: (args: any) => args?.background !== true && isReadOnlyShellCommand(args?.command),
   schema: {
     type: 'object',
@@ -230,7 +233,8 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       throw classifiedError(`Command blocked: ${guiRefusal.reason}`, 'permission', 'blocked');
     }
     const offline = context?.[OFFLINE_CHECK] !== undefined;
-    if (offline && (args.command !== context[OFFLINE_CHECK] || !(offlineProjectCheck(args.command) || isOfflineInspection(args.command))))
+    if (offline && (args.command !== context[OFFLINE_CHECK] || !(offlineProjectCheck(args.command) ||
+        isOfflineInspection(args.command) || scopedInspection(args.command))))
       throw classifiedError('The check changed after approval.', 'permission', 'blocked');
     // In a desktop thread a plain `rm`/`rmdir` sends the items to the Bin through the Bimax app instead of deleting
     // them, and records where each one went so the thread can undo it (thread.changes.ts, thread.journal.ts).
@@ -246,10 +250,8 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
     // A command that looks inside the Bin gets a note in every outcome: Bimax cannot read the Bin, and what the
     // command printed must not be taken as its contents (thread.bin.ts).
     const binNote = binLookNote(args.command);
-    const rawTimeout = Number(args.timeout);
-    const timeoutMs = Number.isFinite(rawTimeout)
-      ? Math.min(Math.max(0, Math.floor(rawTimeout)), 600_000)
-      : offline && needsCheckWorkspace(args.command) ? 600_000 : 30_000;
+    const timeoutMs = foregroundTimeout(args.timeout, offline && needsCheckWorkspace(args.command));
+    let cache: ReturnType<typeof checkCache>;
     let workspace: CheckWorkspace | undefined;
     let coverage: Awaited<ReturnType<typeof startCheckCoverage>>;
     let loopback: ReturnType<typeof prepareTestLoopback>;
@@ -286,10 +288,23 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       // Background promotion: long-running work becomes a tracked task workspace instead of a
       // blocking foreground exec (task registry + execution ledger; honest pause via SIGSTOP).
       // startShellTask applies the same OS isolation, including direct calls and retries.
-      if (offline && needsCheckWorkspace(cmd)) {
+      // Recursive linters and test discovery can walk sibling agent
+      // checkouts. Keep these out of every automatic project check.
+      const nestedCheckouts = offline && offlineProjectCheck(cmd) && existsSync(join(currentCwd, '.bimax', 'worktrees'));
+      if (offline && (needsCheckWorkspace(cmd) || nestedCheckouts)) {
         if (currentCwd !== process.env.BIMAX_THREAD_ROOT || checkCwd !== currentCwd)
           throw classifiedError('A disposable check needs the original thread folder.', 'permission', 'blocked');
-        workspace = await prepareCheckWorkspace(currentCwd, context?.signal);
+        try {
+          workspace = await prepareCheckWorkspace(currentCwd, context?.signal);
+        } catch (error) {
+          // Only preparation ran. In particular, a dependency copy's stderr
+          // and exit code are not a receipt for the requested command.
+          context?.reportToolNotRun?.();
+          context?.signal?.throwIfAborted();
+          const reason = error instanceof Error && error.message.endsWith('No check ran.')
+            ? error.message : 'Could not prepare the disposable project copy. No check ran.';
+          throw classifiedError(reason, 'external');
+        }
       }
       if (args.background) {
         const { startShellTask } = require('../../core/shell.tasks') as typeof import('../../core/shell.tasks');
@@ -301,14 +316,14 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
         const revision = tracked && (workspace?.revision ?? await captureWorkspaceRevision(currentCwd, context?.signal));
         context?.signal?.throwIfAborted();
         const unchanged = workspace?.unchanged;
-        const { task, summary } = startShellTask(cmd, { cwd: currentCwd, offline, workspace,
+        const { task, summary } = startShellTask(cmd, { cwd: currentCwd, offline, workspace, signal: context?.signal,
           onChecks: tracked ? async (checks, problem) => {
             if (!revision || !(unchanged ? await unchanged() : revision === await captureWorkspaceRevision(currentCwd)) || reviewGeneration() !== generation ||
               session !== getSessionRecorder()?.currentId() || currentCwd !== process.env.BIMAX_THREAD_ROOT) return;
             for (const { command, exitCode } of checks) {
               const ok = exitCode === 0 && !problem;
               context?.onProjectCheck?.(command, revision, generation, ok);
-              engineEvents.emit('review_evidence', { command, ok, generation,
+              engineEvents.emit('review_evidence', { command, ok, generation, backgroundRunId: recorder?.id,
                 workspaceRevision: revision, settled: 0, repoWide: false });
             }
           } : undefined,
@@ -337,6 +352,8 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
         // Floored episodes (even soft-bypassed ones) never expose the parent env to children.
         env: colourlessEnv((floorRoot() || process.env.BIMAX_THREAD_ROOT) ? floorChildEnv() : process.env),
       };
+      cache = checkCache(cmd, offline, workspace?.dir);
+      Object.assign(execOpts.env, cache?.env);
       if (loopback && sbBin === 'sandbox-exec') execOpts.env.NODE_OPTIONS = '--require=' + loopback.preload;
       if (step?.retryOf && !durable) throw classifiedError('The saved verification no longer meets the conditions for a tracked retry.', 'interrupted');
       if (general && !durable) throw classifiedError('An approved check needs a tracked foreground execution with a positive timeout.', 'invalid_args');
@@ -389,7 +406,7 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       execOpts.signal?.throwIfAborted();
       const started = () => {
         verificationGeneration = reviewGeneration();
-        engineEvents.emit('verification_started', { command, generation: verificationGeneration });
+        engineEvents.emit('verification_started', { command, generation: verificationGeneration, workspaceRevision });
       };
       let stdout: string, stderr: string;
       if (durable) {
@@ -482,9 +499,16 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       wrapped.cause = e;
       throw wrapped;
     } finally {
+      cache?.dispose();
       await workspace?.dispose();
       await coverage?.dispose();
       loopback?.dispose();
     }
   }
 }, governor);
+
+export function foregroundTimeout(value: unknown, build: boolean): number {
+  const ms = Number(value);
+  return Number.isFinite(ms) && ms >= 1 ? Math.min(Math.floor(ms), 600_000)
+    : build ? 600_000 : 30_000;
+}

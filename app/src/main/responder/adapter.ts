@@ -309,8 +309,7 @@ export class RealEngineAdapter implements EnginePort {
     if (!existing) throw new Error('Choose a folder and create a new Mac chat first');
     if (existing && (this.activeTurnWaiters.has(existing) || !['idle', 'stopped'].includes(this.threads.summary(existing).status)))
       throw new Error('Wait for this Thread to become idle before starting remote chat');
-    if (!existing && !this.defaultWorkspaceDir) throw new Error('Open a folder in Bimax before starting remote chat');
-    const sessionId = existing ?? this.threads.create(this.defaultWorkspaceDir!, input.text, 'project');
+    const sessionId = existing;
     this.remotelyControlled.add(sessionId);
 
     this.activeTokenEmitters.set(sessionId, onToken);

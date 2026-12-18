@@ -80,6 +80,15 @@ async function mirrorDesktop(app: string, dir: string, work: string, signal?: Ab
   const dest = path.join(desktop, 'app');
   await fs.mkdir(dest, { recursive: true });
   const inputs = ['scripts', 'src', 'package.json', 'package-lock.json'];
+  // esbuild reads the desktop JSX transform from this config. Without it
+  // a byte-for-byte renderer check compares two different builds.
+  const config = await fs.lstat(path.join(app, 'tsconfig.json')).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (config) {
+    if (!config.isFile()) throw new Error('Unresolved desktop TypeScript config.');
+    inputs.push('tsconfig.json');
+  }
   for (const name of [...inputs, 'node_modules', 'node_modules/@bimax']) {
     const input = path.join(app, name);
     if (await fs.realpath(input) !== input) throw new Error('Unresolved desktop dependency.');
@@ -168,7 +177,11 @@ export async function prepareCheckWorkspace(cwd: string, signal?: AbortSignal) {
   const dispose = async () => {
     browser?.close();
     loopback?.dispose();
-    await fs.rm(dir, { recursive: true, force: true, maxRetries: 2 }).catch(() => undefined);
+    // Electron presents .asar files as directories. Recursive removal then
+    // retries every parent while the finished check waits for disposal.
+    // Use the real filesystem only for our private copy, never a global toggle.
+    const physical = process.getBuiltinModule?.('original-fs') as typeof import('node:fs') | undefined;
+    await (physical?.promises ?? fs).rm(dir, { recursive: true, force: true, maxRetries: 2 }).catch(() => undefined);
   };
   try {
     await fs.mkdir(work);

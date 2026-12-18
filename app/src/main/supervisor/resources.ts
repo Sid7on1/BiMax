@@ -89,19 +89,19 @@ export function planCapabilities(
   // Persistent graph store (SQLite) is core functionality, not an optional heavy service.
   caps.push({ id: 'persistentGraph', enabled: true, reason: 'core storage' });
 
-  // Headroom Python/ONNX sidecar: too expensive to provision implicitly in a desktop process —
-  // OFF unless the user explicitly set BIMAX_DISABLE_HEADROOM=0 AND the profile allows it.
-  const headroomUserOn = env.BIMAX_DISABLE_HEADROOM === '0';
-  if (headroomUserOn && profile === 'full') {
-    spawnEnv.BIMAX_DISABLE_HEADROOM = '0';
-    caps.push({ id: 'headroomProxy', enabled: true, reason: 'env override (BIMAX_DISABLE_HEADROOM=0)' });
-  } else {
-    spawnEnv.BIMAX_DISABLE_HEADROOM = '1';
-    caps.push({
-      id: 'headroomProxy', enabled: false,
-      reason: headroomUserOn ? `low memory (profile ${profile})` : 'off by default on desktop (set BIMAX_DISABLE_HEADROOM=0 to enable)',
-    });
-  }
+  // Normalize the legacy desktop switch and the engine opt-in together. An
+  // explicit veto wins, including when inherited by a downgraded worker.
+  const disabled = env.BIMAX_DISABLE_HEADROOM === '1' || env.BIMAX_ENABLE_HEADROOM === '0'
+    || env.BIMAX_DISABLE_COMPRESSION === '1';
+  const requested = env.BIMAX_ENABLE_HEADROOM === '1' || env.BIMAX_DISABLE_HEADROOM === '0';
+  const enabled = requested && !disabled && profile === 'full';
+  spawnEnv.BIMAX_ENABLE_HEADROOM = enabled ? '1' : '0';
+  spawnEnv.BIMAX_DISABLE_HEADROOM = enabled ? '0' : '1';
+  caps.push({
+    id: 'headroomProxy', enabled,
+    reason: disabled ? 'disabled by configuration' : !requested ? 'off by default on desktop'
+      : enabled ? 'explicit opt-in' : `low memory (profile ${profile})`,
+  });
 
   // Codebase-memory engine (C binary + its own index): shed below `full` unless the user pinned it.
   // Two engine entry points historically used different names: the container gate reads the

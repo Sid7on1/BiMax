@@ -275,7 +275,15 @@ function Changes({ project, status, review, pendingCheck, recordedCheck, refresh
   }, [selected, canReadDiff, untracked, project, worktree]);
   useEffect(() => { diffRefresh.current?.request(); }, [selected, status]);
 
+  const rows = useRef(new Map<string, HTMLButtonElement>());
+  const returnFocus = useRef<string | null>(null);
+  useEffect(() => {
+    if (selected || !returnFocus.current) return;
+    rows.current.get(returnFocus.current)?.focus();
+    returnFocus.current = null;
+  }, [selected]);
   function openDiff(path: string | null): void {
+    if (path === null) returnFocus.current = selected;
     setDiff(undefined);
     setSelected(path);
   }
@@ -298,6 +306,13 @@ function Changes({ project, status, review, pendingCheck, recordedCheck, refresh
             onClick={() => openDiff(null)}
             className="flex size-6 cursor-pointer items-center justify-center rounded-md text-dim hover:bg-hover hover:text-ink"
             aria-label="Back to changes"
+            aria-keyshortcuts="Escape"
+            onKeyDown={event => {
+              if (event.key !== 'Escape' || event.target !== event.currentTarget || event.defaultPrevented) return;
+              event.preventDefault();
+              event.stopPropagation();
+              openDiff(null);
+            }}
             autoFocus
           >
             <ArrowLeft size={14} />
@@ -335,6 +350,16 @@ function Changes({ project, status, review, pendingCheck, recordedCheck, refresh
   const fileButton = (f: GitStatusResult['files'][number]) => (
     <button
       key={f.path}
+      ref={node => { if (node) rows.current.set(f.path, node); else rows.current.delete(f.path); }}
+      aria-keyshortcuts="ArrowUp ArrowDown"
+      onKeyDown={event => {
+        if (event.target !== event.currentTarget || event.defaultPrevented || event.altKey || event.ctrlKey ||
+            event.metaKey || event.shiftKey || !['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+        const visible = otherOpen ? [...taskFiles, ...otherFiles] : taskFiles;
+        const next = visible[visible.indexOf(f) + (event.key === 'ArrowDown' ? 1 : -1)];
+        event.preventDefault();
+        if (next) rows.current.get(next.path)?.focus();
+      }}
       onClick={() => openDiff(f.path)}
       className="flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left hover:bg-hover focus-visible:outline-2 focus-visible:outline-ember"
       title={f.path}

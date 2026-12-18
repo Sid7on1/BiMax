@@ -28,6 +28,7 @@ const config: Config = {
   // measured incident where the suite blanked the user's configured model.
   setupFiles: ['<rootDir>/jest.setup.ts'],
   globalSetup: '<rootDir>/scripts/jest-renderer-setup.cjs',
+  globalTeardown: '<rootDir>/scripts/jest-teardown.cjs',
   // marked (the app's Markdown parser) is published as ESM, which ts-jest's CommonJS run cannot load; its own UMD
   // build is the same library in a form it can. Used by app/src/main/thread.export.ts (N4).
   moduleNameMapper: { '^react-dom$': '<rootDir>/app/node_modules/react-dom/index.js', '^react$': '<rootDir>/app/node_modules/react/index.js', '^react/(.*)$': '<rootDir>/app/node_modules/react/$1', '^marked$': '<rootDir>/app/node_modules/marked/lib/marked.umd.js', '^streamdown$': '<rootDir>/node_modules/.cache/bimax-jest/streamdown.cjs', '\\.css$': '<rootDir>/scripts/jest-style.cjs' },

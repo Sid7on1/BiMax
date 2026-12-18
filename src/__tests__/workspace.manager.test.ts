@@ -24,6 +24,38 @@ describe('WorkspaceManager (multi-repo workspace, PR1)', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
+  it('isolates scoped workers sharing profile storage, retaining existing nested restrictions', () => {
+    const { BIMAX_STATE_DIR, BIMAX_THREAD_ROOT } = process.env;
+    try {
+      process.env.BIMAX_STATE_DIR = path.join(root, 'state');
+      delete process.env.BIMAX_THREAD_ROOT;
+      const other = mkRepo(path.join(root, 'other'));
+      const child = mkRepo(path.join(primary, 'child'));
+      const legacy = initWorkspace(other);
+      legacy.register(child, {scope: 'read'});
+      const old = path.join(root, 'state', '.bimax', 'workspace.json');
+      const before = fs.readFileSync(old);
+      process.env.BIMAX_THREAD_ROOT = primary;
+      const one = initWorkspace(primary);
+      expect(one.contextBlock()).not.toContain(other);
+      expect(one.checkWrite(path.join(child, 'a')).allowed).toBe(false);
+      expect(() => one.register(other)).toThrow();
+      expect(one.scan(root)).not.toContain(other);
+      expect(one.checkWrite(path.join(other, 'file')).allowed).toBe(false);
+      process.env.BIMAX_THREAD_ROOT = other;
+      const two = initWorkspace(other);
+      expect(two.active().map(r => r.name)).toEqual(['other']);
+      expect(fs.readFileSync(old)).toEqual(before);
+      process.env.BIMAX_THREAD_ROOT = primary;
+      expect(initWorkspace(primary).checkWrite(path.join(child, 'a')).allowed).toBe(false);
+    } finally {
+      if (BIMAX_STATE_DIR === undefined) delete process.env.BIMAX_STATE_DIR;
+      else process.env.BIMAX_STATE_DIR = BIMAX_STATE_DIR;
+      if (BIMAX_THREAD_ROOT === undefined) delete process.env.BIMAX_THREAD_ROOT;
+      else process.env.BIMAX_THREAD_ROOT = BIMAX_THREAD_ROOT;
+    }
+  });
+
   it('registers the primary repo writable on refresh and persists the manifest', () => {
     const ws = new WorkspaceManager(primary);
     ws.refresh();

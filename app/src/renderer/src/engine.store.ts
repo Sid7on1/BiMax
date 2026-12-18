@@ -31,6 +31,7 @@ export class EngineDomain<T extends object> {
 /** One store per mounted engine owner, never a process-global singleton. */
 export class EngineStore {
   private state: EngineUiState;
+  private skipPlayback = false;
   readonly domains;
 
   constructor(state: EngineUiState = initialEngineState) {
@@ -38,6 +39,7 @@ export class EngineStore {
     this.domains = {
       transcript: new EngineDomain((s) => ({ items: s.items }), state),
       stream: new EngineDomain((s) => ({
+        revealNow: (s.streaming && (this.skipPlayback || s.request)) ? true : undefined,
         streaming: s.streaming, streamItemId: s.streamPosition?.itemId, thinking: s.thinking,
         busy: s.spinner.state !== 'idle' && s.spinner.state !== '',
         // The engine's latest status line ("Provider hiccup — retrying in 2s", "Rate limit — waiting
@@ -62,9 +64,18 @@ export class EngineStore {
 
   getState = (): EngineUiState => this.state;
 
+  // Stop is sent to the engine immediately. Release text already received
+  // even if the worker takes time to acknowledge the interrupt.
+  revealStream(): void {
+    if (!this.state.streaming || this.skipPlayback) return;
+    this.skipPlayback = true;
+    if (this.domains.stream.update(this.state)) this.domains.stream.notify();
+  }
+
   dispatch = (action: Parameters<typeof engineReducer>[1]): void => {
     const next = engineReducer(this.state, action);
     if (next === this.state) return;
+    if (!next.streaming || action.type === 'restoreThread') this.skipPlayback = false;
     this.state = next;
     const changed = Object.values(this.domains).filter((domain) => domain.update(next));
     for (const domain of changed) domain.notify();

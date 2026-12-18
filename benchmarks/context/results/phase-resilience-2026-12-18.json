@@ -1,0 +1,521 @@
+{
+  "builds": {
+    "frozen": {
+      "cdhash": "7b4702337cb6f38fbc2b5298192e58b33043bcd1",
+      "engineSha256": "e2d0d0c45f9e94496fb13d445c1f31506935e049a665de15c1ce038515e04993",
+      "appAsarSha256": "e82e22e772b2286fae39adfbbe0510601359f529e0386de66ac5720193770f9d"
+    },
+    "previous": {
+      "cdhash": "502194ebcc7f30a17e484e2beadc0eac097b55a8",
+      "engineSha256": "9cf20a62aa692427dcd1250b0790dffdeddc1e96ad4875c13b074c868de4f58a",
+      "appAsarSha256": "6d0425da796b45ef7389a1d4c2d10578a2a2bf02d559197bc3eeea24a5d03ed2"
+    },
+    "candidate": {
+      "cdhash": "f505b44d3c0fa7a1bd17ec5081b4edff905b1e84",
+      "engineSha256": "b8f2b5f090942108f169629c3841737c364d3476d6c3e789b15e6769e1f14b32",
+      "appAsarSha256": "6d0425da796b45ef7389a1d4c2d10578a2a2bf02d559197bc3eeea24a5d03ed2"
+    }
+  },
+  "scope": "Signed engine workers with disposable profiles. Only live used an external provider. Historical pair from phase-validation. Current frozen arm stopped at a rate limit. No observed 429 required in the candidate live run. Scripted cache estimates use a separate byte-prefix cache per synthetic key.",
+  "live": {
+    "historical": {
+      "pool": 5,
+      "rpm": 2,
+      "model": "minimaxai/minimax-m3.1-flash",
+      "base": {
+        "fixture": "97a920b94c048964ecd989311f115d5b3e4a4275feb831df681d9e303b10be18",
+        "rounds": 5,
+        "input": 72537,
+        "output": 821,
+        "cached": 29848,
+        "uncached": 42689,
+        "turns": [
+          {
+            "inputHash": "a2a16c521a7f81cbbce4a81c924ff7ed6d5a0efdfa541b2fd3e2879df5b676b1",
+            "ms": 93878,
+            "calls": 4,
+            "failed": 0,
+            "denied": 0,
+            "exact": true,
+            "untouched": true,
+            "rate": false,
+            "error": false
+          },
+          {
+            "inputHash": "c0222624a66df25b21e075f1da347e97da077088595c947a363a52ce503a9878",
+            "ms": 3505,
+            "calls": 0,
+            "failed": 0,
+            "denied": 0,
+            "exact": true,
+            "untouched": true,
+            "rate": false,
+            "error": false
+          }
+        ]
+      },
+      "dev": {
+        "fixture": "97a920b94c048964ecd989311f115d5b3e4a4275feb831df681d9e303b10be18",
+        "rounds": 4,
+        "input": 66417,
+        "output": 718,
+        "cached": 18910,
+        "uncached": 47507,
+        "turns": [
+          {
+            "inputHash": "a2a16c521a7f81cbbce4a81c924ff7ed6d5a0efdfa541b2fd3e2879df5b676b1",
+            "ms": 64496,
+            "calls": 4,
+            "failed": 0,
+            "denied": 0,
+            "exact": true,
+            "untouched": true,
+            "rate": false,
+            "error": false
+          },
+          {
+            "inputHash": "c0222624a66df25b21e075f1da347e97da077088595c947a363a52ce503a9878",
+            "ms": 2638,
+            "calls": 0,
+            "failed": 0,
+            "denied": 0,
+            "exact": true,
+            "untouched": true,
+            "rate": false,
+            "error": false
+          }
+        ]
+      }
+    },
+    "current": {
+      "pool": 5,
+      "rpm": 2,
+      "model": "minimaxai/minimax-m3.1-flash",
+      "base": {
+        "fixture": "97a920b94c048964ecd989311f115d5b3e4a4275feb831df681d9e303b10be18",
+        "rounds": 1,
+        "input": 4325,
+        "output": 137,
+        "cached": 128,
+        "uncached": 4197,
+        "turns": [
+          {
+            "inputHash": "a2a16c521a7f81cbbce4a81c924ff7ed6d5a0efdfa541b2fd3e2879df5b676b1",
+            "ms": 31036,
+            "calls": 2,
+            "failed": 0,
+            "denied": 0,
+            "exact": false,
+            "untouched": true,
+            "rate": true,
+            "error": false
+          }
+        ]
+      },
+      "dev": {
+        "fixture": "97a920b94c048964ecd989311f115d5b3e4a4275feb831df681d9e303b10be18",
+        "rounds": 4,
+        "input": 66417,
+        "output": 537,
+        "cached": 18910,
+        "uncached": 47507,
+        "turns": [
+          {
+            "inputHash": "a2a16c521a7f81cbbce4a81c924ff7ed6d5a0efdfa541b2fd3e2879df5b676b1",
+            "ms": 68196,
+            "calls": 4,
+            "failed": 0,
+            "denied": 0,
+            "exact": true,
+            "untouched": true,
+            "rate": false,
+            "error": false
+          },
+          {
+            "inputHash": "c0222624a66df25b21e075f1da347e97da077088595c947a363a52ce503a9878",
+            "ms": 1748,
+            "calls": 0,
+            "failed": 0,
+            "denied": 0,
+            "exact": true,
+            "untouched": true,
+            "rate": false,
+            "error": false
+          }
+        ]
+      }
+    }
+  },
+  "desktopSigned": {
+    "previous": {
+      "transport": "loopback",
+      "questionsHash": "1327445d32b8c03c4ed84509b65f244b685d4ffc9771cee74147c4835b34c7ba",
+      "top1": 7,
+      "top3": 12,
+      "top5": 12,
+      "duplicates": 0
+    },
+    "candidate": {
+      "transport": "loopback",
+      "questionsHash": "1327445d32b8c03c4ed84509b65f244b685d4ffc9771cee74147c4835b34c7ba",
+      "top1": 7,
+      "top3": 12,
+      "top5": 16,
+      "duplicates": 0
+    }
+  },
+  "additionalSourceOnlyQueries": [
+    {
+      "query": "limit the number of resident threads when available RAM drops",
+      "file": "main/thread.budget.ts",
+      "previousRank": 3,
+      "devRank": 3
+    },
+    {
+      "query": "how is the API key saved for a provider",
+      "file": "main/provider.credentials.ts",
+      "previousRank": 1,
+      "devRank": 1
+    },
+    {
+      "query": "can I undo sending a chat to the bin",
+      "file": "main/thread.bin.recovery.ts",
+      "previousRank": 3,
+      "devRank": 3
+    },
+    {
+      "query": "export a conversation as an html file",
+      "file": "main/thread.export.ts",
+      "previousRank": 1,
+      "devRank": 1
+    },
+    {
+      "query": "find text in a saved conversation",
+      "file": "main/thread.search.ts",
+      "previousRank": null,
+      "devRank": null
+    },
+    {
+      "query": "which process runs database operations for chat storage",
+      "file": "main/thread.storage.worker.ts",
+      "previousRank": null,
+      "devRank": null
+    },
+    {
+      "query": "show the diff for a commit on another branch",
+      "file": "main/git.ts",
+      "previousRank": 1,
+      "devRank": 1
+    },
+    {
+      "query": "start a new isolated copy of an existing repository",
+      "file": "main/isolated.project.ts",
+      "previousRank": 3,
+      "devRank": 3
+    },
+    {
+      "query": "approve a diff before moving edits from the worktree to my original project",
+      "file": "main/isolated.handoff.ts",
+      "previousRank": null,
+      "devRank": null
+    },
+    {
+      "query": "reuse node_modules in an isolated workspace",
+      "file": "main/isolated.dependencies.ts",
+      "previousRank": 1,
+      "devRank": 1
+    },
+    {
+      "query": "undo the most recent modifications to a project file",
+      "file": "main/thread.undo.ts",
+      "previousRank": 5,
+      "devRank": 5
+    },
+    {
+      "query": "list the contents of a project subfolder safely",
+      "file": "main/project.files.ts",
+      "previousRank": 1,
+      "devRank": 1
+    },
+    {
+      "query": "fetch only part of a large thread history when scrolling",
+      "file": "main/thread.history.pages.ts",
+      "previousRank": 3,
+      "devRank": 3
+    },
+    {
+      "query": "validate a zip file when installing skills",
+      "file": "main/extension.archive.ts",
+      "previousRank": null,
+      "devRank": null
+    },
+    {
+      "query": "where does an MCP server save its authentication secret",
+      "file": "main/extension.credentials.ts",
+      "previousRank": null,
+      "devRank": null
+    },
+    {
+      "query": "display a custom icon for a skill",
+      "file": "main/extension.icons.ts",
+      "previousRank": null,
+      "devRank": null
+    }
+  ],
+  "signedLoopback": {
+    "previous": {
+      "cache48": [
+        {
+          "count": 48,
+          "reads": 24,
+          "group": 2,
+          "ranges": true,
+          "seen": 48,
+          "returned": 48,
+          "unchanged": true,
+          "accepted": true,
+          "faults": [],
+          "estimatedInput": 637590,
+          "estimatedCached": 303776,
+          "estimatedUncached": 333814,
+          "routeChanges": 9
+        },
+        {
+          "count": 48,
+          "reads": 24,
+          "group": 2,
+          "ranges": true,
+          "seen": 48,
+          "returned": 48,
+          "unchanged": true,
+          "accepted": true,
+          "faults": [],
+          "estimatedInput": 637540,
+          "estimatedCached": 305295,
+          "estimatedUncached": 332245,
+          "routeChanges": 7
+        }
+      ],
+      "cache8": {
+        "count": 8,
+        "reads": 8,
+        "group": 1,
+        "ranges": false,
+        "seen": 8,
+        "returned": 8,
+        "unchanged": true,
+        "accepted": true,
+        "faults": [],
+        "estimatedInput": 158767,
+        "estimatedCached": 123326,
+        "estimatedUncached": 35441,
+        "routeChanges": 0
+      },
+      "recovery8": {
+        "count": 8,
+        "reads": 2,
+        "group": 1,
+        "ranges": false,
+        "seen": 1,
+        "returned": 0,
+        "unchanged": true,
+        "accepted": false,
+        "faults": [
+          "socket"
+        ],
+        "estimatedInput": 21785,
+        "estimatedCached": 9644,
+        "estimatedUncached": 12141,
+        "routeChanges": 0
+      }
+    },
+    "candidate": {
+      "cache48": [
+        {
+          "count": 48,
+          "reads": 24,
+          "group": 2,
+          "ranges": true,
+          "seen": 48,
+          "returned": 48,
+          "unchanged": true,
+          "accepted": true,
+          "faults": [],
+          "estimatedInput": 625342,
+          "estimatedCached": 344475,
+          "estimatedUncached": 280867,
+          "routeChanges": 0
+        },
+        {
+          "count": 48,
+          "reads": 24,
+          "group": 2,
+          "ranges": true,
+          "seen": 48,
+          "returned": 48,
+          "unchanged": true,
+          "accepted": true,
+          "faults": [],
+          "estimatedInput": 625392,
+          "estimatedCached": 344523,
+          "estimatedUncached": 280869,
+          "routeChanges": 0
+        }
+      ],
+      "cache8": {
+        "count": 8,
+        "reads": 8,
+        "group": 1,
+        "ranges": false,
+        "seen": 8,
+        "returned": 8,
+        "unchanged": true,
+        "accepted": true,
+        "faults": [],
+        "estimatedInput": 158785,
+        "estimatedCached": 123342,
+        "estimatedUncached": 35443,
+        "routeChanges": 0
+      },
+      "recovery8": {
+        "count": 8,
+        "reads": 8,
+        "group": 1,
+        "ranges": false,
+        "seen": 8,
+        "returned": 8,
+        "unchanged": true,
+        "accepted": true,
+        "faults": [
+          "socket",
+          "throttle"
+        ],
+        "estimatedInput": 158785,
+        "estimatedCached": 106215,
+        "estimatedUncached": 52570,
+        "routeChanges": 3
+      }
+    }
+  },
+  "signedCandidate": {
+    "retrieval": {
+      "transport": "loopback",
+      "questionsHash": "f0c28e2122b23a6acd0973e912024a075e55fdc896296ed8b5e0ecdaed9b8630",
+      "top1": 24,
+      "top3": 42,
+      "top5": 50,
+      "duplicates": 0
+    },
+    "single": {
+      "count": 48,
+      "reads": 48,
+      "group": 1,
+      "ranges": false,
+      "seen": 48,
+      "returned": 48,
+      "unchanged": true,
+      "accepted": true,
+      "estimatedInput": 1271951
+    },
+    "pairs": {
+      "count": 48,
+      "reads": 24,
+      "group": 2,
+      "ranges": true,
+      "seen": 48,
+      "returned": 48,
+      "unchanged": true,
+      "accepted": true,
+      "estimatedInput": 625342
+    },
+    "preview": {
+      "count": 18,
+      "reads": 9,
+      "group": 2,
+      "ranges": false,
+      "seen": 18,
+      "returned": 18,
+      "unchanged": true,
+      "accepted": true,
+      "estimatedInput": 184542
+    },
+    "preview48": {
+      "count": 48,
+      "reads": 24,
+      "group": 2,
+      "ranges": false,
+      "seen": 48,
+      "returned": 48,
+      "unchanged": true,
+      "accepted": true,
+      "estimatedInput": 557395
+    },
+    "memory": {
+      "transport": "loopback",
+      "workers": 10,
+      "recalls": 6,
+      "explicitQueries": 6,
+      "accepted": true
+    },
+    "interrupt": {
+      "interrupt": true,
+      "restartRefused": true,
+      "transport": "loopback",
+      "workerEdit": true,
+      "parentUntouched": true
+    },
+    "worker": {
+      "interrupt": false,
+      "restartRefused": false,
+      "transport": "loopback",
+      "workerEdit": true,
+      "parentUntouched": true
+    },
+    "scriptedRepairs": {
+      "externalAndReceipt": 30,
+      "unchangedAccepted": 0,
+      "multiFile": 7,
+      "orderedDiffDigest": "0f37dde9bb776e1a71b6ab8d8d2ad1f59c9533b2f9a12e6278a5d1bcd8c4e600"
+    },
+    "loopbackLoad": {
+      "rounds": 41,
+      "turns": 82,
+      "requests": 165,
+      "injected": [
+        "interrupt",
+        "outage",
+        "throttle"
+      ],
+      "elapsedMs": 120611,
+      "peakRSSMiB": 438.0,
+      "lastRSSMiB": 259.4
+    },
+    "scriptedBehavior": {
+      "variantsPerTask": 2,
+      "passedPerVariant": 33,
+      "incompleteReportedComplete": 0,
+      "incompleteTrials": 6
+    }
+  },
+  "source": {
+    "context": {
+      "passed": 43,
+      "graded": 43,
+      "measured": 3,
+      "outcomes": "412ef1873c972fbbd88083a77450a69e60ad362f01c2d6b60b50aea1b863228a"
+    },
+    "repairs": {
+      "accepted": 30,
+      "diffHash": "d042938709fd962abe1779a3e1935102febb572b3dab4bf26520f1947cb1e3b0",
+      "calls": 104,
+      "callSequenceHash": "10c0ef72bb760739fa4574e799078c744601b4f56ac72322f452a7df6e0414dc",
+      "exactRepeats": 1,
+      "estimatedInput": 178461,
+      "estimatedOutput": 3923
+    }
+  },
+  "tests": {
+    "focused": 349,
+    "suites": 13
+  }
+}

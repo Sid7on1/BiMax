@@ -1,4 +1,4 @@
-import { retryAfterSecs } from './llm.errors';
+import { isLocalNetworkError, retryAfterSecs } from './llm.errors';
 import OpenAI from 'openai';
 import type { ModelCapabilities } from './capabilities';
 
@@ -73,7 +73,7 @@ export function withCacheControl(msg: any): any {
 
 /**
  * Place prompt-cache breakpoints so the WHOLE stable prefix is cached, not just the system prompt.
- * Anthropic caches everything up to a `cache_control` marker, so we set two (well under the 4-max):
+ * Mark the system, tail and (during tool runs) a stable boundary before observations:
  *   1. the first message  — the static system prompt (reused every turn of the session).
  *   2. the last markable message — the conversation-so-far, so the NEXT turn AND each tool round
  *      within THIS turn read the accumulated history from cache instead of re-billing it in full.
@@ -88,7 +88,19 @@ export function applyCacheBreakpoints(messages: any[]): any[] {
   // tool-call-only assistant turns). Stop at index 1 so we never double-mark message[0].
   for (let i = out.length - 1; i >= 1; i--) {
     const marked = withCacheControl(out[i]);
-    if (marked !== out[i]) { out[i] = marked; break; }
+    if (marked === out[i]) continue;
+    out[i] = marked;
+    // The initial user block was the tail of round one. Retain that exact
+    // boundary when later observations are excerpted, even if the previous
+    // tool tail no longer matches. Do not add markers to media or tool args.
+    if (marked.role === 'tool') {
+      for (let j = i - 1; j > 0; j--) {
+        if (out[j]?.role !== 'user') continue;
+        out[j] = markCacheBreakpoint(out[j]);
+        break;
+      }
+    }
+    break;
   }
   return out;
 }
@@ -188,6 +200,11 @@ export function classifyStreamError(e: any): { status: number; recoverable: bool
   if (e?.status === 429) {
     return { status: 429, recoverable: true, kind: 'transient', retryAfterSecs: retryAfterSecs(e) ?? undefined };
   }
+  // The streaming SDK wraps socket and DNS failures. A missing HTTP
+  // response is neutral for key health, just as on the non-streaming path.
+  if (e?.status == null && isLocalNetworkError(e)) {
+    return { status: 0, recoverable: true, kind: 'transient' };
+  }
   let status = 500;
   if (e?.status === 401 || e?.status === 403) {
     return { status: e.status, recoverable: false };
@@ -211,7 +228,8 @@ export function classifyStreamError(e: any): { status: number; recoverable: bool
   // means the resource is genuinely gone and must remain fatal.
   const transientNvidiaEdge410 = status === 410 && /no body/i.test(msg);
   if (status === 408 || status >= 500 || transientMsg || transientNvidiaEdge410) {
-    return { status, recoverable: true, kind: 'transient' };
+    const wait = status >= 500 ? retryAfterSecs(e) : null;
+    return { status, recoverable: true, kind: 'transient', ...(wait !== null && { retryAfterSecs: wait }) };
   }
 
   return { status, recoverable: false };

@@ -96,6 +96,7 @@ export function normalizeUiSnapshot(raw: unknown): UiSnapshot | null {
       && typeof raw.approvals.unattended === 'boolean' ? {
       approvals: {
         askBeforeEdits: raw.approvals.askBeforeEdits,
+        ...(raw.approvals.turbo === true && { turbo: true }),
         readOnly: raw.approvals.readOnly,
         unattended: raw.approvals.unattended,
       },
@@ -185,6 +186,8 @@ export function normalizeSubAgents(raw: unknown): SubAgentClaim[] {
     status: agent.status === 'done' || agent.status === 'failed' ? agent.status : 'running',
     startedAt: num(agent.startedAt),
     toolCalls: num(agent.toolCalls),
+    ...((agent.phase === 'queued' || agent.queued === true) && { queued: true }),
+    ...(typeof agent.progress === 'string' && { progress: agent.progress.slice(0, 320) }),
     ...(agent.endedAt !== undefined ? { endedAt: num(agent.endedAt) } : {}),
     ...(agent.result ? { result: str(agent.result) } : {}),
     ...(agent.error ? { error: str(agent.error) } : {}),

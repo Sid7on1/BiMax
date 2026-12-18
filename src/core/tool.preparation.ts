@@ -1,5 +1,6 @@
 import path from 'node:path';
-import * as ts from 'typescript';
+import type * as ts from 'typescript';
+import { loadCompiler } from '../utils/compiler';
 import { hashFileText } from '../memory/file-state-cache';
 import type { EditEvidence } from '../tools/edit.evidence';
 import { shieldEdit } from '../tools/syntax.check';
@@ -10,6 +11,7 @@ import { isShellCheck, offlineProjectCheck, singleReport } from '../tools/shell.
 // tool already bounds output without losing the producer's exit code. Only
 // simplify unrequested display formatting before recording or approval.
 export function directCheck(command: string, request: string, cwd?: string): string {
+  if (request.includes(command)) return command;
   const proposed = withoutDisplayFilter(singleReport(command, request), request);
   // Keep one command identity for admission, approval, retries and receipts.
   // A literal change to the current directory is redundant. Preserve explicit
@@ -30,10 +32,9 @@ function withoutDisplayFilter(command: string, request: string): string {
   // An appended echo of $? reports the display filter, and PIPESTATUS
   // isn't portable. Keep requested output and any non-display action.
   const display = /\becho\b|\$\?|PIPESTATUS/i.test(request) ? command :
-    command.replace(/ *; *echo +"[\w :_-]*(?:\$\?|\$\{PIPESTATUS\[0\]\})" *$/, '');
+    command.replace(/(?: *; *| +&& +(?=echo +"[\w .:-]+[=:]))echo +(?:"[\w =:.-]*(?:\$\?|\$\{PIPESTATUS\[0\]\})[\w =:.-]*"|\$\?) *$/, '');
   const preview = display.replace(/ *\| *(?:head|tail) +-(?:n +)?[1-9]\d{0,4} *$/, '');
-  if (preview === display && display !== command) return command;
-  const unfiltered = preview !== display && !/\b(?:grep|filter)\b/i.test(request)
+  const unfiltered = !/\b(?:grep|filter)\b/i.test(request)
     ? preview.replace(/ +2>&1 *\| *grep +(?:-[inEvF]+ +)?(?:"[^"`$\\]*"|'[^']*') *$/, '')
     : preview;
   const producer = unfiltered.replace(/ +2>&1 *$/, '');
@@ -58,6 +59,7 @@ function withoutDisplayFilter(command: string, request: string): string {
 // quoted attribute in an otherwise clean, completely observed JSX revision.
 // Never guess at the target, change an anchor, or repair arbitrary JS strings.
 export function jsxReplacement(args: Record<string, unknown>, cwd: string, evidence: Iterable<EditEvidence[]>): string | undefined {
+  const ts = loadCompiler();
   const { path: file, oldString, newString, replaceAll } = args;
   if (typeof file !== 'string' || !/\.[jt]sx$/i.test(file) || replaceAll ||
       typeof oldString !== 'string' || !oldString || typeof newString !== 'string' ||

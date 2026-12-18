@@ -60,6 +60,8 @@ jobs:
         run: npm --prefix app run prepare:mobile
       - name: Prepare project-files fixture
         run: npm run pretest:ci
+      - name: Independent behavioral regression graders
+        run: node --test benchmarks/autonomy/regressions/false-positives.test.mjs
       - name: Jest
         timeout-minutes: 12
         run: npm exec -- jest --coverage=false --maxWorkers=2
@@ -99,8 +101,8 @@ jobs:
         working-directory: .deps/bimax-mobile
       - run: npm ci
         working-directory: app
-      - name: Run verification with macOS Seatbelt
-        run: npm exec -- jest --coverage=false --runInBand --runTestsByPath src/__tests__/requested.verification.test.ts
+      - name: Verify Isolated checks and project hook containment with macOS Seatbelt
+        run: npm exec -- jest --coverage=false --runInBand --runTestsByPath src/__tests__/requested.verification.test.ts src/__tests__/hooks.test.ts
       - name: Build (electron-vite bundles; no packaging)
         run: npm run build
         working-directory: app

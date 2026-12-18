@@ -99,6 +99,18 @@ describe('TaskRegistry', () => {
     expect(killed).toBe(0);
   });
 
+  test('a long diagnostic has the same bounded head and tail across pipe boundaries', () => {
+    const t = reg.create({ kind: 'shell', title: 'compiler' });
+    const line = 'building ' + 'work'.repeat(1100) + ' error TS1234';
+    const expected = line.slice(0, 250) + '…' + line.slice(-250);
+    reg.appendOutput(t.id, line);
+    for (const width of [1, 249, 250, 501, 3100]) {
+      for (let i = 0; i < line.length; i += width) reg.appendStreamOutput(t.id, line.slice(i, i + width), 'stdout');
+      reg.appendStreamOutput(t.id, '\n', 'stdout');
+    }
+    expect(reg.output(t.id)).toBe(Array(6).fill(expected).join('\n'));
+  });
+
   test('output ring buffer is bounded at OUTPUT_MAX_LINES', () => {
     const t = reg.create({ kind: 'shell', title: 'chatty' });
     for (let i = 0; i < 1000; i++) reg.appendOutput(t.id, `line ${i}`);

@@ -34,7 +34,8 @@ try {
     const values = [];
     const start = performance.now();
     window.replayStream('stream_token', text);
-    while (performance.now() - start < 390) {
+    // Observe the initial buffer and the whole first burst, including catch-up.
+    while (performance.now() - start < 2000) {
       await new Promise(requestAnimationFrame);
       const value = document.querySelector(selector)?.textContent ?? '';
       if (value && value !== values.at(-1)?.value) values.push({ at: performance.now() - start, value });
@@ -48,13 +49,16 @@ try {
     'Pacing must keep the joined emoji intact');
   assert(samples.every(({ value }, index) => burst.startsWith(value) && value.startsWith(samples[index - 1]?.value ?? '')));
   if (!process.argv.includes('--baseline')) {
-    assert(samples.length >= 3, 'A provider burst must paint at least three increasing prefixes');
+    assert(samples.length >= 10, 'A provider burst must produce a sequence of visible prefixes');
+    const gaps = samples.slice(1).map((sample, i) => sample.at - samples[i].at);
+    assert(Math.max(...gaps) < 150, 'Playback stalled after the buffer opened');
     assert(await page.$eval(live, node => {
       const paragraph = node.querySelector('p:last-child');
       return paragraph && getComputedStyle(paragraph, '::after').animationName === 'conversation-blink'
         && node.parentElement.offsetHeight === node.offsetHeight;
     }), 'The streaming caret must stay on the last line of prose');
-    assert(samples[0].at < 150 && samples.at(-1).at < 350, 'The first text and catch-up must be bounded');
+    assert(samples[0].at >= 800 && samples[0].at < 1500 && samples.at(-1).at < 1850,
+      'Playback must buffer the burst, then catch up within the first two seconds');
   }
 
   const suffix = ' The final fragment arrives before the stored reply.';

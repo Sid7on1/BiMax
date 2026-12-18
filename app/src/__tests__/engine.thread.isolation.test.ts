@@ -151,6 +151,18 @@ test('a new Thread starts streaming before the old frame fires without merging o
   expect(owner.store.getState().streaming).toBe('fresh B');
 });
 
+test('Stop flushes the current frame and ends display pacing only for this stream', () => {
+  selected('A');
+  emit('engine:msg', event('stream_token', 'received before Stop'), 'A');
+  owner.interrupt();
+  expect(owner.store.domains.stream.getSnapshot()).toMatchObject({ streaming: 'received before Stop', revealNow: true });
+  expect(ipcRenderer.send).toHaveBeenCalledWith('engine:send', { t: 'interrupt' }, 'A');
+  selected('B');
+  emit('engine:msg', event('stream_token', 'fresh B'), 'B');
+  jest.advanceTimersByTime(100);
+  expect(owner.store.domains.stream.getSnapshot().revealNow).toBeUndefined();
+});
+
 test('unscoped legacy events work only before a Thread is adopted', () => {
   emit('engine:msg', restored);
   expect(owner.store.getState().items).toHaveLength(3);
@@ -208,7 +220,9 @@ test('a foreign clear or automatic restore cannot clear the selected composer dr
     streamedChars: 0, completions: [], branch: null, runtime: { phase: 'ready' } as any,
     onSubmit: jest.fn(), onInterrupt: jest.fn(), onControls: jest.fn(), onCommand: jest.fn(),
     onQuery: jest.fn(), onIngest: jest.fn(), onClearCompletions: clear, onOpenModels: jest.fn() });
-  const [draft, setDraft] = (useState as jest.Mock).mock.results[draftIndex].value;
+  // Depth controls also have state. Locate the draft by its shape, independent of hook order.
+  const [draft, setDraft] = (useState as jest.Mock).mock.results.slice(draftIndex)
+    .find(({ value }) => typeof value?.[0]?.text === 'string' && 'output' in value[0])!.value;
   expect(draft.text).toBe('B unsent report request');
   // Exercise the component's real engine subscription; unrelated DOM/voice effects need no host.
   const [effect] = (useEffect as jest.Mock).mock.calls.find(([, deps]) => deps?.includes(clear))!;

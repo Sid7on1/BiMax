@@ -1,5 +1,5 @@
 import { serveCheckPage } from './check.browser';
-import { cancelVerification, normalizeVerificationCommand, readRunCheckpoint, reconcileRun, recoverVerification,
+import { cancelVerification, pendingRunCheck, readRunCheckpoint, reconcileRun, recoverVerification,
   retireVerification, runCheckpointFile, TokenLedger, validTokenLimits, verificationBootId, writeRunCheckpoint,
   captureWorkspaceRevision, type RunCheckpoint, type RunTimeline, type VerificationJob } from '../../../src/engine/desktop.state.api';
 import { OutputsStore } from './outputs.store';
@@ -51,7 +51,7 @@ import { installQuickAction, openedFilesContext, quickActionPath, QUICK_ACTION_N
 import { onlyBasicVoices, parseVoiceList, pickerVoices, speakingArguments, SPEECH_RATES, validRate, validVoice } from './voice.settings';
 import { PUSH_TALK_CHOICES, PushToTalk, pushTalkAnswer, pushTalkChoice, spokenSummary, type PushTalkAnswer, type PushTalkChoice } from './push.talk';
 import { shouldSpeakUpdate, spokenUpdate } from './spoken.updates';
-import { alreadyARule, correctionRule, sampleApplications, withRule } from './teach';
+import { alreadyARule, confirmedRule, correctionRule, sampleApplications, withRule, type RuleOffer } from './teach';
 import { applyReport, cleanGoal, filesToCheck, forgetGone, outcomeEnvironment, outcomeQueue, outcomeTaskWords, queueLine, validOutcomes, type FolderOutcome } from './folder.outcomes';
 import { isRevision, revisionHint } from './organize.plan';
 import { hideOrganizePreview, loadOrganizeHistory, organizeWebContentsId, receiveOrganizePlan, registerOrganizeIpc, setOrganizeHost } from './organize.window';
@@ -647,7 +647,7 @@ const talk = new TalkSession({
 /** Threads that were busy when their folder's rules changed: they restart on the new rules when their turn ends. */
 const rulesStale = new Set<string>();
 /** The rule a correction offered in the ⌘2 bar (N10), until it is saved or another offer replaces it. */
-let teachOffer: { root: string; rule: string } | null = null;
+let teachOffer: RuleOffer | null = null;
 /** Save a folder's rules; idle engines there restart on them now (resuming their conversation), busy ones after their turn. */
 function saveFolderRules(root: string, rules: { text: string; protect: string[] }, note: string): void {
   const all = { ...(loadSettings().folderRules ?? {}) };
@@ -2316,6 +2316,8 @@ app.whenReady().then(async () => {
   });
   // N10: a correction offers to become a folder rule (sent after the words, so it follows them in the bar).
   const offerRule = (root: string, prompt: string): void => {
+    teachOffer = null;
+    if (!quickThreadId) return;
     const rule = correctionRule(prompt);
     if (!rule || !quickWindow || quickWindow.isDestroyed()) return;
     if (alreadyARule(loadSettings().folderRules?.[root]?.text ?? '', rule)) return;
@@ -2326,8 +2328,8 @@ app.whenReady().then(async () => {
         if (item.kind === 'msg' && item.msg.role === 'user' && item.msg.content.trim() !== prompt.trim()) earlier.push(item.msg.content);
       }
     }
-    teachOffer = { root, rule };
-    quickWindow.webContents.send('threads:teach-offer', { root, rule, samples: sampleApplications(rule, earlier) });
+    teachOffer = { id:randomUUID(), threadId:quickThreadId, root };
+    quickWindow.webContents.send('threads:teach-offer', { id:teachOffer.id, root, rule, samples: sampleApplications(rule, earlier) });
   };
   // A path in an answer: Quick Look, or ⌘-click to show it in Finder. Relative paths resolve in the task's folder.
   secureHandle('threads:open-path', { ok: false } as { ok: boolean; error?: string }, async (_e, raw: unknown, mode: unknown) => {
@@ -2336,10 +2338,22 @@ app.whenReady().then(async () => {
     const text = raw.trim();
     const target = text === '~' || text.startsWith('~/') ? path.join(os.homedir(), text.slice(1)) : path.resolve(base, text);
     try {
-      const stat = await fsp.stat(target);
-      if (mode === 'reveal') shell.showItemInFolder(target);
-      else if (stat.isDirectory()) await shell.openPath(target);
-      else quickWindow?.previewFile(target);
+      const [root, resolved] = await Promise.all([fsp.realpath(base), fsp.realpath(target)]);
+      const relative = path.relative(root, resolved);
+      if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+        const decision = await dialog.showMessageBox({
+          type: 'question', message: 'Show an item outside this project?', detail: resolved,
+          buttons: ['Cancel', 'Show in Finder'], defaultId: 0, cancelId: 0,
+        });
+        if (decision.response !== 1) return { ok: false, error: 'Cancelled' };
+        shell.showItemInFolder(resolved);
+      } else {
+        const stat = await fsp.stat(resolved);
+        // Finder reveals bundles without launching an application.
+        if (mode === 'reveal' || stat.isDirectory()) shell.showItemInFolder(resolved);
+        else if (stat.isFile()) quickWindow?.previewFile(resolved);
+        else return { ok: false, error: 'This item cannot be previewed.' };
+      }
       return { ok: true };
     } catch {
       return { ok: false, error: `Could not find “${text}” in ${path.basename(base)}.` };
@@ -2552,11 +2566,14 @@ app.whenReady().then(async () => {
   // N10: keep the rule a correction offered (teach.ts). Only the folder of the offer on screen, with the text as edited.
   secureHandle('threads:teach', { ok: false } as { ok: boolean; error?: string }, (_e, raw: unknown) => {
     const offer = teachOffer;
+    const rule = confirmedRule(offer, quickThreadId, quickThreadSnapshot()?.root, raw);
+    if (!offer || !rule) return { ok:false, error:'The rule preview changed. Nothing was saved.' };
     teachOffer = null;
-    const rule = typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim().slice(0, 400) : '';
-    if (!offer || !rule) return { ok: false, error: 'Nothing to save.' };
     const saved = loadSettings().folderRules?.[offer.root] ?? { text: '', protect: [] };
-    saveFolderRules(offer.root, cleanRules(offer.root, { ...saved, text: withRule(saved.text, rule) }), `Saved to the rules for ${path.basename(offer.root)}: “${rule}” Change them under ⋯ → Rules for this folder.`);
+    const text = withRule(saved.text, rule);
+    const next = cleanRules(offer.root, { ...saved, text });
+    if (next.text !== text) return {ok:false,error:'The full rule does not fit. Edit the folder rules to make space.'};
+    saveFolderRules(offer.root, next, 'Folder rule saved. You can edit it under Rules for this folder.');
     return { ok: true };
   });
   secureHandle('threads:rules-pick', [] as string[], async () => {
@@ -2758,9 +2775,8 @@ app.whenReady().then(async () => {
       verificationStale, verificationUnknown: receiptState === 'unknown',
       usage,
       approvedStages: checkpoint.planApproval === 'approved' ? checkpoint.stages : undefined,
-      pendingCheck: status === 'completed' ? undefined : checkpoint.pendingCheck
-        ?? ((status === 'needs-review' || status === 'interrupted') && checkpoint.verificationCommand !== normalizeVerificationCommand(checkpoint.verification?.command ?? '')
-          ? checkpoint.verificationCommand : undefined),
+      pendingCheck: status === 'completed' ? undefined : status === 'needs-review' || status === 'interrupted'
+        ? pendingRunCheck(checkpoint) : checkpoint.pendingCheck,
       steps: checkpoint.steps.map(({ id, label, kind, state, exitCode, passedTests, checkConfirmed, retryOf, job }) => ({
         id, label, kind, state, exitCode, passedTests, checkConfirmed, retryOf, verifying: job?.phase === 'launching',
       })),
@@ -2794,6 +2810,7 @@ app.whenReady().then(async () => {
         throw new Error('No saved work is available to resume for this message.');
       const step = checkpoint.steps.findLast(step => step.kind !== 'read');
       const job = step?.state === 'started' ? step.job : undefined;
+      const beforeRecovery = JSON.stringify(checkpoint);
       recoveringRuns.set(id, { runId, job });
       broadcast('engine:msg', { t: 'event', name: 'run_checkpoint_changed', args: [runId] }, id);
       threadChanged();
@@ -2802,10 +2819,10 @@ app.whenReady().then(async () => {
         const adopted = receipt === 'finished';
         const result = await reconcileRun(checkpoint);
         const current = readRunCheckpoint(file, summary.root);
-        if (threads.activeId !== id || current?.id !== runId || current.status !== checkpoint.status
+        if (threads.activeId !== id || JSON.stringify(current) !== beforeRecovery
           || threads.get(id).summary.lastInputId !== runId) throw new Error('The run changed while its files were being checked. Try again.');
         if (result.resumable) {
-          if (receipt === 'interrupted' || (adopted && checkpoint.stages)) writeRunCheckpoint(file, checkpoint);
+          if (receipt === 'interrupted' || adopted) writeRunCheckpoint(file, checkpoint);
           if (!threads.continueRecordedRun(id, runId)) throw new Error('The original conversation is not ready to continue. Try again shortly.');
           return { ok: true };
         }
@@ -2886,11 +2903,24 @@ app.whenReady().then(async () => {
       return refused(error);
     }
   });
-  secureHandle('threads:search', [] as string[], (_e, query: unknown) => (typeof query === 'string' ? threads.search(query.slice(0, 200)) : []));
-  secureHandle('threads:archived', [] as ThreadSummary[], async () => {
-    const history = await threadStorage.archived();
-    threadChanged();
-    return history;
+  const historyWorker = path.join(__dirname, 'thread.storage.worker.js');
+  secureHandle('threads:search', [] as string[], (_e, query: unknown) =>
+    typeof query === 'string' && query.length <= 200 ? threads.search(query, { quick: true }) : []);
+  secureHandle('threads:archived', [] as ThreadSummary[], async (_e, query = '') => {
+    if (typeof query !== 'string' || query.length > 200) return [];
+    const result = await threadStorage.searchInWorker(historyWorker, query, { quick: true });
+    if (result) threadChanged();
+    return result?.archived ?? [];
+  });
+  secureHandle('threads:project-history', null as import('../shared/threads').ProjectHistory | null, async (event, root, query) => {
+    if (event.sender.id !== win?.webContents.id || typeof root !== 'string' || !root || root !== projectDir()
+      || typeof query !== 'string' || query.length > 200) return null;
+    const scope = { project: root };
+    const history = await threadStorage.searchInWorker(historyWorker, query, scope);
+    if (!history || root !== projectDir()) return null;
+    if (history.skipped) threadChanged();
+    const current = query.trim() ? threads.search(query, scope) : [];
+    return { ...history, current };
   });
   const exportRecovery = recoveryExportAction(threadStorage, async (id, changes) => {
     if (!win) return null;
@@ -2917,12 +2947,17 @@ app.whenReady().then(async () => {
       return { ok: false, error: `Could not archive it: ${(error as Error).message}` };
     }
   });
-  secureHandle('threads:unarchive', { ok: false } as ThreadAction, async (_e, id: unknown) => {
+  secureHandle('threads:unarchive', { ok: false } as ThreadAction, async (event, id: unknown, root: unknown) => {
     if (typeof id !== 'string') return { ok: false, error: 'No thread was given.' };
     try {
       if (binRecovery.isBusy(id)) throw new Error('This conversation is still being moved.');
-      threads.ensureRoom();
-      threads.restore(await threadStorage.unarchive(id));
+      const scope = typeof root === 'string' ? { project: root } : { quick: true as const };
+      const saved = await threadStorage.unarchive(id, scope, () => {
+        if ('project' in scope && (!root || event.sender.id !== win?.webContents.id || projectDir() !== root))
+          throw new Error('Select the project again before restoring the chat.');
+        threads.ensureRoom();
+      });
+      threads.restore(saved);
       threadChanged();
       return { ok: true };
     } catch (error) {
@@ -2936,7 +2971,7 @@ app.whenReady().then(async () => {
     if (binRecovery.latest()) setTimeout(() => { binRecovery.prune(); threadChanged(); }, BIN_UNDO_MS + 1).unref();
     return result;
   });
-  secureHandle('threads:bin-project-chat', { ok: false } as ThreadAction, async (event, root: unknown, id: unknown, legacy: unknown) => {
+  secureHandle('threads:bin-project-chat', { ok: false } as ThreadAction, async (event, root: unknown, id: unknown, legacy: unknown, archived: unknown = false) => {
     if (event.sender.id !== win?.webContents.id || typeof root !== 'string' || !root || root !== projectDir()
       || typeof id !== 'string' || typeof legacy !== 'boolean') return { ok: false, error: 'Select the project again before deleting the chat.' };
 
@@ -2950,10 +2985,20 @@ app.whenReady().then(async () => {
     };
 
     try {
+      if (archived === true && !legacy) {
+        const summary = await threadStorage.archivedSummary(id);
+        if (summary.origin !== 'project' || summary.root !== root || root !== projectDir())
+          throw new Error('Select the project again before deleting the chat.');
+        const hidden = summary.sessionId ? hide(summary.sessionId, true) : false;
+        const result = await binActions.move(id, true);
+        if (!result.ok && hidden && summary.sessionId) hide(summary.sessionId, false);
+        if (result.ok) setTimeout(() => { binRecovery.prune(); threadChanged(); }, BIN_UNDO_MS + 1).unref();
+        return result;
+      }
       if (legacy) {
         const file = sessionFile(root, id);
         if (!file || (await fsp.realpath(file)) !== file || !(await fsp.lstat(file)).isFile()) throw new Error('The saved session could not be found.');
-        const archived = await threadStorage.archived();
+        const archived = await threadStorage.archived(Infinity);
         if (root !== projectDir() || [...threads.list(), ...archived].some(chat => chat.root === root && chat.sessionId === id)) {
           throw new Error('This session belongs to a saved chat. Delete it from the chat list.');
         }

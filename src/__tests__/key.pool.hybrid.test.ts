@@ -318,3 +318,94 @@ describe('shared pool pacing', () => {
     expect((await pool.getNextKey()).waitTimeSecs).toBe(50);
   });
 });
+
+test('concurrent cooldowns do not spend the last retry on a duplicate key', async () => {
+  const c = clock();
+  const store = new MemoryKeyUsageStore();
+  const list = keys(5, 0);
+  const manager = new ApiKeyManager(list, { store, now: c.now });
+  const worker = new ApiKeyManager(list, { store, now: c.now });
+  const turn = {};
+  const pick = () => manager.getNextKey({ toolTurn: turn });
+  const unused = new Set([0, 1, 2, 3, 4]);
+  for (let i = 0; i < 4; i++) {
+    const key = await pick();
+    expect(unused.delete(key.idx!)).toBe(true);
+    manager.reportKeyResult(key.idx!, 429, 2);
+    manager.noteThrottle(turn, key);
+    c.advance(4000);
+  }
+  const [last] = unused;
+  worker.reportKeyResult(last, 429, 10);
+  const duplicate = await pick();
+  expect(duplicate.idx).not.toBe(last);
+  expect(manager.noteThrottle(turn, duplicate)).toBe(5);
+  c.advance(9500);
+  expect((await pick()).waitTimeSecs).toBeGreaterThan(0);
+  c.advance(2000);
+  const fresh = await pick();
+  expect(fresh.idx).toBe(last);
+  manager.rememberPrefix(turn, fresh, 100, 75);
+  expect(manager.poolExhausted(turn)).toBe(false);
+});
+
+test('workers share pacing during multiple cooldowns, then recover burst capacity', async () => {
+  const c = clock();
+  const store = new MemoryKeyUsageStore();
+  const list = keys(5, 0);
+  const a = new ApiKeyManager(list, { store, now: c.now });
+  const b = new ApiKeyManager(list, { store, now: c.now });
+  a.reportKeyResult(0, 429, 5);
+  b.reportKeyResult(1, 429, 5);
+  expect((await a.getNextKey()).waitTimeSecs).toBe(0);
+  expect((await b.getNextKey()).waitTimeSecs).toBe(2);
+  c.advance(7000);
+  expect((await a.getNextKey()).waitTimeSecs).toBe(0);
+  expect((await b.getNextKey()).waitTimeSecs).toBe(0);
+});
+
+describe('rolling request scheduling', () => {
+  test('smooths sustained demand across workers without losing throughput or exceeding the window', async () => {
+    const c = clock();
+    const store = new MemoryKeyUsageStore();
+    const workers = [0, 1].map(() => new ApiKeyManager(keys(1, 40), { store, now: c.now }));
+    const starts: number[] = [];
+    const waits: number[] = [];
+    for (let i = 0; i < 120; i++) {
+      const result = await workers[i % 2].acquire({ sleep: async ms => { waits.push(ms); c.advance(ms); } });
+      expect(result.waitTimeSecs).toBe(0);
+      starts.push(c.now());
+      if (i >= 40) expect(c.now() - starts[i - 40]).toBeGreaterThanOrEqual(RPM_WINDOW_MS);
+      c.advance(250);
+    }
+    expect(starts[5] - starts[0]).toBe(1250);
+    expect(Math.max(...waits)).toBeLessThan(3000);
+    expect(starts[119] - starts[0]).toBeLessThanOrEqual(3 * RPM_WINDOW_MS);
+    c.advance(RPM_WINDOW_MS);
+    expect((await workers[1].getNextKey()).waitTimeSecs).toBe(0);
+  });
+
+  test('a preferred key under pressure yields to a cold key, and waiting is cancellable', async () => {
+    const c = clock();
+    const store = new MemoryKeyUsageStore();
+    const solo = new ApiKeyManager(keys(1, 40), { store, now: c.now });
+    for (let i = 0; i < 20; i++) {
+      if ((await solo.getNextKey()).waitTimeSecs) break;
+    }
+    const preferredKeyId = keyId(keys(1, 40)[0].keyStr);
+    const other = new ApiKeyManager(keys(2, 40), { store, now: c.now, preferredKeyId });
+    expect((await other.getNextKey()).idx).toBe(1);
+    const stop = new AbortController();
+    await expect(solo.acquire({ signal: stop.signal, onWait: () => stop.abort() })).rejects.toThrow();
+  });
+
+  test('short remaining wait budgets are never overslept or treated as a reservation', async () => {
+    const c = clock();
+    const m = new ApiKeyManager(keys(1, 1), { store: new MemoryKeyUsageStore(), now: c.now });
+    await m.acquire();
+    const before = c.now();
+    const later = await m.acquire({ maxWaitMs: 8, sleep: async ms => c.advance(ms) });
+    expect(c.now() - before).toBe(8);
+    expect(later.waitTimeSecs).toBeGreaterThan(0);
+  });
+});

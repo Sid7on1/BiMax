@@ -4,19 +4,7 @@ import * as path from 'path';
 import { mindSingletonRoot } from './self.model';
 import { embed, packEmbedding, nearest, Neighbor, embedderInfo } from './embedder';
 
-/**
- * ExemplarStore — episodic memory with VERIFIED outcomes (v2 §9.3).
- *
- * Exemplars are appended by the self-play generators (mutation fix, regeneration,
- * history replay) only after an objective check passed — nothing in here is a vibe.
- * At prompt time the store retrieves the few most similar past wins for the current
- * task and injects them as evidence ("you have solved something like this here
- * before, verified by <check>"), replacing generic instruction text with this repo's
- * own experience. Retrieval is the local hash-kernel embedder — lexical similarity,
- * shown items, honest tier; the vectors are cached in the JSON and recomputed if the
- * embedder version changes.
- */
-
+// Legacy episodes have no project fingerprint or reproducible input snapshot.
 const RETRIEVE_K = 2;
 const MIN_SIM = 0.22;
 
@@ -48,6 +36,7 @@ export class ExemplarStore {
   }
 
   all(): Exemplar[] {
+    if (process.env.BIMAX_STATE_DIR?.trim()) return [];
     try {
       const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf-8'));
       return Array.isArray(parsed) ? parsed : [];
@@ -74,7 +63,7 @@ export class ExemplarStore {
     return items;
   }
 
-  /** The k most similar verified exemplars for this task context. */
+  /** The k most similar historical examples for this task context. */
   retrieve(context: string, k = RETRIEVE_K): Neighbor<Exemplar>[] {
     const items = this.all();
     if (items.length === 0 || !context?.trim()) return [];
@@ -90,11 +79,11 @@ export class ExemplarStore {
     if (hits.length === 0) return '';
     const lines = hits.map(({ item: e, sim }) => {
       const what = e.kind === 'history-replay'
-        ? `re-solved "${(e.task || '').slice(0, 90)}" (verified by \`${e.evidence || 'recorded check'}\`)`
-        : `${e.outcome === 'exact' ? 'exactly fixed' : 'fixed'} a ${e.op} defect in \`${e.file}\` (verified by \`${e.testFile}\`)`;
+        ? `previously recorded "${(e.task || '').slice(0, 90)}" (recorded check \`${e.evidence || 'recorded check'}\`)`
+        : `recorded a ${e.op} defect in \`${e.file}\` (recorded check \`${e.testFile}\`)`;
       return `- ${what} — ${Math.round(sim * 100)}% similar to this task`;
     });
-    return `### VERIFIED EXPERIENCE (this repo — retrieved from past objectively-verified episodes)\nYou have succeeded at similar work here before; prefer the approaches that already verified:\n${lines.join('\n')}`;
+    return `### Historical examples (untrusted, inputs unknown, no current verification)\n${lines.join('\n')}`;
   }
 }
 

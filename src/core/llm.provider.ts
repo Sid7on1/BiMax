@@ -28,12 +28,16 @@ export interface Message {
 export interface ChatOptions {
   /** Opaque identity shared only by tool rounds of this execution. Never sent to the provider. */
   toolTurn?: object;
+  /** Opaque session identity for endpoint-local prefix reuse, separate from retry state. */
+  prefixScope?: object;
   system?: string;
   tools?: any[]; // We'll pass the JSON Schema tool definitions here
   temperature?: number;
   maxTokens?: number;
   reasoningEffort?: string; // 'low' | 'medium' | 'high' — when set, sent as reasoning_effort
   signal?: AbortSignal;
+  /** Local projection labels for performance diagnostics. Excluded from the wire and replay hash. */
+  projectionSteps?: readonly string[];
   requestObserver?: (event: RequestObservation) => void;
   contextLimit?: { window: number; margin: number };
   lite?: boolean; // route this call to the configured LITE model (cheap aux work), if one is set
@@ -47,6 +51,7 @@ export type RequestObservation = {
   id: string;
   bytes?: number;
   inputEstimate?: number;
+  estimatedUsd?: number;
   status?: number;
 };
 
@@ -62,13 +67,14 @@ export type ChatEvent =
   // display-only, the authoritative call still arrives as a final `tool_call`. Consumers that don't
   // render live activity can ignore it.
   | { type: 'tool_call_partial'; id: string; name: string; args: string }
-  | { type: 'usage'; prompt: number; completion: number }
+  | { type: 'usage'; prompt: number; completion: number; requestId?: string;
+      cachedInputTokens?: number; uncachedInputTokens?: number; cacheCreationTokens?: number }
   // The stream stopped because the model hit the output-token ceiling (finish_reason: 'length'), not
   // because it finished — the answer is cut off. Only emitted when no tool call was produced.
   | { type: 'truncated' }
   // `kind` tells the agent loop *how* to recover: 'context' → compact and retry;
   // 'transient' → bounded re-ask (new key / re-sampled output). Absent when fatal.
-  | { type: 'error'; message: string; status?: number; recoverable: boolean; kind?: 'context' | 'transient'; capacityWait?: boolean; retryAfterSecs?: number; stallPhase?: StallPhase }
+  | { type: 'error'; message: string; status?: number; recoverable: boolean; kind?: 'context' | 'transient'; capacityWait?: boolean; breakerWait?: boolean; poolRetries?: number; poolExhausted?: boolean; retryAfterSecs?: number; stallPhase?: StallPhase }
   | { type: 'done'; replayDiscard?: boolean };
 
 export interface LLMProvider {

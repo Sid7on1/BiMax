@@ -150,7 +150,7 @@ export function SeedMenuItem({
   checked?: boolean;
   disabled?: boolean;
   onClick: () => void;
-  label: string;
+  label: React.ReactNode;
   desc?: string;
   icon?: React.ReactNode;
   trailing?: React.ReactNode;

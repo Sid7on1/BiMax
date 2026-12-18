@@ -1,3 +1,4 @@
+import { retryAfterSecs } from '../core/llm.errors';
 import { LlmAdapter } from '../core/llm.adapter';
 
 // Anti-oscillation contract for key billing: once the provider has ANSWERED a request, the key
@@ -119,4 +120,11 @@ it('streaming exposes pool contention as a retryable pre-dispatch event, without
   expect(create).not.toHaveBeenCalled();
   manager.allKeysAuthDead = () => true;
   await expect(adapter.chat([{role:'user',content:'test'}],{}).next()).rejects.toThrow('unauthorized');
+});
+
+test('429 recovery respects millisecond deadlines and the longer of conflicting hints', () => {
+  expect(retryAfterSecs({ headers: new Headers({ 'retry-after-ms': '1750' }) })).toBe(1.75);
+  expect(retryAfterSecs({ headers: { 'Retry-After-Ms': '3100', 'Retry-After': '2' } })).toBe(3.1);
+  expect(retryAfterSecs({ headers: { 'retry-after-ms': '-5', 'retry-after': '8' } })).toBe(8);
+  expect(retryAfterSecs({ headers: { 'retry-after-ms': 'unavailable' } })).toBeNull();
 });

@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { BudgetVeto } from '../governor/budget.veto';
 import { countTokens } from '../context/request.budget';
-import { activeRunBudget, reserveRun } from './run.budget';
+import { activeRunBudget, mayEstimateRunInput, reserveRun } from './run.budget';
 import { readTokenUsage, rejectedBeforeInference, reserveTokens, type TokenReceipt } from './token.usage';
 import { ratesFor, tokenCost } from './model.pricing';
 import OpenAI from 'openai';
@@ -104,6 +104,8 @@ export class LlmAdapter implements LLMProvider {
   // Once learned, later turns of that model lift the preamble cap (wait for the closer instead of
   // capping → no reasoning leak). Unknown/plain models stay capped, so their answers stream normally.
   private detectedReasoners = new Set<string>();
+  // Token accounting alone does not tell us how to parse a content stream.
+  private readonly reasoningUsage = new Set<string>();
   // Allow the model to emit several tool calls in ONE turn (batched reads/greps run concurrently in
   // the loop → far faster investigation). Default ON; disable for backends that reject multi-tool
   // turns (e.g. NVIDIA NIM) via config or BGW_PARALLEL_TOOL_CALLS=false.
@@ -489,14 +491,16 @@ export class LlmAdapter implements LLMProvider {
     return capabilitiesFor(undefined, model);
   }
 
-  private async getKey(signal?: AbortSignal): Promise<KeyResult> {
+  private async getKey(signal?: AbortSignal, toolTurn?: object): Promise<KeyResult> {
     // Waits (bounded) for a key with room in its per-minute budget, re-picking on every wake so a
     // key that another engine freed — or a faster sibling — is used instead of the one that was
     // soonest when the wait began. It used to sleep once and then send on that same key.
     let lastNotice = 0;
     const kr = await this.apiKeyManager.acquire({
-      signal,
+      signal, toolTurn,
       onWait: (waitSecs) => {
+        // Normal pacing between tool rounds should not flash a rate-limit warning.
+        if (waitSecs < 2) return;
         Logger.warn(`[LlmAdapter] Waiting for provider capacity. Sleeping ${waitSecs.toFixed(1)}s...`);
         // Say so where the person is looking, at most every 5s: a turn waiting on a rate limit
         // otherwise looks exactly like a turn that hung.
@@ -566,7 +570,7 @@ export class LlmAdapter implements LLMProvider {
       emit({ phase: 'denied', inputEstimate: input });
       throw error;
     }
-    emit({ phase: 'admitted', inputEstimate: input });
+    emit({ phase: 'admitted', inputEstimate: input, estimatedUsd: usd });
     let dispatched = false;
     let status: number | undefined;
     let closed = false;
@@ -584,7 +588,7 @@ export class LlmAdapter implements LLMProvider {
         emit({ phase: 'answered', status });
       },
     };
-    const finish = (usage?: ReturnType<typeof readTokenUsage>, interrupted = false) => {
+    const finish = (usage?: ReturnType<typeof readTokenUsage>, interrupted = false, estimatedInput?: number) => {
       if (closed) return;
       closed = true;
       if (!dispatched || (!usage && rejectedBeforeInference(status))) {
@@ -597,11 +601,17 @@ export class LlmAdapter implements LLMProvider {
         const actual = usage && this.cost(kr, model, usage.input, usage.output, usage.cached ?? 0);
         tokens?.settle(usage);
         spend?.finish(actual, !usage);
-        reservation?.settle(usage ? usage.input + usage.output : undefined, actual);
+        // Keep the byte bound at admission and in all external ledgers. For
+        // successful, unpriced streams without a receipt, the internal default
+        // forecast can use local BPE plus headroom. Retain the full output reserve.
+        const estimate = !usage && !interrupted && status === 200 && estimatedInput !== undefined &&
+          mayEstimateRunInput() && ratesFor(kr.provider, model).basis?.startsWith('unpriced')
+          ? this.cost(kr, model, Math.min(input, estimatedInput), output) : undefined;
+        reservation?.settle(usage ? usage.input + usage.output : undefined, actual ?? estimate);
         if (interrupted || status === undefined) emit({ phase: 'incomplete', status });
       }
     };
-    return { transport, finish };
+    return { id, transport, finish };
   }
 
   /** See llm.errors.ts. Kept on the class because callers and tests ask the adapter. */
@@ -660,9 +670,10 @@ export class LlmAdapter implements LLMProvider {
   private async completeOnce(
     estimatedTokens: number,
     build: (kr: KeyResult) => any,
-    opts: { lite?: boolean; explainModelErrors?: boolean } = {},
+    opts: { lite?: boolean; explainModelErrors?: boolean; signal?: AbortSignal } = {},
   ): Promise<any> {
-    const kr = await this.getKey();
+    const kr = await this.getKey(opts.signal);
+    opts.signal?.throwIfAborted();
     const client = this.createClient(kr);
     const request = build(kr);
     if (request.max_tokens === undefined && request.max_completion_tokens === undefined) request.max_tokens = this.maxTokens;
@@ -672,13 +683,13 @@ export class LlmAdapter implements LLMProvider {
     let keySettled = false;
     try {
       const response = await transportObservation.run(admission.transport, async () =>
-        await client.chat.completions.create(request, { timeout: this.requestTimeout }));
+        await client.chat.completions.create(request, { timeout: this.requestTimeout, signal: opts.signal }));
       this.apiKeyManager.reportKeyResult(kr.idx!, 200);
       keySettled = true;
       admission.finish(readTokenUsage(response.usage));
       return response;
     } catch (e: any) {
-      if (!keySettled) this.apiKeyManager.reportKeyResult(kr.idx!, this.errorStatus(e), retryAfterSecs(e));
+      if (!keySettled && !isUserAbort(e, opts.signal)) this.apiKeyManager.reportKeyResult(kr.idx!, this.errorStatus(e), retryAfterSecs(e));
       if (opts.explainModelErrors) this.enrichModelNotFound(e, kr, opts.lite);
       throw e;
     } finally { admission.finish(); }
@@ -744,7 +755,7 @@ export class LlmAdapter implements LLMProvider {
     return stripThink(response.choices?.[0]?.message?.content || '');
   }
 
-  async chatCompletion(messages: any[], systemContext?: string, opts?: { lite?: boolean }): Promise<string> {
+  async chatCompletion(messages: any[], systemContext?: string, opts?: { lite?: boolean; signal?: AbortSignal }): Promise<string> {
     const finalMessages = systemContext
       ? [{ role: 'system', content: systemContext }, ...messages]
       : messages;
@@ -756,7 +767,7 @@ export class LlmAdapter implements LLMProvider {
         ...this.samplingFieldsFor(chatModel, this.temperature),
         max_tokens: this.maxTokens,
       };
-    }, { lite: opts?.lite, explainModelErrors: true });
+    }, { lite: opts?.lite, explainModelErrors: true, signal: opts?.signal });
     return stripThink(response.choices?.[0]?.message?.content || '');
   }
 
@@ -790,14 +801,17 @@ export class LlmAdapter implements LLMProvider {
       this.providerBreaker.check();
     } catch (e) {
       if (e instanceof BreakerOpen) {
-        const retryAfterSecs = Math.ceil(e.retryAfterMs / 1000);
-        yield { type: 'error', message: `LLM provider is failing across all keys — backing off ${retryAfterSecs}s before retrying.`, recoverable: true, kind: 'transient', retryAfterSecs };
+        const retryAfterSecs = Math.max(1, Math.ceil(e.retryAfterMs / 1000));
+        yield { type: 'error', message: `LLM provider is failing across all keys — backing off ${retryAfterSecs}s before retrying.`, recoverable: true, kind: 'transient', breakerWait: true, retryAfterSecs };
         return;
       }
       throw e;
     }
     // `let`: a hedged request (openStream) can be answered first on a second key, which then owns the stream.
-    const krAttempt = await this.getKey(options.signal).catch(error => {
+    if (options.toolTurn && options.prefixScope) {
+      this.apiKeyManager.bindPrefixScope(options.toolTurn, options.prefixScope);
+    }
+    const krAttempt = await this.getKey(options.signal, options.toolTurn).catch(error => {
       try { options.requestObserver?.({ id: randomUUID(), phase: 'denied' }); } catch { /* observational */ }
       if (error instanceof CapacityWait && !options.signal?.aborted) return error;
       throw error;
@@ -846,8 +860,10 @@ export class LlmAdapter implements LLMProvider {
       return;
     }
     const admission = this.admitRequest(kr, request.model, 'conversation', inputTokens, outputTokens, options.requestObserver);
-    let usageRecorded = false;
+    let perfRound: ReturnType<typeof recordProviderRound> | undefined;
+    let receipt: ReturnType<LlmAdapter['streamReceipt']> | undefined;
     let reportedTokens: ReturnType<typeof readTokenUsage>;
+    let completed = false;
     let closeUnfinishedStream: (() => void) | undefined;
 
     try {
@@ -864,7 +880,7 @@ export class LlmAdapter implements LLMProvider {
       // answering in >1min means the provider is queueing/hanging THIS KEY server-side. When the pool can rotate (2+
       // keys), plain models get a tight budget so a hung key costs ~1min, gets benched (reportKeyHang), and the retry
       // lands on a fast key — instead of every sub-agent turn silently burning the full 180s. Explicit env wins.
-      const capsSayReasoner = caps.inlineReasoning || caps.nativeThinking || reader.knownReasoner;
+      const capsSayReasoner = caps.inlineReasoning || caps.nativeThinking || caps.reportsReasoningTokens || reader.knownReasoner;
       const tightBudget = !process.env.BGW_FIRST_CHUNK_TIMEOUT_MS && !capsSayReasoner && this.apiKeyManager.size() > 1;
       const firstBudgetMs = tightBudget ? Math.min(this.firstChunkTimeoutMs, 60_000) : this.firstChunkTimeoutMs;
 
@@ -899,8 +915,12 @@ export class LlmAdapter implements LLMProvider {
         }, () => (stream as any)?.controller?.abort?.(), options.signal);
         if (result.done) { closeUnfinishedStream = undefined; break; }
         const chunk = result.value;
+        if (['stop', 'tool_calls'].includes(chunk.choices?.[0]?.finish_reason)) completed = true;
         // Retain the latest complete receipt, including when the consumer stops at the next yield.
-        if (chunk.usage) reportedTokens = readTokenUsage(chunk.usage) ?? reportedTokens;
+        if (chunk.usage) {
+          reportedTokens = readTokenUsage(chunk.usage) ?? reportedTokens;
+          if (reportedTokens?.reasoning) this.reasoningUsage.add(JSON.stringify([kr.provider, kr.baseURL, model]));
+        }
         // Many OpenAI-compatible streams open with an empty role-only delta. It proves the socket is alive, but says
         // nothing about model latency. Only the first meaningful payload teaches the key picker and closes /perf's
         // provider-wait phase; otherwise slow keys look instant and the model's wait is mislabeled as UI render time.
@@ -909,7 +929,8 @@ export class LlmAdapter implements LLMProvider {
           const waitedMs = Date.now() - requestStartMs;
           // Per-round record. markFirstRawChunk above is first-wins for the turn, so on a tool-using turn it only ever
           // describes round 1; this one lands for every round, which makes a slow later round attributable.
-          recordProviderRound({ waitMs: waitedMs, model });
+          perfRound = recordProviderRound({ waitMs: waitedMs, model, requestId: admission.id, steps: options.projectionSteps });
+          if (receipt) attachRoundUsage(perfRound, receipt.usage, receipt.event.uncachedInputTokens);
           // Latency feedback: teach the key picker which keys answer fast (NIM queues per-key).
           this.apiKeyManager.reportKeyLatency(kr.idx!, waitedMs);
           // Slow-but-successful first token: gather attribution evidence too, so /perf can say whether that long wait
@@ -930,12 +951,11 @@ export class LlmAdapter implements LLMProvider {
 
         // Usage, if the stream reports it (requires stream_options on some models). Recorded once: a provider sending
         // more than one usage chunk would otherwise release the reservation repeatedly.
-        if (chunk.usage && !usageRecorded) {
-          const usage = chunk.usage;
-          if (!reportedTokens) continue;
-          usageRecorded = true;
+        if (chunk.usage && !receipt && reportedTokens) {
           admission.finish(reportedTokens);
-          yield* this.settleStreamUsage(usage);
+          receipt = this.streamReceipt(admission.id, reportedTokens, chunk.usage);
+          if (perfRound) attachRoundUsage(perfRound, receipt.usage, receipt.event.uncachedInputTokens);
+          yield receipt.event;
         }
       }
 
@@ -955,7 +975,13 @@ export class LlmAdapter implements LLMProvider {
           this.continuations.set(nativeTurn, { client, model, ids, state: nativeState });
         }
       }
-      admission.finish(reportedTokens);
+      const unmetered = completed && !reportedTokens && mayEstimateRunInput() &&
+        !LlmAdapter.messagesHaveImages(wire) && ratesFor(kr.provider, request.model).basis?.startsWith('unpriced');
+      admission.finish(reportedTokens, false, unmetered
+        ? Math.ceil(countTokens(JSON.stringify(request.requestOptions)) * 1.25) + 64 : undefined);
+      if (options.toolTurn) {
+        this.apiKeyManager.rememberPrefix(options.toolTurn, kr, reportedTokens?.input ?? 0, reportedTokens?.cached);
+      }
       this.apiKeyManager.reportKeyResult(kr.idx!, 200);
       this.providerBreaker.record(Outcome.Success);
       options.signal?.throwIfAborted();
@@ -987,13 +1013,21 @@ export class LlmAdapter implements LLMProvider {
       // this same turn using the pool's existing fallback when the server
       // omits Retry-After. Other work still has access to available keys.
       const cooldown = this.apiKeyManager.reportKeyResult(kr.idx!, status, retryAfterSecs ?? null);
+      const poolRetries = status === 429 && options.toolTurn
+        ? this.apiKeyManager.noteThrottle(options.toolTurn, kr) : undefined;
       // Feed the provider breaker: count only provider-side faults (5xx/429/timeouts), so a client
       // error (400 bad request, 401 auth) — the provider responding fine — never trips the breaker.
       // USER CANCELLATION is not a provider fault at all: an aborted request (Ctrl+C/esc) has no
       // status and would otherwise count as a timeout — a user interrupting three long streams
       // must never open the breaker. Record nothing for aborts.
       if (!isUserAbort(e, options.signal)) this.providerBreaker.record(isProviderFault(status) ? Outcome.Failure : Outcome.Success);
-      yield { type: 'error', message: e.message, status, recoverable, kind, retryAfterSecs: retryAfterSecs ?? cooldown,
+      // A generic SDK exception is classified as 500 for legacy backoff,
+      // but it isn't an HTTP response authorizing a pinned-model retry.
+      const observedStatus = status === 500 && e?.status == null ? undefined : status;
+      yield { type: 'error', message: e.message, status: observedStatus, recoverable, kind, retryAfterSecs: retryAfterSecs ?? cooldown,
+        ...(poolRetries ? { poolRetries } : {}),
+        ...(poolRetries === 0 && options.toolTurn && this.apiKeyManager.poolExhausted(options.toolTurn)
+          ? { poolExhausted: true } : {}),
         ...(e instanceof ProviderStallError ? { stallPhase: e.phase } : {}) };
     } finally {
       // Consumers may return from this generator while it is paused at a yielded
@@ -1027,6 +1061,7 @@ export class LlmAdapter implements LLMProvider {
     const model = this.pickModel(kr, options.lite, LlmAdapter.messagesHaveImages(finalMessages));
     onModel(model);
     const caps = capabilitiesFor(kr.provider, model);
+    if (this.reasoningUsage.has(JSON.stringify([kr.provider, kr.baseURL, model]))) caps.reportsReasoningTokens = true;
     const primary = (options.lite && this.quickModel()) || this.userModel || kr.model || this.defaultModel;
     if (LlmAdapter.messagesHaveImages(finalMessages) && model !== primary) {
       engineEvents.emit('status', `Vision → ${model}`);
@@ -1045,9 +1080,7 @@ export class LlmAdapter implements LLMProvider {
     // (Claude, via OpenRouter/native/Bedrock), mark the large stable system prompt as a cache
     // breakpoint so repeated turns in a session re-bill it at the cheap cached rate. For every
     // other model this branch is skipped and messages stay as plain strings (FLOOR = unchanged).
-    // Two breakpoints (system + conversation tail) so the WHOLE stable prefix caches, not just the
-    // system prompt — the big win is each tool round within a turn re-reading the history from cache
-    // instead of re-billing it. (Adapted from Claude Code's cache-aware hot path.)
+    // Keep the user boundary stable across tool rounds as well as marking the tail.
     if (caps.promptCaching && options.system && finalMessages.length > 0) {
       finalMessages = applyCacheBreakpoints(finalMessages);
     }
@@ -1165,7 +1198,7 @@ export class LlmAdapter implements LLMProvider {
         },
         nextKey: async () => {
           if (options.signal?.aborted) return null;
-          const backup = await this.apiKeyManager.getNextKey({ exclude: startedKey.idx ?? undefined });
+          const backup = await this.apiKeyManager.getNextKey({ exclude: startedKey.idx ?? undefined, toolTurn: options.toolTurn });
           if (!backup.keyStr || backup.idx === null || backup.waitTimeSecs > 0 || backup.idx === startedKey.idx) return null;
           // Same provider, endpoint and model, or the backup would be a different request.
           if (backup.provider !== startedKey.provider || (backup.baseURL || '') !== (startedKey.baseURL || '')) return null;
@@ -1201,25 +1234,23 @@ export class LlmAdapter implements LLMProvider {
     }
   }
 
-  /** Record a usage chunk: perf and telemetry, the `usage` event, and the spend it settles. */
-  private async *settleStreamUsage(usage: any): AsyncGenerator<ChatEvent> {
-    // Coerce token counts to real numbers: several providers omit completion_tokens (or send
-    // null) on mid-stream usage chunks, and `prompt + undefined` is NaN — which would poison
-    // the context manager's token tracking AND the budget's currentDailySpend (NaN > cap is
-    // always false, so the daily veto silently never fires again, and NaN gets persisted).
-    const promptToks = Number(usage.prompt_tokens) || 0;
-    const completionToks = Number(usage.completion_tokens) || 0;
-    const cacheRead = usage.prompt_tokens_details?.cached_tokens ?? usage.cache_read_input_tokens ?? 0;
-    const cacheCreate = usage.cache_creation_input_tokens ?? 0;
-    // The provider told us; record it as provider-sourced usage. Rounds with no usage chunk
-    // stay `unavailable` rather than being back-filled from a character count.
-    attachRoundUsage(providerUsage({
-      inputTokens: promptToks,
-      outputTokens: completionToks,
-      cachedInputTokens: Number(cacheRead) || 0,
-      cacheCreationTokens: Number(cacheCreate) || 0,
-    }));
-    globalTelemetry.recordUsage(promptToks, cacheRead, cacheCreate);
-    yield { type: 'usage', prompt: promptToks, completion: completionToks };
+  /** Use the same complete usage chunk as settlement, including explicit zeroes. */
+  private streamReceipt(requestId: string, counts: NonNullable<ReturnType<typeof readTokenUsage>>, raw: any) {
+    const { input, output, cached } = counts;
+    // Only a nested cache count is known to be a subset of total prompt tokens.
+    // Separate cache reads may be additional to a provider's input count.
+    const nested = raw.prompt_tokens_details?.cached_tokens != null;
+    const read = cached !== undefined && (!nested || cached <= input) ? cached : undefined;
+    const created = raw.cache_creation_input_tokens;
+    const event: Extract<ChatEvent, { type: 'usage' }> = {
+      type: 'usage', requestId, prompt: input, completion: output,
+      ...(read !== undefined && { cachedInputTokens: read }),
+      ...(read !== undefined && nested && { uncachedInputTokens: input - read }),
+      ...(Number.isSafeInteger(created) && created >= 0 && { cacheCreationTokens: created }),
+    };
+    const usage = providerUsage({ inputTokens: input, outputTokens: output,
+      cachedInputTokens: read, cacheCreationTokens: event.cacheCreationTokens });
+    globalTelemetry.recordUsage(input, read ?? 0, event.cacheCreationTokens ?? 0);
+    return { usage, event };
   }
 }

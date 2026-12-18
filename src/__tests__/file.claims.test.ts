@@ -77,3 +77,20 @@ describe('file claims (v2 §3.10/§9.7) — cross-process path leases, the merge
     expect(res.conflicts[0].holder).toBe('holder');
   });
 });
+
+describe('shared operation safety', () => {
+  let root: string;
+  beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(),'bimax-claims-')); fs.mkdirSync(path.join(root,'.bimax')); });
+  afterEach(() => fs.rmSync(root,{recursive:true,force:true}));
+  it('does not erase malformed or unreadable claims', () => {
+    const file = path.join(root,'.bimax/claims.json');
+    fs.writeFileSync(file,'{');
+    expect(() => new FileClaims(root).acquire('other',['a'])).toThrow();
+    expect(fs.readFileSync(file,'utf8')).toBe('{');
+  });
+  it('holds the whole directory and canonical aliases, including the top level of a recursive glob', () => {
+    expect(pathsOverlap('src','src/app.ts')).toBe(true);
+    expect(pathsOverlap('src/**/a.ts','src/a.ts')).toBe(true);
+    expect(pathsOverlap('SRC/a.ts','src/./a.ts')).toBe(true);
+  });
+});

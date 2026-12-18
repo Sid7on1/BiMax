@@ -239,18 +239,18 @@ export function composerOverflow(text: string, contentHeight: number, maxHeight 
 /* ------------------------------------------------------------------
  * The approval level the permission pill shows.
  *
- * The pill used to show what it had last SENT — a `useState('auto')` that reset to "Approve for me"
+ * The pill used to show what it had last SENT — a `useState('auto')` that reset to automatic
  * every time the composer remounted (a new thread, a resume), whatever the engine was actually doing.
  * It now reads the engine's live gates from the snapshot (fix list item 12). `null` means the engine
  * is too old to say, and the pill falls back to its own last choice.
  * ------------------------------------------------------------------ */
-export type ApprovalLevel = 'ask' | 'auto' | 'readOnly' | 'unattended';
+export type ApprovalLevel = 'ask' | 'auto' | 'turbo' | 'readOnly' | 'unattended';
 
 export function approvalLevel(
-  approvals: { askBeforeEdits: boolean; readOnly: boolean; unattended: boolean } | undefined | null,
+  approvals: { turbo?: boolean; askBeforeEdits: boolean; readOnly: boolean; unattended: boolean } | undefined | null,
 ): ApprovalLevel | null {
   if (!approvals) return null;
   if (approvals.readOnly) return 'readOnly';
   if (approvals.unattended) return 'unattended';
-  return approvals.askBeforeEdits ? 'ask' : 'auto';
+  return approvals.askBeforeEdits ? 'ask' : approvals.turbo ? 'turbo' : 'auto';
 }

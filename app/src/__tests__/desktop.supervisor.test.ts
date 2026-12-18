@@ -893,3 +893,15 @@ describe('dispose waits for the process (backlog F11, T04)', () => {
     await expect(makeHarness().sup.dispose()).resolves.toBe(true);
   });
 });
+
+test('Headroom opt-in reaches the worker and explicit disables and low memory win', () => {
+  const full = { freeBytes: 8 * 1024 ** 3, totalBytes: 16 * 1024 ** 3 };
+  for (const env of [{ BIMAX_DISABLE_HEADROOM: '0' }, { BIMAX_ENABLE_HEADROOM: '1' }]) {
+    expect(planCapabilities(full, env).env).toMatchObject({ BIMAX_ENABLE_HEADROOM: '1', BIMAX_DISABLE_HEADROOM: '0' });
+  }
+  for (const env of [{}, { BIMAX_ENABLE_HEADROOM: '1', BIMAX_DISABLE_HEADROOM: '1' },
+    { BIMAX_ENABLE_HEADROOM: '1', BIMAX_FORCE_PROFILE: 'minimal' },
+    { BIMAX_ENABLE_HEADROOM: '1', BIMAX_DISABLE_COMPRESSION: '1' }]) {
+    expect(planCapabilities(full, env).env).toMatchObject({ BIMAX_ENABLE_HEADROOM: '0', BIMAX_DISABLE_HEADROOM: '1' });
+  }
+});

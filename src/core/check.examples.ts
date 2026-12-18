@@ -1,10 +1,12 @@
 import path from 'node:path';
-import * as ts from 'typescript';
+import type * as ts from 'typescript';
+import { loadCompiler } from '../utils/compiler';
 
 // Summarize contrasts the visible test data can actually distinguish.
 // These are observations about examples, never a verdict or an edit recipe.
 type Fields = Map<string, ts.Expression>;
 function fields(node: ts.Expression): Fields | undefined {
+  const ts = loadCompiler();
   if (!ts.isObjectLiteralExpression(node) || node.properties.length > 48) return undefined;
   const result: Fields = new Map();
   for (const p of node.properties) {
@@ -15,6 +17,7 @@ function fields(node: ts.Expression): Fields | undefined {
 }
 
 function scalar(node?: ts.Expression) {
+  const ts = loadCompiler();
   if (!node) return undefined;
   if (ts.isStringLiteral(node)) return node.text;
   if (ts.isNumericLiteral(node)) return Number(node.text);
@@ -26,6 +29,7 @@ function scalar(node?: ts.Expression) {
 // If two different single-column sorts yield the same expected array,
 // this example alone cannot distinguish those orderings. No assumed key.
 function compatibleOrders(node: ts.Expression) {
+  const ts = loadCompiler();
   if (!ts.isArrayLiteralExpression(node) || node.elements.length < 2 || node.elements.length > 64) return undefined;
   const rows = node.elements.map(fields);
   if (!rows[0] || rows.some(row => !row)) return undefined;
@@ -58,6 +62,7 @@ export function exampleContrasts(onExample?: (example: import('./behavior.probe'
   const samples = new Map<string, Samples>();
   let budget = 4096;
   function inspect(ast: ts.SourceFile, missed?: (position: number) => boolean) {
+    const ts = loadCompiler();
     const unexecuted: number[] = [];
     const counted = new Set<ts.CallExpression>();
     const imports = new Map<string, string>();

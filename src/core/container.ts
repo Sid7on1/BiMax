@@ -232,22 +232,13 @@ export async function createContainer(config?: Partial<EngineConfig>): Promise<{
   toolRegistry.register(createCdTool(governor));
   toolRegistry.register(createGraphQueryTool(governor, graphStore));
   toolRegistry.register(createGraphContextTool(governor, graphStore));
-  /**
-   * Memory retrieval is hybrid: BM25 for exact tokens, dense embeddings for paraphrase, fused by
-   * rank. The embedding backend rides the SAME provider and key pool as every chat call, so this
-   * costs no new dependency — and when there is no key it returns null, the store falls back to
-   * BM25 alone, and `lastSearchMode()` says which happened. It is never given hashed pseudo-vectors
-   * to rank on. Model ids come from memory settings (env → config → default).
-   */
+  // Memory and documents share the local-first retrieval policy. The
+  // code index independently opts into its remote backends below.
   const memorySettings = resolveMemorySettings(cfg);
-  const { embeddings, reranker, localReranker, store: vectorStore } = createMemoryRetrieval({
+  const { embeddings, reranker, localReranker, memoryEmbeddings, memoryReranker, store: vectorStore } = createMemoryRetrieval({
     settings: memorySettings,
     resolveChat: () => reserveRetrieval(apiKeyManager),
   });
-  // One store process-wide. Without this, globalProjectMemory searches with a bare BM25-only
-  // VectorStore (no embeddings backend) even when keys exist, and its whole-file writes race
-  // this instance's — last writer wins, memories silently lost. After this call the remember
-  // tool, persona-level recallBlock, and AgentLoop auto-recall all share the hybrid store.
   globalProjectMemory.useStore(vectorStore);
   toolRegistry.register(createMemoryQueryTool(governor, vectorStore));
 
@@ -271,7 +262,7 @@ export async function createContainer(config?: Partial<EngineConfig>): Promise<{
   // because to it 7.8 is a token and not a quantity.
   const factStore = new FactStore(path.join(stateDir('.breakglass'), 'memory', 'composer.facts.sqlite'));
   setFactStore(factStore);
-  const composerCorpus = new ComposerCorpus(createComposerStore(embeddings, reranker), { facts: factStore });
+  const composerCorpus = new ComposerCorpus(createComposerStore(memoryEmbeddings, memoryReranker), { facts: factStore });
   setComposerCorpus(composerCorpus);
   toolRegistry.register(createComposerSearchTool(governor, composerCorpus));
   toolRegistry.register(createComposerIngestTool(governor, composerCorpus));
@@ -333,6 +324,10 @@ export async function createContainer(config?: Partial<EngineConfig>): Promise<{
     const codeReranker = remoteCodeEmbeddings ? reranker : localReranker ? new ChainedReranker(null, localReranker, 'reranking-code') : null;
     const budget = parseInt(process.env.BIMAX_CODE_INDEX_BUDGET || '', 10) || 200;
     const codeIndexes = new Map<string, InstanceType<typeof CodeIndex>>();
+    process.once('exit', () => {
+      for (const index of codeIndexes.values()) index.close();
+      codeIndexes.clear();
+    });
     const indexFor = async (cwd: string): Promise<InstanceType<typeof CodeIndex>> => {
       const root = path.resolve(cwd);
       let index = codeIndexes.get(root);
@@ -406,7 +401,7 @@ export async function createContainer(config?: Partial<EngineConfig>): Promise<{
   toolRegistry.register(createSkillInstallTool(governor, globalSkillService));
   toolRegistry.register(createSkillAuthorTool(governor, globalSkillService));
   // Shell-command hooks: PreToolUse can block a tool, PostToolUse runs for side effects.
-  loadHooksConfig(projectRoot);
+  loadHooksConfig(projectRoot, governor);
   // Agent-driven MCP setup: gated by the Governor (the tool is destructive → user confirms).
   toolRegistry.register(createMcpManageTool(governor, toolRegistry, globalMcpManager));
   // Agent self-service over its own model API: list/switch coding & lite models and provider live.

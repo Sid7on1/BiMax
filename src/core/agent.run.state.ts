@@ -1,3 +1,6 @@
+import { WorkerQueue } from './subagent.queue';
+import { BackgroundResults } from '../context/background.results';
+import { canonicalArgs } from './loop-detector';
 import { CheckExamples } from './check.scope';
 import { FailedVerificationCache } from './failed.verification';
 import { hashFileText } from '../memory/file-state-cache';
@@ -16,6 +19,18 @@ import { isHumanRequest } from '../context/history';
  * memory budget (AGENTS.md).
  */
 export class RunState {
+  readonly backgroundResults = new BackgroundResults();
+  // Preserve each still-offered tool's position across discovery. Reuse
+  // names only, never a prior grant, definition or scope.
+  private readonly schemaOrder = new Map<string, number>();
+  orderSchemas(schemas: { name: string }[]): void {
+    for (const { name } of schemas) {
+      if (name !== 'SpawnSubagentTool' && !this.schemaOrder.has(name)) this.schemaOrder.set(name, this.schemaOrder.size);
+    }
+    const rank = (name: string) => this.schemaOrder.get(name) ?? this.schemaOrder.size;
+    schemas.sort((a, b) => rank(a.name) - rank(b.name));
+  }
+
   checkpointError?: string;
   get checkpointBlocked(): boolean { return !!this.checkpointError; }
   discovery: 'reading' | 'edited' | 'settled' = 'reading';
@@ -43,6 +58,9 @@ export class RunState {
   // Count overlap for orientation only. Never skip a command, infer a file
   // revision or retain source in this bounded, turn-local index.
   private readonly inspectionLines = new Set<string>();
+  get hasInspectedSources(): boolean { return this.readCounts.size > 0 || this.inspectionLines.size > 0; }
+  repeatedInspections = 0;
+  reporting = false;
   inspectionOverlap(text: string) {
     const lines = new Set(text.split('\n').filter(line => line.trim().length >= 20).map(line => hashFileText(line)));
     let repeated = 0;
@@ -51,6 +69,7 @@ export class RunState {
       this.inspectionLines.add(hash);
       if (this.inspectionLines.size > 4096) this.inspectionLines.delete(this.inspectionLines.values().next().value!);
     }
+    if (repeated && repeated * 2 >= lines.size) this.repeatedInspections++;
     return repeated ? { repeated, distinct: lines.size } : undefined;
   }
   readonly checkExamples: CheckExamples;
@@ -69,11 +88,19 @@ export class RunState {
       ? { revision, message, content: message.content, receipt } : undefined;
   }
   // Scoped to this turn. Never mint a new receipt from a previous observation.
+  // A model retry is not a new permission decision. Retain only a digest
+  // of the exact shell request, and only for this turn.
+  readonly deniedCommands = new Set<string>();
+  // A retry may refer to an assignment which is already running. Keep the
+  // observation, not a second copy of the prompt or a cross-turn cache.
+  readonly workerQueue = new WorkerQueue();
+  readonly assignments = new Map<string, import('../context/background.results').WorkerObservation>();
   readonly passedChecks = new Map<string, { revision: string; generation: number }>();
   // Distinguish a request for another view of a report from an actual retry.
   readonly displayChecks = new WeakSet<object>();
   readonly failedReports = new Map<string, { revision: string; generation: number; id: string; exit: number; hash: string }>();
   readonly failedChecks = new FailedVerificationCache();
+  readonly failedCheckActivities = new Map<string, string[]>();
   readonly editEvidence = new Map<string, EditEvidence[]>();
   private readonly resultHashes = new WeakMap<Message, { content: string; hash: string }>();
 
@@ -87,17 +114,78 @@ export class RunState {
     return hash;
   }
 
+  // Only an executed, successful search can be shared. Bind the key to
+  // the actual message so an archive stub cannot stand in for its results.
+  private readonly searchOutputs = new WeakMap<Message, { key: string; hash: string }>();
+
+  rememberSearch(message: Message, name: string, args: string): void {
+    if (name !== 'GrepTool' && name !== 'GlobTool' && name !== 'CodeSearchTool') return;
+    if (!message.tool_call_id || typeof message.content !== 'string' || message.content.length < 256) return;
+    const hash = this.resultHash(message)!;
+    // Identical excerpts can come from a different revision. Never hide
+    // fresh edit evidence behind a reference to a prior version.
+    const revisions = this.editEvidence.get(message.tool_call_id)?.map(e => e.hash);
+    this.searchOutputs.set(message, { key: JSON.stringify([name, args, revisions]), hash });
+  }
+
+  // ToolSearch already installed these contracts in the native tools array.
+  // Elide a duplicate only if the complete block still matches THIS request.
+  // A missing/changed definition, clipped receipt or different scope stays intact.
+  shareToolDefinitions(
+    messages: Message[], schemas: readonly { name: string; description: string; input_schema?: unknown }[],
+  ): Message[] {
+    let contracts: Map<string, string> | undefined;
+    const searches = new Set<string>();
+    let projected = messages;
+    for (const [i, message] of messages.entries()) {
+      for (const call of message.tool_calls ?? []) {
+        if (call.function.name === 'ToolSearchTool') searches.add(call.id);
+      }
+      const body = message.content;
+      if (message.role !== 'tool' || !message.tool_call_id || !searches.has(message.tool_call_id) ||
+          typeof body !== 'string' || !body.startsWith('Loaded ') || !body.endsWith('\n</functions>')) continue;
+      const lines = body.split('\n');
+      const count = lines.length - 3;
+      if (count < 1 || lines[0] !== 'Loaded ' + count + ' tool(s) — now callable directly:' || lines[1] !== '<functions>') continue;
+      if (!contracts) {
+        contracts = new Map();
+        for (const { name, description, input_schema } of schemas) {
+          if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name) || !description || description.length > 4096) continue;
+          contracts.set('<function>' + JSON.stringify({ name, description, input_schema }) + '</function>', name);
+        }
+      }
+      const names = lines.slice(2, -1).map(line => contracts?.get(line));
+      if (names.some(name => !name)) continue;
+      if (projected === messages) projected = messages.slice();
+      projected[i] = { ...message, content: lines[0] + ' ' + names.join(', ') };
+    }
+    return projected;
+  }
+
   // Project overlapping single and grouped reads only after fitting. If a
   // prior copy goes away the next one automatically carries its full text.
   // Reconstruct exact sections from the call, never parse headers in a file.
   shareReadOutput(messages: Message[]): Message[] {
     const seen = new Map<string, EditEvidence>();
     const reads = new Map<string, string>();
+    const searches = new Map<string, string>();
     let projected = messages;
     for (const [index, m] of messages.entries()) {
-      if (isHumanRequest(m)) { seen.clear(); reads.clear(); }
+      if (isHumanRequest(m)) { seen.clear(); reads.clear(); searches.clear(); }
       for (const call of m.tool_calls ?? []) {
         if (call.function.name === 'ReadFileTool') reads.set(call.id, call.function.arguments);
+      }
+      const search = this.searchOutputs.get(m);
+      if (search && typeof m.content === 'string' && this.resultHash(m) === search.hash) {
+        if (searches.get(search.key) === search.hash) {
+          if (projected === messages) projected = messages.slice();
+          const note = '[Same search results as above, unchanged.]';
+          const content = m.content.startsWith('<untrusted source="')
+            ? m.content.slice(0, m.content.indexOf('\n') + 1) + note + '\n</untrusted>' : note;
+          projected[index] = { ...m, content };
+        }
+        searches.set(search.key, search.hash);
+        continue;
       }
       const id = m.tool_call_id;
       if (m.role !== 'tool' || !id || !reads.has(id) || typeof m.content !== 'string') continue;
@@ -122,14 +210,32 @@ export class RunState {
       const shortened = parts.map((p, i) => {
         const prior = seen.get(p.file);
         let note: string | undefined;
-        if (prior?.hash === p.hash) {
-          if (p.firstLine && prior.firstLine && p.firstLine >= prior.firstLine) {
-            const offset = p.firstLine - prior.firstLine;
-            const count = p.text.split('\n').length;
-            if (prior.text.split('\n').slice(offset, offset + count).join('\n') === p.text)
-              note = '[Lines ' + p.firstLine + '–' + (p.firstLine + count - 1) + ' unchanged in the earlier excerpt.]';
-          } else if (!p.firstLine && !prior.firstLine && prior.text === p.text) {
-            note = '[Unchanged since the identical read above.]';
+        // An explicitly requested numbered view is new navigation evidence
+        // if only unnumbered text was seen before.
+        if (prior?.hash === p.hash && (!p.firstLine || prior.firstLine)) {
+          // A complete read and a numbered excerpt can carry the same
+          // bytes. Keep offsets absolute, including for grouped windows
+          // that extend an earlier range. Only omit exact whole lines.
+          const start = p.firstLine ?? 1;
+          const lines = p.text.split('\n');
+          const previous = prior.text.split('\n');
+          const first = Math.max(start, prior.firstLine ?? 1);
+          const end = Math.min(start + lines.length, (prior.firstLine ?? 1) + previous.length);
+          const n = end - first;
+          const pos = first - start;
+          const old = first - (prior.firstLine ?? 1);
+          if (n > 0 && lines.slice(pos, pos + n).every((line, j) => line === previous[old + j])) {
+            const same = '[Lines ' + first + '–' + (end - 1) + ' unchanged in the earlier excerpt.]';
+            if (n === lines.length) {
+              note = p.firstLine || prior.firstLine ? same : '[Unchanged since the identical read above.]';
+            } else {
+              const visible = sections[i].split('\n');
+              visible.splice(pos, n, same);
+              note = visible.join('\n');
+              // Extend the visible evidence for sliding windows. The map
+              // is rebuilt from actual excerpts after every eviction.
+              if (p.firstLine) seen.set(p.file, p);
+            }
           }
         }
         if (note && note.length < sections[i].length) return headers[i] + note;
@@ -173,9 +279,8 @@ export class RunState {
    */
   readonly maxIter: number;
   /**
-   * Re-asks after a transient provider/model error. One bounded provider attempt in strict Desktop mode: retrying the
-   * same model/key after a first-token timeout only multiplies visible dead air; the user gets the exact failure and
-   * can retry deliberately. Elsewhere, two changing retries and the configured failover.
+   * General retries for transient model errors. Strict Desktop mode only
+   * retries transport failures and admission waits on the selected model.
    */
   readonly MAX_TRANSIENT_RETRIES: number;
   /** Passes through the graded context-recovery ladder (drain, compact, truncate) for one rejection. */
@@ -216,6 +321,12 @@ export class RunState {
   strayFragmentRetried = false;
   /** Re-asks spent on transient errors, counted CONSECUTIVELY: a clean round resets it. */
   transientRetries = 0;
+  poolPauses = 0;
+  rateWaitSpentMs = 0;
+  retriedDesktopStream = false;
+  readonly investigation = new Investigation();
+  readonly diagnostics = new DiagnosticSeries();
+
   contextRecoveries = 0;
   // Local to this run. A clean reply resets retries, not what we learned
   // about the provider's usable input window.
@@ -250,8 +361,13 @@ export class RunState {
   terminalBlockerNudged = false;
   llmRounds = 0;
   gapReview?: { id: string; revision: string; evidence: string; hasExamples: boolean;
+    source?: { file: string; path: string; hash: string };
+    cases?: import('./check.invariants').ComparisonCases;
+    variation?: import('./check.invariants').Finding;
     command?: string; retry?: string; probe?: 'unknown' | 'observed' };
-  previousProbe?: { command: string; revision: string; request: string };
+  previousProbe?: { command: string; revision: string; request: string; variation?: import('./check.invariants').Finding;
+    cases?: import('./check.invariants').ComparisonCases; source?: { file: string; path: string } };
+  siblingReview?: { before: import('./verification.inputs').VerificationInputs; revision: string; request: string };
   gapReviewUsed = false;
   /** Hard-loop rounds without abandoning the offending pattern; circuit breaker stops immediately. */
   hardLoopRounds = 0;
@@ -287,10 +403,94 @@ export class RoundState {
   discardTurn = false;
   retryingProvider = false;
   /** The model hit the output-token ceiling (finish_reason: length); handled after the stream ends. */
+  reasoningChars = 0;
   turnTruncated = false;
   /** The opening of the reply, held until it contains a space or outgrows a word, so a stray fragment never shows. */
   heldFragment = '';
   releasedText = false;
   /** The provider error that ended the round, if any — for the chat span. */
   chatErrorMsg: string | undefined = undefined;
+}
+
+/** Detect a repeated sequence of observations, even when two ranges of
+ * the same file alternate. Keep bounded digests only. A new tool result,
+ * revision or request must have a chance to change the next decision. */
+export class Investigation {
+  private recent: string[] = [];
+  private scope?: string;
+  reporting = false;
+
+  reset(): void {
+    this.recent = [];
+    this.scope = undefined;
+    this.reporting = false;
+  }
+
+  observe(revision: string, request: string, observations: Array<[string, string, string]>): void {
+    const scope = hashFileText(JSON.stringify([revision, request]));
+    if (!observations.length || scope !== this.scope) this.reset();
+    if (!observations.length) return;
+    this.scope = scope;
+    this.reporting = false;
+    this.recent.push(hashFileText(JSON.stringify(observations.map(
+      ([tool, args, result]) => [tool, canonicalArgs(args), hashFileText(result)]))));
+    if (this.recent.length > 16) this.recent.shift();
+    const h = this.recent;
+    // A single reread can be needed for editing. Require at least two
+    // consecutive redundant rounds with no intervening change.
+    for (let width = 1; width * 2 <= h.length; width++) {
+      const n = Math.max(2, width);
+      if (h.length >= width + n && h.slice(-n).every((v, i) => v === h[h.length - n - width + i])) {
+        this.reporting = true;
+        return;
+      }
+    }
+  }
+
+  matches(revision: string, request: string): boolean {
+    return this.scope === hashFileText(JSON.stringify([revision, request]));
+  }
+}
+
+
+// Distinct shell wrappers can produce the same report, or repeat the
+// entire previous report with one more line. Keep digests only. This is
+// a scheduling signal, never a test result, a cache hit or a permission.
+class DiagnosticSeries {
+  private last?: { revision: string; request: string; exit: number; digest: string; length: number };
+  private repeats = 0;
+  private extensions = 0;
+
+  get focus(): boolean { return this.repeats >= 2 || this.extensions >= 3; }
+
+  reset(): void {
+    this.last = undefined;
+    this.repeats = this.extensions = 0;
+  }
+
+  matches(revision: string, request: string): boolean {
+    return this.last?.revision === revision && this.last.request === hashFileText(request);
+  }
+
+  observe(revision: string, request: string, exit: number, stdout: string, stderr: string): void {
+    // Never compare a prefix of a truncated result or a bare status.
+    if (!revision || stdout.length + stderr.length > 16384 || (stdout && stderr)) {
+      this.reset();
+      return;
+    }
+    const report = (stdout || stderr).trimEnd();
+    if (report.length < 48 || !report.includes('\n') || report.includes('[truncated middle]')) {
+      this.reset();
+      return;
+    }
+    const text = (stdout ? 'out:' : 'err:') + report;
+    const last = this.last;
+    if (last && last.exit === exit && this.matches(revision, request) &&
+        hashFileText(text.slice(0, last.length)) === last.digest &&
+        (text.length === last.length || text[last.length] === '\n')) {
+      this.repeats = text.length === last.length ? this.repeats + 1 : 0;
+      this.extensions++;
+    } else this.reset();
+    this.last = { revision, request: hashFileText(request), exit, length: text.length, digest: hashFileText(text) };
+  }
 }

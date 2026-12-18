@@ -1,4 +1,5 @@
-import * as ts from 'typescript';
+import type * as ts from 'typescript';
+import { loadCompiler } from '../utils/compiler';
 import { exampleContrasts } from './check.examples';
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
@@ -56,6 +57,7 @@ interface ExecutionGap {
 }
 
 async function measure(dir: string, root: string, edits: ReadonlyMap<string, string>, tests: ReadonlyMap<string, string>, executionRoot: string) {
+  const ts = loadCompiler();
   const sources = new Map([...tests, ...edits]);
   const url = (file: string) => pathToFileURL(path.join(executionRoot, path.relative(root, file))).href;
   const ranges = new Map<string, Functions>();

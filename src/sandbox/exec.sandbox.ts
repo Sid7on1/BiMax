@@ -1,8 +1,8 @@
 import { execFileSync } from 'child_process';
 import path from 'node:path';
-import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from 'node:fs';
+import { accessSync, mkdtempSync, rmSync, closeSync, constants, fstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { isSovereign } from '../security/sovereign';
-import { isOfflineInspection } from '../tools/shell.readonly';
+import { isOfflineInspection, scopedInspection } from '../tools/shell.readonly';
 
 // B3 — optional OS isolation for BashTool. We wrap commands in the platform's OS sandbox with a
 // profile that allows reads/exec/network but restricts file WRITES to the workspace + temp dirs —
@@ -119,6 +119,19 @@ export function buildOfflineProfile(cwd: string): string {
   ].join('\n');
 }
 
+// /usr/bin/git can be a developer-tools launcher rather than a usable Git.
+// Pin Git alone, without adding package-manager directories to reader PATH.
+function inspectionGit(): string {
+  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+    if (dir !== '/opt/homebrew/bin' && dir !== '/usr/local/bin') continue;
+    try {
+      accessSync(dir + '/git', constants.X_OK);
+      return dir + '/git';
+    } catch { /* Try the next installed location. */ }
+  }
+  return '/usr/bin/git';
+}
+
 /** Routine checks get no project write access and no network. Only the engine's
  * fresh coverage and disposable check directories may be writable. Never fall back to a bare shell. */
 export function offlineCheckArgv(command: string, coverage?: string, scratch?: string, ipc?: string): string[] {
@@ -135,7 +148,14 @@ export function offlineCheckArgv(command: string, coverage?: string, scratch?: s
   ].join('\n');
   // Static readers, including children launched by find and xargs, must
   // never resolve a namesake from the repository or a user PATH entry.
-  const script = isOfflineInspection(command) ? 'export PATH=/usr/bin:/bin\n' + command : command;
+  const scoped = scopedInspection(command);
+  if (command.startsWith('cd ') && !scoped) throw new Error('The inspection folder changed before launch.');
+  const readers = 'export PATH=/usr/bin:/bin\n' + (command.includes('git ') ?
+    'export GIT_OPTIONAL_LOCKS=0 GIT_ALLOW_PROTOCOL= GIT_TERMINAL_PROMPT=0\n' +
+    'git() { ' + inspectionGit() + ' --no-pager -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }\n' : '');
+  const script = scoped
+    ? readers + "cd -P '" + scoped.dir + "' && [ \"$PWD\" = '" + scoped.dir + "' ] || exit 1\n" + scoped.body
+    : isOfflineInspection(command) ? readers + command : command;
   return ['-p', profile, '/bin/sh', '-c', script];
 }
 
@@ -171,12 +191,16 @@ export function sandboxArgv(command: string, cwd: string, ipc?: string): string[
   // an npm install or a git fetch is normal work — but under sovereign mode that permission is the
   // one hole the in-process perimeter cannot see through.
   const denyNetwork = isSovereign();
+  // Process substitution requires Bash. Select it only after approval, inside
+  // the same Seatbelt profile and with the thread's filtered environment.
+  const shell = process.env.BIMAX_THREAD_ROOT && /[<>]\(|\$\{PIPESTATUS\[/.test(command)
+    ? ['/bin/bash', '--noprofile', '--norc', '-c'] : ['/bin/sh', '-c'];
   if (process.env.BIMAX_ISOLATED_PROJECT === '1') {
     if (backend !== 'seatbelt') throw new Error('The isolated project requires the macOS shell sandbox.');
-    return ['-p', isolatedProjectProfile(cwd, ipc), '/bin/sh', '-c', command];
+    return ['-p', isolatedProjectProfile(cwd, ipc), ...shell, command];
   }
   if (backend === 'seatbelt') {
-    return ['-p', denyNetwork ? buildOfflineProfile(cwd) : buildProfile(cwd), '/bin/sh', '-c', command];
+    return ['-p', denyNetwork ? buildOfflineProfile(cwd) : buildProfile(cwd), ...shell, command];
   }
   if (backend === 'bwrap') return [...buildBwrapArgv(cwd, denyNetwork), command];
   return null;
@@ -268,6 +292,24 @@ function projectNodePath(root: string, search: string): string {
     }
   } catch { /* Missing or unusable pin: keep the inherited toolchain. */ }
   return search;
+}
+
+// Expo metadata and Wrangler logs otherwise target the user’s real home.
+// Use only locations already writable by the existing macOS sandbox.
+export function checkCache(command: string, offline?: boolean, scratch?: string) {
+  const root = process.env.BIMAX_THREAD_ROOT;
+  if (!root || process.platform !== 'darwin' || floorRoot() || !/\b(?:npm|npx|pnpm|yarn|expo)\b/.test(command)) return undefined;
+  if (offline && !scratch) return undefined;
+  const isolated = process.env.BIMAX_ISOLATED_PROJECT === '1';
+  const base = scratch ?? (isolated ? path.join(path.dirname(root), 'scratch') : '/private/tmp');
+  const dir = mkdtempSync(path.join(base, 'expo-'));
+  return {
+    env: { __UNSAFE_EXPO_HOME_DIRECTORY: dir, WRANGLER_LOG_PATH: path.join(dir, 'logs'),
+      XDG_CONFIG_HOME: path.join(dir, 'config'), ...((offline || isolated || isSovereign()) && { EXPO_OFFLINE: '1' }) },
+    dispose() {
+      try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+    },
+  };
 }
 
 export function floorChildEnv(): NodeJS.ProcessEnv {

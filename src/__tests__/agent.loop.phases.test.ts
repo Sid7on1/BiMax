@@ -126,3 +126,41 @@ test('coalesces duplicate reads within a batch, never across a write', async () 
   expect(trace).toEqual(['read 0', 'write 1', 'read 1']);
   expect(loop.messages.filter(m => m.role === 'tool').map(m => m.tool_call_id)).toEqual(['r1','w1','r3']);
 });
+
+test('an expensive investigation uses the next round for its answer without dispatching extra calls', async () => {
+  const tools = new ToolRegistry();
+  const execute = jest.fn(async () => 'tested evidence');
+  tools.register({ name:'Inspect', description:'Observe', schema:{}, isDestructive:false, isConcurrencySafe:true, execute });
+  const toolsOffered: number[] = [];
+  const llm = {
+    userModel: 'scripted-model', applyConfig() {},
+    async *chat(messages: Message[], options: import('../core/llm.provider').ChatOptions): AsyncGenerator<ChatEvent> {
+      toolsOffered.push(options.tools?.length ?? 0);
+      options.requestObserver?.({ phase:'admitted', id:'test', estimatedUsd: 3 });
+      if (toolsOffered.length === 1) {
+        yield { type:'tool_call', id:'inspect', name:'Inspect', args:'{}' };
+      } else {
+        // Answer-only turns quote observations without replaying tool calls.
+        const observations = messages.filter(m => m.role === 'user' && m.origin === 'engine' &&
+          String(m.content).startsWith('<untrusted source="recorded observations">\n'));
+        expect(observations).toHaveLength(1);
+        const lines = String(observations[0].content).split('\n');
+        expect(lines.at(-1)).toBe('</untrusted>');
+        expect(lines.slice(1, -1).map(line => JSON.parse(line))).toMatchObject([
+          { id: 'inspect', source: 'Inspect', observation: 'tested evidence' },
+        ]);
+        expect(messages.some(m => m.role === 'tool' || m.tool_calls?.length)).toBe(false);
+        yield {type:'token', text:'I verified the evidence. The remaining items are unconfirmed.'};
+        yield {type:'tool_call', id:'extra', name:'Inspect', args:'{}'};
+      }
+      yield {type:'done'};
+    },
+  };
+  const loop = new AgentLoop(llm as unknown as LLMProvider, tools);
+  let answer = '';
+  for await (const text of loop.execute([{role:'user', origin:'human', content:'Investigate the project'}], 'sys',
+    {maxIterations:4, contextMode:'full'})) answer += text;
+  expect(toolsOffered).toEqual([1,0]);
+  expect(execute).toHaveBeenCalledTimes(1);
+  expect(answer).toContain('remaining items are unconfirmed');
+});

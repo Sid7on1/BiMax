@@ -50,6 +50,9 @@ export class FileSystemVeto {
       throw new GovernorVetoError('Path outside workspace boundary.');
     }
 
+    if (normalized.toLowerCase().endsWith('/.breakglass/policy.json'))
+      throw new GovernorVetoError('Security policy must be edited outside the agent.');
+
     // 2. Cannot touch forbidden system paths
     for (const forbidden of SafetyPolicy.forbiddenPaths) {
       if (underForbiddenPath(normalized, forbidden)) {

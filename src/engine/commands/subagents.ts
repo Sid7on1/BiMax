@@ -50,9 +50,14 @@ globalCommandRegistry.register({
     }
 
     if ((args[0] || '').toLowerCase() === 'resume') {
-      const recoverable = ckpt.crashedAgents();
+      const { workerLimit } = await import('../../tools/implementations/spawn.tool');
+      const limit = workerLimit();
+      if (!limit) return { type: 'message', level: 'info', content: 'Sub-agents are off. Interrupted assignments were preserved.' };
+      const recoverable = ckpt.crashedAgents().filter(a=>!a.interruption?.reason);
       if (recoverable.length === 0) {
-        return { type: 'message', level: 'info', content: 'No crashed sub-agents to resume.' };
+        return { type: 'message', level: 'info', content: ckpt.crashedAgents().length
+          ? 'Interrupted work requires review. Open /subagents to inspect the retained files. No worker restarted.'
+          : 'No crashed sub-agents to resume.' };
       }
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { globalSubAgentManager } = require('../../core/subagent.manager') as typeof import('../../core/subagent.manager');
@@ -96,13 +101,21 @@ globalCommandRegistry.register({
         }
       }
 
+      // Lowering the limit must not consume a checkpoint we can only partly restore.
+      if (recoverable.length + globalSubAgentManager.activeCount() > limit) {
+        return { type: 'message', level: 'info', content: `Recovery needs ${recoverable.length} free worker slots. The checkpoint is still saved.` };
+      }
+
       // Consume the dead snapshot BEFORE registering replacement workers. Clearing it afterwards
       // would delete the brand-new checkpoint written by the first resumed agent.
-      const crashed = ckpt.consumeCrashedAgents();
+      let crashed;
+      try { crashed = ckpt.consumeCrashedAgents(); }
+      catch { return {type:'message',level:'error',content:'Recovery was already claimed or the checkout changed. Inspect the interrupted work.'}; }
       const lines = [`Respawning ${crashed.length} sub-agent(s) from the crashed session:`];
       for (const a of crashed) {
         const taskId = `subagent-${randomUUID()}`;
         const config = ckpt.resumeConfigFor(a);
+        config.workerLimit = Math.min(limit, config.workerLimit ?? limit);
         if (a.config.outcomeTaskId && outcomeManager) {
           try { outcomeManager.resumeAssignment(a.config.outcomeTaskId, a.claim.taskId, taskId); }
           catch (error: any) {
@@ -135,8 +148,13 @@ globalCommandRegistry.register({
     let out = renderSubagents(globalSubAgentBlackboard.all());
     const crashed = ckpt.crashedAgents();
     if (crashed.length > 0) {
-      out += `\n\n  ⚠ ${crashed.length} agent(s) from a CRASHED session are recoverable — \`/subagents resume\` respawns them:`;
-      for (const a of crashed) out += `\n     ◍ ${a.claim.agentType} · \`${a.claim.scope}\` · ${a.claim.prompt}`;
+      out += `\n\n  ⚠ ${crashed.length} interrupted worker(s) — review partial results before resuming:`;
+      for (const a of crashed) {
+        const e = a.interruption;
+        out += `\n     ◍ ${a.claim.agentType} · ${a.claim.scope} · ${e?.reason || 'Eligible for resume'}`;
+        if (e?.finding) out += `\n       Unverified progress: ${e.finding}`;
+        if (e?.manifest) out += `\n       ${a.config.recoveryWorktree?.path} · ${e.manifest.files.slice(0,8).map(f=>f.path).join(', ')}`;
+      }
     }
     return { type: 'message', level: 'info', content: out };
   },

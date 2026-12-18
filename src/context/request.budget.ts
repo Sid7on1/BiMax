@@ -37,6 +37,12 @@ export interface RequestRecord extends RequestPlan {
   wireBytes?: number;
   inputEstimate?: number;
   responseStatus?: number;
+  /** Only populated from the matching provider receipt. Omission means unknown. */
+  reportedInputTokens?: number;
+  reportedOutputTokens?: number;
+  cachedInputTokens?: number;
+  uncachedInputTokens?: number;
+  cacheCreationTokens?: number;
   /** What gave way to fit, in the order it happened. Empty when the request fitted as it was. */
   steps: string[];
   /** Evidence spans whose text was in the request (the residency ledger, record 47 §3.5). */

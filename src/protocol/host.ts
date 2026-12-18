@@ -3,7 +3,7 @@ import { EventEmitter } from 'events';
 import { randomUUID } from 'node:crypto';
 import { redactLedgerText } from '../core/execution.ledger';
 import {
-  Outbound, Inbound, ReplyMsg, MenuSelectMsg, CompletionItem, CatalogResultMsg, HostCapability, JsonValue, TurnToolScope, ControlsMsg,
+  Outbound, Inbound, RequestMsg, ReplyMsg, MenuSelectMsg, CompletionItem, CatalogResultMsg, HostCapability, JsonValue, TurnToolScope, ControlsMsg,
   FORWARDED_EVENTS, PROMPT_EVENT, DIFF_PROMPT_EVENT, INPUT_PROMPT_EVENT, HOST_CALL_EVENT,
   PROTOCOL_FEATURES, PROTOCOL_MAX_COMPATIBLE_MAJOR, PROTOCOL_MIN_COMPATIBLE_MAJOR,
   PROTOCOL_SEMVER, PROTOCOL_VERSION, sanitizeArgs,
@@ -63,6 +63,13 @@ export class ProtocolHost {
   private pendingKind = new Map<number, string>();
   private approvalActivity = new Map<number, { id: string; question: string; timestamp: Date }>();
   private nextRequestId = 1;
+  // The desktop has one approval card per thread. Give only the visible
+  // request a wire ID so a stale reply cannot answer a queued request.
+  private waiting: Array<{ show: () => void; cancel: () => void }> = [];
+
+  private nextPrompt(): void {
+    if (!this.pending.size) this.waiting.shift()?.show();
+  }
 
   /** Announce a request's resolution to in-process observers (ReviewManager). Never for inputs. */
   private announceResolved(id: number, value: string, interrupted?: boolean): void {
@@ -120,42 +127,51 @@ export class ProtocolHost {
       try { emitter.emit('request_pending', { id, kind, question, isAsk: !!isAsk }); } catch { /* observers must never break the wire */ }
     };
 
-    // veto_prompt(question, options, resolve, isAsk?) — the one event carrying a callback.
-    // `body`: an approval card's detail (tools/thread.changes.ts approvalCard) — every affected item, whether it
-    // can be undone, and the command itself.
-    const promptFn = (question: string, options: string[], resolve: (a: string) => void, isAsk?: boolean, isMultiSelect?: boolean, body?: string, canResumeAutomatically?: () => boolean) => {
-      const id = this.nextRequestId++;
-      this.pending.set(id, resolve);
-      if (typeof canResumeAutomatically === 'function' && !isAsk && !isMultiSelect) this.automatic.set(id, canResumeAutomatically);
-      announcePending(id, 'prompt', question, isAsk);
-      this.write({ t: 'request', id, kind: 'prompt', question, options: options || [], isAsk: !!isAsk, isMulti: !!isMultiSelect, ...(body ? { body } : {}) });
+    const enqueue = (request: Omit<RequestMsg, 't' | 'id'>,
+      resolve: (value: string) => void, automatic?: () => boolean, lifetime?: AbortSignal) => {
+      let id: number | undefined;
+      const finish = (value: string) => {
+        lifetime?.removeEventListener('abort', withdraw);
+        resolve(value);
+      };
+      const item = {
+        cancel: () => finish(''),
+        show: () => {
+          id = this.nextRequestId++;
+          this.pending.set(id, finish);
+          if (automatic && !request.isAsk && !request.isMulti) this.automatic.set(id, automatic);
+          announcePending(id, request.kind, request.question, request.isAsk);
+          this.write({ t: 'request', id, ...request });
+        },
+      };
+      const withdraw = () => {
+        if (id === undefined) {
+          this.waiting = this.waiting.filter(other => other !== item);
+        } else if (this.pending.delete(id)) {
+          this.announceResolved(id, '', true);
+          this.write({ t: 'event', name: 'request_closed', args: [{ id }] });
+        } else return;
+        item.cancel();
+        this.nextPrompt();
+      };
+      if (lifetime?.aborted) { item.cancel(); return; }
+      lifetime?.addEventListener('abort', withdraw, { once: true });
+      this.waiting.push(item);
+      this.nextPrompt();
     };
-    emitter.on(PROMPT_EVENT, promptFn);
-    this.listeners.push({ event: PROMPT_EVENT, fn: promptFn });
-
-    // diff_prompt(summary, diff, resolve) — the inline diff-approval gate. Same request/reply
-    // mechanism as veto_prompt, but carries the diff body for the front-end to render.
-    const diffFn = (summary: string, diff: string, resolve: (a: string) => void) => {
-      const id = this.nextRequestId++;
-      this.pending.set(id, resolve);
-      announcePending(id, 'diff', summary);
-      this.write({ t: 'request', id, kind: 'diff', question: summary, options: ['Approve', 'Reject'], body: diff });
-    };
-    emitter.on(DIFF_PROMPT_EVENT, diffFn);
-    this.listeners.push({ event: DIFF_PROMPT_EVENT, fn: diffFn });
-
-    // input_prompt(title, resolve, opts?) — a free-form text prompt (e.g. /keys asking for an API
-    // key). `opts.masked` rides the wire so the front-end masks secrets BY CONTRACT — not by
-    // guessing from the question's wording. Announced with kind 'input' so review observers can
-    // ignore it; input replies are never re-announced (they can carry secrets).
-    const inputFn = (title: string, resolve: (a: string) => void, opts?: { masked?: boolean }) => {
-      const id = this.nextRequestId++;
-      this.pending.set(id, resolve);
-      announcePending(id, 'input', title);
-      this.write({ t: 'request', id, kind: 'input', question: title, options: [], masked: !!opts?.masked });
-    };
-    emitter.on(INPUT_PROMPT_EVENT, inputFn);
-    this.listeners.push({ event: INPUT_PROMPT_EVENT, fn: inputFn });
+    const promptFn = (question: string, options: string[], resolve: (a: string) => void, isAsk?: boolean, isMultiSelect?: boolean, body?: string, canResumeAutomatically?: () => boolean) =>
+      enqueue({ kind: 'prompt', question, options: options || [], isAsk: !!isAsk, isMulti: !!isMultiSelect, ...(body ? { body } : {}) }, resolve, canResumeAutomatically);
+    const workerFn = (question: string, body: string, resolve: (a: string) => void, lifetime: AbortSignal) =>
+      enqueue({ kind: 'prompt', question, body, options: ['Allow', 'Deny'], isAsk: false, isMulti: false }, resolve, undefined, lifetime);
+    const diffFn = (summary: string, diff: string, resolve: (a: string) => void) =>
+      enqueue({ kind: 'diff', question: summary, options: ['Approve', 'Reject'], body: diff }, resolve);
+    const inputFn = (title: string, resolve: (a: string) => void, opts?: { masked?: boolean }) =>
+      enqueue({ kind: 'input', question: title, options: [], masked: !!opts?.masked }, resolve);
+    for (const [event, fn] of [[PROMPT_EVENT, promptFn], ['worker_approval', workerFn],
+      [DIFF_PROMPT_EVENT, diffFn], [INPUT_PROMPT_EVENT, inputFn]] as const) {
+      emitter.on(event, fn);
+      this.listeners.push({ event, fn });
+    }
 
     // Compatibility tombstone: retired calls fail immediately and never reach the app.
     const hostCallFn = (capability: HostCapability, op: string, args: JsonValue, resolve: (r: HostCallResult) => void) => {
@@ -190,7 +206,7 @@ export class ProtocolHost {
       case 'reply': {
         const { id, value } = msg as ReplyMsg;
         const resolve = this.pending.get(id);
-        if (resolve) { this.pending.delete(id); this.announceResolved(id, value); resolve(value); }
+        if (resolve) { this.pending.delete(id); this.announceResolved(id, value); resolve(value); this.nextPrompt(); }
         return; // a reply with no pending id is a late/duplicate answer — drop it
       }
       case 'host_result': {
@@ -244,11 +260,11 @@ export class ProtocolHost {
       case 'controls': {
         const mode = ['general', 'explore', 'sketch', 'code', 'beast'].includes(String(msg.mode)) ? msg.mode : undefined;
         const tier = ['auto', 'lite', 'heavy'].includes(String(msg.tier)) ? msg.tier : undefined;
-        const autonomy = ['ask', 'auto', 'plan', 'full'].includes(String(msg.autonomy)) ? msg.autonomy : undefined;
+        const autonomy = ['ask', 'auto', 'turbo', 'plan', 'full'].includes(String(msg.autonomy)) ? msg.autonomy : undefined;
         if (!mode && !tier && !autonomy) return;
         const applied = this.handlers.onControls?.({ mode, tier, autonomy });
         const id = msg.reconsiderId;
-        if (autonomy === 'auto' && typeof id === 'number' && this.automatic.has(id)) {
+        if ((autonomy === 'auto' || autonomy === 'turbo') && typeof id === 'number' && this.automatic.has(id)) {
           void Promise.resolve(applied).then(() => {
             const resolve = this.pending.get(id);
             if (!resolve || !this.automatic.get(id)?.()) return;
@@ -256,6 +272,7 @@ export class ProtocolHost {
             this.announceResolved(id, 'Allow automatically');
             this.write({ t: 'event', name: 'request_closed', args: [{ id }] });
             resolve('Recheck');
+            this.nextPrompt();
           }, () => { /* If the mode change failed, keep the original card. */ });
         }
         return;
@@ -322,6 +339,9 @@ export class ProtocolHost {
    * "Approve" must not reach it (record 49); a reply that arrives afterwards finds nothing pending and is ignored.
    */
   private cancelPending(): void {
+    for (const item of this.waiting.splice(0)) {
+      try { item.cancel(); } catch { /* continue cancelling */ }
+    }
     const pending = [...this.pending.entries()];
     this.pending.clear();
     for (const [id, resolve] of pending) {
@@ -331,7 +351,7 @@ export class ProtocolHost {
   }
 
   /** Number of approval requests still awaiting an answer (for diagnostics / tests). */
-  pendingCount(): number { return this.pending.size; }
+  pendingCount(): number { return this.pending.size + this.waiting.length; }
 
   /** Remove all listeners. Any unanswered prompts are resolved empty so the engine doesn't hang. */
   detach(): void {
@@ -340,13 +360,9 @@ export class ProtocolHost {
     }
     // Announce interruption BEFORE dropping the emitter so review observers record that these
     // approvals were never answered (front-end gone / shutdown) — not silently approved or denied.
-    for (const id of this.pending.keys()) this.announceResolved(id, '', true);
+    this.cancelPending();
     this.listeners = [];
     this.emitter = null;
-    for (const resolve of this.pending.values()) {
-      try { resolve(''); } catch { /* ignore */ }
-    }
-    this.pending.clear();
     this.pendingKind.clear();
     this.approvalActivity.clear();
   }

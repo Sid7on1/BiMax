@@ -1,7 +1,9 @@
+import { groupProblem, readPaths, toolProblem } from '../protocol';
 import type {} from '../global';
+import { StreamPlayout, visibleStreamEnd } from '../stream.playout';
 import {ConversationMessage} from './ConversationMessage';
 import { ThinkingIndicator } from './ThinkingIndicator';
-import React, { createContext, memo, useCallback, useContext, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { createContext, memo, useCallback, useContext, useLayoutEffect, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Virtuoso } from 'react-virtuoso';
 import {
   Loader, CircleCheck, CircleX, CircleAlert, CircleStop, ChevronRight, Pencil, SearchCode, ArrowDown,
@@ -10,7 +12,7 @@ import {
 import { isVisibleTranscriptItem, transcriptItemKey, type TranscriptItem } from '../engine.state';
 import { EngineStore } from '../engine.store';
 import { useEngineDomain } from '../useEngineDomain';
-import { MessageEntry, ToolCallEntry } from '../protocol';
+import { MessageEntry, ToolCallEntry, type SubAgentClaim } from '../protocol';
 import { Markdown } from '../markdown';
 import { copyText } from '../copy.text';
 import { Dashboard } from './Dashboards';
@@ -18,7 +20,7 @@ import { cn } from '../lib/cn';
 import type { RunSummary } from '../run.summary.model';
 import { toolDisplayName, computerUseActivity } from '../tool.display';
 import type { ThreadHistoryView } from '../../../shared/threads';
-import { providerAccessMessage, readPaths, toolProblem } from '../../../../../src/protocol/protocol';
+import { providerAccessMessage } from '../../../../../src/protocol/protocol';
 import { Button } from './ui/button';
 import { prefersReducedMotion } from './ui/motion';
 
@@ -207,48 +209,132 @@ function toolSubject(call: ToolCallEntry): string {
 
 const TranscriptEngine = createContext<EngineStore | null>(null);
 
-const LONG_STREAM_CHARACTERS = 8192;
-const OPENING_BURST = 96;
-const OPENING_FRAME = 32;
+// A final message replaces the live footer in the same commit. Carry only
+// its painted position across that handoff, scoped to this transcript.
+type Cursor = { id: string; end: number; at: number };
+const Playback = createContext<{
+  cursor: React.MutableRefObject<Cursor | undefined>;
+  answer: React.ReactElement | null;
+} | null>(null);
 
-const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-function visibleStreamEnd(text: string, end: number): number {
-  if (end >= text.length) return text.length;
-  // ASCII boundaries need no segmentation. Avoid splitting emoji, marks or joined scripts.
-  if (text.charCodeAt(end) < 128 && text.charCodeAt(end - 1) < 128) return end;
-  const part = graphemes.segment(text).containing(end - 1);
-  return part ? part.index + part.segment.length : end;
-}
+const LiveResponse = memo(function LiveResponse({ text, id, reveal }: { text: string; id?: string; reveal?: boolean }): React.ReactElement {
+  const cursor = useContext(Playback)?.cursor;
+  const [clock] = useState(() => new StreamPlayout());
+  const [end, setEnd] = useState(0);
+  const immediate = reveal || prefersReducedMotion() || typeof requestAnimationFrame === 'undefined';
 
-const LiveResponse = memo(function LiveResponse({ text }: { text: string }): React.ReactElement {
-  if (/[\uD800-\uDBFF]$/.test(text)) text = text.slice(0, -1);
-  // Deltas are already coalesced once per frame. Only soften a large first
-  // packet. A second packet immediately takes over, with no typing backlog.
-  const [opening] = useState(text);
-  const reduced = prefersReducedMotion();
-  const [limit, setLimit] = useState(OPENING_FRAME);
-  const pacing = !reduced && text === opening && text.length >= OPENING_BURST
-    && text.length < LONG_STREAM_CHARACTERS && limit < text.length;
-  useEffect(() => {
-    if (!pacing) return undefined;
-    const frame = requestAnimationFrame(() => setLimit(n => n + Math.ceil(text.length / 3)));
+  useLayoutEffect(() => {
+    if (immediate || document.hidden) {
+      clock.flush(text.length);
+      setEnd(text.length);
+    } else clock.receive(text.length, performance.now());
+  }, [clock, text, immediate]);
+
+  // Never restart a scheduled frame when packets arrive faster than paint.
+  const pending = !immediate && end < text.length;
+  useLayoutEffect(() => {
+    if (!pending) return;
+    let frame: number;
+    const tick = () => {
+      setEnd(clock.visible(performance.now()));
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [pacing, limit, text.length]);
+  }, [pending, clock]);
 
-  // Let large Markdown parses yield to input and tool updates. Ordinary
-  // responses render in the same commit as the incoming coalesced delta.
-  const large = !reduced && text.length >= LONG_STREAM_CHARACTERS ? text : '';
-  const deferred = useDeferredValue(large);
-  const rendered = pacing ? text.slice(0, visibleStreamEnd(text, limit)) : (large && deferred) || text;
+  const shown = visibleStreamEnd(text, immediate ? text.length : end);
+  useLayoutEffect(() => {
+    if (cursor) cursor.current = id && !immediate ? { id, end: shown, at: performance.now() } : undefined;
+  }, [cursor, id, shown, immediate]);
+  const rendered = text.slice(0, shown);
   return useMemo(() => <ConversationMessage id="live-response" role="assistant" content={rendered} streaming />, [rendered]);
 });
+
+// Drain a short tail only for the *matching* finished answer. Commentary,
+// interruption, actions, history and thread changes never wait on playback.
+function FinishedResponse(props: React.ComponentProps<typeof ConversationMessage>) {
+  const cursor = useContext(Playback)?.cursor;
+  const [tail] = useState(() => {
+    const last = cursor?.current;
+    if (!last || last.id !== props.id || last.end >= props.content.length || prefersReducedMotion()
+      || document.hidden || performance.now() - last.at > 1500) return;
+    return { from: last.end, start: performance.now(), ms: Math.min(600, 80 + (props.content.length - last.end) * 4) };
+  });
+  const [end, setEnd] = useState(tail?.from ?? props.content.length);
+  useLayoutEffect(() => {
+    if (cursor?.current?.id === props.id) cursor.current = undefined;
+    if (!tail) return;
+    let frame: number;
+    const tick = () => {
+      const t = Math.min(1, (performance.now() - tail.start) / tail.ms);
+      setEnd(tail.from + Math.ceil((props.content.length - tail.from) * t));
+      if (t < 1) frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [cursor, tail, props.id, props.content.length]);
+  if (!tail || end >= props.content.length) return <ConversationMessage {...props} />;
+  return <ConversationMessage {...props} content={props.content.slice(0, visibleStreamEnd(props.content, end))} streaming actions={undefined} />;
+}
+
+// Keep worker activity out of the assistant's text and model history. Use
+// only the scope and the latest public tool label, never the worker prompt.
+export function workerActivity(agents: readonly SubAgentClaim[], items: readonly TranscriptItem[]) {
+  const active = agents.filter(agent => agent.status === 'running' && agent.taskId);
+  if (!active.length) return [];
+  const latest = new Map<string, ToolCallEntry>();
+  const pending = new Set(active.map(agent => agent.taskId));
+  for (let i = items.length - 1; i >= 0 && pending.size; i--) {
+    const item = items[i];
+    if (item.kind === 'tool' && item.call.parentId && pending.delete(item.call.parentId))
+      latest.set(item.call.parentId, item.call);
+  }
+  return active.map(agent => {
+    const call = latest.get(agent.taskId);
+    const file = call && readPaths(call)[0]?.split(/[/\\]/).pop();
+    const action = agent.queued ? 'Waiting for a slot' : !call ? 'Starting' : call.status === 'error' ? 'Last call failed'
+      : file ? (call.status === 'running' ? 'Reading' : 'Read')
+      : call.toolName === 'BashTool' ? (call.status === 'running' ? 'Running a command' : 'Ran a command')
+      : (call.status === 'running' ? 'Using ' : 'Used ') + toolDisplayName(call.toolName);
+    const scope = agent.scope === '(unscoped)' ? agent.agentType : agent.scope;
+    return { id: agent.taskId, scope: scope.length > 320 ? scope.slice(0, 319) + '…' : scope, action: file ? action + ' ' + file : action,
+      count: agent.toolCalls, progress: agent.progress };
+  });
+}
+
+const WorkerActivity = memo(function WorkerActivity({ store }: { store: EngineStore }) {
+  const { subagents } = useEngineDomain(store.domains.task);
+  const { items } = useEngineDomain(store.domains.transcript);
+  const workers = useMemo(() => workerActivity(subagents, items), [subagents, items]);
+  return <WorkerActivityList workers={workers} />;
+});
+
+export function WorkerActivityList({ workers }: { workers: ReturnType<typeof workerActivity> }) {
+  if (!workers.length) return null;
+  return <div className="reading-column mx-auto mb-1" role="list" aria-label="Active sub-agents">
+    {workers.map(({ id, scope, action, count, progress }) => (
+      <div key={id} role="listitem" className="text-[12px] text-dim">
+        <div className="flex min-h-7 items-center gap-2">
+          <span className="shrink-0 text-moss">Sub-agent</span>
+          <span className="max-w-[40%] truncate text-ink" title={scope}>{scope}</span>
+          <span className="min-w-0 truncate" title={action}>{action}</span>
+          <span className="shrink-0 tabular-nums">· {count} {count === 1 ? 'call' : 'calls'}</span>
+        </div>
+        {progress && <p className="mb-1 break-words text-[13px] text-ink">{progress}</p>}
+      </div>
+    ))}
+  </div>;
+}
 
 // Stable component identity: text updates must not remount the footer or virtualized rows.
 function StreamFooter(): React.ReactElement {
   const store = useContext(TranscriptEngine);
   if (!store) throw new Error('Transcript engine is missing');
-  const { streaming, streamItemId, thinking, busy, status } = useEngineDomain(store.domains.stream);
-  return (
+  const answer = useContext(Playback)?.answer;
+  const { streaming, streamItemId, revealNow, thinking, busy, status } = useEngineDomain(store.domains.stream);
+  return (<>
+    {answer}
     <div
       data-stream-footer={streaming ? 'streaming' : busy ? 'busy' : 'idle'}
       className={busy && !streaming ? 'chat-row chat-progress chat-progress-tip' : 'chat-row'}>
@@ -257,10 +343,11 @@ function StreamFooter(): React.ReactElement {
           because a looping model rendered its token loop ("ellsellsells…") straight into the transcript;
           ThinkingIndicator keeps the stream visible and hides it only once it has degenerated, which is
           the case that motivated hiding it. */}
+      {busy && !streaming && <WorkerActivity store={store} />}
       {busy && !streaming && <ThinkingIndicator thinking={thinking} status={status} />}
-      {streaming && <LiveResponse key={streamItemId} text={streaming} />}
+      {streaming && <LiveResponse key={streamItemId} id={streamItemId} reveal={revealNow} text={streaming} />}
     </div>
-  );
+  </>);
 }
 
 interface HistoryHeader {
@@ -324,6 +411,7 @@ export function Transcript({
   onProviders?: () => void;
   onModels?: () => void;
 }): React.ReactElement {
+  const playback = useRef<Cursor | undefined>(undefined);
   const [pages, setPages] = useState<TranscriptItem[][]>([]);
   const [before, setBefore] = useState(history?.before ?? 0);
   const [loading, setLoading] = useState(false);
@@ -372,6 +460,14 @@ export function Transcript({
     () => (summary ? [...older, ...recent, { kind: 'summary', key: summary.key, summary }] : [...older, ...recent]),
     [older, recent, summary],
   );
+  // Keep the last answer in the measured footer until the next message.
+  // Otherwise the footer vanishes a frame before the virtual list mounts
+  // the final row, flashing a blank viewport on a tall reply.
+  const last = rows.at(-1);
+  const final = last?.kind === 'msg' && last.item.msg.segment === 'response' ? last : null;
+  const virtualRows = useMemo(() => final ? rows.slice(0, -1) : rows, [final, rows]);
+  const answer = final ? <RowView key={final.key} row={final} onMenuSelect={onMenuSelect}
+    onProviders={onProviders} onModels={onModels} /> : null;
   const viewport = useRef<HTMLDivElement>(null);
   const [opening, setOpening] = useState(Boolean(history?.before));
   const [atBottom, setAtBottom] = useState(true);
@@ -552,6 +648,7 @@ export function Transcript({
 
   return (
     <TranscriptEngine.Provider value={store}>
+      <Playback.Provider value={{ cursor: playback, answer }}>
       <section data-chat-transcript aria-label="Chat transcript" className="chat-transcript">
         <div ref={viewport} className="chat-scroll-region"
           onWheel={event => {
@@ -568,7 +665,7 @@ export function Transcript({
           }}>
           <Virtuoso
             skipAnimationFrameInResizeObserver
-            data={rows}
+            data={virtualRows}
             firstItemIndex={FIRST_TRANSCRIPT_INDEX - older.length}
             startReached={before && !error ? loadOlder : undefined}
             context={{ paged: !!history?.before, more: before > 0, loading, error, load: loadOlder }}
@@ -578,7 +675,7 @@ export function Transcript({
             tabIndex={0}
             // This includes the footer as it grows and the final row replacing it.
             totalListHeightChanged={scheduleFollow}
-            initialTopMostItemIndex={{ index: Math.max(rows.length - 1, 0), align: 'end' }}
+            initialTopMostItemIndex={{ index: Math.max(virtualRows.length - 1, 0), align: 'end' }}
             style={{ overflowAnchor: 'none' }}
             className={cn('h-full overscroll-contain', preview.length > 0 && 'opacity-0')}
             itemContent={(_, row) => <RowView row={row} onMenuSelect={onMenuSelect} onReview={onReview} onProviders={onProviders} onModels={onModels} />}
@@ -597,6 +694,7 @@ export function Transcript({
           )}
         </div>
       </section>
+      </Playback.Provider>
     </TranscriptEngine.Provider>
   );
 }
@@ -666,7 +764,8 @@ function Message({
       </div>
     );
   }
-  const reply = <ConversationMessage key={threadId} id={msg.id} role={msg.role} content={msg.content} reasoning={thought}
+  const Reply = msg.segment === 'response' ? FinishedResponse : ConversationMessage;
+  const reply = <Reply key={threadId} id={msg.id} role={msg.role} content={msg.content} reasoning={thought}
     loadReasoning={item.deferredThought && threadId ? () => window.bimax.threads.reasoning(threadId, msg.id) : undefined}
     thoughtMs={msg.thoughtMs} level={msg.level} actions={msg.role === 'system' || msg.segment === 'commentary' ? undefined : <MessageActions text={msg.content} id={msg.id} align={msg.role==='user'?'right':'left'} rate={msg.role!=='user'}/>}/>;
   return msg.segment === 'interrupted' ? <>
@@ -892,8 +991,7 @@ const ActivityGroup = memo(function ActivityGroup({ kindOf, entries }: { kindOf:
   const calls = entries.flatMap(item => item.kind === 'tool' ? [item.call] : []);
   const runningCount = calls.filter((c) => c.status === 'running').length;
   const running = runningCount > 0;
-  const failures = calls.filter(c => toolProblem(c));
-  const failed = failures.length;
+  const failed = groupProblem(calls);
   const background = calls.filter(c => c.commandRunning).length;
   const active = calls.find(c => c.status === 'running');
   const files = new Set(calls.flatMap(c => c.toolName === 'ReadFileTool' ? readPaths(c) : [fileOf(c.input)]).filter(Boolean));
@@ -930,8 +1028,10 @@ const ActivityGroup = memo(function ActivityGroup({ kindOf, entries }: { kindOf:
               : kindOf === 'edit' ? <Pencil size={12} className="text-moss" />
                 : kindOf === 'explore' ? <SearchCode size={12} /> : <CircleCheck size={12} />}
         </span>
+        {nested && <span className="shrink-0 text-moss">Sub-agent</span>}
         <span className="min-w-0 truncate" title={label}>{label}</span>
-        {failed > 0 && <span className="shrink-0 text-rust">{failed === 1 ? toolProblem(failures[0]) : failed + ' issues'}</span>}
+        {allSucceeded && calls.some(c => c.recovered) && <span className="shrink-0 text-moss">Passed on retry</span>}
+        {failed && <span className="shrink-0 text-rust">{failed}</span>}
         {background > 0 && <span className="shrink-0 text-amber">{background} in background</span>}
         {running && <span className="shrink-0 text-amber">{runningCount} running</span>}
         <ChevronRight size={12} className={cn('shrink-0 text-faint transition-transform', open && 'rotate-90')} />
@@ -1004,7 +1104,7 @@ function MenuCard({
 export function ToolCard({ call, inGroup, initialOpen = false }: { call: ToolCallEntry; inGroup?: boolean; initialOpen?: boolean }): React.ReactElement {
   const [open, setOpen] = useState(initialOpen);
   const issue = toolProblem(call);
-  const visualStatus = issue ? 'error' : call.commandRunning ? 'background' : call.status;
+  const visualStatus = call.recovered ? 'success' : issue ? 'error' : call.commandRunning ? 'background' : call.status;
   const settled = useJustFinished(visualStatus === 'running');
   const icon =
     visualStatus === 'running' ? <Loader size={13} className="animate-spin text-amber" />
@@ -1015,7 +1115,7 @@ export function ToolCard({ call, inGroup, initialOpen = false }: { call: ToolCal
     ? Math.max(0, (new Date(call.endTime).getTime() - new Date(call.startTime).getTime()) / 1000)
     : null;
   const subject = toolSubject(call);
-  const label = issue ? `${toolDisplayName(call.toolName)} · ${issue}`
+  const label = call.recovered ? issue + ' · Passed on retry' : issue ? `${toolDisplayName(call.toolName)} · ${issue}`
     : call.commandRunning ? 'Background' : call.status === 'success' ? toolVerb(call.toolName) : toolDisplayName(call.toolName);
   return (
     <div className={cn(inGroup && 'mb-1.5', !inGroup && 'reading-column mx-auto', !inGroup && call.parentId && 'pl-[22px]')}>
@@ -1030,7 +1130,7 @@ export function ToolCard({ call, inGroup, initialOpen = false }: { call: ToolCal
       >
         <span className={cn('inline-flex shrink-0', settled && 'status-settle')}>{icon}</span>
         <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-          <span className={cn('max-w-[65%] truncate', issue ? 'text-rust' : 'text-dim')}>{label}</span>
+          <span className={cn('max-w-[65%] truncate', issue && !call.recovered ? 'text-rust' : 'text-dim')}>{label}</span>
           {subject ? <span title={subject} className="min-w-0 truncate font-mono text-[11px] text-ink/85">{subject}</span> : null}
         </span>
         {call.agentLabel ? (

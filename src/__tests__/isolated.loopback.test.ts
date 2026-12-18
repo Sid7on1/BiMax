@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createServer } from 'node:net';
 import { prepareTestLoopback } from '../sandbox/test.loopback';
 import { sandboxArgv, floorChildEnv } from '../sandbox/exec.sandbox';
 import { createBashTool } from '../tools/implementations/bash.tool';
-import type { IGovernor } from '../core/interfaces';
+import { OFFLINE_CHECK, type IGovernor } from '../core/interfaces';
 
 const mac = process.platform === 'darwin' ? test : test.skip;
 const env = process.env;
@@ -20,6 +20,43 @@ beforeEach(() => {
   process.env = { ...env, BIMAX_THREAD_ROOT: cwd, BIMAX_ISOLATED_PROJECT: '1' };
 });
 afterEach(() => { process.env = env; rmSync(owner, { recursive: true, force: true }); });
+
+test('check disposal uses the physical filesystem for Electron archives and leaves external links alone', async () => {
+  const { prepareCheckWorkspace } = await import('../sandbox/check.workspace');
+  const workspace = await prepareCheckWorkspace(cwd);
+  const outside = path.join(owner, 'scratch', 'keep');
+  writeFileSync(outside, 'preserve');
+  const modules = path.join(workspace.work, 'node_modules', 'electron', 'dist');
+  mkdirSync(modules, { recursive: true });
+  writeFileSync(path.join(modules, 'default_app.asar'), 'archive');
+  symlinkSync(outside, path.join(modules, 'link'));
+  const physicalRemove = jest.fn((await import('node:fs/promises')).rm);
+  const builtin = process.getBuiltinModule;
+  const lookup = jest.spyOn(process, 'getBuiltinModule').mockImplementation(id =>
+    id === 'original-fs' ? { promises: { rm: physicalRemove } } : builtin(id));
+  try {
+    await workspace.dispose();
+    expect(physicalRemove).toHaveBeenCalledWith(workspace.dir, expect.objectContaining({ recursive: true }));
+    expect(existsSync(workspace.dir)).toBe(false);
+    expect(existsSync(outside)).toBe(true);
+  } finally {
+    lookup.mockRestore();
+    if (existsSync(workspace.dir)) await workspace.dispose();
+  }
+});
+
+mac.each([true, false])('a refused snapshot reports no launch or exit (background %s)', async background => {
+  symlinkSync(path.join(owner, 'scratch'), path.join(cwd, 'unsafe'));
+  const reportToolNotRun = jest.fn();
+  const reportOutcome = jest.fn();
+  const bash = createBashTool({
+    approveTaskExecution: async (_type: string, payload: { [OFFLINE_CHECK]: () => void }) => payload[OFFLINE_CHECK](),
+  } as unknown as IGovernor);
+  await expect(bash.execute({ command: 'npm run check 2>&1 | tail -80', background },
+    { cwd, reportToolNotRun, reportOutcome })).rejects.toThrow('No check ran');
+  expect(reportToolNotRun).toHaveBeenCalledTimes(1);
+  expect(reportOutcome).not.toHaveBeenCalled();
+});
 
 mac('a Node HTTP test can stream to itself without access to host listeners, wildcard binds or writes outside the sandbox', async () => {
   const host = createServer(c => c.destroy());
@@ -159,4 +196,18 @@ mac('native test listeners advertise private ports and retain the disposable che
   } finally {
     await workspace.dispose();
   }
+}, 15000);
+
+mac('offline lint ignores other Bimax checkouts and preserves the source', async () => {
+  mkdirSync(path.join(cwd, '.bimax/worktrees/other'), { recursive: true });
+  writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({scripts:{lint:'node lint.cjs'}}));
+  writeFileSync(path.join(cwd, 'lint.cjs'), "const fs=require('fs');if(fs.existsSync('.bimax/worktrees/other'))process.exit(1);fs.writeFileSync('scratch','copy');console.log('lint finished')");
+  const bash = createBashTool({
+    approveTaskExecution: async (_type: string, payload: { [OFFLINE_CHECK]: () => void }) => payload[OFFLINE_CHECK](),
+  } as unknown as IGovernor);
+  const result = JSON.parse(await bash.execute({ command: 'npm run lint' }, { cwd }));
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout).toContain('lint finished');
+  expect(existsSync(path.join(cwd, 'scratch'))).toBe(false);
+  expect(existsSync(path.join(cwd, '.bimax/worktrees/other'))).toBe(true);
 }, 15000);

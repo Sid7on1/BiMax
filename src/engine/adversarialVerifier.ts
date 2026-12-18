@@ -51,7 +51,8 @@ Instructions:
 export async function runAdversarialVerifier(
   originalPrompt: string,
   executionLog: string,
-  llmAdapter: { chatCompletion: (msgs: any[], system: string, opts?: any) => Promise<string> }
+  llmAdapter: { chatCompletion: (msgs: any[], system: string, opts?: any) => Promise<string> },
+  signal?: AbortSignal,
 ): Promise<string | null> {
   if (!enabled || !looksLikeCodeWork(executionLog)) return null;
 
@@ -67,9 +68,10 @@ export async function runAdversarialVerifier(
         content: `User's original request:\n${originalPrompt}\n\n--- Agent's work (self-critic already approved) ---\n${logSlice}`,
       }],
       REDTEAM_SYSTEM,
-      { lite: false } // use the full model — adversarial pass needs depth
+      { lite: false, signal } // use the full model — adversarial pass needs depth
     );
 
+    signal?.throwIfAborted();
     const trimmed = result.trim();
     if (!trimmed || /^verified$/i.test(trimmed)) return null;
     // Log verification failures to genome so self-evolution can learn failure patterns

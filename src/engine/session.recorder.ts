@@ -68,6 +68,7 @@ export class SessionRecorder {
       status: call.status,
       outcome: call.outcome,
       verificationProblem: call.verificationProblem,
+      recoveredActivityIds: call.recoveredActivityIds,
       exitCode: call.exitCode,
       commandRunning: call.commandRunning,
       startTime: call.startTime,

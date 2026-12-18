@@ -88,6 +88,17 @@ describe('SessionRecorder lifecycle', () => {
     expect(meta.messageCount).toBe(2); // chat turns only, not tools/system
   });
 
+  it('keeps a failed attempt and its explicit retry link across a saved session', () => {
+    const recorder = new SessionRecorder();
+    recorder.onMessage(msg('user', 'Run the project check'));
+    const check = tool('BashTool', JSON.stringify({ command: 'npm test' }), 'result');
+    recorder.onToolResult({ ...check, activityId: 'before', exitCode: 0, verificationProblem: 'failed' });
+    recorder.onToolResult({ ...check, activityId: 'after', exitCode: 0, recoveredActivityIds: ['before'] });
+    const lines = readLines(recorder.currentId() + '.jsonl');
+    expect(lines[1]).toMatchObject({ activityId: 'before', exitCode: 0, verificationProblem: 'failed' });
+    expect(lines[2]).toMatchObject({ activityId: 'after', recoveredActivityIds: ['before'] });
+  });
+
   it('caps persisted tool output so a noisy session cannot balloon the file', () => {
     const r = new SessionRecorder();
     r.onMessage(msg('user', 'hi'));

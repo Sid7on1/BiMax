@@ -20,6 +20,15 @@ export function toolProblem(call: ActivityResult): string | undefined {
   return undefined;
 }
 
+export function groupProblem(calls: readonly (ActivityResult & { recovered?: boolean })[]): string | undefined {
+  const problems = calls.filter(call => !call.recovered).map(toolProblem).filter(Boolean);
+  if (!problems.length) return undefined;
+  if (calls.length === 1) return problems[0];
+  const blocked = problems.filter(reason => reason === 'Blocked' || reason === 'Declined').length;
+  const failed = problems.length - blocked;
+  return [failed && failed + ' failed', blocked && blocked + ' not run'].filter(Boolean).join(' · ');
+}
+
 export function readPaths(call: ActivityResult): string[] {
   if (call.toolName !== 'ReadFileTool') return [];
   try {

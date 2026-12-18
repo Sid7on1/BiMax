@@ -1,0 +1,199 @@
+{
+  "date": "2026-12-18",
+  "scope": "Local macOS signatures, isolated temporary profiles and deterministic loopback replies. No live provider, Keychain or installed-app trial. The frozen tasks and search questions were used during development.",
+  "signed": {
+    "baseline": {
+      "cdhash": "7b4702337cb6f38fbc2b5298192e58b33043bcd1",
+      "engineSha256": "e2d0d0c45f9e94496fb13d445c1f31506935e049a665de15c1ce038515e04993",
+      "appAsarSha256": "e82e22e772b2286fae39adfbbe0510601359f529e0386de66ac5720193770f9d"
+    },
+    "candidate": {
+      "cdhash": "1d4618c6726c864cfe08414438c19d0cbb316181",
+      "engineSha256": "52df3c8382619a4b9fa7441d8603a87c83737b647c53b129944d711dc9b483f7",
+      "appAsarSha256": "6d0425da796b45ef7389a1d4c2d10578a2a2bf02d559197bc3eeea24a5d03ed2"
+    },
+    "before": {
+      "retrieval": {
+        "transport": "loopback",
+        "questionsHash": "f0c28e2122b23a6acd0973e912024a075e55fdc896296ed8b5e0ecdaed9b8630",
+        "top1": 23,
+        "top3": 38,
+        "top5": 43,
+        "duplicates": 0
+      },
+      "single": {
+        "count": 48,
+        "reads": 24,
+        "group": 1,
+        "ranges": false,
+        "seen": 24,
+        "returned": 10,
+        "unchanged": true,
+        "accepted": false
+      },
+      "pairs": {
+        "count": 48,
+        "reads": 23,
+        "group": 2,
+        "ranges": true,
+        "seen": 46,
+        "returned": 12,
+        "unchanged": true,
+        "accepted": false
+      },
+      "memory": {
+        "accepted": false,
+        "stoppedAt": "Unexpected project A marker during project B automatic recall"
+      }
+    },
+    "after": {
+      "retrieval": {
+        "transport": "loopback",
+        "questionsHash": "f0c28e2122b23a6acd0973e912024a075e55fdc896296ed8b5e0ecdaed9b8630",
+        "top1": 23,
+        "top3": 42,
+        "top5": 50,
+        "duplicates": 0
+      },
+      "single": {
+        "count": 48,
+        "reads": 48,
+        "group": 1,
+        "ranges": false,
+        "seen": 48,
+        "returned": 48,
+        "unchanged": true,
+        "accepted": true
+      },
+      "pairs": {
+        "count": 48,
+        "reads": 24,
+        "group": 2,
+        "ranges": true,
+        "seen": 48,
+        "returned": 48,
+        "unchanged": true,
+        "accepted": true
+      },
+      "memory": {
+        "transport": "loopback",
+        "workers": 10,
+        "recalls": 6,
+        "explicitQueries": 6,
+        "accepted": true
+      }
+    },
+    "repairs": {
+      "baselinePassed": 30,
+      "candidatePassed": 30,
+      "multiFileCases": 7,
+      "unchangedAcceptedPerBuild": 0,
+      "sameDiff": 30,
+      "matchingReceiptsPerBuild": 30,
+      "orderedDiffDigest": "0f37dde9bb776e1a71b6ab8d8d2ad1f59c9533b2f9a12e6278a5d1bcd8c4e600",
+      "method": "Replay generated trajectories in fresh projects through each engine. Require npm test receipt, exact expected changed paths and external check.cjs. Final interface rebuild kept the tested engine byte-identical."
+    },
+    "workerTrials": [
+      {
+        "interrupt": false,
+        "restartRefused": false,
+        "transport": "loopback",
+        "workerEdit": true,
+        "parentUntouched": true
+      },
+      {
+        "interrupt": true,
+        "restartRefused": true,
+        "transport": "loopback",
+        "workerEdit": true,
+        "parentUntouched": true
+      }
+    ],
+    "engineExchanges": 7,
+    "archiveTrial": {
+      "workerSha256": "18d6e997943c062f24c78bf6dda271ad4bf2acd590db9e9c34d54803b510e0fd",
+      "snapshots": 103,
+      "elapsedMs": 32,
+      "scoped": true,
+      "excludedToolAndThought": true,
+      "refusedSymlink": true,
+      "latestQueryOnly": true,
+      "removedAndRestored": true,
+      "reopened": true
+    },
+    "renderer": "Archive-matched renderer in headless Chrome with a fixture bridge. Verified Recents order after opening, stale-query suppression and Restore and open dispatch."
+  },
+  "source": {
+    "taskHash": "b1456f1edccf2bf5e70d4e4d20a50634746e33650039e62970773da6f9b165ca",
+    "matchedRepairDiffSha256": "d042938709fd962abe1779a3e1935102febb572b3dab4bf26520f1947cb1e3b0",
+    "context": {
+      "passed": 43,
+      "graded": 43,
+      "measured": 3,
+      "outcomes": "412ef1873c972fbbd88083a77450a69e60ad362f01c2d6b60b50aea1b863228a"
+    },
+    "syntheticHistory": {
+      "fixtureHash": "490ff40dd632da0111e0e65d490044240818cf8b3029dc0290337b07660acce7",
+      "controlPairs": 30,
+      "pairs": 30,
+      "timingVerdict": "no-change",
+      "jointPeakKiB": 280000,
+      "providerUsageCount": 0,
+      "cacheReadTokens": null,
+      "uncachedTokens": null,
+      "baseline": {
+        "accepted": 30,
+        "requests": 60,
+        "estimatedInput": 428517,
+        "bytes": 1339146,
+        "prefixBytes": 667878,
+        "secondRequestSuffixBytes": 3330,
+        "payloadMedianMs": 1.05,
+        "firstTextMedianMs": 8.61,
+        "pairP50Ms": 17.58,
+        "pairP95Ms": 22.4,
+        "peakRssDeltaBytes": 9404416
+      },
+      "candidate": {
+        "accepted": 30,
+        "requests": 60,
+        "estimatedInput": 314175,
+        "bytes": 1004442,
+        "prefixBytes": 500526,
+        "secondRequestSuffixBytes": 3330,
+        "payloadMedianMs": 1.08,
+        "firstTextMedianMs": 8.63,
+        "pairP50Ms": 17.57,
+        "pairP95Ms": 26.29,
+        "peakRssDeltaBytes": 4816896
+      },
+      "byGroup": [
+        {
+          "group": "unique",
+          "pairs": 10,
+          "before": 140148,
+          "after": 140148
+        },
+        {
+          "group": "occasional",
+          "pairs": 10,
+          "before": 141296,
+          "after": 114070
+        },
+        {
+          "group": "frequent",
+          "pairs": 10,
+          "before": 147073,
+          "after": 59957
+        }
+      ]
+    },
+    "suites": 174,
+    "passed": 2023,
+    "skipped": 1,
+    "finalFocusedRerun": {
+      "suites": 35,
+      "passed": 269
+    }
+  }
+}

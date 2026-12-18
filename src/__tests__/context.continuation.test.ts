@@ -13,7 +13,7 @@ import { readArchivedOutput } from '../context/output.archive';
 const keepsNothing = { async *chat() { yield { type: 'token', text: '## Goal\nContinue the task.' }; } } as any;
 const blocks = (messages: any[]) =>
   messages.filter((m) => m.role === 'system' && String(m.content).startsWith(CONTINUATION_PREFIX));
-const bashCall = (id: string, command: string) => ({
+const bashCall = (id: string, command: string): import('../core/llm.provider').Message => ({
   role: 'assistant', content: '',
   tool_calls: [{ id, type: 'function', function: { name: 'BashTool', arguments: JSON.stringify({ command }) } }],
 });
@@ -195,4 +195,38 @@ test('compaction retains nested failures and coverage limits even after tool tex
   expect(block).toContain('exit 0, failed or cancelled tests');
   expect(block).toContain('exit 0, files with unexercised code: 2');
   expect(block).toContain('exit 0, workspace revision unconfirmed');
+});
+
+test('keeps final constraints and distinct archives across a restart with identical quote ends', () => {
+  const state = new ContinuationState();
+  const originals: string[] = [];
+  const save = (text: string) => 'archive:' + String(originals.push(text)).padStart(32, '0');
+  const messages = ['alpha', 'beta'].map(name => ({
+    role: 'user' as const, content: 'Migrate the client. ' + 'log '.repeat(80) + name +
+      'log '.repeat(80) + ' Do not change the public API.',
+  }));
+  state.absorb(messages, save);
+  const carried = new ContinuationState();
+  expect(carried.adopt(state.render(save)!)).toBe(true);
+  const block = carried.render(save)!;
+  expect(carried.counts().instructions).toBe(2);
+  expect(block).toContain('Migrate the client.');
+  expect(block).toContain(' […] ');
+  expect(block).toContain('Do not change the public API.');
+  expect(originals).toEqual(messages.map(m => m.content));
+  expect(block.match(/whole message: archive:/g)).toHaveLength(2);
+});
+
+test('a failed check survives routine commands, but cannot outlive its clean retry', () => {
+  const state = new ContinuationState();
+  const run = (command: string, exitCode = 0) => state.absorb([
+    bashCall(command, command),
+    { role: 'tool', tool_call_id: command, content: '[drained]', commandResult: { exitCode } },
+  ], () => null);
+  run('check invoice', 1);
+  for (let i = 0; i < 9; i++) run('list ' + i);
+  expect(state.render(() => null)).toContain('exit 1');
+  run('check invoice');
+  expect(state.render(() => null)).not.toContain('exit 1');
+  expect(state.counts().commands).toBe(6);
 });

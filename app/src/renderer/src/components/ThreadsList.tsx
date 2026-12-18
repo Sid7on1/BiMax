@@ -32,13 +32,13 @@ export function ThreadsList(): React.ReactElement {
   const [error,setError] = useState('');
   const [binPending,setBinPending] = useState(false);
   const [query,setQuery] = useState('');
-  const [matches,setMatches] = useState<Set<string> | null>(null);
+  const [matches,setMatches] = useState<{ query: string; ids: Set<string> } | null>(null);
   const [renaming,setRenaming] = useState<{ id: string; title: string } | null>(null);
   const renamingRef = useRef(renaming);
   renamingRef.current = renaming;
   const [expanded,setExpanded] = useState(false);
   const [showArchived,setShowArchived] = useState(false);
-  const [archived,setArchived] = useState<ThreadSummary[]>([]);
+  const [archived,setArchived] = useState<ThreadSummary[] | null>(null);
   useEffect(() => {
     let live = true; let changed = false;
     const off = window.bimax.threads.onList(value => { changed = true; if (live) setData(value); });
@@ -47,28 +47,31 @@ export function ThreadsList(): React.ReactElement {
   },[]);
   // Projects opened from Recents run as threads too, but they are listed in Recents, not here.
   const quick = data.threads.filter(isQuickThread);
-  // Search runs in the main process, over each thread's name, folder and conversation (backlog N11).
+  // Recheck a stationary query after an input, rename or finished reply.
+  const liveKey = JSON.stringify(quick.map(t => [t.id, t.lastMessageAt, t.title, t.status]));
   useEffect(() => {
     if (!query.trim()) { setMatches(null); return undefined; }
     let live = true;
     const timer = setTimeout(() => {
-      void window.bimax.threads.search(query).then((ids: string[]) => { if (live) setMatches(new Set(ids)); });
+      void window.bimax.threads.search(query).then((ids: string[]) => { if (live) setMatches({ query, ids: new Set(ids) }); });
     }, 150);
     return () => { live = false; clearTimeout(timer); };
-  },[query, quick.length]);
+  },[query, liveKey]);
   const archivedCount = data.archivedCount ?? 0;
   useEffect(() => {
-    if (!showArchived) return undefined;
+    if (!showArchived || !archivedCount) return undefined;
     let live = true;
-    void window.bimax.threads.archived().then((list: ThreadSummary[]) => { if (live) setArchived(list); });
-    return () => { live = false; };
-  },[showArchived, archivedCount]);
+    setArchived(null);
+    const timer = setTimeout(() => {
+      void window.bimax.threads.archived(query).then((list: ThreadSummary[]) => { if (live) setArchived(list); });
+    }, query ? 150 : 0);
+    return () => { live = false; clearTimeout(timer); };
+  },[showArchived, archivedCount, query]);
   const active = data.threads.find(t => t.id === data.activeId);
-  const matching = matches ? quick.filter(t => matches.has(t.id)) : quick;
+  const searching = !!query.trim() && matches?.query !== query;
+  const matching = !query.trim() ? quick : quick.filter(t => matches?.query === query && matches.ids.has(t.id));
   // A search shows every match: the point of searching is to find the one past the fold.
   const { shown, hidden } = visibleThreads(matching, data.activeId, expanded || !!query.trim());
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  const archivedShown = archived.filter(t => words.every(w => `${t.title}\n${t.root}`.toLowerCase().includes(w)));
   const folderName = (root: string) => root.split('/').filter(Boolean).pop();
   async function action(run: () => Promise<unknown>) {
     try {
@@ -94,12 +97,13 @@ export function ThreadsList(): React.ReactElement {
   return <div className="space-y-px pb-1">
     {data.savingError && <p role="alert" className="px-2.5 py-2 text-[12px] text-rust">Conversation changes are not saved. {data.savingError}</p>}
     <ThreadRecoveryList entries={data.recovery ?? []} exportCopy={(id, archived, backup, changes) => window.bimax.threads.exportRecovery(id, archived, backup, changes)} />
-    {(quick.length > 5 || archivedCount > 0) && <label className="mx-1 mb-1 flex items-center gap-1.5 rounded-md bg-hover px-2 py-1 text-[11px] text-dim">
+    {(quick.length > 0 || archivedCount > 0) && <label className="mx-1 mb-1 flex items-center gap-1.5 rounded-md bg-hover px-2 py-1 text-[11px] text-dim">
       <Search size={11} className="shrink-0" aria-hidden/>
-      <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search threads" aria-label="Search threads" className="min-w-0 flex-1 bg-transparent text-ink outline-none"/>
+      <input maxLength={200} value={query} onChange={e => setQuery(e.target.value)} placeholder="Search threads" aria-label="Search threads" className="min-w-0 flex-1 bg-transparent text-ink outline-none"/>
     </label>}
     {quick.length === 0 && <p className="px-2.5 py-1.5 text-[12px] text-faint">No threads yet. Press {data.shortcut ?? '⌘2'} anywhere to start one.</p>}
-    {quick.length > 0 && matching.length === 0 && <p className="px-2.5 py-1.5 text-[12px] text-faint">No thread matches “{query.trim()}”.</p>}
+    {searching && <p role="status" className="px-2.5 py-1 text-xs text-faint">Searching…</p>}
+    {!searching && quick.length > 0 && matching.length === 0 && <p className="px-2.5 py-1.5 text-[12px] text-faint">No thread matches “{query.trim()}”.</p>}
     {!data.shortcutAvailable && <p className="px-2 text-xs text-rust">{data.shortcut ?? '⌘2'} is used by another app. Choose another shortcut from Bimax in the menu bar.</p>}
     {shown.map(thread => {
       const stopped = thread.status === 'stopped';
@@ -165,15 +169,16 @@ export function ThreadsList(): React.ReactElement {
     {hidden > 0 && <button onClick={() => setExpanded(true)} className="w-full cursor-pointer rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-faint hover:bg-hover hover:text-dim focus-visible:outline-2 focus-visible:outline-ember">
       Show more ({hidden})
     </button>}
-    {expanded && !query.trim() && quick.length > 5 && <button onClick={() => setExpanded(false)} className="w-full cursor-pointer rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-faint hover:bg-hover hover:text-dim focus-visible:outline-2 focus-visible:outline-ember">
+    {expanded && !query.trim() && quick.length > 0 && <button onClick={() => setExpanded(false)} className="w-full cursor-pointer rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-faint hover:bg-hover hover:text-dim focus-visible:outline-2 focus-visible:outline-ember">
       Show less
     </button>}
     {archivedCount > 0 && <button aria-expanded={showArchived} className="flex w-full cursor-pointer items-center gap-1.5 px-2.5 py-1 text-left text-[10.5px] text-dim" onClick={() => setShowArchived(v => !v)}>
-      <Archive size={10}/>{showArchived ? 'Hide archived' : `Archived (${archivedCount})`}
+      <Archive size={10}/>{showArchived ? 'Hide archived' : 'Archived'}
     </button>}
     {showArchived && archivedCount > 0 && <div className="space-y-1">
-      {words.length > 0 && archivedShown.length === 0 && <p className="px-2.5 py-1 text-[11px] text-faint">No archived thread matches.</p>}
-      {archivedShown.map(thread => <div key={thread.id} className="group relative rounded-lg">
+      {archived === null && <p role="status" className="px-2.5 py-1 text-xs text-faint">Searching archive…</p>}
+      {archived?.length === 0 && <p className="px-2.5 py-1 text-[11px] text-faint">No archived thread matches.</p>}
+      {archived?.map(thread => <div key={thread.id} className="group relative rounded-lg">
         <div className="px-2.5 py-1.5">
           <span className="flex gap-2 text-[12px] text-dim"><MessageSquare size={13} className="mt-0.5 shrink-0"/><span className="truncate">{thread.title}</span></span>
           <span className="mt-0.5 flex items-center gap-1 pl-5 text-[10.5px] text-faint"><Folder size={10}/><span title={thread.root} className="truncate">{folderName(thread.root)}</span></span>

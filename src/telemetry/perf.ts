@@ -41,6 +41,9 @@ export interface TurnPerf {
  * to attribute a slow turn to the round that was actually slow.
  */
 export interface ProviderRound {
+  requestId?: string;
+  steps?: readonly string[];
+  uncachedInputTokens?: number;
   wallStart: number;
   /** Provider request → first meaningful payload for THIS round. */
   waitMs: number;
@@ -139,24 +142,29 @@ export function recordTurn(t: TurnPerf): void {
 }
 
 /** Record one completed model round. Called per round, unlike the first-wins turn marks. */
-export function recordProviderRound(r: { waitMs: number; model?: string; usage?: TokenUsage }): void {
-  rounds.push({
+export function recordProviderRound(r: { waitMs: number; model?: string; usage?: TokenUsage;
+  requestId?: string; steps?: readonly string[] }): ProviderRound {
+  const round: ProviderRound = {
     wallStart: Date.now(),
+    ...(r.requestId && { requestId: r.requestId }),
+    ...(r.steps && { steps: [...r.steps] }),
     waitMs: Math.max(0, Math.round(r.waitMs)),
     model: r.model,
     usage: r.usage ?? USAGE_UNAVAILABLE,
-  });
+  };
+  rounds.push(round);
   if (rounds.length > MAX_ROUNDS) rounds.shift();
+  return round;
 }
 
-/** Attach provider-reported usage to the most recent round. No-op when no round is recorded yet. */
-export function attachRoundUsage(usage: TokenUsage): void {
-  if (rounds.length === 0) return;
-  rounds[rounds.length - 1].usage = usage;
+/** A different request may have started between the first payload and the usage trailer. */
+export function attachRoundUsage(round: ProviderRound, usage: TokenUsage, uncached?: number): void {
+  round.usage = usage;
+  if (uncached !== undefined) round.uncachedInputTokens = uncached;
 }
 
 /** Sum a usage field across rounds that actually reported it. Null when none did. */
-function sumUsage(field: 'inputTokens' | 'outputTokens' | 'cachedInputTokens'): number | null {
+function sumUsage(field: 'inputTokens' | 'outputTokens' | 'cachedInputTokens' | 'cacheCreationTokens'): number | null {
   const reported = rounds.filter(r => r.usage.source === 'provider' && r.usage[field] !== null);
   if (reported.length === 0) return null;
   return reported.reduce((sum, r) => sum + (r.usage[field] as number), 0);
@@ -197,10 +205,21 @@ export interface PerfSnapshot {
   providerInputTokens: number | null;
   providerOutputTokens: number | null;
   providerCachedInputTokens: number | null;
+  /** A cache fraction is meaningful only over requests with an inclusive prompt total. */
+  cacheBreakdown: { rounds: number; cached: number; uncached: number } | null;
+  providerCacheCreationTokens: number | null;
 }
 
 export function perfSnapshot(): PerfSnapshot {
   const mem = process.memoryUsage();
+  let cacheBreakdown: PerfSnapshot['cacheBreakdown'] = null;
+  for (const round of rounds) {
+    if (round.uncachedInputTokens === undefined || round.usage.cachedInputTokens === null) continue;
+    cacheBreakdown ??= { rounds: 0, cached: 0, uncached: 0 };
+    cacheBreakdown.rounds++;
+    cacheBreakdown.cached += round.usage.cachedInputTokens;
+    cacheBreakdown.uncached += round.uncachedInputTokens;
+  }
   const ft = turns.map(t => t.firstTokenMs).filter(x => x > 0).sort((a, b) => a - b);
   const overhead = timelines.map(t => t.overheadMs);
   const provider = timelines.map(t => t.providerWaitMs);
@@ -229,6 +248,8 @@ export function perfSnapshot(): PerfSnapshot {
     providerInputTokens: sumUsage('inputTokens'),
     providerOutputTokens: sumUsage('outputTokens'),
     providerCachedInputTokens: sumUsage('cachedInputTokens'),
+    providerCacheCreationTokens: sumUsage('cacheCreationTokens'),
+    cacheBreakdown,
   };
 }
 

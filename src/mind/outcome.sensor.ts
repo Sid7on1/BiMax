@@ -6,7 +6,7 @@ import { getEpistemicLedger, isEvidenceCommand, isRepoWideEvidenceCommand, outpu
 import { getEventLedger } from './event.ledger';
 import { mindSingletonRoot } from './self.model';
 
-import { commandOutput, nodeTotals, testReportProblem } from '../utils/test.report';
+import { commandOutput, nodeTotals, testTotals, testReportProblem } from '../utils/test.report';
 export { commandOutput } from '../utils/test.report';
 
 export const NODE_SCRIPT_COMMAND = /^node [\w./-]+\.(?:cjs|mjs|js)$/;
@@ -113,6 +113,6 @@ export function observeCommandOutcome(span: Span, args: {
   });
   // Claim settlement happens only once. Review still needs the scope actually
   // observed on each retry, including when there are no open claims left.
-  const passes = ok ? nodeTotals(output)?.passes : undefined;
+  const passes = ok ? testTotals(output)?.passes : undefined;
   return { ...resolution, ok, ...(passes && { passes }), ...(problem && { problem }), ...(ok && !wholeProject && { checkedFiles: exactFiles }) };
 }

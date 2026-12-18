@@ -1,4 +1,5 @@
-import { VectorStore } from './vector.store';
+import { memoryPassage } from './recall';
+import { type ProjectNoteSource, VectorStore } from './vector.store';
 
 /**
  * Self-writing project memory. A thin, file-backed layer over the VectorStore that
@@ -13,7 +14,7 @@ export class ProjectMemory {
   /**
    * Adopt the container-configured store (embeddings + reranker riding the chat key pool).
    * Must happen once at boot, before the first turn. Without it this instance searches
-   * lexically only — two stores over the same file also race each other's whole-file writes.
+   * lexically only. The store binds the project root once and serializes writes across workers.
    */
   useStore(store: VectorStore): void {
     this.store = store;
@@ -24,15 +25,18 @@ export class ProjectMemory {
     return this.store ??= new VectorStore();
   }
 
-  async remember(content: string, kind: 'convention' | 'decision' | 'gotcha' | 'note' = 'note', tags: string[] = []): Promise<string> {
+  async remember(
+    content: string, kind: 'convention' | 'decision' | 'gotcha' | 'note' = 'note', tags: string[] = [],
+    options: { source?: ProjectNoteSource; supersedes?: string } = {},
+  ): Promise<string> {
     const trimmed = content.trim();
     if (!trimmed) return '';
-    // Stable-ish id from kind + content hash so re-remembering the same fact updates it.
-    let hash = 0;
-    for (let i = 0; i < trimmed.length; i++) { hash = ((hash << 5) - hash + trimmed.charCodeAt(i)) | 0; }
-    const id = `pmem-${kind}-${Math.abs(hash).toString(36)}`;
-    await this.backingStore.storeDocument(id, trimmed, ['project-memory', kind, ...tags]);
-    return id;
+    return this.backingStore.saveProjectNote(trimmed, kind, tags, options.source ?? 'agent', options.supersedes);
+  }
+
+  async forget(id: string): Promise<boolean> {
+    if (!id.startsWith('pmem-')) return false;
+    return (await this.backingStore.deleteWhere(doc => doc.id === id && doc.metadata.tags.includes('project-memory'))) > 0;
   }
 
   async recall(query: string, limit = 3): Promise<string[]> {
@@ -46,10 +50,16 @@ export class ProjectMemory {
 
   /** A compact context block for injection into the system prompt, or '' if nothing relevant. */
   async recallBlock(query: string, limit = 3): Promise<string> {
-    const hits = await this.recall(query, limit);
-    if (hits.length === 0) return '';
-    const bullets = hits.map(h => `- ${h.replace(/\n+/g, ' ').slice(0, 240)}`).join('\n');
-    return `### PROJECT MEMORY (learned conventions & decisions — apply them)\n${bullets}`;
+    // An automatic hint needs stronger evidence than an explicit memory search.
+    // Take the matched passage, even when the note begins with unrelated history.
+    const docs = await this.backingStore.semanticSearch(query, limit, 0, {
+      tags: ['project-memory'], passages: true, requireRelevantEvidence: true,
+    });
+    const excerpts = new Set(docs.map(doc => memoryPassage(doc, 240, query).text
+      .replace(/\s+/g, ' ').trim().slice(0, 240)).filter(Boolean));
+    if (!excerpts.size) return '';
+    return '### PROJECT MEMORY (retrieved notes, may be outdated)\n' +
+      [...excerpts].map(text => '- ' + JSON.stringify(text)).join('\n');
   }
 }
 

@@ -121,6 +121,7 @@ export interface CorpusHit {
 }
 
 interface ChunkProvenance {
+  identifiers?: string[];
   entryId: string;
   file: string;
   name: string;
@@ -170,9 +171,11 @@ export interface CorpusOptions {
  * `VectorStore` and the SQLite one, so a test can run against either.
  */
 export interface CorpusStore {
+  close?(): void;
+  retag?(ids: string[], from: string, to: string): boolean;
   storeDocuments(inputs: { id: string; text: string; tags: string[] }[]): Promise<unknown>;
   semanticSearch(
-    query: string, limit?: number, minScore?: number, options?: { tags?: string[] },
+    query: string, limit?: number, minScore?: number, options?: { tags?: string[]; where?: (tags: readonly string[]) => boolean },
   ): Promise<VectorDocument[]>;
   deleteWhere(predicate: (doc: { id: string }) => boolean): Promise<number>;
 }
@@ -219,7 +222,7 @@ export function createComposerStore(
   reranker: Reranker | null,
   storePath: string = composerStorePath(),
 ): CorpusStore {
-  return new SqliteCodeVectorStore(embeddings, reranker, { storePath, ...COMPOSER_STORE_OPTIONS });
+  return new SqliteCodeVectorStore(embeddings, reranker, { storePath, recoverOnSearch: true, ...COMPOSER_STORE_OPTIONS });
 }
 
 export class ComposerCorpus {
@@ -261,11 +264,20 @@ export class ComposerCorpus {
     }
   }
 
-  private async persist(): Promise<void> {
+  close(): void { this.store.close?.(); }
+
+  private writes = Promise.resolve();
+  private change<T>(action: () => Promise<T>): Promise<T> {
+    const next = this.writes.then(action);
+    this.writes = next.then(() => {}, () => {});
+    return next;
+  }
+
+  private async persist(manifest = this.manifest): Promise<void> {
     const file = this.manifestPath();
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
     const temporary = `${file}.${process.pid}.tmp`;
-    await fs.promises.writeFile(temporary, JSON.stringify(this.manifest), 'utf8');
+    await fs.promises.writeFile(temporary, JSON.stringify(manifest), 'utf8');
     // Atomic replace: a half-written manifest read on next boot loses every citation.
     await fs.promises.rename(temporary, file);
   }
@@ -276,8 +288,14 @@ export class ComposerCorpus {
    * Never throws for one bad file — the report lists what went in and what did not, and why. A
    * shutdown drop of 200 reports where 9 are corrupt must still deliver the 191.
    */
-  async ingest(files: string[], scope: CorpusScope = 'session'): Promise<IngestReport> {
+  ingest(files: string[], scope: CorpusScope = 'session'): Promise<IngestReport> {
+    return this.change(() => this.ingestFiles(files, scope));
+  }
+
+  private async ingestFiles(files: string[], scope: CorpusScope): Promise<IngestReport> {
     await this.load();
+    const staged = emptyManifest();
+    const pendingFacts: ReturnType<typeof factsFromSegment> = [];
     const report: IngestReport = { ingested: [], skipped: [], chunks: 0, unchanged: 0 };
     const documents: { id: string; text: string; tags: string[] }[] = [];
 
@@ -291,8 +309,14 @@ export class ComposerCorpus {
         continue;
       }
       const id = `${TAG_ROOT}:${digest}`;
-      const existing = this.manifest.entries[id];
-      if (existing && existing.scope === scope) {
+      const existing = staged.entries[id] ?? this.manifest.entries[id];
+      if (existing?.scope === 'session' && scope === 'library') {
+        const promoted = await this.promoteEntry(id);
+        if (!promoted) report.skipped.push({ file, reason: 'Could not promote stored document' });
+        else report.ingested.push(promoted);
+        continue;
+      }
+      if (existing) {
         // Same bytes, same corpus — already indexed. Re-embedding it would spend the whole ingest
         // budget re-learning what is already known.
         report.unchanged++;
@@ -305,13 +329,36 @@ export class ComposerCorpus {
         continue;
       }
 
-      const entry = this.indexExtraction(id, file, scope, extraction, documents);
+      const entry = this.indexExtraction(id, file, scope, extraction, documents, staged, pendingFacts);
       report.ingested.push(entry);
       report.chunks += entry.chunks;
     }
 
-    if (documents.length) await this.store.storeDocuments(documents);
-    await this.persist();
+    if (documents.length) {
+      if (await this.store.storeDocuments(documents) === false) {
+        for (const entry of report.ingested) {
+          if (staged.entries[entry.id]) report.skipped.push({ file: entry.file, reason: 'Document storage unavailable or full' });
+        }
+        report.ingested = report.ingested.filter(entry => !staged.entries[entry.id]);
+        report.chunks = 0;
+      } else {
+        const next: Manifest = {
+          version: 1, entries: { ...this.manifest.entries, ...staged.entries },
+          chunks: { ...this.manifest.chunks, ...staged.chunks },
+          identifiers: { ...this.manifest.identifiers, ...staged.identifiers },
+        };
+        try { await this.persist(next); }
+        catch (error) {
+          // These IDs belong only to this batch. Never leave uncited text
+          // eligible for retrieval after a failed manifest write.
+          await this.store.deleteWhere(({ id }) => !!staged.chunks[id]);
+          throw error;
+        }
+        this.manifest = next;
+        try { if (pendingFacts.length) this.options.facts?.add(pendingFacts); }
+        catch { /* numeric facts are optional, indexed documents remain usable */ }
+      }
+    }
     this.lastIngest = {
       at: Date.now(),
       ingested: report.ingested.length,
@@ -333,6 +380,7 @@ export class ComposerCorpus {
     scope: CorpusScope,
     extraction: ExtractionResult,
     staged: { id: string; text: string; tags: string[] }[],
+    manifest: Manifest, pendingFacts: ReturnType<typeof factsFromSegment>,
   ): CorpusEntry {
     const name = path.basename(file);
     const tag = scopeTag(scope);
@@ -346,7 +394,7 @@ export class ComposerCorpus {
         // Facts are pulled per segment, so a value keeps the sheet/page it was read from and stays
         // citable. A computed answer must be traceable to a row, not merely to a document.
         try {
-          facts.add(factsFromSegment(segment, { file, name, entryId: id }));
+          pendingFacts.push(...factsFromSegment(segment, { file, name, entryId: id }));
         } catch { /* fact extraction must never fail an ingest */ }
       }
       const where = describeLocator(segment.locator);
@@ -380,9 +428,10 @@ export class ComposerCorpus {
           tags: [tag, TAG_ROOT, ...extractIdentifiers(`${header}\n${body}`).map(identifierTag)],
         });
         for (const identifier of extractIdentifiers(`${header}\n${body}`)) {
-          this.manifest.identifiers[identifier] = true;
+          manifest.identifiers[identifier] = true;
         }
-        this.manifest.chunks[chunk.id] = {
+        manifest.chunks[chunk.id] = {
+          identifiers: extractIdentifiers(header + "\n" + body),
           entryId: id, file, name, locator: where, scope, ocr: segment.via === 'ocr',
         };
         chunkCount++;
@@ -394,7 +443,7 @@ export class ComposerCorpus {
       bytes: extraction.bytes, chunks: chunkCount,
       ingestedAt: Date.now(), note: extraction.note, ocr: usedOcr,
     };
-    this.manifest.entries[id] = entry;
+    manifest.entries[id] = entry;
     return entry;
   }
 
@@ -421,6 +470,7 @@ export class ComposerCorpus {
      */
     minScore = 0,
   ): Promise<CorpusHit[]> {
+    if (!scopes.length || limit <= 0) return [];
     await this.load();
     const scopeTags = scopes.map(scopeTag);
 
@@ -436,13 +486,14 @@ export class ComposerCorpus {
 
     let documents: VectorDocument[];
     if (named.length) {
-      // The store's tag filter is a disjunction, so scope cannot be ANDed in the query. Retrieve
-      // deeper against the identifier and narrow to the requested corpora here.
+      // Apply scope before remote ranking or recovery, then recheck manifest provenance.
       const idTags = named.map(identifierTag);
-      const deep = await this.store.semanticSearch(query, limit * 4, minScore, { tags: idTags });
+      const deep = await this.store.semanticSearch(query, limit * 4, minScore, {
+        tags: idTags, where: tags => scopeTags.some(tag => tags.includes(tag)),
+      });
       const scoped = deep.filter((document) => {
         const provenance = this.manifest.chunks[document.id];
-        return !provenance || scopes.includes(provenance.scope);
+        return !!provenance && scopes.includes(provenance.scope);
       });
       documents = scoped.slice(0, limit);
       // If the identifier exists but not within the requested scopes, fall back rather than return
@@ -454,14 +505,12 @@ export class ComposerCorpus {
       documents = await this.store.semanticSearch(query, limit, minScore, { tags: scopeTags });
     }
 
-    return documents.map((document) => {
+    return documents.filter(document => {
+      const chunk = this.manifest.chunks[document.id];
+      return chunk && scopes.includes(chunk.scope);
+    }).map((document) => {
       const provenance = this.manifest.chunks[document.id];
       const text = document.metadata.content;
-      if (!provenance) {
-        // A chunk with no manifest record still carries its header in the text, so it is returned
-        // rather than dropped — degraded, but honest about what it is.
-        return { text, file: '', name: 'unknown source', locator: '', scope: 'session' as CorpusScope, ocr: false };
-      }
       return {
         text,
         file: provenance.file,
@@ -482,29 +531,38 @@ export class ComposerCorpus {
   }
 
   /** Move an already-ingested file from the session corpus into the standing library. */
-  async promote(match: string): Promise<CorpusEntry | null> {
+  promote(match: string): Promise<CorpusEntry | null> {
+    return this.change(() => this.promoteEntry(match));
+  }
+
+  private async promoteEntry(match: string): Promise<CorpusEntry | null> {
     await this.load();
     const entry = Object.values(this.manifest.entries).find(
       (candidate) => candidate.scope === 'session'
         && (candidate.file === match || candidate.name === match || candidate.id === match),
     );
     if (!entry) return null;
-    // Retag rather than re-extract: the bytes have not changed, and re-running OCR over a 60-page
-    // scan to change one label would be minutes of work for no new information.
-    await this.store.deleteWhere((document) => this.manifest.chunks[document.id]?.entryId === entry.id);
-    this.options.facts?.removeEntry(entry.id);
-    const staged: { id: string; text: string; tags: string[] }[] = [];
-    const extraction = await extractFile(entry.file);
-    if (!extraction.ok) return null;
-    delete this.manifest.entries[entry.id];
-    const promoted = this.indexExtraction(entry.id, entry.file, 'library', extraction, staged);
-    await this.store.storeDocuments(staged);
-    await this.persist();
+    const ids = Object.keys(this.manifest.chunks).filter(id => this.manifest.chunks[id].entryId === entry.id);
+    if (ids.length !== entry.chunks || !this.store.retag?.(ids, SESSION_TAG, LIBRARY_TAG)) return null;
+    const promoted: CorpusEntry = { ...entry, scope: 'library' };
+    const chunks = { ...this.manifest.chunks };
+    for (const id of ids) chunks[id] = { ...chunks[id], scope: 'library' };
+    const next = { ...this.manifest, entries: { ...this.manifest.entries, [entry.id]: promoted }, chunks };
+    try { await this.persist(next); }
+    catch (error) {
+      this.store.retag(ids, LIBRARY_TAG, SESSION_TAG);
+      throw error;
+    }
+    this.manifest = next;
     return promoted;
   }
 
   /** Drop a corpus. Session eviction at task end runs through here. */
-  async clear(scope: CorpusScope): Promise<number> {
+  clear(scope: CorpusScope): Promise<number> {
+    return this.change(() => this.clearScope(scope));
+  }
+
+  private async clearScope(scope: CorpusScope): Promise<number> {
     await this.load();
     const removed = await this.store.deleteWhere((document) => {
       const provenance = this.manifest.chunks[document.id];
@@ -518,6 +576,10 @@ export class ComposerCorpus {
     }
     for (const [id, entry] of Object.entries(this.manifest.entries)) {
       if (entry.scope === scope) delete this.manifest.entries[id];
+    }
+    this.manifest.identifiers = {};
+    for (const chunk of Object.values(this.manifest.chunks)) {
+      for (const identifier of chunk.identifiers ?? []) this.manifest.identifiers[identifier] = true;
     }
     await this.persist();
     return removed;
@@ -553,6 +615,7 @@ export class ComposerCorpus {
 let globalCorpus: ComposerCorpus | null = null;
 
 export function setComposerCorpus(corpus: ComposerCorpus | null): void {
+  if (globalCorpus !== corpus) globalCorpus?.close();
   globalCorpus = corpus;
 }
 

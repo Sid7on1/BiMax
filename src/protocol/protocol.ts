@@ -21,7 +21,7 @@
 // Additive, so the major stays 3 and the `catalog` feature flag gates it.
 export const PROTOCOL_VERSION = 3;
 export { providerAccessMessage } from './provider.access';
-export { readPaths, toolProblem } from './tool.activity';
+export { readPaths, toolProblem, groupProblem } from './tool.activity';
 
 export const PROVIDER_LABEL: Readonly<Record<string, string>> = {
   ollama: 'Ollama',
@@ -416,7 +416,7 @@ export interface ControlsMsg {
   reconsiderId?: number;
   mode?: 'general' | 'explore' | 'sketch' | 'code' | 'beast';
   tier?: 'auto' | 'lite' | 'heavy';
-  autonomy?: 'ask' | 'auto' | 'plan' | 'full';
+  autonomy?: 'ask' | 'auto' | 'turbo' | 'plan' | 'full';
 }
 
 /**
@@ -583,7 +583,8 @@ export function sanitizeArgs(args: any[]): JsonValue[] {
 // Whether changes are verified — the same verdict the engine's review lifecycle uses, for the window's end-of-run
 // summary (UI fix list item 41). The module imports nothing, as everything behind this door must
 // (app/src/__tests__/module.boundaries.test.ts).
-export { currentChecks, describesCurrentChanges, freshTestReport, requiresBuildVerification, verificationState, verificationCovers } from '../review/review.verdict';
+export { CONTEXT_DEPTHS, isContextDepth, type ContextDepth } from '../context/depth';
+export { currentEvidence, currentChecks, describesCurrentChanges, freshTestReport, requiresBuildVerification, verificationState, verificationCovers } from '../review/review.verdict';
 export type { VerificationState, VerdictChange, VerdictRun } from '../review/review.verdict';
 
 export { presentationParts, recoverTimelineEntries } from './presentation';

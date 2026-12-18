@@ -336,3 +336,16 @@ describe('anthropicBetaHeaders — C6 opt-in beta emission', () => {
     });
   });
 });
+
+test('tool rounds keep the original user breakpoint when the observation tail changes', () => {
+  const input = [{role:'system',content:'instructions'}, {role:'user',content:'question'}];
+  const first = applyCacheBreakpoints(input);
+  const call = {role:'assistant',content:'',tool_calls:[{id:'reader'}]};
+  for (const content of ['full result','excerpt']) {
+    const later = applyCacheBreakpoints([...input,call,{role:'tool',content}]);
+    expect(later.slice(0,2)).toEqual(first);
+    expect(later[2]).toBe(call);
+    expect(later[3].content[0]).toEqual({type:'text',text:content,cache_control:{type:'ephemeral'}});
+  }
+  expect(input[1].content).toBe('question');
+});

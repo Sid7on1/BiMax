@@ -289,17 +289,17 @@ test('an echo adopts an earlier pending bubble in a snapshot saved before input 
   expect(users).toEqual([[`input-${inputId}`, 'first'], ['local-1', 'second']]);
 });
 
-test('live automatic mode can reconsider only the displayed approval with its current token', () => {
+test.each(['auto', 'turbo'])('live %s mode can reconsider only the displayed approval with its current token', autonomy => {
   const f = fixture();
   const id = f.manager.create('/fixture/live-controls');
   f.manager.start(id);
   f.ready(id);
   f.manager.receive(id, { t: 'request', id: 3, kind: 'prompt', question: 'Create file?', options: ['Allow', 'Deny'] });
   const approvalToken = (f.manager.get(id).state.request as any).approvalToken;
-  const control = { t: 'controls', autonomy: 'auto', reconsiderId: 3 };
+  const control = { t: 'controls', autonomy, reconsiderId: 3 };
   const send = f.engines.get(id)!.sendFromRenderer;
   f.manager.send(id, { ...control, approvalToken: 'expired' });
-  expect(send).toHaveBeenLastCalledWith({ t: 'controls', autonomy: 'auto' });
+  expect(send).toHaveBeenLastCalledWith({ t: 'controls', autonomy });
   f.manager.send(id, { ...control, approvalToken });
   expect(send).toHaveBeenLastCalledWith(control);
   f.manager.receive(id, { t: 'event', name: 'request_closed', args: [{ id: 3 }] });
@@ -334,4 +334,25 @@ test('Recents follows accepted messages across navigation and restart, never sel
     f.manager.submit(blank, 'now it has a message');
     expect(order()).toEqual([blank, first, second]);
   } finally { now.mockRestore(); }
+});
+
+test.each([true, false])('automatic restart holds the queue for the original session, success=%s', success => {
+  const f = fixture();
+  const id = f.manager.create('/fixture/recover', 'running');
+  const event = (name: string, payload: unknown) => f.manager.receive(id, { t: 'event', name, args: [payload] } as any);
+  f.ready(id);
+  event('ui_snapshot', { sessions: [{ current: true, id: 'saved' }] });
+  f.manager.submit(id, 'pending');
+  f.manager.lifecycle(id, 'restarting', 'Restart');
+  f.ready(id);
+  const sent = f.engines.get(id)!.sendFromRenderer.mock.calls;
+  expect(sent.at(-1)?.[0]).toMatchObject({ t: 'resume', id: 'saved' });
+  event('ui_snapshot', { sessions: [{ current: true, id: 'blank' }] });
+  expect(f.manager.get(id).summary.sessionId).toBe('saved');
+  expect(sent.filter(([m]) => m.t === 'input')).toHaveLength(1);
+  event(success ? 'session_restore' : 'session_restore_failed', { id: 'saved' });
+  f.idle(id);
+  expect(f.manager.get(id).summary.sessionId).toBe('saved');
+  expect(sent.filter(([m]) => m.t === 'input').map(([m]) => m.text)).toEqual(success ? ['running', 'pending'] : ['running']);
+  f.manager.dispose();
 });

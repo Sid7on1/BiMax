@@ -1,6 +1,8 @@
+import { CONTEXT_DEPTHS, type ContextDepth } from '../protocol';
+import { depthOptions } from '../context.options';
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import {
-  ArrowUp, AudioLines, Square, FunctionSquare, FileText, Shield, LoaderCircle,
+  ArrowUp, AudioLines, Square, FunctionSquare, FileText, Shield, Zap, LoaderCircle,
   ChevronDown, ChevronUp, ChevronRight, Plus, X, CornerDownRight, Folder, GitBranch, AtSign, SquareSlash as SlashSquare,
 } from 'lucide-react';
 import { CompletionItem, ControlsMsg, UiSnapshot } from '../protocol';
@@ -26,7 +28,8 @@ import {
 
 const APPROVAL_OPTIONS = [
   { id: 'ask', level: 'ask', short: 'Ask me first', label: 'Ask before changes', desc: 'Review each file edit before it applies.' },
-  { id: 'auto', level: 'auto', short: 'Approve for me', label: 'Work automatically in this project', desc: 'Create files and make precise edits. Ask before deletes, overwrites and commands that may change or share data.' },
+  { id: 'auto', level: 'auto', short: 'Approvals', label: 'Work automatically in this project', desc: 'Create files and make precise edits. Ask before deletes, overwrites and commands that may change or share data.' },
+  { id: 'turbo', level: 'turbo', short: 'Turbo', label: 'Turbo', desc: 'Allow local edits and overwrites. Ask before deletion or possible data sharing.' },
   { id: 'plan', level: 'readOnly', short: 'Read-only', label: 'Read-only', desc: 'Inspect files and propose changes without applying edits.' },
   { id: 'full', level: 'unattended', short: 'Unattended', label: 'Unattended', desc: 'Skip diff previews and the Governor budget. Project safety checks still apply.' },
 ] as const;
@@ -45,7 +48,7 @@ type RulesDraft = { mode: WorkStyle; autonomy: ApprovalChoice };
 
 export function Composer({
   busy, firstMessage, mode, snapshot, streamedChars, completions, project, draftKey = project, branch, threadId,
-  onSubmit, onInterrupt, onControls, onCommand, onQuery, onIngest, onClearCompletions, onOpenModels, runtime,
+  contextDepth, onDepthChange, onSubmit, onInterrupt, onControls, onCommand, onQuery, onIngest, onClearCompletions, onOpenModels, runtime,
 }: {
   busy: boolean;
   firstMessage?: boolean;
@@ -68,8 +71,12 @@ export function Composer({
   onClearCompletions: () => void;
   /** Opens the model window. Configuration never goes through the transcript. */
   onOpenModels: () => void;
+  contextDepth?: ContextDepth;
+  onDepthChange?: (next: ContextDepth) => Promise<void>;
   runtime: SupervisorStatus | null;
 }): React.ReactElement {
+  const [savingDepth, setSavingDepth] = useState(false);
+  const [depthError, setDepthError] = useState(false);
   const [draft, setDraft] = useState<ComposerDraft>(() => readDraft(draftKey));
   const [queued, setQueued] = useState<{ draft: ComposerDraft; attachments: Attachment[] } | null>(null);
   const text = draft.text;
@@ -87,7 +94,7 @@ export function Composer({
   const [caret, setCaret] = useState(0);
   // What the pill last sent. Only an engine too old to report its gates is described by this; a current
   // one is read from the snapshot (`approvalLevel`), so a remount can no longer make the pill lie.
-  const [permission, setPermission] = useState<'ask' | 'auto'>('ask');
+  const [permission, setPermission] = useState<'ask' | 'auto' | 'turbo'>('ask');
   const [rulesDraft, setRulesDraft] = useState<RulesDraft | null>(null);
   const permissionTrigger = useId();
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -608,6 +615,7 @@ export function Composer({
 
         {dictation.error ? <p role="status" className="px-4 pb-1 text-[11px] text-amber">{dictation.error}</p> : null}
         {talk.error ? <p role="status" className="px-4 pb-1 text-[11px] text-amber">{talk.error}</p> : null}
+        {depthError && <p role="alert" className="px-4 pb-1 text-[11px] text-amber">Couldn’t save the context mode. Try again.</p>}
         <div className="composer-toolbar">
           <button
             type="button"
@@ -621,18 +629,21 @@ export function Composer({
           </button>
 
           <SeedMenu
-            label="Permission level" className="composer-morph"
+            label="Approvals" className="composer-morph"
             triggerId={permissionTrigger}
             width={315}
-            trigger={(open) => <ComposerPill open={open} icon={<Shield size={13} />} label={activeApproval.short} title={activeApproval.label} />}
+            trigger={(open) => <ComposerPill open={open} icon={level === 'turbo' ? <Zap size={13} className="text-orange-500" /> : <Shield size={13} />}
+              tone={level === 'turbo' ? 'turbo' : 'default'} label={activeApproval.short} title={activeApproval.label} />}
           >
             {(close) => (
               <>
-                {[APPROVAL_OPTIONS[0], APPROVAL_OPTIONS[1]].map((option) => (
+                {[APPROVAL_OPTIONS[0], APPROVAL_OPTIONS[1], APPROVAL_OPTIONS[2]].map((option) => (
                   <SeedMenuItem
                     key={option.id}
                     checked={option.id === activeApproval.id}
-                    label={option.label}
+                    label={option.id === 'turbo' ? <span className="text-orange-500 font-semibold">Turbo</span> : option.label}
+                    desc={option.id === 'turbo' ? 'Asks for deletion or possible data sharing' : undefined}
+                    trailing={option.id === 'turbo' ? <Zap size={15} className="text-orange-500" aria-hidden /> : undefined}
                     onClick={() => {
                       onControls({ autonomy: option.id });
                       setPermission(option.id);
@@ -667,6 +678,24 @@ export function Composer({
             className="composer-model focus-visible:outline-2 focus-visible:outline-ember" onClick={onOpenModels}>
             <span>{modelLabel}</span><ChevronDown size={12} aria-hidden />
           </button>
+          {contextDepth && onDepthChange && (
+            <SeedMenu label={`Context mode, ${depthOptions[contextDepth][0]}`} width={284}
+              triggerClassName="composer-model composer-depth"
+              trigger={() => <><span>{depthOptions[contextDepth][0]}</span>
+                {savingDepth ? <LoaderCircle size={12} className="animate-spin" /> : <ChevronDown size={12} />}</>}>
+              {close => <>{CONTEXT_DEPTHS.map(value => (
+                <SeedMenuItem key={value} label={depthOptions[value][0]} desc={depthOptions[value][1]}
+                  checked={value === contextDepth} disabled={savingDepth}
+                  onClick={() => {
+                    close();
+                    setDepthError(false);
+                    if (value === contextDepth) return;
+                    setSavingDepth(true);
+                    void onDepthChange(value).catch(() => setDepthError(true)).finally(() => setSavingDepth(false));
+                  }} />
+              ))}</>}
+            </SeedMenu>
+          )}
           <div className="composer-voice">
             <MicButton dictation={dictation} disabled={!!queued || sending || talk.active} className="composer-icon" />
             {dictation.available && <button type="button" className="composer-icon composer-talk" aria-pressed={talk.active}
@@ -724,7 +753,7 @@ export function Composer({
             <form className="grid gap-4" onSubmit={event => {
               event.preventDefault();
               if (rulesDraft.mode !== activeMode.id || rulesDraft.autonomy !== activeApproval.id) onControls(rulesDraft);
-              if (rulesDraft.autonomy === 'ask' || rulesDraft.autonomy === 'auto') setPermission(rulesDraft.autonomy);
+              if (rulesDraft.autonomy === 'ask' || rulesDraft.autonomy === 'auto' || rulesDraft.autonomy === 'turbo') setPermission(rulesDraft.autonomy);
               setRulesDraft(null);
             }}>
               <label className="approval-rules-style">
@@ -746,7 +775,7 @@ export function Composer({
                         autonomy: option.id,
                       })} />
                     <span>
-                      <span className="block font-medium">{option.label}</span>
+                      <span className={cn('block font-medium', option.id === 'turbo' && 'text-orange-500')}>{option.label}</span>
                       <span className="block text-[11.5px] leading-snug text-dim">{option.desc}</span>
                     </span>
                   </label>
@@ -779,7 +808,7 @@ export function ComposerPill({
   icon?: React.ReactNode;
   label: string;
   mono?: boolean;
-  tone?: 'default' | 'mac';
+  tone?: 'default' | 'mac' | 'turbo';
   title?: string;
   testId?: string;
 }): React.ReactElement {
@@ -791,7 +820,7 @@ export function ComposerPill({
         // `min-w-0 overflow-hidden`: the toolbar lets every control shrink before it wraps, and a pill that
         // could not shrink with it painted its chevron over the send button in a ~240px chat column.
         'flex min-w-0 max-w-[190px] items-center gap-1.5 overflow-hidden rounded-xl px-2.5 py-1.5 text-[10.5px] transition-colors',
-        open ? 'bg-ember/12 text-ember'
+        tone === 'turbo' ? 'bg-orange-500/10 text-orange-500' : open ? 'bg-ember/12 text-ember'
           : tone === 'mac' ? 'bg-amber/10 text-amber' : 'text-dim hover:bg-hover hover:text-ink',
       )}
     >

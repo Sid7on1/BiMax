@@ -1,8 +1,12 @@
+import { privateArguments, PRIVATE_REFUSAL } from '../security/outbound.arguments';
+import { claimWrite } from './file.claims';
+import { isApprovalReadOnlyShellCommand } from '../tools/shell.readonly';
+import { redactLedgerText } from './execution.ledger';
 import { spawn } from 'child_process';
-import { offlineBrowserIssue, traceShellChecks, type ShellCheck } from '../tools/shell.checks';
+import { isShellCheck, offlineBrowserIssue, traceShellChecks, type ShellCheck } from '../tools/shell.checks';
 import { StringDecoder } from 'string_decoder';
 import { testReportProblem } from '../utils/test.report';
-import { offlineCheckArgv, sandboxArgv, sandboxBin, floorArgv, floorRoot, floorChildEnv, floorBlockedReason, sovereignShellBlockedReason } from '../sandbox/exec.sandbox';
+import { checkCache, offlineCheckArgv, sandboxArgv, sandboxBin, floorArgv, floorRoot, floorChildEnv, floorBlockedReason, sovereignShellBlockedReason } from '../sandbox/exec.sandbox';
 import { guiAutomationRefusal } from '../tools/gui.automation.guard';
 import type { SpanContext } from '../telemetry/trace';
 import { beginBackgroundEvidence } from '../mind/background.evidence';
@@ -27,11 +31,13 @@ const CANCEL_GRACE_MS = 1000;
 
 export function startShellTask(command: string, opts: {
   cwd?: string; title?: string; timeoutMs?: number; learningOrigin?: SpanContext;
-  offline?: boolean;
+  offline?: boolean; signal?: AbortSignal;
   workspace?: import('../sandbox/check.workspace').CheckWorkspace;
   onChecks?: (checks: ShellCheck[], problem: boolean) => Promise<void>;
 } = {}): ShellTaskResult {
+  opts.signal?.throwIfAborted();
   const registry = getTaskRegistry();
+  if (privateArguments('BashTool',{command})) throw new Error(PRIVATE_REFUSAL);
   const cwd = opts.cwd || process.cwd();
   const title = (opts.title || command).slice(0, 60);
   let evidence: ReturnType<typeof beginBackgroundEvidence>;
@@ -39,6 +45,8 @@ export function startShellTask(command: string, opts: {
 
   // A spawn that fails — sync throw (fork EAGAIN, injected fault) or async 'error' — must land
   // the task in failed-resumable with the command recorded, never wedge it or escape the caller.
+  let cache: ReturnType<typeof checkCache>;
+  let release: (() => void) | undefined;
   let child: ReturnType<typeof spawn>;
   let trace: ReturnType<typeof traceShellChecks>;
   try {
@@ -53,16 +61,27 @@ export function startShellTask(command: string, opts: {
     const argv = opts.offline ? offlineCheckArgv(launch, undefined, opts.workspace?.dir, opts.workspace?.ipc) : floor ?? sandboxArgv(launch, cwd);
     const bin = opts.offline ? '/usr/bin/sandbox-exec' : argv ? sandboxBin() : '/bin/bash';
     if (!bin) throw new Error('Sandbox executable unavailable.');
+    cache = checkCache(command, opts.offline, opts.workspace?.dir);
+    // Disposable/offline jobs cannot write the checkout. Use the stricter
+    // inspection classifier here rather than the parallel execution hint.
+    if (!opts.offline && !isApprovalReadOnlyShellCommand(command) && !/^sleep +[0-9]+$/.test(command.trim())) {
+      if (process.env.BIMAX_WRITE_OWNER) throw new Error('Background writes must run in the parent session.');
+      release = claimWrite(process.env.BIMAX_THREAD_ROOT || cwd,['**']);
+    }
     child = spawn(bin, argv ?? ['-c', launch], {
       cwd: opts.workspace?.work ?? cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe', ...(trace ? ['pipe' as const] : [])],
       env: { ...((floorRoot() || process.env.BIMAX_THREAD_ROOT) ? floorChildEnv() : process.env),
-        ...opts.workspace?.env,
+        ...opts.workspace?.env, ...cache?.env,
         ...(opts.offline && { npm_config_offline: 'true' }),
         NO_COLOR: '1', FORCE_COLOR: '0', CLICOLOR: '0', CLICOLOR_FORCE: '0' },
     });
-    child.once('close', () => { void opts.workspace?.dispose(); });
+    child.once('close', () => {
+      try { release?.(); } catch { /* Storage unavailable. Keep the outstanding claim. */ }
+      cache?.dispose(); void opts.workspace?.dispose(); });
     trace?.attach(child);
   } catch (e: any) {
+    try { release?.(); } catch { /* leave pinned on disk */ }
+    cache?.dispose();
     void opts.workspace?.dispose();
     const task = registry.create({ kind: 'shell', title, command, cwd });
     registry.transition(task.id, 'starting', 'spawning');
@@ -98,6 +117,9 @@ export function startShellTask(command: string, opts: {
 
   registry.transition(task.id, 'starting', `spawned pid ${child.pid}`);
   registry.transition(task.id, 'running');
+  const cancel = () => { if (!closed) registry.cancel(task.id); };
+  opts.signal?.addEventListener('abort', cancel, { once: true });
+  if (opts.signal?.aborted) cancel();
 
   const decoders = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') };
   const append = (text: string, channel: 'stdout' | 'stderr') => {
@@ -127,6 +149,7 @@ export function startShellTask(command: string, opts: {
     if (closed) return;
     closed = true;
     spawnFailed = true;
+    opts.signal?.removeEventListener('abort', cancel);
     try { evidence?.finish(task.id, null, false); } catch { /* observer must not break lifecycle */ }
     if (timer) clearTimeout(timer);
     if (killTimer) clearTimeout(killTimer);
@@ -138,6 +161,7 @@ export function startShellTask(command: string, opts: {
   // 'close' follows drained stdout/stderr; 'exit' alone is not complete evidence.
   child.on('close', async (code, signal) => {
     if (spawnFailed || closed) return;
+    opts.signal?.removeEventListener('abort', cancel);
     closed = true;
     if (timer) clearTimeout(timer);
     if (killTimer) clearTimeout(killTimer);
@@ -146,12 +170,13 @@ export function startShellTask(command: string, opts: {
     const t = registry.get(task.id);
     if (!t) return;
     t.exitCode = code ?? undefined;
-    let problem = false;
-    if (trace && code !== null && signal === null && t.state !== 'cancelling') {
+    const completed = code !== null && signal === null && t.state !== 'cancelling';
+    const reportedProblem = () => !!testReportProblem(JSON.stringify({ stdout: registry.output(task.id, 1000) }));
+    let problem = completed && code === 0 && isShellCheck(command) && reportedProblem();
+    if (trace && completed) {
       trace.collect();
       if (trace.receipts.length) {
-        problem = !trace.receipts.some(check => check.exitCode !== 0) &&
-          !!testReportProblem(JSON.stringify({ stdout: registry.output(task.id, 1000) }));
+        problem = !trace.receipts.some(check => check.exitCode !== 0) && (problem || reportedProblem());
         try { await opts.onChecks?.(trace.receipts, problem); } catch { /* an unavailable revision cannot verify */ }
       }
     }
@@ -197,12 +222,14 @@ function notifyDone(taskId: string, checkExit?: number): void {
     ? `✔ Background task finished (${dur}): ${t.title}`
     : t.state === 'cancelled'
       ? `⏹ Background task cancelled: ${t.title}`
-      : `✘ Background task ${t.state === 'failed-resumable' ? 'failed (resumable)' : 'failed'}: ${t.title} — ${t.failure || ''} (last output via /tasks show ${t.id})`;
+      : `Background command failed: ${t.title}`;
+  const diagnostic = t.state === 'failed' || t.state === 'failed-resumable'
+    ? redactLedgerText(getTaskRegistry().displayOutput(taskId, 12)).slice(-1800) : undefined;
   try {
     engineEvents.emit('message', {
       id: `task-${taskId}-${Date.now()}`, role: 'system',
       level: t.state === 'completed' ? 'info' : 'warn',
-      payload: { shellTask: { id: t.id, state: t.state, exitCode: checkExit ?? t.exitCode } },
+      payload: { shellTask: { id: t.id, state: t.state, exitCode: checkExit ?? t.exitCode, diagnostic } },
       content: text, timestamp: new Date(),
     });
   } catch { /* front-end optional */ }

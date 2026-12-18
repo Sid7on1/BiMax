@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +11,27 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await fs.rm(root, { recursive: true, force: true });
+});
+
+const standalone = ['/opt/homebrew/bin', '/usr/local/bin'].find(dir => existsSync(path.join(dir, 'git')));
+(process.platform === 'darwin' && standalone ? test : test.skip)('an unavailable Xcode launcher still uses Git inventory, never a raw walk', async () => {
+  const project = path.join(root, 'repo');
+  execFileSync(path.join(standalone!, 'git'), ['init', '-q', project]);
+  await fs.writeFile(path.join(project, '.gitignore'), 'ignored\n');
+  const shim = path.join(root, 'git');
+  await fs.writeFile(shim, '#!/bin/sh\necho "You have not agreed to the Xcode license agreements." >&2\nexit 69\n', { mode: 0o755 });
+  const original = process.env.PATH;
+  try {
+    process.env.PATH = [root, standalone, '/usr/bin', '/bin'].join(':');
+    const baseline = await captureWorkspaceRevision(project);
+    expect(baseline).toMatch(/^[a-f0-9]{64}$/);
+    await fs.writeFile(path.join(project, 'ignored'), 'cache');
+    expect(await captureWorkspaceRevision(project)).toBe(baseline);
+    await fs.writeFile(path.join(project, 'src.ts'), 'changed');
+    expect(await captureWorkspaceRevision(project)).not.toBe(baseline);
+    await fs.writeFile(shim, '#!/bin/sh\necho "repository access denied" >&2\nexit 128\n');
+    expect(await captureWorkspaceRevision(project)).toBeNull();
+  } finally { process.env.PATH = original; }
 });
 
 test('sees a second edit to an already dirty tracked file even with the old mtime restored', async () => {
@@ -181,6 +203,8 @@ test('bounded scans hash every byte across short reads and reject size changes a
   for (const folder of ['src', 'app/src', 'app/scripts', 'app/node_modules/@bimax'])
     await fs.mkdir(path.join(desktop, folder), { recursive: true });
   for (const name of ['package.json', 'package-lock.json']) await fs.writeFile(path.join(app, name), '{}');
+  const config = '{"compilerOptions":{"jsx":"react-jsx"}}';
+  await fs.writeFile(path.join(app, 'tsconfig.json'), config);
   const links = [['@bimax/protocol', 'packages/protocol'], ['desktop-responder', 'apps/desktop-responder']];
   for (const [name, target] of links) {
     await fs.mkdir(path.join(mobile, target), { recursive: true });
@@ -195,6 +219,7 @@ test('bounded scans hash every byte across short reads and reject size changes a
   try {
     const copy = JSON.parse(await fs.readFile(path.join(check.work, link), 'utf8')).desktopRoot;
     expect(copy).toBe(path.join(check.dir, 'desktop'));
+    expect(await fs.readFile(path.join(copy, 'app/tsconfig.json'), 'utf8')).toBe(config);
     for (const [name, target] of links) {
       const resolved = await fs.realpath(path.join(copy, 'app/node_modules', name));
       expect(resolved).toBe(path.join(check.work, target));
@@ -208,3 +233,38 @@ test('bounded scans hash every byte across short reads and reject size changes a
   await fs.writeFile(path.join(mobile, link), JSON.stringify({ desktopRoot: parent }));
   await expect(prepareCheckWorkspace(mobile)).rejects.toThrow('linked to another project');
 }, 20000);
+
+test('ignored package build modules affect disposable checks without importing unrelated output', async () => {
+  const { captureWorkspaceRevisions } = await import('../review/workspace.revision');
+  execFileSync('git', ['init', '-q', root]);
+  await fs.writeFile(path.join(root, '.gitignore'), 'dist/\n');
+  await fs.mkdir(path.join(root, 'pkg/dist'), { recursive: true });
+  await fs.writeFile(path.join(root, 'pkg/package.json'), '{}');
+  const scan = () => captureWorkspaceRevisions(root, undefined, [], undefined, true);
+  const before = await scan();
+  await fs.writeFile(path.join(root, 'pkg/dist/module.js'), 'export default 1');
+  const after = await scan();
+  expect(after?.current).toMatch(/^[a-f0-9]{64}$/);
+  expect(after?.current).not.toBe(before?.current);
+  expect(after?.review).toBe(before?.review);
+  await fs.writeFile(path.join(root, 'pkg/dist/cache.bin'), 'ignore');
+  expect(await scan()).toEqual(after);
+});
+
+test('ignored in-place package JavaScript needs a source counterpart and invalidates only check identity', async () => {
+  const { captureWorkspaceRevisions } = await import('../review/workspace.revision');
+  execFileSync('git', ['init', '-q', root]);
+  await fs.mkdir(path.join(root,'lib/src/inner'), {recursive:true});
+  await fs.mkdir(path.join(root,'lib/inner'));
+  await fs.writeFile(path.join(root,'lib/package.json'), '{}');
+  await fs.writeFile(path.join(root,'lib/src/inner/index.ts'), 'export {}');
+  await fs.writeFile(path.join(root,'.gitignore'), 'lib/inner/*.js\n');
+  const check = () => captureWorkspaceRevisions(root, undefined, [], undefined, true);
+  const initial = await check();
+  await fs.writeFile(path.join(root,'lib/inner/cache.js'), 'not source');
+  expect(await check()).toEqual(initial);
+  await fs.writeFile(path.join(root,'lib/inner/index.js'), 'module.exports = {}');
+  const built = await check();
+  expect(built?.review).toBe(initial?.review);
+  expect(built?.current).not.toBe(initial?.current);
+});

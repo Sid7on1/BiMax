@@ -6,6 +6,12 @@ import { classifyStreamError, normalizeProviderErrorResponse } from '../core/llm
  * what keeps a transient provider hiccup from killing the whole task.
  */
 describe('classifyStreamError', () => {
+  it('keeps a wrapped socket reset neutral without masking an HTTP rejection', () => {
+    const failure = Object.assign(new Error('Connection error.'), { cause: { code: 'ECONNRESET' } });
+    expect(classifyStreamError(failure)).toEqual({ status: 0, recoverable: true, kind: 'transient' });
+    expect(classifyStreamError(Object.assign(failure, { status: 403 }))).toEqual({ status: 403, recoverable: false });
+  });
+
   it('marks context overflow as recoverable via compaction', () => {
     expect(classifyStreamError(new Error('This model maximum context length is 8192 tokens')))
       .toMatchObject({ recoverable: true, kind: 'context' });
@@ -32,6 +38,8 @@ describe('classifyStreamError', () => {
     // The model-naming timeout message must still classify as a recoverable stall.
     expect(classifyStreamError(new Error("LLM stream timeout: model 'minimax-m3' sent no first token for 180s (provider NIM cold/slow — not a tool error)")))
       .toMatchObject({ status: 408, recoverable: true, kind: 'transient' });
+    expect(classifyStreamError({ status: 503, headers: { 'Retry-After': '65' } }))
+      .toMatchObject({ status: 503, recoverable: true, retryAfterSecs: 65 });
     expect(classifyStreamError({ status: 503, message: 'service unavailable' }))
       .toMatchObject({ recoverable: true, kind: 'transient' });
   });

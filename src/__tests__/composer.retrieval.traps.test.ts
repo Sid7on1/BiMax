@@ -38,7 +38,7 @@ const write = async (name: string, body: string): Promise<string> => {
  *
  * The near-identity is the point, and it is what a real record sheet looks like: the same printed
  * form filled in per shell course. Measured against this store, these two score above the 0.8
- * Jaccard merge threshold, whereas two pages with differing prose do not — which is why an earlier
+ * historical Jaccard merge threshold, whereas two pages with differing prose do not — which is why an earlier
  * version of this test failed to reproduce the bug it was written to pin.
  */
 const PAGE_ONE = 'INSPECTION RECORD SHEET. Equipment E-204. Nominal thickness 12.0 mm. '
@@ -72,8 +72,7 @@ describe('trap 1 — near-duplicate merging would file a passage under the wrong
     expect(byName.get('E-204 course 1.txt')).not.toContain('7.8 mm');
   });
 
-  it('MUTANT — with the memory store’s dedup ON, the second page is swallowed by the first', async () => {
-    // The neutered configuration: exactly what `new VectorStore(...)` gives you by default.
+  it('numeric changes keep separate source identities even in the deduplicating memory store', async () => {
     const merged = new VectorStore(null, null, { storePath: path.join(workdir, 'dedup.json') });
     await merged.storeDocuments([
       { id: 'doc:course-1', text: `[E-204 course 1.txt]\n${PAGE_ONE}`, tags: ['composer:session'] },
@@ -81,19 +80,12 @@ describe('trap 1 — near-duplicate merging would file a passage under the wrong
     ]);
     const found = await merged.semanticSearch('measured minimum thickness', 10, 0, { tags: ['composer:session'] });
 
-    // MEASURED: one document survives, and it is the WORST possible outcome — course 1's id
-    // carrying course 2's text. The Composer's manifest maps ids to provenance, so a passage
-    // reading 7.8 mm would be cited as course 1, which is a different part of the vessel.
-    expect(found).toHaveLength(1);
-    expect(found[0].id).toBe('doc:course-1');
-    expect(found[0].metadata.content).toContain('7.8 mm');
-    expect(found[0].metadata.content).toContain('E-204 course 2.txt');
-    // Course 1's own reading is gone entirely.
-    expect(found[0].metadata.content).not.toContain('9.4 mm');
+    // A merged result would have course 1's id with course 2's measurement.
+    const sources = new Map(found.map(hit => [hit.id, hit.metadata.content]));
+    expect(found).toHaveLength(2);
+    expect(sources.get('doc:course-1')).toBe(`[E-204 course 1.txt]\n${PAGE_ONE}`);
+    expect(sources.get('doc:course-2')).toBe(`[E-204 course 2.txt]\n${PAGE_TWO}`);
 
-    // And the store the Composer actually uses keeps both pages, because it has no merge step at
-    // all. Asserted as the OUTCOME rather than as a `dedup: false` flag — the flag was an artefact
-    // of the JSON store, and pinning it would have made this test fail for the right change.
     const corpus = new ComposerCorpus(
       createComposerStore(null, null, path.join(workdir, 'ok.sqlite')),
       { manifestPath: path.join(workdir, 'ok.json') },

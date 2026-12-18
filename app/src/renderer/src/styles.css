@@ -2059,6 +2059,14 @@
 }
 .composer-model span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-model svg { flex-shrink: 0; }
+.composer-model.composer-depth { flex: none; max-width: none; }
+@container (max-width: 510px) {
+  .composer-toolbar .composer-pill-label { display: none; }
+}
+@container (max-width: 370px) {
+  .composer-depth svg { display: none; }
+  .composer-toolbar .composer-context { display: none; }
+}
 .composer-model:hover { color: var(--color-ink); }
 [data-composer-busy] .composer-stop { background: var(--color-well); }
 [data-composer-busy] .composer-stop:hover { background: var(--color-hover); }

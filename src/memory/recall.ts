@@ -1,3 +1,4 @@
+import { selectPassages } from './passage.selection';
 import { reportCapability } from '../core/capability.status';
 /**
  * Automatic recall — the stage that decides whether any of the rest is ever used.
@@ -80,14 +81,14 @@ export function recallQuery(
   // Our own injected blocks must never become a query — that recalls against a recall.
   if (text.startsWith(RECALL_PREFIX)) return null;
 
-  const key = text.toLowerCase().replace(/\s+/g, ' ');
+  const key = recallKey(text);
   if (alreadyAsked.has(key)) return null;
   return text;
 }
 
 /** Normalized form used to remember what has already been recalled against this session. */
 export function recallKey(query: string): string {
-  return query.trim().toLowerCase().replace(/\s+/g, ' ');
+  return versionOfText(query.trim().toLowerCase().replace(/\s+/g, ' '));
 }
 
 /**
@@ -107,6 +108,7 @@ export async function recallForTurn(
   options.signal?.throwIfAborted();
   const limit = options.limit ?? 3;
   const maxChars = options.maxChars ?? 1_800;
+  if (limit <= 0 || maxChars <= 2) return null;
 
   let documents;
   try {
@@ -137,18 +139,21 @@ export async function recallForTurn(
     // prompt allowance on the first long note. Small budgets still prioritize the best source.
     const reservePerSource = MIN_EXCERPT_CHARS + LABEL_ALLOWANCE + 3;
     const later = Math.min(documents.length - index - 1, Math.max(0, Math.floor((budget - reservePerSource) / reservePerSource)));
-    const passage = memoryPassage(doc, budget - later * reservePerSource, query);
+    // The list marker and inter-item newline count against the body budget.
+    const overhead = parts.length ? 3 : 2;
+    const available = budget - overhead - later * reservePerSource;
+    const passage = memoryPassage(doc, available, query);
     const content = passage.text;
-    if (!content) continue;
+    if (!content || !passage.segments.length) continue;
     // Truncate the last one that fits rather than dropping it: a partial memory is usually still
     // the fact that was wanted, and the alternative is silently recalling less than the budget.
-    const shown = content.length <= budget ? content : content.slice(0, Math.max(0, budget - 1)).trimEnd();
+    const shown = content.length <= available ? content : content.slice(0, Math.max(0, available - 1)).trimEnd();
     const slice = shown === content ? content : `${shown}…`;
     if (!shown) break;
     parts.push(`- ${slice}`);
     ids.push(doc.id);
     evidence.push(...memoryEvidence(doc, passage, shown.length));
-    budget -= slice.length + 3;
+    budget -= slice.length + overhead;
     if (budget <= 80) break;
   }
   if (!parts.length) return null;
@@ -238,30 +243,47 @@ export function answeringExcerpt(text: string, query: string, budget: number): s
   if (budget <= 0) return '';
   if (text.length <= budget) return text;
   const lines = text.split('\n');
-  const terms = contentStems(query);
-  const lineTerms = lines.map(line => new Set(contentStems(line)));
-  const weight = new Map(terms.map((term) => {
-    const holding = lineTerms.filter((set) => set.has(term)).length;
-    return [term, holding ? Math.log(1 + lines.length / holding) : 0] as const;
-  }));
-  let best = -1;
-  let bestScore = 0;
-  lineTerms.forEach((set, i) => {
-    let score = 0;
-    for (const term of terms) if (set.has(term)) score += weight.get(term)!;
-    if (score > bestScore) { bestScore = score; best = i; }
-  });
-  if (best < 0) return text.slice(0, budget).trimEnd();
+  const { picks, weight } = selectPassages(lines, query, 1);
+  if (!picks.length) return text.slice(0, budget).trimEnd();
+  return around(lines, picks[0], weight, budget);
+}
+
+function around(lines: string[], best: number, weight: ReadonlyMap<string, number>, budget: number,
+  min = 0, max = lines.length): string {
   if (lines[best].length > budget) return excerptWithinLine(lines[best], weight, budget);
   let start = best;
   let end = best + 1;
   let length = lines[best].length;
   for (let grew = true; grew;) {
     grew = false;
-    if (end < lines.length && length + 1 + lines[end].length <= budget) { length += 1 + lines[end].length; end++; grew = true; }
-    if (start > 0 && length + 1 + lines[start - 1].length <= budget) { start--; length += 1 + lines[start].length; grew = true; }
+    if (end < max && length + 1 + lines[end].length <= budget) { length += 1 + lines[end].length; end++; grew = true; }
+    if (start > min && length + 1 + lines[start - 1].length <= budget) { start--; length += 1 + lines[start].length; grew = true; }
   }
   return lines.slice(start, end).join('\n').trim();
+}
+
+// Source projections can quote several disjoint passages. A memory evidence
+// span, in contrast, must always be a single verbatim substring.
+export function sourceExcerpt(text: string, query: string, budget: number): string {
+  if (budget <= 0) return '';
+  if (text.length <= budget) return text;
+  const gap = '\n[…]\n';
+  const lines = text.split('\n');
+  const slots = Math.max(1, Math.min(4, Math.floor(budget / (MIN_EXCERPT_CHARS + gap.length))));
+  const { picks, weight } = selectPassages(lines, query, slots);
+  if (!picks.length) return text.slice(0, budget).trimEnd();
+  if (picks.length === 1) return around(lines, picks[0], weight, budget);
+  // Divide at midpoints so nearby anchors never repeat a source line.
+  picks.sort((a, b) => a - b);
+  let remaining = budget - gap.length * (picks.length - 1);
+  let lo = 0;
+  return picks.map((line, i) => {
+    const hi = i + 1 < picks.length ? Math.ceil((line + picks[i + 1]) / 2) : lines.length;
+    const body = around(lines, line, weight, Math.floor(remaining / (picks.length - i)), lo, hi);
+    remaining -= body.length;
+    lo = hi;
+    return body;
+  }).join(gap);
 }
 
 const PASSAGE_JOINER = '\n  ';
@@ -276,22 +298,25 @@ export function memoryPassage(doc: VectorDocument, budget: number, query: string
     return { text: `${partial ? '(excerpt) ' : ''}${body}`, segments: body ? [{ chunk: null, label: partial ? '(excerpt) ' : '', body, partial }] : [] };
   }
   const picked: Array<{ chunk: StoredChunk; body: string }> = [];
-  let used = 0;
-  for (const chunk of matched) {
+  // Give separately matched facts in the same note a chance to survive
+  // a long first match. Keep the retrieval winner and fill spare room in
+  // rank order. Do not change which documents cleared the relevance gate.
+  const cost = LABEL_ALLOWANCE + MIN_EXCERPT_CHARS;
+  const slots = Math.min(4, Math.floor(budget / cost));
+  const priority = slots >= 2 && matched.length > 1
+    ? selectPassages(matched.map(chunk => chunk.text), query, slots, true).picks : [0];
+  const order = new Set([...priority, ...matched.keys()]);
+  let remaining = budget;
+  for (const index of order) {
+    const chunk = matched[index];
     const whole = chunk.text.trim();
-    if (used + whole.length + LABEL_ALLOWANCE <= budget) {
-      picked.push({ chunk, body: whole });
-      used += whole.length + LABEL_ALLOWANCE;
-      continue;
-    }
-    // A chunk the budget cannot hold is shown as the lines that answer the query. The best chunk always gets its
-    // excerpt; a later one only when enough budget is left to say something.
-    const room = budget - used - LABEL_ALLOWANCE;
-    if (picked.length && room < MIN_EXCERPT_CHARS) continue;
+    const reserve = Math.max(1, priority.length - picked.length);
+    const room = Math.floor(remaining / reserve) - LABEL_ALLOWANCE;
+    if (picked.length && room < MIN_EXCERPT_CHARS) break;
     const body = answeringExcerpt(whole, query, Math.max(0, room));
     if (!body) continue;
     picked.push({ chunk, body });
-    used += body.length + LABEL_ALLOWANCE;
+    remaining -= body.length + LABEL_ALLOWANCE;
   }
   const segments = picked
     .map(({ chunk, body }) => ({ chunk, body, at: chunks.indexOf(chunk), partial: body.length < chunk.text.trim().length }))

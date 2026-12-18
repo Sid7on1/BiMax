@@ -53,8 +53,14 @@ function helperPath(sourceHash: string): string {
   return path.join(os.tmpdir(), `bimax-ocr-${sourceHash.slice(0, 12)}`);
 }
 
-/** The Swift source that calls Vision, kept beside this file so the two stay reviewable together. */
+// Injected by relocate-engine-paths.mjs. In the single-file engine Bun
+// hoists several modules' __dirname bindings into the same scope.
+declare const __bimaxPackagedPath: ((relative: string) => string) | undefined;
+
 function helperSource(): string {
+  if (typeof __bimaxPackagedPath === 'function') {
+    return __bimaxPackagedPath('src/documents/native/ocr.swift');
+  }
   return path.join(__dirname, 'native', 'ocr.swift');
 }
 

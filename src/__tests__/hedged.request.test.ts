@@ -51,16 +51,23 @@ test('an answer before the hedge delay sends no backup', async () => {
 });
 
 test('a held request gets a backup on another key, and the backup\'s answer wins', async () => {
-  const h = harness();
-  await tick(40);
-  expect(h.hedged).toEqual(['B']);
-  // The backup gets what is left of the overall header budget, not a fresh one.
-  expect(h.legs.get('B')!.state.budgetMs).toBeLessThanOrEqual(10_000 - 20);
-  h.legs.get('B')!.resolve('from B');
-  await expect(h.run).resolves.toMatchObject({ key: 'B', value: 'from B' });
-  // The held first request is cancelled and reported as slow, not failed.
-  expect(h.legs.get('A')!.state.aborted).toBe(true);
-  expect(h.losers).toEqual([{ key: 'A', error: undefined }]);
+  // A real timer can fire one millisecond early. Control the deadline
+  // and the hedge timer with the same clock, including the boundary.
+  jest.useFakeTimers();
+  try {
+    const h = harness();
+    await jest.advanceTimersByTimeAsync(19);
+    expect(h.legs.has('B')).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(h.hedged).toEqual(['B']);
+    expect(h.legs.get('B')!.state.budgetMs).toBe(10_000 - 20);
+    h.legs.get('B')!.resolve('from B');
+    await expect(h.run).resolves.toMatchObject({ key: 'B', value: 'from B' });
+    expect(h.legs.get('A')!.state.aborted).toBe(true);
+    expect(h.losers).toEqual([{ key: 'A', error: undefined }]);
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 test('the first request answering after the backup was sent still wins, and the backup is cancelled', async () => {

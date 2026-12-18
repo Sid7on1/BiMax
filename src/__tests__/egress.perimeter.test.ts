@@ -172,3 +172,14 @@ describe('the ledger the audit reads', () => {
     expect(sessionEgress()[0].purpose).toBe('via net.connect');
   });
 });
+
+test('sovereign mode checks direct socket, HTTP/2 and datagram destinations before dispatch', () => {
+  setSovereignMode(true);
+  const udp = require('node:dgram').createSocket('udp4');
+  const tcp = new net.Socket();
+  try {
+    expect(() => tcp.connect(443, 'blocked.invalid')).toThrow(EgressRefused);
+    expect(() => require('node:http2').connect('https://blocked.invalid')).toThrow(EgressRefused);
+    expect(() => udp.send(Buffer.from('fixture'), 443, '192.0.2.1')).toThrow(EgressRefused);
+  } finally { udp.close(); tcp.destroy(); }
+});

@@ -66,7 +66,7 @@ export function ThreadQuickBar(): React.ReactElement {
   const promptRef = useRef(prompt); promptRef.current = prompt;
   quickOwner.current = thread?.id ?? null;
   // N10: a correction's offer to become one of the folder's rules, until saved or dismissed.
-  const [teach, setTeach] = useState<{ root: string; rule: string; samples: string[] } | null>(null);
+  const [teach, setTeach] = useState<{ id: string; root: string; rule: string; samples: string[] } | null>(null);
   // What the task gets as context: what was open when ⌘2 was pressed, plus anything dropped on the bar.
   const [attachments, setAttachments] = useState<QuickAttachment[]>([]);
   const [dropping, setDropping] = useState(false);
@@ -94,7 +94,7 @@ export function ThreadQuickBar(): React.ReactElement {
   const [where, setWhere] = useState<{ note: string; at: number; since: string[]; open: string[] } | null>(null);
   useEffect(() => {
     setWhere(null);
-    if (!thread) return;
+    if (!thread) return undefined;
     let live = true;
     void window.bimax.threads.where(thread.id).then((value) => { if (live && value && Date.now() - value.at > 5 * 60_000) setWhere(value); });
     return () => { live = false; };
@@ -171,7 +171,7 @@ export function ThreadQuickBar(): React.ReactElement {
   const [stalled, setStalled] = useState(false);
   useEffect(() => {
     setStalled(false);
-    if (!busy || !state.streaming) return;
+    if (!busy || !state.streaming) return undefined;
     const timer = setTimeout(() => setStalled(true), STALL_MS);
     return () => clearTimeout(timer);
   }, [busy, state.streaming]);
@@ -181,7 +181,7 @@ export function ThreadQuickBar(): React.ReactElement {
   const [undo, setUndo] = useState<{ id: string; title: string } | null>(null);
   useEffect(() => {
     let live = true;
-    if (!thread || busy) { setUndo(null); return; }
+    if (!thread || busy) { setUndo(null); return undefined; }
     void window.bimax.threads.undoInfo(thread.id).then((value: { id: string; title: string } | null) => { if (live) setUndo(value); });
     return () => { live = false; };
   }, [thread?.id, busy]);
@@ -562,8 +562,8 @@ export function ThreadQuickBar(): React.ReactElement {
             {teach ? (
               <QuickTeach
                 value={teach}
-                onChange={(rule) => setTeach({ ...teach, rule })}
-                onSave={() => { const rule = teach.rule; setTeach(null); void window.bimax.threads.teach(rule).then((r) => { if (!r?.ok) setError(r?.error || 'Could not save the rule.'); }); }}
+                onChange={(rule) => setTeach({ ...teach, rule, samples: [] })}
+                onSave={() => { const { id, rule } = teach; setTeach(null); void window.bimax.threads.teach(id, rule).then((r) => { if (!r?.ok) setError(r?.error || 'Could not save the rule.'); }); }}
                 onDismiss={() => setTeach(null)}
               />
             ) : null}
@@ -798,7 +798,7 @@ function QuickRules({ value, onChange, onPick, onSave, onCancel }: {
  * shown and editable, with earlier requests in the folder it would have applied to; nothing is kept without Save.
  */
 function QuickTeach({ value, onChange, onSave, onDismiss }: {
-  value: { root: string; rule: string; samples: string[] };
+  value: { id: string; root: string; rule: string; samples: string[] };
   onChange: (rule: string) => void;
   onSave: () => void;
   onDismiss: () => void;
@@ -806,17 +806,19 @@ function QuickTeach({ value, onChange, onSave, onDismiss }: {
   return (
     <section className="quick-request quick-rules" aria-label="Remember this">
       <p className="quick-request-question">Remember this for every task in {folderName(value.root)}?</p>
-      <textarea rows={2} className="quick-rules-text" value={value.rule} onChange={(e) => onChange(e.target.value)} aria-label="The rule to remember" />
+      <p className="quick-note" title={value.root}>{value.root}</p>
+      <input type="text" maxLength={400} className="quick-rules-text" value={value.rule} onChange={(e) => onChange(e.target.value)} aria-label="The rule to remember" />
+      <p className="quick-note">This guides future tasks in this folder. It grants no permissions.</p>
       {value.samples.length ? (
         <>
           <p className="quick-note">It would have applied to earlier requests here, like:</p>
           <ul className="quick-note">{value.samples.map((sample) => <li key={sample}>“{sample}”</li>)}</ul>
         </>
       ) : (
-        <p className="quick-note">No earlier request in this folder mentions it; it applies to tasks from now on.</p>
+        <p className="quick-note">Only save a rule you want to use in future tasks.</p>
       )}
       <div className="quick-request-options">
-        <button type="button" className="quick-choice quick-choice-primary" disabled={!value.rule.trim()} onClick={onSave}>Save as a folder rule</button>
+        <button type="button" className="quick-choice quick-choice-primary" disabled={!value.rule.trim() || value.rule.length > 400} onClick={onSave}>Save as a folder rule</button>
         <button type="button" className="quick-choice" onClick={onDismiss}>Not now</button>
       </div>
     </section>
@@ -980,7 +982,7 @@ export function ThreadApprovals(): React.ReactElement {
 
   // ⌘↩ allows and Esc denies, like the card in the bar (approval.keys.ts).
   useEffect(() => {
-    if (!current) return;
+    if (!current) return undefined;
     const onKey = (e: KeyboardEvent): void => {
       const pick = approvalShortcut(e, current.request);
       if (pick) { e.preventDefault(); void reply(pick); }

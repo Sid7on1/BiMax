@@ -1,3 +1,4 @@
+import { tokenize } from './bm25';
 import { stateDir } from '../utils/state.dir';
 import { reportCapability } from '../core/capability.status';
 /**
@@ -42,7 +43,7 @@ import { Logger } from '../utils';
 
 /** Directories never worth indexing. Matched by basename anywhere in the tree. */
 const IGNORED_DIRS = new Set([
-  '.git', '.hg', '.svn', '.breakglass', 'node_modules', 'dist', 'build', 'coverage',
+  '.git', '.hg', '.svn', '.bimax', '.breakglass', 'node_modules', 'dist', 'build', 'coverage',
   '.cache', '.venv', 'venv', '__pycache__', '.pytest_cache', '.mypy_cache', 'out',
   // Build output for the ecosystems the set above missed. `target` is the expensive one: Rust puts
   // its entire build tree there and fills it with .rs files, which ARE in SOURCE_EXTENSIONS. On a
@@ -90,6 +91,15 @@ const SOURCE_EXTENSIONS = new Set([
 
 /** Above this a "source" file is generated/minified output; indexing it is noise. */
 const MAX_FILE_BYTES = 200_000;
+
+// Both Git paths and persisted chunk IDs need checking. A directory that
+// was inside the project at index time can be a link by the next lookup.
+async function readSource(root: string, rel: string): Promise<Buffer> {
+  const file = path.resolve(root, rel);
+  if (!rel || path.isAbsolute(rel) || rel.split('/').includes('..') ||
+      path.relative(root, file).split(path.sep).join('/') !== rel) throw new Error('Invalid indexed path');
+  return readEvidenceFile(file, undefined, MAX_FILE_BYTES, { requireCanonicalPath: true });
+}
 const CHUNK_LINES = 80;
 const CHUNK_OVERLAP_LINES = 10;
 
@@ -141,7 +151,7 @@ interface Manifest {
    * mtime, size, ctime and a hash of the bytes when indexed, and `i`, the indexed files this one imports. `c`, `h` and
    * `i` are absent in older manifests.
    */
-  [relPath: string]: { m: number; s: number; c?: number; h?: string; i?: string[] };
+  [relPath: string]: { m: number; s: number; c?: number; h?: string; i?: string[]; layout?: string };
 }
 
 /** How an import specifier may name a file: as written, with a source extension, or as a directory's index. */
@@ -196,7 +206,10 @@ function declarationName(line: string): string | null {
 export class CodeIndex {
   private readonly root: string;
   private readonly store: SqliteCodeVectorStore;
+  close(): void { this.store.close(); }
   private readonly contextualHeaders: boolean;
+  // Version per file so interrupted migrations resume under the normal sync budget.
+  private get layout(): string { return this.contextualHeaders ? '2-header' : '2-plain'; }
   private readonly expandHit?: HitExpander;
   private readonly excludePath?: (relativePath: string) => boolean;
   private readonly sliceBudgetMs: number;
@@ -207,8 +220,9 @@ export class CodeIndex {
   private readonly maxFiles: number;
   /**
    * Set when the project had more indexable files than the ceiling: the index then covers the
-   * `indexed` most recently changed of `total` files, and says so wherever results are shown.
+   * `indexed` prioritized sources out of `total` files, and says so wherever results are shown.
    */
+  private focus = '';
   private partial: { indexed: number; total: number } | null = null;
   private reportIndex(reason: string, ready = false): void {
     reportCapability({ id: `code-index:${this.root}`, label: 'Code index', state: ready ? 'ready' : 'degraded',
@@ -253,34 +267,74 @@ export class CodeIndex {
   /** Set when the repo was too large to index; surfaced so a UI can explain the absence. */
   oversized = 0;
 
+  // Keep recent work as the anchor. Use a bounded portion of the ceiling for
+  // direct dependencies and matching filenames, including on a cold index.
+  private async prioritize<T extends { rel: string; mtimeMs: number; size: number; ctimeMs: number }>(
+    root: string, files: T[], focus: string,
+  ): Promise<T[]> {
+    files.sort((a,b) => b.mtimeMs - a.mtimeMs || a.rel.localeCompare(b.rel));
+    if (this.maxFiles === 1) return files.slice(0, 1);
+    const known = new Set(files.map(f => f.rel));
+    const terms = new Set(tokenize(focus.slice(0, 2048)));
+    const matches = (file: T) => terms.size ? new Set(tokenize(path.basename(file.rel, path.extname(file.rel)))
+      .filter(t => terms.has(t))).size : 0;
+    const byName = files.map(file => ({ file, score: matches(file) })).filter(item => item.score)
+      .sort((a,b) => b.score - a.score).map(item => item.file);
+    const anchors = files.slice(0, Math.floor(this.maxFiles / 2));
+    const dependencies = new Map<string, number>();
+    const seeds = new Set([...anchors.slice(0, 12), ...byName.slice(0, 4)]);
+    for (const f of seeds) {
+      const entry = this.manifest![f.rel];
+      try {
+        const imports = entry?.i && entry.c === f.ctimeMs && entry.m === f.mtimeMs && entry.s === f.size
+          ? entry.i : importedFiles(f.rel, (await readSource(root, f.rel)).toString('utf8'), known);
+        for (const rel of imports) dependencies.set(rel, (dependencies.get(rel) ?? 0) + 1);
+      } catch { /* A deleted or inaccessible source cannot nominate dependencies. */ }
+    }
+    const linked = files.filter(f => dependencies.has(f.rel))
+      .sort((a,b) => dependencies.get(b.rel)! - dependencies.get(a.rel)!);
+    const picked = new Set(anchors);
+    for (let i = 0; picked.size < this.maxFiles && (i < byName.length || i < linked.length); i++) {
+      if (byName[i]) picked.add(byName[i]);
+      if (linked[i] && picked.size < this.maxFiles) picked.add(linked[i]);
+    }
+    for (const f of files) {
+      if (picked.size >= this.maxFiles) break;
+      picked.add(f);
+    }
+    return [...picked];
+  }
+
   async sync(budgetFiles: number = 200): Promise<{ indexed: number; removed: number; pending: number }> {
     if (this.syncFlight) return this.syncFlight;
-    this.syncFlight = this.performSync(budgetFiles).finally(() => { this.syncFlight = null; });
+    this.syncFlight = this.performSync(budgetFiles, this.focus).finally(() => { this.syncFlight = null; });
     return this.syncFlight;
   }
 
-  private async performSync(budgetFiles: number): Promise<{ indexed: number; removed: number; pending: number }> {
+  private async performSync(budgetFiles: number, focus: string): Promise<{ indexed: number; removed: number; pending: number }> {
     try {
       if (!this.store.available()) throw new Error('Code index storage unavailable');
       await this.loadManifest();
-      let files = await this.walkSources();
+      const root = await fs.realpath(this.root);
+      let files = await this.walkSources(root);
 
       // Too many files to index in one engine without starving its heartbeat (a 39,476-file repo
       // once held the event loop 38s in synchronous SQLite and the supervisor killed it, forever).
       // This used to SKIP the index outright, which left the biggest projects — the ones that need
-      // search most — with none. Index the most recently changed files up to the ceiling instead,
+      // search most — with none. Prioritize recent sources and dependencies up to the ceiling instead,
       // and report the coverage honestly wherever results appear: a miss is then not proof.
       // (Applies whenever the repo is oversized, not only on a cold index — see the crash note.)
+      const inventory = files;
       this.partial = null;
       this.oversized = 0;
       if (this.maxFiles > 0 && files.length > this.maxFiles) {
         const total = files.length;
-        files = [...files].sort((a, b) => b.mtimeMs - a.mtimeMs || a.rel.localeCompare(b.rel)).slice(0, this.maxFiles);
+        files = await this.prioritize(root, files, focus);
         this.partial = { indexed: files.length, total };
         this.oversized = total;
         Logger.warn(
           `[CodeIndex] ${total} indexable source files exceed the ${this.maxFiles} ceiling; indexing the `
-          + `${this.maxFiles} most recently changed. Raise BIMAX_CODE_INDEX_MAX_FILES to cover more, or open a `
+          + `${this.maxFiles} recent and relevant sources. Raise BIMAX_CODE_INDEX_MAX_FILES to cover more, or open a `
           + `narrower folder.`,
         );
       }
@@ -297,6 +351,7 @@ export class CodeIndex {
         }
       }
 
+      const importTargets = this.partial ? new Set(inventory.map(f => f.rel)) : known;
       // mtime and size decide cheaply, as before. When both match but ctime moved, the bytes are hashed:
       // a rewrite that put the old mtime and size back kept serving the old chunks (record 47, A01).
       // ctime also moves without a content change (chmod, xattrs, cloud sync), so a moved ctime with an
@@ -308,18 +363,18 @@ export class CodeIndex {
       let hashSliceStart = Date.now();
       for (const f of files) {
         const prev = this.manifest![f.rel];
-        if (!prev || prev.m !== f.mtimeMs || prev.s !== f.size) { changed.push(f); continue; }
+        if (!prev || prev.layout !== this.layout || prev.m !== f.mtimeMs || prev.s !== f.size) { changed.push(f); continue; }
         if (prev.h && prev.c === f.ctimeMs && prev.i) continue;
         let bytes: Buffer;
         try {
-          bytes = await fs.readFile(f.abs);
+          bytes = await readSource(root, f.rel);
         } catch {
           continue; // raced away: the next sync reconsiders it
         }
         if (prev.h !== hashSource(bytes)) { changed.push(f); continue; }
         prev.c = f.ctimeMs;
         // An entry from before import edges were recorded gets them from these same verified bytes, without re-indexing.
-        prev.i = importedFiles(f.rel, bytes.toString('utf-8'), known);
+        prev.i = importedFiles(f.rel, bytes.toString('utf-8'), importTargets);
         manifestTouched = true;
         if (Date.now() - hashSliceStart >= this.sliceBudgetMs) {
           await new Promise<void>((resolve) => setImmediate(resolve));
@@ -358,7 +413,7 @@ export class CodeIndex {
             if (await this.store.storeDocuments(sliceDocs)) {
               for (const d of sliceDocs) currentIds.add(d.id);
               for (const t of sliceTags) rescanned.add(t);
-              for (const f of sliceFiles) nextManifest[f.rel] = { m: f.m, s: f.s, c: f.c, h: f.h, i: f.i };
+              for (const f of sliceFiles) nextManifest[f.rel] = { layout: this.layout, m: f.m, s: f.s, c: f.c, h: f.h, i: f.i };
             }
           }
           sliceFiles = [];
@@ -370,7 +425,7 @@ export class CodeIndex {
 
         for (const file of batch) {
           try {
-            const bytes = await fs.readFile(file.abs);
+            const bytes = await readSource(root, file.rel);
             const source = bytes.toString('utf-8');
             sliceTags.add(fileTag(file.rel));
             for (const chunk of chunkSource(file.rel, source, this.contextualHeaders)) {
@@ -380,7 +435,7 @@ export class CodeIndex {
                 tags: ['code', fileTag(file.rel), `sym:${chunk.symbol}`, `lines:${chunk.startLine}-${chunk.endLine}`],
               });
             }
-            sliceFiles.push({ rel: file.rel, m: file.mtimeMs, s: file.size, c: file.ctimeMs, h: hashSource(bytes), i: importedFiles(file.rel, source, known) });
+            sliceFiles.push({ rel: file.rel, m: file.mtimeMs, s: file.size, c: file.ctimeMs, h: hashSource(bytes), i: importedFiles(file.rel, source, importTargets) });
           } catch {
             // Unreadable mid-sync (deleted, permissions): skip; next sync reconsiders it.
           }
@@ -415,7 +470,7 @@ export class CodeIndex {
       this.pendingFiles = pending;
       const pendingVectors = this.store.stats().denseConfigured ? this.store.stats().pending : 0;
       if (this.partial) {
-        this.reportIndex(`Code search covers the ${this.partial.indexed.toLocaleString()} most recently changed of ${this.partial.total.toLocaleString()} files`
+        this.reportIndex(`Code search covers the ${this.partial.indexed.toLocaleString()} prioritized sources out of ${this.partial.total.toLocaleString()} files`
           + (pending ? `; ${pending} of those are still being indexed.` : '.'));
       } else {
         this.reportIndex(pending || pendingVectors
@@ -445,13 +500,19 @@ export class CodeIndex {
     pathPrefix?: string,
     mode: 'hybrid' | 'lexical' | 'dense' = 'hybrid',
   ): Promise<CodeHit[]> {
+    await this.loadManifest();
+    if (this.partial && query !== this.focus) {
+      this.focus = query.slice(0, 2048);
+      if (this.syncFlight) await this.syncFlight;
+      await this.sync();
+    }
     const scope = pathPrefix?.replace(/^(\.\/)+/, '').replace(/^\/+|\/+$/g, '');
     const scopeTag = scope ? fileTag(scope) : '';
     const where = scopeTag
       ? (tags: readonly string[]) => tags.some((t) => t === scopeTag || t.startsWith(`${scopeTag}/`))
       : undefined;
     const retrieve = async (): Promise<CodeHit[]> => {
-      const docs = await this.store.semanticSearch(query, limit, 0.05, { tags: ['code'], mode, where });
+      const docs = await this.store.semanticSearch(query, limit, 0.05, { tags: ['code'], mode, where, sources: this.manifest ?? undefined });
       const found: CodeHit[] = [];
       for (const doc of docs) {
         const hit = docToHit(doc);
@@ -506,9 +567,11 @@ export class CodeIndex {
    */
   private async admitHits(hits: CodeHit[]): Promise<{ admitted: Map<CodeHit, string>; stale: Set<string>; readable: Set<string> }> {
     const files = new Map<string, { version: string; lines: string[] } | null>();
+    const root = hits.length ? await fs.realpath(this.root).catch(() => null) : null;
     for (const rel of new Set(hits.map((hit) => hit.path))) {
+      if (!root) break;
       try {
-        const bytes = await readEvidenceFile(path.join(this.root, rel), undefined, MAX_FILE_BYTES);
+        const bytes = await readSource(root, rel);
         files.set(rel, { version: versionOfBytes(bytes), lines: bytes.toString('utf-8').split('\n') });
       } catch {
         files.set(rel, null);
@@ -625,10 +688,11 @@ export class CodeIndex {
     }
   }
 
-  private async walkSources(): Promise<{ abs: string; rel: string; mtimeMs: number; size: number; ctimeMs: number }[]> {
-    const out: { abs: string; rel: string; mtimeMs: number; size: number; ctimeMs: number }[] = [];
+  private async walkSources(root: string): Promise<{ rel: string; mtimeMs: number; size: number; ctimeMs: number }[]> {
+    const out: { rel: string; mtimeMs: number; size: number; ctimeMs: number }[] = [];
     const listed = await this.gitListedFiles();
     if (listed) {
+      const directories = new Map<string, boolean>();
       let gitSliceStart = Date.now();
       for (const rel of listed) {
         if (Date.now() - gitSliceStart >= SLICE_BUDGET_MS) {
@@ -639,11 +703,14 @@ export class CodeIndex {
         // Committed build output is still build output.
         if (rel.split('/').slice(0, -1).some((segment) => IGNORED_DIRS.has(segment))) continue;
         if (this.excludePath?.(rel)) continue;
-        const abs = path.join(this.root, rel);
+        const abs = path.join(root, rel);
         try {
-          const stat = await fs.stat(abs);
+          const dir = path.dirname(abs);
+          if (!directories.has(dir)) directories.set(dir, await fs.realpath(dir) === dir);
+          if (!directories.get(dir)) continue;
+          const stat = await fs.lstat(abs);
           if (!stat.isFile() || stat.size > MAX_FILE_BYTES) continue;
-          out.push({ abs, rel, mtimeMs: stat.mtimeMs, size: stat.size, ctimeMs: stat.ctimeMs });
+          out.push({ rel, mtimeMs: stat.mtimeMs, size: stat.size, ctimeMs: stat.ctimeMs });
         } catch { /* listed but deleted in the working tree */ }
       }
       return out;
@@ -674,11 +741,11 @@ export class CodeIndex {
           if (!IGNORED_DIRS.has(entry.name)) await walk(abs);
         } else if (entry.isFile() && SOURCE_EXTENSIONS.has(path.extname(entry.name))) {
           try {
-            const stat = await fs.stat(abs);
-            if (stat.size > MAX_FILE_BYTES) continue;
+            const stat = await fs.lstat(abs);
+            if (!stat.isFile() || stat.size > MAX_FILE_BYTES) continue;
             const rel = path.relative(this.root, abs).replace(/\\/g, '/');
             if (this.excludePath?.(rel)) continue;
-            out.push({ abs, rel, mtimeMs: stat.mtimeMs, size: stat.size, ctimeMs: stat.ctimeMs });
+            out.push({ rel, mtimeMs: stat.mtimeMs, size: stat.size, ctimeMs: stat.ctimeMs });
           } catch { /* raced away */ }
         }
       }
@@ -730,24 +797,23 @@ export function chunkSource(
   const chunks: { id: string; text: string; startLine: number; endLine: number; symbol: string }[] = [];
 
   let start = 0;
+  let previousEnd = 0;
   let symbol = path.basename(rel);
   while (start < lines.length) {
     let end = Math.min(start + CHUNK_LINES, lines.length);
     // Prefer to end just before the NEXT declaration (if one lands inside the window) so chunks
     // align with how code is read: one declaration, not one and a third.
-    for (let i = start + CHUNK_OVERLAP_LINES; i < end; i++) {
+    for (let i = Math.max(previousEnd + 1, start + CHUNK_OVERLAP_LINES); i < end; i++) {
       if (declarationName(lines[i]) !== null) {
         end = i;
         break;
       }
     }
     const body = lines.slice(start, end);
-    // The chunk's symbol: the declaration it starts at, else the first declaration inside it,
-    // else whatever enclosing declaration was in effect — a bare import block should not stamp
-    // the whole file with the basename when the interesting symbol is three lines down.
-    const inner = body.map((l) => declarationName(l)).find((n) => n !== null) ?? null;
-    const nextSymbol = declarationName(body[0] ?? '') ?? inner ?? symbol;
-    symbol = nextSymbol;
+    // The overlap is context only. It must neither split the next window
+    // at the same declaration nor lend that window the previous symbol.
+    symbol = body.slice(previousEnd - start).map(declarationName).find(Boolean) ?? symbol;
+    previousEnd = end;
     const header = contextualHeaders ? `${rel} :: ${symbol} (lines ${start + 1}-${end})\n` : '';
     chunks.push({
       id: `code:${rel}:L${start + 1}`,

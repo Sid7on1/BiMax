@@ -87,6 +87,7 @@ export function interruptTranscript({ items, streaming, streamPosition }: Pick<E
 
 export function isVisibleTranscriptItem(item: TranscriptItem): boolean {
   if (item.kind === 'tool' || item.msg.role !== 'system') return true;
+  if (isWorkerFailure(item.msg) || terminalShellTask(item.msg)) return false;
   const { payload, level, uiComponent } = item.msg;
   return !payload?.capabilityStatus && (level === 'warn' || level === 'error' || Boolean(uiComponent));
 }
@@ -190,28 +191,105 @@ type Action =
   | { type: 'menuChosen'; id: string; value: string }
   | { type: 'clearCompletions' };
 
+const workerResultPrefix = 'subagent-result-';
+
+function isWorkerFailure(msg: MessageEntry): boolean {
+  return msg.role === 'system' && typeof msg.id === 'string' && msg.id.startsWith(workerResultPrefix)
+    && (msg.level === 'error' || !!msg.payload?.workerFailure);
+}
+
+// A worker may finish after the answer, or before its launch receipt arrives.
+// Older saved chats have only the task ID in the engine's launch receipt.
+function settleWorkerFailures(items: TranscriptItem[]): TranscriptItem[] {
+  const activities = new Map<string, MessageEntry>();
+  const legacy = new Map<string, MessageEntry>();
+  for (const item of items) {
+    if (item.kind !== 'msg' || !isWorkerFailure(item.msg)) continue;
+    const id = item.msg.payload?.workerFailure?.activityId;
+    if (typeof id === 'string') activities.set(id, item.msg);
+    else legacy.set(item.msg.id.slice(workerResultPrefix.length), item.msg);
+  }
+  if (!activities.size && !legacy.size) return items;
+  const matched = new Set<string>();
+  const settled = items.map((item): TranscriptItem => {
+    if (item.kind !== 'tool' || item.call.toolName !== 'SpawnSubagentTool' || item.call.status === 'running') return item;
+    const { call } = item;
+    const task = legacy.size && call.output?.startsWith('TASK_QUEUED:')
+      ? / as (subagent-[\da-f-]+)\.(?: ⚠.*)?$/i.exec(call.output)?.[1] : undefined;
+    const notice = (call.activityId && activities.get(call.activityId)) || (task && legacy.get(task));
+    if (!notice) return item;
+    matched.add(notice.id);
+    const output = notice.payload?.workerFailure ? notice.content
+      : notice.content.includes('timed out after') ? 'Sub-agent timed out before returning a report.'
+      : 'Sub-agent stopped without returning a report.';
+    return { kind: 'tool', call: { ...call, status: 'error',
+      outcome: notice.payload?.workerFailure?.notStarted ? 'blocked' : 'error', output,
+      endTime: notice.timestamp || call.endTime } };
+  });
+  return settled.filter(item => item.kind !== 'msg' || !matched.has(item.msg.id));
+}
+
+// Background results belong to Tool calls, even while waiting for their row.
+function terminalShellTask(msg: MessageEntry) {
+  const task = msg.role === 'system' ? msg.payload?.shellTask : undefined;
+  return typeof task?.id === 'string' && task.id &&
+    ['completed', 'failed', 'failed-resumable', 'cancelled'].includes(task.state) ? task : undefined;
+}
+
 // A launch and its terminal event can arrive in either order. Match the
 // registry id, never a command title (two identical jobs can overlap).
 function settleShellTasks(items: TranscriptItem[]): TranscriptItem[] {
-  const done = new Map<string, { state: string; exitCode?: number }>();
+  const done = new Map<string, { state: string; exitCode?: number; diagnostic?: string }>();
   for (const item of items) {
-    if (item.kind !== 'msg' || item.msg.role !== 'system') continue;
-    const task = item.msg.payload?.shellTask;
-    if (typeof task?.id === 'string' && ['completed', 'failed', 'failed-resumable', 'cancelled'].includes(task.state))
-      done.set(task.id, task);
+    if (item.kind !== 'msg') continue;
+    const task = terminalShellTask(item.msg);
+    if (task) done.set(task.id, task);
   }
   if (!done.size) return items;
-  return items.map((item): TranscriptItem => {
-    if (item.kind !== 'tool' || !item.call.commandRunning || item.call.toolName !== 'BashTool') return item;
-    let id: string;
-    try { id = JSON.parse(item.call.output).taskId; } catch { return item; }
+  const matched = new Set<string>();
+  const settled = items.map((item): TranscriptItem => {
+    if (item.kind !== 'tool' || item.call.toolName !== 'BashTool') return item;
+    let result;
+    try { result = JSON.parse(item.call.output); } catch { return item; }
+    const id = result?.taskId;
     const task = done.get(id);
     if (!task) return item;
     const ok = task.state === 'completed' && task.exitCode === 0;
     const exitCode = Number.isInteger(task.exitCode) ? task.exitCode : undefined;
+    if (!item.call.commandRunning) {
+      // Older snapshots saved the settled row and a separate warning. Only
+      // restore a missing diagnostic, never change an existing verdict.
+      if (result.state !== task.state || result.exitCode !== exitCode || item.call.exitCode !== exitCode ||
+          item.call.status !== (ok ? 'success' : 'error')) return item;
+      try { if (JSON.parse(item.call.input)?.background !== true) return item; } catch { return item; }
+      matched.add(id);
+      if (!task.diagnostic || result.diagnostic) return item;
+      return { kind: 'tool', call: { ...item.call,
+        output: JSON.stringify({ ...result, diagnostic: task.diagnostic }, null, 2) } };
+    }
+    matched.add(id);
     return { kind: 'tool', call: { ...item.call, commandRunning: undefined, exitCode,
-      output: JSON.stringify({ taskId: id, state: task.state, exitCode }, null, 2),
+      output: JSON.stringify({ taskId: id, state: task.state, exitCode, diagnostic: task.diagnostic }, null, 2),
       status: ok ? 'success' : 'error', outcome: ok ? 'ok' : 'error' } };
+  });
+  // The tool row now carries the result. Keep standalone notifications
+  // for jobs that were launched elsewhere or arrive before their row.
+  return settled.filter(item => item.kind !== 'msg' || !matched.has(terminalShellTask(item.msg)?.id));
+}
+
+// Resolve only attempts explicitly linked by the engine. Keep their original
+// exit, output and status intact for anyone inspecting the expanded history.
+function markRecovered(items: TranscriptItem[], receipt: ToolCallEntry): TranscriptItem[] {
+  if (!Array.isArray(receipt.recoveredActivityIds) || !receipt.recoveredActivityIds.length ||
+      receipt.toolName !== 'BashTool' || receipt.status !== 'success' || receipt.exitCode !== 0 ||
+      receipt.verificationProblem || receipt.commandRunning || receipt.outcome !== 'ok') return items;
+  const ids = new Set(receipt.recoveredActivityIds);
+  return items.map(item => {
+    if (item.kind !== 'tool') return item;
+    const { call } = item;
+    if (call.toolName !== 'BashTool' || !call.activityId || !ids.has(call.activityId) ||
+        call.commandRunning || call.outcome === 'blocked' || call.outcome === 'rejected') return item;
+    return { ...item, call: { ...call, recovered: true } };
   });
 }
 
@@ -274,6 +352,8 @@ function onEvent(state: EngineUiState, name: string, args: any[]): EngineUiState
       const msg = incoming.role === 'user' && typeof incoming.content === 'string'
         ? { ...incoming, content: withoutTalkHint(incoming.content) }
         : incoming;
+      if (isWorkerFailure(msg))
+        return { ...state, items: settleWorkerFailures([...state.items, { kind: 'msg', msg }]) };
       if (msg.role === 'system' && msg.payload?.shellTask)
         return { ...state, items: settleShellTasks([...state.items, { kind: 'msg', msg }]) };
       const notice = msg.role === 'system' ? msg.payload?.capabilityStatus : undefined;
@@ -334,8 +414,11 @@ function onEvent(state: EngineUiState, name: string, args: any[]): EngineUiState
     case 'tool_call':
     case 'tool_call_result': {
       if (!args[0]) return state;
-      const items = upsertTool(state.items, args[0] as ToolCallEntry);
-      return { ...state, items: args[0].commandRunning ? settleShellTasks(items) : items };
+      const items = markRecovered(upsertTool(state.items, args[0]), args[0]);
+      if (args[0].toolName === 'SpawnSubagentTool' && name === 'tool_call_result')
+        return { ...state, items: settleWorkerFailures(items) };
+      const shellResult = args[0].toolName === 'BashTool' && (args[0].commandRunning || name === 'tool_call_result');
+      return { ...state, items: shellResult ? settleShellTasks(items) : items };
     }
     case 'tool_progress': {
       const progress = args[0] as ToolProgress | undefined;
@@ -388,10 +471,11 @@ function onEvent(state: EngineUiState, name: string, args: any[]): EngineUiState
       // True resume: rebuild the transcript from the saved thread's entries (messages + tool
       // lines) — the engine restored its context from the same file, so both sides agree.
       const entries = Array.isArray(payload?.entries) ? payload!.entries! : [];
-      const items: TranscriptItem[] = [];
+      let items: TranscriptItem[] = [];
       for (const e of entries) {
         if (!e || typeof e !== 'object') continue;
         if (e.role === 'tool') {
+          items = markRecovered(items, e);
           items.push({
             kind: 'tool',
             call: {
@@ -420,7 +504,8 @@ function onEvent(state: EngineUiState, name: string, args: any[]): EngineUiState
           items.push({ kind: 'msg', msg: shown, menuChosen: e.uiComponent === 'menu' ? '__replayed__' : undefined });
         }
       }
-      return { ...state, items: settleShellTasks(payload?.preserveTranscript ? mergeResumedItems(state.items, items, new Set(payload.queuedIds)) : items),
+      const restored = payload?.preserveTranscript ? mergeResumedItems(state.items, items, new Set(payload.queuedIds)) : items;
+      return { ...state, items: settleWorkerFailures(settleShellTasks(restored)),
         streaming: '', streamPosition: undefined, discardedStream: undefined, thinking: '', awaitingNewTurn: false };
     }
     // Every structured payload is normalized at the boundary rather than trusted downstream — see
@@ -486,7 +571,10 @@ export function engineReducer(state: EngineUiState, action: Action): EngineUiSta
         request: action.state === 'exited' ? null : state.request,
         ...(action.state === 'exited' ? { items: interruptTranscript(state), streaming: '', streamPosition: undefined, discardedStream: undefined, thinking: '' } : {}),
       };
-    case 'restoreThread': return action.state;
+    case 'restoreThread': {
+      const items = settleWorkerFailures(settleShellTasks(action.state.items));
+      return items === action.state.items ? action.state : { ...action.state, items };
+    }
     case 'project':
       return {
         ...state,

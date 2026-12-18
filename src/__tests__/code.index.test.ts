@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { CodeIndex, chunkSource } from '../memory/code.index';
 import { SqliteCodeVectorStore } from '../memory/sqlite.code.store';
+import { openSqlite } from '../core/sqlite';
 import { RemoteEmbeddingBackend, type EmbeddingTransport } from '../memory/embeddings';
 import { RemoteReranker, type RerankTransport, type RerankCandidate } from '../memory/rerank';
 
@@ -75,6 +76,61 @@ afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
+test('ranked passages follow file replacement and deletion after warming the row lookup', async () => {
+  const index = new CodeIndex(null, null, { root: tmp, storePath: path.join(tmp, '.breakglass', 'index.db') });
+  for (let i = 0; i < 9; i++) {
+    fs.writeFileSync(`part${i}.ts`, `export function renderInvoiceRecord${i}() { return ${i}; }`);
+  }
+  const search = () => index.search('render invoice record', 9, undefined, 'lexical');
+  await index.sync(100);
+  const original = await search();
+  expect(original).toHaveLength(9);
+  fs.unlinkSync(original[0].path);
+  fs.writeFileSync(original[1].path, 'export const completelyUnrelated = true;');
+  fs.writeFileSync('replacement.ts', 'export function renderInvoiceRecord() { return "fresh"; }');
+  await index.sync(100);
+  const updated = await search();
+  expect(updated).toHaveLength(8);
+  expect(updated.map(hit => hit.path)).toContain('replacement.ts');
+  for (const old of original.slice(0, 2)) expect(updated.map(hit => hit.path)).not.toContain(old.path);
+});
+
+test('natural queries find identifier parts without leaking other scopes or changing excerpts', async () => {
+  const store = new SqliteCodeVectorStore(null, null, { storePath: path.join(tmp, 'words.db') });
+  const text = 'export function shipInvoice() {}';
+  const target = { id: 'code:src/actions.ts:L1', text, tags: ['owned', 'file:src/actions.ts'] };
+  await store.storeDocuments([
+    { id: 'code:other.ts:L1', text: 'shipping invoices', tags: ['foreign'] },
+    { id: 'code:shipping/invoices.ts:L1', text: 'const empty = true;', tags: ['owned'] },
+    target,
+  ]);
+  for (const query of ['shipping invoices', 'shipInvoice']) {
+    const hits = await store.semanticSearch(query, 5, 0, { tags: ['owned'] });
+    expect(hits.map(hit => hit.id)).toEqual([target.id]);
+    expect(hits[0].metadata.content).toEqual(text);
+  }
+});
+
+test('older indexes gain word search on reopen and discard postings on replace and delete', async () => {
+  const storePath = path.join(tmp, 'legacy.db');
+  const db = openSqlite(storePath)!;
+  const id = 'code:src/actions.ts:L1';
+  db.exec('CREATE TABLE docs (id TEXT PRIMARY KEY, tags TEXT NOT NULL, last_used INTEGER NOT NULL)');
+  db.exec('CREATE VIRTUAL TABLE fts USING fts5(id UNINDEXED, content)');
+  db.prepare('INSERT INTO docs VALUES (?, ?, ?)').run(id, '["code"]', 1);
+  db.prepare('INSERT INTO fts VALUES (?, ?)').run(id, 'function reconcilePayment() {}');
+  db.close();
+
+  const store = new SqliteCodeVectorStore(null, null, { storePath });
+  const ids = async (query: string) => (await store.semanticSearch(query, 5)).map(hit => hit.id);
+  expect(await ids('reconciled payments')).toEqual([id]);
+  expect(await store.storeDocuments([{ id, text: 'function cancelBooking() {}', tags: ['code'] }])).toBe(true);
+  expect(await ids('reconciled payments')).toEqual([]);
+  expect(await ids('cancelled bookings')).toEqual([id]);
+  expect(await store.deleteWhere(doc => doc.id === id)).toBe(1);
+  expect(await ids('cancelled bookings')).toEqual([]);
+});
+
 const SAMPLE_TS = `import { Logger } from '../utils';
 
 const DEFAULT_MODEL = 'x';
@@ -114,6 +170,8 @@ describe('chunkSource', () => {
     const chunks = chunkSource('big.ts', lines, true);
     expect(chunks.length).toBeGreaterThan(1);
     for (let i = 1; i < chunks.length; i++) {
+      expect(chunks[i].endLine).toBeGreaterThan(chunks[i - 1].endLine);
+      expect(chunks[i].symbol).toBe('f' + i * 40);
       expect(chunks[i].startLine).toBeLessThanOrEqual(chunks[i - 1].endLine + 1);
     }
   });
@@ -134,6 +192,28 @@ describe('CodeIndex sync', () => {
     expect(await restarted.sync(100)).toMatchObject({ indexed: 0, pending: 0 });
     expect(restarted.stats().documents).toBe(firstIndex.stats().documents);
     expect((await restarted.search('FIRST_LAUNCH_SENTINEL', 3, undefined, 'lexical'))[0]?.path).toBe('src/fresh.ts');
+  });
+
+  test('migrates old windows incrementally and keeps a second matching file visible', async () => {
+    const storePath = path.join(tmp, '.breakglass', 'memory', 'code-index.db');
+    const repeated = Array.from({ length: 5 }, (_, i) =>
+      'export function fn' + i + '() { return inventoryLookup(); }\n' + '// context\n'.repeat(16)).join('');
+    fs.writeFileSync(path.join(tmp, 'one.ts'), repeated);
+    fs.writeFileSync(path.join(tmp, 'two.ts'), 'export const value = inventoryLookup();\n' + '// padding\n'.repeat(50));
+    const open = () => new CodeIndex(null, null, { root: tmp, storePath });
+    const first = open();
+    expect((await first.sync(100)).indexed).toBe(2);
+    const manifest = storePath + '.manifest.json';
+    const files = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+    for (const key of Object.keys(files)) delete files[key].layout;
+    fs.writeFileSync(manifest, JSON.stringify(files));
+    expect(await open().sync(1)).toMatchObject({ indexed: 1, pending: 1 });
+    const second = open();
+    expect(await second.sync(1)).toMatchObject({ indexed: 1, pending: 0 });
+    expect((await second.sync(1)).indexed).toBe(0);
+    const hits = await second.search('inventoryLookup', 2, undefined, 'lexical');
+    expect(new Set(hits.map(hit => hit.path))).toEqual(new Set(['one.ts', 'two.ts']));
+    expect(await second.search('inventoryLookup', 2, 'one.ts', 'lexical')).toHaveLength(2);
   });
 
   test('a refused capacity write remains pending instead of poisoning the manifest', async () => {
@@ -436,4 +516,17 @@ describe('retrieval during service changes', () => {
     for (const store of [memory, code]) expect(await store.semanticSearch('rotation', 1, 0, { excludeTags: ['other'] })).toEqual([]);
     expect(spy).not.toHaveBeenCalled();
   });
+});
+
+test('parent retrieval excludes sibling worktree sources but a worker still indexes its own checkout', async () => {
+  const copy = path.join(tmp, '.bimax', 'worktrees', 'worker');
+  fs.mkdirSync(copy, {recursive: true});
+  fs.writeFileSync(path.join(tmp, 'main.ts'), 'export const parentOnly = 1;');
+  fs.writeFileSync(path.join(copy, 'branch.ts'), 'export const siblingOnly = 2;');
+  const parent = new CodeIndex(null, null, {root: tmp});
+  const worker = new CodeIndex(null, null, {root: copy});
+  expect(await parent.sync()).toMatchObject({indexed: 1, pending: 0});
+  expect(await parent.search('siblingOnly', 3, undefined, 'lexical')).toHaveLength(0);
+  await worker.sync();
+  expect((await worker.search('siblingOnly', 3, undefined, 'lexical'))[0]?.path).toBe('branch.ts');
 });

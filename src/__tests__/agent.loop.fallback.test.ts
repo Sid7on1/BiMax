@@ -31,7 +31,21 @@ describe('AgentLoop — fallback model chain', () => {
     delete process.env.BIMAX_DESKTOP_STRICT_MODEL;
   });
 
-  it('never retries or fails over when Desktop locks the exact model', async () => {
+  it.each([0, 503])('bounds retries for a pinned transport failure (%i) and never switches models', async status => {
+    process.env.BIMAX_DESKTOP_STRICT_MODEL = 'test-model';
+    process.env.BIMAX_FALLBACK_MODEL = 'backup-model';
+    const { llm, applied } = makeFailoverLlm({ type: 'error', message: 'interrupted', status,
+      recoverable: true, kind: 'transient', retryAfterSecs: 0 });
+    const calls = jest.spyOn(llm, 'chat');
+    const loop = new AgentLoop(llm, new ToolRegistry(), null as any);
+    let out = '';
+    for await (const token of loop.execute([{ role: 'user', content: 'go' }], 'sys', { maxIterations: 10 })) out += token;
+    expect(calls).toHaveBeenCalledTimes(3);
+    expect(applied).toEqual([]);
+    expect(out).toContain('provider returned an error');
+  });
+
+  it('never retries an unclassified stall or fails over when Desktop locks the exact model', async () => {
     process.env.BIMAX_DESKTOP_STRICT_MODEL = 'stepfun-ai/step-3.7-flash';
     process.env.BIMAX_FALLBACK_MODEL = 'backup-model';
     const { llm, applied } = makeFailoverLlm({ type: 'error', message: 'stream stalled', recoverable: true, kind: 'transient' });

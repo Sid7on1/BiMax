@@ -379,14 +379,12 @@ globalCommandRegistry.register({
 globalCommandRegistry.register({
   name: '/exemplars',
   category: 'Code & Intelligence',
-  description: 'Verified experience — episodes that passed objective checks, retrieved into prompts for similar tasks',
+  description: 'Historical examples with unconfirmed inputs',
   execute: async (args) => {
     const store = getExemplarStore();
     const all = store.all();
     if (all.length === 0) {
-      // Self-play was the only writer here and it was retired for producing nothing in this repo's
-      // lifetime (see the header). Say that plainly rather than pointing at a command that is gone.
-      return { type: 'message', level: 'info', content: 'No verified exemplars. Nothing writes to this store since /dream self-play was retired — an episode is kept only when an objective check passed, and none has.' };
+      return { type: 'message', level: 'info', content: 'No historical examples in this project.' };
     }
 
     // With a query: show exactly what a task phrased like this would retrieve (the receipts).
@@ -398,7 +396,7 @@ globalCommandRegistry.register({
       }
       const lines = [`## Retrieval preview — "${query}"`, ''];
       for (const { item: e, sim } of hits) {
-        lines.push(`- **${Math.round(sim * 100)}%** [${e.kind}/${e.outcome}] ${e.task ? `"${e.task.slice(0, 80)}"` : `${e.op} in \`${e.file}\``} · verified by \`${e.testFile || e.evidence || 'recorded check'}\``);
+        lines.push(`- **${Math.round(sim * 100)}%** [${e.kind}/${e.outcome}] ${e.task ? `"${e.task.slice(0, 80)}"` : `${e.op} in \`${e.file}\``} · recorded check \`${e.testFile || e.evidence || 'recorded check'}\``);
       }
       lines.push('', '_The top matches above the floor are injected into the system prompt for a task like this._');
       return { type: 'message', level: 'info', content: lines.join('\n') };
@@ -407,15 +405,15 @@ globalCommandRegistry.register({
     const byKind: Record<string, number> = {};
     for (const e of all) byKind[e.kind] = (byKind[e.kind] || 0) + 1;
     const lines = [
-      '## Verified experience — `.bimax/exemplars.json`',
+      '## Historical examples — `.bimax/exemplars.json`',
       '',
       `**${all.length} exemplar(s)** · ${Object.entries(byKind).map(([k, n]) => `${k}: ${n}`).join(' · ')}`,
       '',
     ];
     for (const e of all.slice(-12).reverse()) {
-      lines.push(`- ${e.at ? new Date(e.at).toLocaleString() : '—'} [${e.kind}/${e.outcome}] ${e.task ? `"${e.task.slice(0, 70)}"` : `${e.op} in \`${e.file}\``} · verified by \`${e.testFile || e.evidence || 'recorded check'}\``);
+      lines.push(`- ${e.at ? new Date(e.at).toLocaleString() : '—'} [${e.kind}/${e.outcome}] ${e.task ? `"${e.task.slice(0, 70)}"` : `${e.op} in \`${e.file}\``} · recorded check \`${e.testFile || e.evidence || 'recorded check'}\``);
     }
-    lines.push('', '_These are retrieved (local embeddings, k-NN) into the prompt when a new task is similar — the agent gets better at THIS repo with every verified episode. `/exemplars <query>` previews a retrieval._');
+    lines.push('', '_Historical examples cannot confirm a current result. Use `/exemplars <query>` to preview matches._');
     return { type: 'message', level: 'info', content: lines.join('\n') };
   },
 });

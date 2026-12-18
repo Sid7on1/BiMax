@@ -4,6 +4,7 @@ import * as path from 'path';
 import { execFileSync } from 'child_process';
 import { enforceThreadScope } from '../tools/thread.scope';
 import { Governor } from '../governor/governor';
+import { __resetExecutionLedgerForTests } from '../core/execution.ledger';
 import { GlobalPrompter } from '../engine/prompter';
 import { sandboxArgv, sandboxBin } from '../sandbox/exec.sandbox';
 import { createDocumentTool } from '../tools/implementations/document.tool';
@@ -15,7 +16,7 @@ import { SafetyPolicy } from '../governor/policy.engine';
 // governor's workspace floor refuses as a forbidden system path (capability.silence.test does the same).
 let dir:string, root:string;
 const originalWorkspace = SafetyPolicy.allowedWorkspace;
-beforeEach(()=> { dir=fs.mkdtempSync(path.join(process.cwd(),'.thread-scope-test-'));root=path.join(dir,'work');fs.mkdirSync(root);process.env.BIMAX_THREAD_ROOT=root;process.env.BIMAX_STATE_DIR=dir;SafetyPolicy.allowedWorkspace=root; });
+beforeEach(()=> { dir=fs.mkdtempSync(path.join(process.cwd(),'.thread-scope-test-'));root=path.join(dir,'work');fs.mkdirSync(root);process.env.BIMAX_THREAD_ROOT=root;process.env.BIMAX_STATE_DIR=dir;SafetyPolicy.allowedWorkspace=root; __resetExecutionLedgerForTests(dir); });
 afterEach(()=> { delete process.env.BIMAX_THREAD_ROOT;delete process.env.BIMAX_STATE_DIR;SafetyPolicy.allowedWorkspace=originalWorkspace; jest.restoreAllMocks();fs.rmSync(dir,{ recursive:true,force:true }); });
 
 test('deep missing parents under an escaping symlink cannot widen the thread folder',async()=> {
@@ -25,18 +26,18 @@ test('deep missing parents under an escaping symlink cannot widen the thread fol
   await expect(enforceThreadScope({ path:root+'-sibling/file.txt' },root)).rejects.toThrow('outside');
 });
 
-test('new files are routine; overwrite and delete still ask despite bypass and blanket rules',async()=> {
+test('new files, overwrite and delete still ask despite bypass and blanket rules',async()=> {
   const gov=new Governor({ emit:jest.fn() } as any);gov.mode='bypass';
   gov.rules=[{ tool:'FILE_WRITE',effect:'allow',persistent:true }];
   const ask=jest.spyOn(GlobalPrompter,'ask').mockResolvedValue('No');
   const target=path.join(root,'story.txt');
-  await gov.approveTaskExecution('FILE_WRITE',{ targetPath:target,context:{ cwd:root },isDestructive:true });
-  expect(ask).not.toHaveBeenCalled();
+  await expect(gov.approveTaskExecution('FILE_WRITE',{ targetPath:target,context:{ cwd:root },isDestructive:true })).rejects.toThrow('declined');
+  expect(ask).toHaveBeenCalledTimes(1);
   fs.writeFileSync(target,'keep');
   await expect(gov.approveTaskExecution('FILE_WRITE',{ targetPath:target,context:{ cwd:root },isDestructive:true })).rejects.toThrow('declined');
   expect(fs.readFileSync(target,'utf8')).toBe('keep');
   await expect(gov.approveTaskExecution('FILE_DELETE',{ targetPath:target,context:{ cwd:root },isDestructive:true })).rejects.toThrow('declined');
-  expect(ask).toHaveBeenCalledTimes(2);
+  expect(ask).toHaveBeenCalledTimes(3);
 });
 
 test('real OS shell sandbox refuses an external write while an internal write succeeds',()=> {
@@ -103,7 +104,33 @@ test('an item protected by the folder rules is refused before any approval card,
   } finally { delete process.env.BIMAX_THREAD_PROTECTED; }
 });
 
-(process.platform === 'darwin' ? test : test.skip)('automatic checks use the OS read-only profile and still ask for other commands', async () => {
+test('Turbo writes in the project but asks before deletion, sharing or opaque actions', async () => {
+  const { createWriteFileTool, createDeleteTool } = await import('../tools/implementations/file.tool');
+  const governor = new Governor({ emit: jest.fn() } as any);
+  governor.mode = 'turbo';
+  const ask = jest.spyOn(GlobalPrompter, 'ask').mockResolvedValue('Deny');
+  const context = { cwd: root };
+  const targetPath = path.join(root, 'local.txt');
+  const write = createWriteFileTool(governor);
+  for (const content of ['original', 'replacement']) {
+    await write.execute({ path: targetPath, content }, context);
+    expect(fs.readFileSync(targetPath, 'utf8')).toBe(content);
+  }
+  await expect(governor.approveTaskExecution('FILE_WRITE', { targetPath: path.join(dir, 'outside'), context })).rejects.toThrow();
+  expect(ask).not.toHaveBeenCalled();
+  await expect(write.execute({ path: targetPath, content: '' }, context)).rejects.toThrow('declined');
+  await expect(createDeleteTool(governor).execute({ path: targetPath }, context)).rejects.toThrow('declined');
+  await expect(governor.approveTaskExecution('FILE_WRITE', { tool: 'NotebookEditTool', action: 'delete', targetPath, context })).rejects.toThrow('declined');
+  await expect(governor.approveTaskExecution('FILE_WRITE', { targetPath, context, requireExplicitApproval: true })).rejects.toThrow('declined');
+  await expect(governor.approveTaskExecution('NETWORK_ACCESS', { tool: 'WebFetchTool', target: 'https://example.test', host: 'example.test' })).rejects.toThrow('declined');
+  for (const command of ['curl https://example.test', 'rm local.txt', 'npm run deploy']) {
+    await expect(governor.approveTaskExecution('OS_COMMAND', { command, context })).rejects.toThrow('declined');
+  }
+  expect(ask).toHaveBeenCalledTimes(8);
+  expect(fs.readFileSync(targetPath, 'utf8')).toBe('replacement');
+});
+
+(process.platform === 'darwin' ? test : test.skip).each(['auto', 'turbo'] as const)('%s checks use the OS read-only profile and still ask for other commands', async mode => {
   const { createBashTool } = await import('../tools/implementations/bash.tool');
   const governor = new Governor({ emit:jest.fn() } as any);
   const ask = jest.spyOn(GlobalPrompter,'ask').mockResolvedValue('Deny');
@@ -117,7 +144,7 @@ test('an item protected by the folder rules is refused before any approval card,
   `);
   const run = (command: string, background = false) => shell.execute({command, background}, {cwd:root});
   await expect(run('node --test')).rejects.toThrow('declined');
-  governor.mode = 'auto';
+  governor.mode = mode;
   expect(await run('node --test')).toContain('sandbox verified');
   fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ scripts: { lint: 'node test.js' } }));
   expect(await run('npm run lint')).toContain('sandbox verified');
@@ -142,7 +169,7 @@ test('an item protected by the folder rules is refused before any approval card,
   governor.mode = 'interactive';
   await expect(run(inspection)).rejects.toThrow('declined');
   await expect(run('npm run lint', true)).rejects.toThrow('declined');
-  governor.mode = 'auto';
+  governor.mode = mode;
   await expect(run('npm run deploy')).rejects.toThrow('declined');
   await expect(run('node --test && echo hi > changed')).rejects.toThrow('declined');
 });
@@ -198,10 +225,18 @@ test('changing mode during a turn rechecks only routine work and Ask revokes ear
     host.ingest({ t: 'reply', id: overwriteId, value: 'Deny' });
     await expect(stale).rejects.toThrow('declined');
     expect(fs.readFileSync(change.targetPath, 'utf8')).toBe('external');
+    host.ingest({ t: 'controls', autonomy: 'ask' });
+    const pendingOverwrite = next();
+    const overwrite = governor.approveTaskExecution('FILE_WRITE', { ...change, content: 'replacement' });
+    host.ingest({ t: 'controls', autonomy: 'turbo', reconsiderId: await pendingOverwrite });
+    await overwrite;
+    expect(governor.mode).toBe('turbo');
+    expect(host.pendingCount()).toBe(0);
     const sensitive = next();
     const deletion = governor.approveTaskExecution('FILE_DELETE', { ...change, tool: 'DeleteTool' });
     const deleteId = await sensitive;
     host.ingest({ t: 'controls', autonomy: 'auto', reconsiderId: deleteId });
+    host.ingest({ t: 'controls', autonomy: 'turbo', reconsiderId: deleteId });
     await Promise.resolve();
     expect(host.pendingCount()).toBe(1);
     host.ingest({ t: 'reply', id: deleteId, value: 'Deny' });
@@ -444,4 +479,79 @@ test('automatic inspection rejects dynamic and side-effecting loops', async () =
     'for f in a; do cat $f; node -e "foo"; done', 'for f in *; do echo "$f"; done',
     'for f in a; do echo $f; done; git push', 'for f in id; do echo $f; $f; done'])
     expect(isOfflineInspection(cmd)).toBe(false);
+});
+
+test('rejects a mixed Bin request outside the thread before approval or dispatch',async()=> {
+  const governor=new Governor({ emit:jest.fn(), on:jest.fn(), off:jest.fn() });
+  const ask=jest.spyOn(GlobalPrompter,'ask').mockResolvedValue('No');
+  const outside=path.join(dir,'outside.cjs');
+  fs.writeFileSync(outside,'preserved');
+  fs.writeFileSync(path.join(root,'local.cjs'),'preserved');
+  await expect(governor.approveTaskExecution('OS_COMMAND',{
+    command:'rm -f local.cjs '+outside,context:{cwd:root},isDestructive:true,
+  })).rejects.toThrow(/outside/);
+  expect(ask).not.toHaveBeenCalled();
+  expect(fs.readFileSync(outside,'utf8')).toBe('preserved');
+});
+
+(process.platform === 'darwin' ? test : test.skip)('automatic package reads and Git reports stay inside the offline inspection path', async () => {
+  const { createBashTool } = await import('../tools/implementations/bash.tool');
+  const { scopedInspection, isOfflineInspection } = await import('../tools/shell.readonly');
+  const governor = new Governor({ emit: jest.fn() } as any);
+  const ask = jest.spyOn(GlobalPrompter, 'ask').mockResolvedValue('Deny');
+  const shell = createBashTool(governor);
+  const pkg = path.join(root, 'pkg');
+  fs.mkdirSync(pkg);
+  fs.writeFileSync(path.join(pkg, 'file.ts'), 'observed\n');
+  fs.symlinkSync(dir, path.join(root, 'outside'));
+  const run = (command:string) => shell.execute({command}, {cwd:root});
+  const read = 'cd ' + pkg + ' && wc -l *.ts && echo "=== source ===" && cat file.ts';
+  governor.mode = 'auto';
+  expect(await run(read)).toContain('observed');
+  execFileSync('git', ['init', '-q', root]);
+  execFileSync('git', ['-C', root, 'add', 'pkg/file.ts']);
+  expect(await run('git ls-files | head -2 && git status --short')).toContain('pkg/file.ts');
+  expect(ask).not.toHaveBeenCalled();
+  for (const command of ['cd outside && cat file', 'cd ../ && ls', 'cd pkg && cat ../secret',
+    'cd pkg && ls; touch bad', 'cd pkg && cat $(pwd)', 'cd pkg && git push', 'cd pkg && cat file.ts > bad',
+    'git log --oneline --output=bad', 'git -c core.fsmonitor=bad status --short', 'git branch created',
+    'git ls-files && npm publish', 'git status --short && node -e "1"']) {
+    expect(scopedInspection(command)).toBeUndefined();
+    expect(isOfflineInspection(command)).toBe(false);
+  }
+  governor.mode = 'interactive';
+  await expect(run(read)).rejects.toThrow('declined');
+  expect(ask).toHaveBeenCalledTimes(1);
+}, 15000);
+
+(process.platform === 'darwin' ? test : test.skip)('process substitution runs only after approval under the same Seatbelt profile', async () => {
+  const { createBashTool } = await import('../tools/implementations/bash.tool');
+  const governor = new Governor({ emit: jest.fn() } as any);
+  governor.mode = 'auto';
+  const ask = jest.spyOn(GlobalPrompter,'ask').mockResolvedValueOnce('Deny').mockResolvedValueOnce('Allow');
+  const shell = createBashTool(governor);
+  const command = 'diff <(echo identical) <(echo identical) && echo matched';
+  await expect(shell.execute({command}, {cwd:root})).rejects.toThrow('declined');
+  expect(await shell.execute({command}, {cwd:root})).toContain('matched');
+  expect(ask).toHaveBeenCalledTimes(2);
+  expect(sandboxArgv(command,root)?.[1]).toContain('deny file-write');
+});
+
+(process.platform === 'darwin' ? test : test.skip)('a worker without a window can inspect a package, but cannot decide its own approvals', async () => {
+  const { createBashTool } = await import('../tools/implementations/bash.tool');
+  const governor = new Governor({ emit: jest.fn() } as any);
+  const shell = createBashTool(governor);
+  const saved = process.env;
+  fs.mkdirSync(path.join(root,'pkg'));
+  fs.writeFileSync(path.join(root,'pkg/file.ts'),'worker read');
+  const read = 'cd pkg && find . -type f | sort && cat file.ts';
+  try {
+    process.env = {...saved, BIMAX_SUBAGENT_DEPTH:'1'};
+    governor.mode = 'auto';
+    expect(await shell.execute({command:read},{cwd:root})).toContain('worker read');
+    await expect(shell.execute({command:'cd pkg && touch unauthorized'},{cwd:root})).rejects.toThrow(/parent chat/);
+    governor.mode = 'interactive';
+    await expect(shell.execute({command:read},{cwd:root})).rejects.toThrow(/parent chat/);
+    expect(fs.existsSync(path.join(root,'pkg/unauthorized'))).toBe(false);
+  } finally {process.env = saved;}
 });

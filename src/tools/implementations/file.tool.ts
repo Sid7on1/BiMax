@@ -1,5 +1,7 @@
+import { focusedPreview } from '../read.preview';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { depthPolicy } from '../../context/depth';
 import { createReadStream } from 'node:fs';
 import { resolvePath, workspaceWriteBlock } from '../path.util';
 import * as crypto from 'crypto';
@@ -161,7 +163,7 @@ export function missingReadHint(file: string, previous: Iterable<string>): strin
 
 const singleFileReader = (governor: IGovernor) => buildTool({
   name: 'ReadFileTool',
-  description: 'Read one file or a group of up to four small files. A range applies to each file. Omit either bound to read from the start or through the end, within the preview limit. Prefer the source that owns the behavior over generated output.',
+  description: 'Read up to four small files together. A range applies to each. Omit bounds for the start or end, subject to preview limits. Prefer original source to generated output.',
   isDestructive: false, // Read-only
   workflowReadOnly: true,
   isConcurrencySafe: true,
@@ -170,19 +172,19 @@ const singleFileReader = (governor: IGovernor) => buildTool({
     properties: {
       path: {
         type: 'string',
-        description: 'Path to the file (absolute, or relative to the current working directory).'
+        description: 'Absolute path or relative to the working directory.'
       },
       relatedPaths: {
-        type: 'array', items: { type: 'string', minLength: 1 }, maxItems: 3,
+        type: 'array', items: { type: 'string', minLength: 1 }, maxItems: 11,
         description: 'Additional files to read with the same optional bounded range.'
       },
       startLine: {
         type: 'number',
-        description: 'Optional. The 1-indexed start line to read from.'
+        description: 'First line (1-based).'
       },
       endLine: {
         type: 'number',
-        description: 'Optional. The 1-indexed end line to read to.'
+        description: 'Last line (1-based).'
       }
     },
     required: ['path']
@@ -224,7 +226,8 @@ const singleFileReader = (governor: IGovernor) => buildTool({
       // Cache keys reserve offset 0 for an unnumbered full read.
       const startLine = ranged ? Math.max(1, Math.floor(args.startLine || 1)) : undefined;
       const endLine = args.endLine ? Math.floor(args.endLine) : undefined;
-      if (fileStat.size > MAX_FILE_BYTES || (context?.compactReads && !ranged && fileStat.size > PREVIEW_CHARS)) {
+      const preview = depthPolicy(context?.contextDepth).preview;
+      if (fileStat.size > MAX_FILE_BYTES || (context?.compactReads && !ranged && fileStat.size > preview)) {
         return await readLargeExcerpt(fullPath, startLine ?? 1, ranged ? endLine ?? Infinity : PREVIEW_LINES, ranged, context);
       }
 
@@ -237,10 +240,15 @@ const singleFileReader = (governor: IGovernor) => buildTool({
           return cached.content;
         }
       }
-      let snapshot = fileStateCache.snapshot(fullPath, mtime, stamp);
+      // Staggered ranges in one read-only batch can reuse the same decode
+      // after the in-flight read settles. Authorize and stat each call first.
+      const snapshots: Map<string, { content: string; fileHash: string }> | undefined = context?.batchSnapshots;
+      const key = fullPath + '\0' + stamp;
+      let snapshot = fileStateCache.snapshot(fullPath, mtime, stamp) ?? snapshots?.get(key);
       if (!snapshot) {
         const bytes = await readSnapshot(fullPath, stamp, context?.signal, context?.pendingReads);
         snapshot = { content: bytes.toString('utf8'), fileHash: hashFileBytes(bytes) };
+        if (ranged && snapshots && snapshots.size < 8 && bytes.length <= 256 * 1024) snapshots.set(key, snapshot);
         if (!ranged) fileStateCache.set(fullPath, mtime, snapshot.content, undefined, undefined, { stamp, fileHash: snapshot.fileHash });
       }
       const { content, fileHash } = snapshot;
@@ -280,7 +288,7 @@ export function createReadFileTool(governor: IGovernor) {
         context?.reportOutcome?.(outcome);
         return outcome.text;
       };
-      if (!Array.isArray(args.relatedPaths) || args.relatedPaths.length > 3 ||
+      if (!Array.isArray(args.relatedPaths) || args.relatedPaths.length > 11 ||
           context?.workflowEvidence || context?.workflowReuse)
         return reject('Read up to four small files together. Use individual calls for workflow reads.');
       const { startLine = args.endLine === undefined ? undefined : 1, endLine } = args;
@@ -292,8 +300,10 @@ export function createReadFileTool(governor: IGovernor) {
       if (files.some(f => typeof f !== 'string' || !f.trim() || f.length > 1024 || /[\r\n\0]/.test(f)) ||
           new Set(files.map(f => resolvePath(f, context?.cwd || process.cwd()))).size !== files.length)
         return reject('Supply distinct file paths.');
-      // Keep the same total preview ceiling as four 6k files. Numbering counts towards it.
-      const limit = ranged ? Math.floor(24000 / files.length) : 6000;
+      // Share the selected preview ceiling across all files, including line numbers.
+      const groupBudget = depthPolicy(context?.contextDepth).group ||
+        (ranged ? 24_000 : Math.min(4, files.length) * 6_000);
+      const limit = Math.floor(groupBudget / files.length);
       let blocked = false;
       const stopped = () => blocked || context?.signal?.aborted || context?.stopReads?.();
       const read = async (file: string) => {
@@ -312,7 +322,8 @@ export function createReadFileTool(governor: IGovernor) {
         const content = String(value);
         return { outcome, excerpts, content };
       };
-      const results = await runWithConcurrencyLimit(files, context?.readConcurrency ?? 1, file => {
+      // Recover oversized provider batches without expanding concurrency or preview limits.
+      const chunk = (paths: string[]) => runWithConcurrencyLimit(paths, context?.readConcurrency ?? 1, file => {
         if (!context?.runInSlot) return read(file);
         const run: ReturnType<typeof batchSlots> = context.runInSlot;
         return run(async () => {
@@ -320,6 +331,10 @@ export function createReadFileTool(governor: IGovernor) {
           catch (error) { blocked = true; throw error; }
         }, stopped);
       }, stopped);
+      const results = await chunk(files.slice(0, 4));
+      for (let i = 4; i < files.length; i += 4) {
+        results.push(...await chunk(files.slice(i, i + 4)));
+      }
       context?.signal?.throwIfAborted();
       // Preserve model order even when the last file finished first. A later
       // missing file must never hide an earlier denial or authorize an edit.
@@ -332,12 +347,37 @@ export function createReadFileTool(governor: IGovernor) {
       // slice only forces another lookup. Keep the explicit range limits.
       const fits = context?.compactReads && !ranged && !failure && results.reduce(
         (size, result, i) => size + files[i].length + 12 + (result?.content.length ?? 0), 0) <= PREVIEW_CHARS;
+      // An explicit group may include a short companion and a longer
+      // excerpt. Redistribute unused slots within the selected group budget so
+      // a short file need not force another round for an already-read tail.
+      const limits = files.map(() => limit);
+      if (!fits && !failure && context?.compactReads) {
+        let remaining = groupBudget;
+        const sizes = results.map((r, i) => ({ i, size: r!.content.length })).sort((a, b) => a.size - b.size);
+        for (const [rank, { i, size }] of sizes.entries()) {
+          // Only spend spare space when it completes the requested view.
+          if (size <= Math.floor(remaining / (sizes.length - rank))) limits[i] = size;
+          remaining -= Math.min(size, limits[i]);
+        }
+      }
       const sections = results.map((result, index) => {
         const header = '--- ' + files[index] + ' ---\n';
         if (!result) return header + '[Read skipped]';
         const { content, excerpts } = result;
-        const limited = !fits && content.length > limit;
-        const shown = limited ? content.slice(0, limit) : content;
+        const limited = !fits && content.length > limits[index];
+        if (limited && !failure && !ranged && context?.compactReads && context.previewTerms &&
+            excerpts.length === 1 && excerpts[0].text === content) {
+          const focus = focusedPreview(content, limits[index], context.previewTerms());
+          if (focus) {
+            context.reportEditEvidence?.({ ...excerpts[0], text: focus.head, firstLine: 1 });
+            for (const { text, firstLine } of focus.excerpts)
+              context.reportEditEvidence?.({ ...excerpts[0], text, firstLine });
+            const next = focus.head.split('\n').length;
+            return header + focus.head + '[Preview only. Continue at line ' + next + '.]' +
+              focus.excerpts.map(e => e.display).join('');
+          }
+        }
+        const shown = limited ? content.slice(0, limits[index]) : content;
         if (!failure || failure.errorClass === 'not_found') for (const excerpt of excerpts) {
           const visible = ranged ? shown.replace(/^\d+: /gm, '') : shown;
           if (visible.includes(excerpt.text)) context?.reportEditEvidence?.(excerpt);

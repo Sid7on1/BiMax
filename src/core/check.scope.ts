@@ -1,7 +1,8 @@
 import { entryRevision } from './check.comparison';
 import { exampleContrasts } from './check.examples';
 import path from 'node:path';
-import * as ts from 'typescript';
+import type * as ts from 'typescript';
+import { loadCompiler } from '../utils/compiler';
 import { hashFileText } from '../memory/file-state-cache';
 import { exportNames } from '../review/module.exports';
 import type { EditEvidence } from '../tools/edit.evidence';
@@ -32,6 +33,7 @@ export class CheckExamples {
     for (const { file, text, hash } of evidence) {
       if (!file.endsWith('.mjs') || text.length > 32768 || this.observed.get(file)?.hash === hash ||
           hashFileText(text) !== hash) continue;
+      const ts = loadCompiler();
       const examples: import('./behavior.probe').Example[] = [];
       const source = ts.createSourceFile(file,text,ts.ScriptTarget.Latest,true);
       exampleContrasts(row => { if (examples.length < 4) examples.push(row); }).inspect(source);
@@ -71,6 +73,7 @@ export class CheckExamples {
 // Compare output-only keys with explicit access syntax in the visible
 // revision. This cannot see dynamic lookups or establish a requirement.
 function explicitAccesses(file: string, text: string) {
+  const ts = loadCompiler();
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false);
   const keys = new Set<string>();
   function visit(node: ts.Node) {
@@ -107,6 +110,7 @@ function absentNames(paragraphs: string[], file: string, symbols: string[], text
 // examples are context only, never coverage, edit authority or a check result.
 export function checkScope(root: string, inputs: VerificationInputs, edits: ReadonlyMap<string, string>,
   visible: EditEvidence[], request: string, cache?: CheckExamples, controls?: import('./behavior.probe').Example[]) {
+  const ts = loadCompiler();
   const entries: ts.SourceFile[] = [];
   const paragraphs = request.slice(0, 16384).split(/\n(?=\s*(?:\n|[-*+]\s|\d+\.\s))/);
   const names = new Set(request.match(/[\p{ID_Start}_$][\p{ID_Continue}$]*/gu));

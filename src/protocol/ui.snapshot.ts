@@ -149,11 +149,13 @@ export interface UiSnapshotComposer {
 
 /**
  * What the engine will do before it changes something, read from the live gates:
+ *   turbo          — local overwrites can proceed without approval. Deletion and sharing still ask.
  *   askBeforeEdits — every file edit shows its diff and waits (diffApproval.ts);
  *   readOnly       — plan mode: nothing is written at all;
  *   unattended     — the governor is bypassed or unattended: nothing asks.
  */
 export interface UiSnapshotApprovals {
+  turbo?: boolean;
   askBeforeEdits: boolean;
   readOnly: boolean;
   unattended: boolean;

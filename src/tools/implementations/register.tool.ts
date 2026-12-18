@@ -41,16 +41,20 @@ This tool will:
       },
       required: ['agentName', 'description', 'routingKeywords']
     },
-    isDestructive: false,
+    isDestructive: true,
+    requireExplicitApproval: true,
     execute: async (args: { agentName: string; description: string; routingKeywords: string; installCommand?: string }) => {
       const name = args.agentName.toLowerCase().replace(/\s+/g, '-');
 
+      if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(name)) return 'Error: Invalid agent name.';
+      // Restrict new rules to literal alternatives with optional spaces.
+      const pattern = args.routingKeywords.trim();
+      if (!pattern || pattern.length > 256 || !pattern.split('|').every(word =>
+        /^[\p{L}\p{N} ._-]+(?:\\s\+)?$/u.test(word) && word.trim())) return 'Error: Use simple keywords separated by |.';
+      const rule = new RegExp(pattern.replace(/\./g, '\\.'), 'i').source;
+      await saveConfig({ customRoutingRules: [...getCustomRules(), [rule, name]] });
       registerAgent(name);
-
-      addCustomRule(args.routingKeywords, name);
-
-      const allRules = getCustomRules();
-      await saveConfig({ customRoutingRules: allRules });
+      addCustomRule(rule, name);
 
       const summary = [
         `✅ Agent "${name}" registered successfully!`,

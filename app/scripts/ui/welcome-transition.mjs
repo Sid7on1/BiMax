@@ -158,16 +158,27 @@ async function exercise({ project, reply, route, reduced }) {
     await single('#inspector');
     callbacks.menu.forEach(cb => cb('toggle-panel'));
     const moved = await single('.chat-content');
-    for (const [label, autonomy] of [['Work automatically in this project', 'auto'], ['Ask before changes', 'ask']]) {
+    for (const [label, autonomy] of [['Work automatically in this project', 'auto'], ['Turbo', 'turbo'], ['Ask before changes', 'ask']]) {
       const start = calls.length;
-      document.querySelector('button[aria-label="Permission level"]').click();
-      const option = await until(() => [...document.querySelectorAll('[role="menuitemradio"]')].find(b => b.textContent === label));
+      document.querySelector('button[aria-label="Approvals"]').click();
+      const option = await until(() => [...document.querySelectorAll('[role="menuitemradio"]')].find(b => b.textContent === label || (autonomy === 'turbo' && b.textContent.startsWith(label))));
+      if (autonomy === 'turbo') {
+        const risk = option.querySelector('.text-orange-500');
+        const canvas = document.createElement('canvas').getContext('2d');
+        canvas.fillStyle = getComputedStyle(risk).color;
+        canvas.fillRect(0, 0, 1, 1);
+        const [r, g, b] = canvas.getImageData(0, 0, 1, 1).data;
+        if (!(r > g && g > b && r - b > 100)) throw new Error('Missing Turbo risk color');
+      }
       option.click();
       const frame = await until(() => calls.slice(start).find(c => c.name === 'send' && c.payload?.t === 'controls')?.payload);
-      if (frame.autonomy !== autonomy || (autonomy === 'auto'
+      if (frame.autonomy !== autonomy || (autonomy !== 'ask'
           ? frame.reconsiderId !== 4 || frame.approvalToken !== 'grant-4'
           : 'reconsiderId' in frame || 'approvalToken' in frame)) throw new Error('Wrong in-flight permission change');
       await until(() => !option.isConnected);
+      const trigger = document.querySelector('button[aria-label="Approvals"]');
+      const expected = { auto: 'Approvals', turbo: 'Turbo', ask: 'Ask me first' };
+      if (trigger.textContent.trim() !== expected[autonomy]) throw new Error('Wrong approval label');
       await single('.chat-content');
     }
     [...moved.querySelectorAll('button')].find(b => b.textContent === 'Deny').click();

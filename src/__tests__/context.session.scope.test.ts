@@ -25,7 +25,7 @@ jest.mock('../memory/headroomProxy', () => ({
 import { ContextManager } from '../memory/context.manager';
 import { AgentLoop } from '../core/agent.loop';
 import { FileStateCache } from '../memory/file-state-cache';
-import { releaseToolResults } from '../tools/implementations/free-context.tool';
+import { readArchivedOutput } from '../context/output.archive';
 import { Message } from '../core/llm.provider';
 
 const fakeLlm: any = {
@@ -79,7 +79,7 @@ describe('FreeContextTool tool_results', () => {
       messages.push(toolMsg(`c${i}`, `tool output ${i} ${'x'.repeat(400)}`));
     }
     const before = JSON.stringify(messages).length;
-    const { cleared, tokensBefore, tokensAfter } = releaseToolResults(messages as any);
+    const { cleared, tokensBefore, tokensAfter } = new ContextManager(fakeLlm).releaseToolResults(messages);
     expect(cleared).toBe(4); // 10 results, newest 6 kept
     expect(tokensAfter).toBeLessThan(tokensBefore);
     expect(JSON.stringify(messages).length).toBeLessThan(before);
@@ -96,7 +96,7 @@ describe('FreeContextTool tool_results', () => {
 
   it('is honest when nothing is eligible', () => {
     const messages: Message[] = [{ role: 'user', content: 'hi' }, asst('a'), toolMsg('a', 'small')];
-    const { cleared } = releaseToolResults(messages as any);
+    const { cleared } = new ContextManager(fakeLlm).releaseToolResults(messages);
     expect(cleared).toBe(0);
     expect(String(messages[2].content)).toBe('small');
   });
@@ -116,6 +116,20 @@ describe('foreground compaction is deterministic and in-process', () => {
     }
     return msgs;
   };
+
+  it('obeys a worker veto even when an inherited opt-in is present', async () => {
+    const prior = process.env.BIMAX_DISABLE_HEADROOM;
+    try {
+      process.env.BIMAX_ENABLE_HEADROOM = '1';
+      process.env.BIMAX_DISABLE_HEADROOM = '1';
+      await new ContextManager(fakeLlm, 2000).checkAndCompact(bigHistory(), 'smart');
+      await new Promise(r => setImmediate(r));
+      expect(ensureHeadroomProxySpy).not.toHaveBeenCalled();
+    } finally {
+      if (prior === undefined) delete process.env.BIMAX_DISABLE_HEADROOM;
+      else process.env.BIMAX_DISABLE_HEADROOM = prior;
+    }
+  });
 
   it('never invokes the headroom proxy (sidecar/venv/listener) without the explicit opt-in', async () => {
     const cm = new ContextManager(fakeLlm, 2000); // tiny window → guaranteed pressure
@@ -189,6 +203,25 @@ describe('post-compact file restoration is stat-verified and honestly labeled', 
     expect(out).toContainEqual(msgs.at(-1));
     expect(out.some(m => String(m.content).includes(body))).toBe(false);
     expect(cm.requestTokens(out)).toBeLessThan(2048);
+  });
+
+  it('restores a complete file only when its original read was lost', async () => {
+    const file = path.join(dir, 'invoice.ts');
+    const body = 'export const amount = 123;\n'.repeat(150);
+    fs.writeFileSync(file, body);
+    const { fileStateCache } = await import('../memory/file-state-cache');
+    fileStateCache.set(file, fs.statSync(file).mtimeMs, body);
+    const msgs: Message[] = Array.from({ length: 25 }, (_, i) => ({
+      role: i % 2 ? 'assistant' : 'user', content: 'turn ' + i,
+    }));
+    msgs.push({ role: 'assistant', tool_calls: [{ id: 'read', type: 'function',
+      function: { name: 'ReadFileTool', arguments: JSON.stringify({ path: file }) } }] },
+    { role: 'tool', tool_call_id: 'read', content: '<untrusted source="file: ' + file + '">\n' + body + '\n</untrusted>' });
+    const out = await new ContextManager(fakeLlm).compact(msgs);
+    expect(out.filter(m => String(m.content).includes(body)).map(m => m.role)).toEqual(['tool']);
+    msgs[msgs.length - 1].content = '[read archived]';
+    const restored = await new ContextManager(fakeLlm).compact(msgs);
+    expect(restored.filter(m => String(m.content).includes(body)).map(m => m.role)).toEqual(['system']);
   });
 
   it('does not restore externally modified files, and labels partial reads as partial', async () => {
@@ -357,4 +390,64 @@ test('file snapshots bound retained content in access order and release replaced
   put('first', block + block + '!');
   expect(read('first')).toBeUndefined();
   expect(read('fourth')).toBe('fourth');
+});
+
+test('manual release keeps archive references, receipts and short results through both cleanup orders', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bimax-release-'));
+  const prior = process.env.BIMAX_STATE_DIR;
+  process.env.BIMAX_STATE_DIR = dir;
+  try {
+    for (const manualFirst of [true, false]) {
+      const cm = new ContextManager(fakeLlm);
+      const original = 'earlier output '.repeat(180);
+      let msgs = Array.from({ length: 8 }, (_, i) => [
+        { role: 'assistant', content: '' },
+        { role: 'tool', tool_call_id: String(i), content: i === 1 ? 'OK' : original, commandResult: { exitCode: 7 } },
+      ]).flat() as Message[];
+      if (!manualFirst) msgs = cm.reactiveDrain(msgs).messages;
+      cm.releaseToolResults(msgs);
+      const first = String(msgs[1].content);
+      expect(first).toContain('"shellExit":7');
+      expect(msgs[3].content).toBe('OK');
+      const handle = first.match(/archive:[a-f0-9]{32}/)?.[0];
+      expect(readArchivedOutput(handle ?? '')).toMatchObject({ ok: true, text: original });
+      expect(cm.releaseToolResults(msgs).cleared).toBe(0);
+      expect(cm.reactiveDrain(msgs).messages[1].content).toBe(first);
+    }
+  } finally {
+    if (prior === undefined) delete process.env.BIMAX_STATE_DIR;
+    else process.env.BIMAX_STATE_DIR = prior;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('manual release preserves the whole newest parallel batch', () => {
+  const cm = new ContextManager(fakeLlm);
+  const msgs = Array.from({ length: 8 }, (_, i) =>
+    ({ role: 'tool', tool_call_id: String(i), content: 'large result '.repeat(100) } as Message));
+  expect(cm.releaseToolResults(msgs).cleared).toBe(0);
+});
+
+test('manual release points to the original output when the display cap already archived it', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bimax-cap-'));
+  const prior = process.env.BIMAX_STATE_DIR;
+  process.env.BIMAX_STATE_DIR = dir;
+  try {
+    const cm = new ContextManager(fakeLlm, 128000);
+    const original = 'first line of history\n'.repeat(700) + 'unique middle\n' + 'end of log\n'.repeat(800);
+    const msgs = Array.from({ length: 7 }, (_, i) => [
+      { role: 'assistant', content: '' },
+      { role: 'tool', tool_call_id: String(i), content: i === 0 ? original : 'recent' },
+    ]).flat() as Message[];
+    const capped = await cm.checkAndCompact(msgs, 'smart');
+    const handle = String(capped[1].content).match(/archive:[a-f0-9]{32}/)?.[0];
+    expect(handle).toBeDefined();
+    expect(cm.releaseToolResults(capped).cleared).toBe(1);
+    expect(capped[1].content).toContain(handle);
+    expect(readArchivedOutput(handle!)).toMatchObject({ ok: true, text: original });
+  } finally {
+    if (prior === undefined) delete process.env.BIMAX_STATE_DIR;
+    else process.env.BIMAX_STATE_DIR = prior;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

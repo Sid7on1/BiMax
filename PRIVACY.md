@@ -32,3 +32,10 @@ over the network, and write inside the project and allowed temporary paths. The 
 Isolated shell denies network access and restricts writes to its Git checkout and scratch
 directory. Model and account traffic use separate app connections.
 [Shell policy](src/sandbox/exec.sandbox.ts)
+
+Project commands in `.bimax/hooks.json` require a separate approval each time,
+including in automatic mode. On Mac they run with read-only project access and
+no network. Bimax passes the tool name and a minimal search path, withholding
+tool arguments, results and inherited credentials. If a registered pre-hook is
+declined or cannot run, the tool stays blocked.
+[Project hook policy](src/tools/hooks.loader.ts)

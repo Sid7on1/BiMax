@@ -1,6 +1,7 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
+import { isContextDepth } from '../context/depth';
 
 // ─── Configuration scopes and precedence ────────────────────────────────────────────────────────
 // Effective config is composed from explicit scopes, lowest to highest precedence:
@@ -72,6 +73,7 @@ export interface EngineConfig {
   autoIndex: boolean;
   excludeFromIndex: string[];
   maxToolIterations: number;
+  subAgentsEnabled: boolean;
   maxSubAgents: number;
   // Per-task limits (backlog F5). Retries after a failed completion check within one user turn, and the longest one
   // run may take in minutes (0: no limit). BIMAX_TASK_MAX_RETRIES / BIMAX_TASK_MAX_MINUTES override them per engine.
@@ -126,6 +128,7 @@ export interface EngineConfig {
   //   'full'            — send every tool description, every turn (no deferral). Heavier, but the
   //                       model always sees the entire toolbox.
   contextMode: 'smart' | 'full';
+  contextDepth?: import('../context/depth').ContextDepth;
   // The active model's context window in tokens. Drives when proactive compaction fires. 0 = use
   // the safe built-in default (128k). Set this to YOUR model's real window — bimax talks to any
   // OpenAI-compatible provider, so we can't reliably auto-detect it (no Claude-style per-variant map).
@@ -186,6 +189,7 @@ export const DEFAULTS: EngineConfig = {
   autoIndex: true,
   excludeFromIndex: [],
   maxToolIterations: 500, // Several hours of visual stepping at ordinary model latency; progress-aware loop guards catch stalls.
+  subAgentsEnabled: true,
   maxSubAgents: 4, // hard global runtime ceiling; nested agents share the same lease coordinator
   taskCheckRetries: 2,
   taskMaxMinutes: 0,
@@ -207,6 +211,7 @@ export const DEFAULTS: EngineConfig = {
   showMapPanel: true,
   showTokenMeter: true,
   contextMode: 'smart',
+  contextDepth: 'medium',
   contextWindowTokens: 0,
   parallelToolCalls: true,
   memoryEmbeddingModel: '',
@@ -309,6 +314,7 @@ export async function loadConfig(): Promise<EngineConfig> {
   ) as Partial<EngineConfig>;
   // Compose the scopes in precedence order, recording where each effective value came from.
   const merged: EngineConfig = { ...DEFAULTS, ...globalCfg, ...projectCfg };
+  if (!isContextDepth(merged.contextDepth)) merged.contextDepth = 'medium';
   sources = {};
   for (const key of Object.keys(DEFAULTS) as (keyof EngineConfig)[]) {
     if (key in projectCfg) sources[key] = 'project';

@@ -73,8 +73,9 @@ const PAGES: Page[] = [
   {
     id: 'autonomy', label: 'Agent behavior', icon: <Bot size={15} />, subtitle: 'Depth, parallel work and verification',
     items: [
+      { key: 'subAgentsEnabled', label: 'Allow sub-agents', desc: 'Delegate independent work. Turning this off prevents new assignments and lets active workers finish.', control: { kind: 'toggle' } },
+      { key: 'maxSubAgents', label: 'Parallel workers', desc: 'Maximum simultaneous sub-agents.', control: { kind: 'number', min: 1, max: 4, step: 1 } },
       { key: 'maxToolIterations', label: 'Max tool iterations', desc: 'Per-turn budget for autonomous tool loops.', control: { kind: 'number', min: 1, max: 500, step: 5 } },
-      { key: 'maxSubAgents', label: 'Parallel specialists', desc: 'Maximum number of specialists Bimax may coordinate at once.', control: { kind: 'number', min: 1, max: 20, step: 1 } },
       { key: 'taskCheckRetries', label: 'Retries after a failed check', desc: 'How many more tries a task gets when its completion check fails, before it stops as not done.', control: { kind: 'number', min: 0, max: 10, step: 1 } },
       { key: 'taskMaxMinutes', label: 'Time limit per run', desc: 'Minutes one run of a task may take before Bimax stops it. Zero means no limit.', control: { kind: 'number', min: 0, max: 1440, step: 5, placeholder: '0 · no limit' } },
       { key: 'selfCritic', label: 'Self-critic pass', desc: 'Review each result before it reaches you.', control: { kind: 'toggle' } },
@@ -365,12 +366,17 @@ export function SettingsDialog({
     case 'autonomy':
       content = <>
         {engineHint}
-        <details className="settings-disclosure" open={currentPage.items.slice(0, 4).some(item => item.key === target) || undefined}>
+        <SettingsGroup title="Sub-agents">
+          {rows(currentPage.items.slice(0, 1))}
+          <WorkerLimit cfg={cfg ?? {}} disabled={unsupported || !cfg || cfg.subAgentsEnabled === false}
+            highlighted={target === 'maxSubAgents'} onChange={limit => apply('maxSubAgents', limit)} />
+        </SettingsGroup>
+        <details className="settings-disclosure" open={currentPage.items.slice(2, 5).some(item => item.key === target) || undefined}>
           <summary>Run budgets</summary>
-          <div>{rows(currentPage.items.slice(0, 4))}</div>
+          <div>{rows(currentPage.items.slice(2, 5))}</div>
         </details>
-        <SettingsGroup title="Verification">{rows(currentPage.items.slice(4, 7))}</SettingsGroup>
-        <SettingsGroup title="Git automation">{rows(currentPage.items.slice(7))}</SettingsGroup>
+        <SettingsGroup title="Verification">{rows(currentPage.items.slice(5, 8))}</SettingsGroup>
+        <SettingsGroup title="Git automation">{rows(currentPage.items.slice(8))}</SettingsGroup>
       </>;
       break;
     case 'safety':
@@ -480,6 +486,43 @@ function AppearanceSettings({ appearance, onAppearance }: {
       ))}
     </div>
   </fieldset>;
+}
+
+// Leave a key for the parent where possible. A provider can still apply
+// one shared rate limit to all its keys. This suggestion never changes policy.
+export function suggestedWorkers(keys: number, hostLimit: number): number {
+  return Math.max(1, Math.min(4, hostLimit, keys - 1));
+}
+
+function WorkerLimit({ cfg, disabled, highlighted, onChange }: {
+  cfg: EngineConfig; disabled: boolean; highlighted: boolean; onChange: (limit: number) => void;
+}) {
+  const [pool, setPool] = useState<{ label: string; count: number }>();
+  useEffect(() => {
+    let live = true;
+    void window.bimax.providers.credentialStatus().then(providers => {
+      const active = providers.find(p => p.active);
+      if (live && active) setPool({ label: active.label, count: active.keyCount });
+    }).catch(() => { /* Manual selection remains available. */ });
+    return () => { live = false; };
+  }, []);
+  const host = cfg.subAgentHostLimit ?? 4;
+  const recommended = pool?.count ? suggestedWorkers(pool.count, host) : undefined;
+  return <div className="settings-row" data-settings-match={highlighted || undefined}>
+    <div className="settings-row-copy">
+      <strong>Parallel workers</strong>
+      <p>{recommended && pool ? `Recommended ${recommended} for ${pool.count} ${pool.label} ${pool.count === 1 ? 'key' : 'keys'}. ` : ''}
+        {host < 4 ? `This session allows up to ${host}. ` : ''}Chats share capacity and provider limits.</p>
+    </div>
+    <div className="settings-control">
+      <div role="group" aria-label="Maximum simultaneous sub-agents" className="flex gap-0.5 rounded-lg bg-well p-1">
+        {[1, 2, 3, 4].map(limit => <button key={limit} type="button"
+          aria-pressed={cfg.maxSubAgents === limit} disabled={disabled || cfg.settingSources?.maxSubAgents === 'env'}
+          onClick={() => onChange(limit)} className={cn('size-7 rounded-md text-xs tabular-nums disabled:opacity-40',
+            cfg.maxSubAgents === limit ? 'bg-ink text-bg' : 'text-dim hover:bg-hover hover:text-ink')}>{limit}</button>)}
+      </div>
+    </div>
+  </div>;
 }
 
 function ProviderKeySummary(): React.ReactElement {

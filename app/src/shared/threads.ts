@@ -211,3 +211,10 @@ export function threadNotice(t: ActivityFields): string | null {
   if (!t.queued && t.outcome !== 'failed' && t.outcome !== 'interrupted' && t.outcome !== 'time-limit' && !(t.outcome === 'completed' && t.check === 'failed')) return null;
   return threadActivity(t).label;
 }
+
+export interface ProjectHistory {
+  current: string[];
+  archived: ThreadSummary[];
+  linked: string[];
+  skipped: number;
+}

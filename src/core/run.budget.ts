@@ -6,16 +6,46 @@ import { GovernorVetoError } from './errors';
 // Slots: consumed/reserved tokens, consumed/reserved micro-USD, micro-USD ceiling.
 const current = new AsyncLocalStorage<SharedArrayBuffer>();
 let inherited: SharedArrayBuffer | undefined;
-export function inheritRunBudget(buffer?: SharedArrayBuffer): void { inherited = buffer; }
+let workerDeadline: number | undefined;
+export function inheritRunBudget(buffer?: SharedArrayBuffer, deadline?: number): void {
+  inherited = buffer;
+  workerDeadline = deadline;
+}
+
+// Use the same counters as admission, including sibling reservations. This
+// forecast only brings reporting forward. It never authorizes a request.
+export function reportDue(estimateUsd: number, elapsedMs: number): boolean {
+  if (isReplayActive()) return false;
+  // A worker can have a watchdog even without a shared spend ledger.
+  // Reserve a final round plus the time needed for another slow request.
+  if (workerDeadline && workerDeadline - Date.now() <= Math.max(90_000, elapsedMs * 2)) return true;
+  const buffer = activeRunBudget();
+  if (!buffer) return false;
+  if (!(estimateUsd > 0)) return false;
+  const counters = new BigInt64Array(buffer);
+  const limit = Number(Atomics.load(counters, 2));
+  const remaining = limit - Number(Atomics.load(counters, 1));
+  // A worker must leave room for the parent to synthesize its findings too.
+  const headroom = workerDeadline ? 3 : 2;
+  return remaining <= headroom * estimateUsd * 1_000_000;
+}
 export function activeRunBudget(): SharedArrayBuffer | undefined { return isReplayActive() ? undefined : current.getStore() ?? inherited; }
 function positive(value: string | undefined, fallback: number, ceiling: number): number {
   const n = Number(value);
   return Number.isFinite(n) && n > 0 && n <= ceiling ? n : fallback;
 }
+// Only a locally created default budget may use an estimated settlement.
+// Explicit ceilings, inherited worker budgets and replay never opt in.
+const defaultBudgets = new WeakSet<SharedArrayBuffer>();
+export function mayEstimateRunInput(): boolean {
+  const buffer = activeRunBudget();
+  return !!buffer && defaultBudgets.has(buffer);
+}
 export function createRunBudget(env: NodeJS.ProcessEnv = process.env): SharedArrayBuffer {
   const buffer = new SharedArrayBuffer(3 * BigInt64Array.BYTES_PER_ELEMENT);
   const counters = new BigInt64Array(buffer);
   counters[2] = BigInt(Math.ceil(positive(env.BIMAX_RUN_MAX_USD, 5, Number.MAX_SAFE_INTEGER / 1_000_000) * 1_000_000));
+  if (!env.BIMAX_RUN_MAX_USD) defaultBudgets.add(buffer);
   return buffer;
 }
 export function inRunBudget<T>(buffer: SharedArrayBuffer, action: () => T): T { return current.run(buffer, action); }

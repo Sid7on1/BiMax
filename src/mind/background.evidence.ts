@@ -5,6 +5,7 @@ import { getTracer, SpanContext } from '../telemetry/trace';
 import { getEpistemicLedger, isEvidenceCommand, outputFilePaths, coverageExecutedPaths, EVIDENCE_OUTPUT_MAX_CHARS } from './epistemic.ledger';
 import { getEventLedger } from './event.ledger';
 import { mindSingletonRoot } from './self.model';
+import { testReportProblem } from '../utils/test.report';
 import { claimPath } from './outcome.sensor';
 
 /** Hash using the filesystem's measured block size; never retain the whole file. */
@@ -78,7 +79,8 @@ export function beginBackgroundEvidence(command: string, cwd: string, origin?: S
       // counts, while both name paths on failure. Positive scope therefore comes solely
       // from the runner's own execution attestation (LCOV). Bimax must never add coverage
       // flags to the model's command in order to manufacture that attestation.
-      const green = completed && exitCode === 0 && !truncated;
+      const problem = completed && !truncated && exitCode === 0 && testReportProblem(JSON.stringify(output));
+      const green = completed && exitCode === 0 && !truncated && !problem;
       const attested = green
         ? [...new Set(coverageExecutedPaths(diagnostic).map(f => claimPath(f, cwd, root)).filter((f): f is string => !!f))]
         : [];
@@ -89,6 +91,7 @@ export function beginBackgroundEvidence(command: string, cwd: string, origin?: S
         : !completed ? 'incomplete-or-cancelled'
         : truncated ? 'truncated-output'
         : !Number.isInteger(exitCode) ? 'missing-exit-code'
+        : problem ? 'runner-' + problem
         : green && attested.length === 0 ? 'no-execution-attestation'
         : green ? 'attestation-covers-no-claim'
         : 'invalid-exit-code';
@@ -107,7 +110,7 @@ export function beginBackgroundEvidence(command: string, cwd: string, origin?: S
       if (valid) span.setAttribute('bimax.evidence.ok', green);
       events.append(valid ? 'evidence' : 'evidence_skipped', {
         ...span.context, origin, taskId, kind: 'background', command, exitCode,
-        ok: exitCode === 0, outputFiles: files, attestedFiles: attested, claimIds: eligible.map(c => c.id),
+        ok: green, outputFiles: files, attestedFiles: attested, claimIds: eligible.map(c => c.id),
         settled: resolution?.settled ?? 0, coveredFiles: resolution?.coveredFiles ?? [],
         reason, fingerprints, before, after: ledger.stats(),
       });

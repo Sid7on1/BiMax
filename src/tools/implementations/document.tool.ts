@@ -3,7 +3,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { IGovernor } from '../../core/interfaces';
 import { buildTool } from '../tool.factory';
-import { resolvePath } from '../path.util';
+import { globalTransactionManager } from '../../core/transaction.manager';
+import { resolvePath, workspaceWriteBlock } from '../path.util';
 import { createHash } from 'crypto';
 import { DocumentSpec, validateSpec } from '../../documents/design';
 
@@ -242,6 +243,10 @@ formulas, not typed-in values.
       }
 
       try {
+        const blocked = workspaceWriteBlock(target);
+        if (blocked) return outcomeError('io', blocked);
+        const tracked = await globalTransactionManager.trackEdit(target, buffer);
+        if (tracked.tracked && !tracked.protectedByTx) return outcomeError('io', 'Could not protect the existing document for undo.');
         fs.mkdirSync(path.dirname(target), { recursive: true });
         fs.writeFileSync(target, buffer);
         if (!fs.readFileSync(target).equals(buffer)) return outcomeError('io', 'Document bytes on disk did not match the generated document.');

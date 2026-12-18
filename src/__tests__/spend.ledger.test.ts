@@ -168,3 +168,32 @@ describe('the per-task cost view (N6)', () => {
     expect(l.breakdown().map((b) => b.scope)).toEqual(['big', 'mid', 'small']);
   });
 });
+
+test('a worker killed during atomic publication releases the spend mutex without losing the last charge', () => {
+  const file = tmpLedger();
+  const ledger = new SpendLedger(file);
+  expect(ledger.charge(4, MACHINE, 'first').ok).toBe(true);
+  const modulePath = path.resolve(__dirname, '../governor/spend.ledger.ts');
+  const interrupted = spawnSync(process.execPath, ['-r', 'tsx/cjs', '-e', `
+    const fs = require('node:fs');
+    const publish = fs.renameSync;
+    fs.renameSync = function(from, to) {
+      if (to === process.argv[1]) process.exit(77);
+      return publish(from, to);
+    };
+    const { SpendLedger } = require(process.argv[2]);
+    new SpendLedger(process.argv[1]).charge(1, {daily: 5}, 'interrupted');
+  `, file, modulePath], { timeout: 10000 });
+  expect(interrupted.status).toBe(77);
+  expect(ledger.charge(2, MACHINE, 'other').ok).toBe(false);
+  expect(ledger.charge(1, MACHINE, 'other').ok).toBe(true);
+  expect(ledger.read().total).toBe(5);
+});
+
+test('a legacy spend lock is respected and never removed by a competing writer', () => {
+  const file = tmpLedger();
+  fs.writeFileSync(file + '.lock', '');
+  expect(() => new SpendLedger(file).charge(1, MACHINE, 'second')).toThrow(/busy/);
+  expect(fs.existsSync(file + '.lock')).toBe(true);
+  expect(fs.existsSync(file)).toBe(false);
+});

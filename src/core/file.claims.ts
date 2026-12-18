@@ -3,26 +3,21 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { getEventLedger } from '../mind/event.ledger';
 
-/**
- * File claims (v2 §3.10 / §9.7 — the merge queue's path tier). An agent LEASES the
- * paths it is about to mutate; a second agent whose lease overlaps queues instead of
- * clobbering. Leases live in `.bimax/claims.json` so they work ACROSS PROCESSES (two
- * bimax sessions, a swarm and a heal, a dream worker and the user's session) — the
- * in-repo file plus atomic rename is the lock, TTL plus dead-PID pruning is the
- * liveness story (a crashed holder never wedges the repo).
- *
- * Honest tier: overlap is path/glob-level. The plan's AST tier ("same file but
- * disjoint symbols → allowed") is the documented next step — the conservative answer
- * (queue) is always safe, just occasionally slower.
- */
+import { randomUUID } from 'node:crypto';
+import { openSqlite } from './sqlite';
 
+// One durable, project-local registry. SQLite serializes the short JSON transaction
+// across isolates and processes. The lease (not the mutex) spans the async write.
 export interface Claim {
   id: string;
   agent: string;
   pid: number;
-  paths: string[];   // concrete paths or globs (* ? **)
+  paths: string[]; // concrete paths or globs (* ? **)
   at: number;
   ttlMs: number;
+  owner?: string;
+  pinned?: boolean;
+  worker?: string;
 }
 
 export interface AcquireResult {
@@ -34,12 +29,16 @@ export interface AcquireResult {
 const DEFAULT_TTL_MS = 10 * 60_000;
 
 function globToRegex(glob: string): RegExp {
-  const esc = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&')
-    .replace(/\*\*/g, '\u0000')       // placeholder so `**` survives the `*` pass
+  const esc = glob
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*\*\//g, '\u0001')
+    .replace(/\*\*/g, '\u0000') // placeholder so `**` survives the `*` pass
     .replace(/\*/g, '[^/]*')
     .replace(/\?/g, '.')
     // eslint-disable-next-line no-control-regex -- NUL is our internal `**` placeholder sentinel
-    .replace(/\u0000/g, '.*');
+    .replace(/\u0000/g, '.*')
+    // eslint-disable-next-line no-control-regex -- temporary recursive-directory sentinel
+    .replace(/\u0001/g, '(?:.*/)?');
   return new RegExp(`^${esc}$`);
 }
 
@@ -50,13 +49,23 @@ function literalPrefix(glob: string): string {
 
 /** Conservative overlap: concrete-vs-glob is exact; glob-vs-glob falls back to prefix containment. */
 export function pathsOverlap(a: string, b: string): boolean {
-  const an = a.replace(/\\/g, '/');
-  const bn = b.replace(/\\/g, '/');
-  const aGlob = /[*?]/.test(an);
-  const bGlob = /[*?]/.test(bn);
-  if (!aGlob && !bGlob) return an === bn;
-  if (aGlob && !bGlob) return globToRegex(an).test(bn);
-  if (!aGlob && bGlob) return globToRegex(bn).test(an);
+  const normalize = (value: string) =>
+    path.posix.normalize(value.replace(/\\/g, '/')).replace(/\/$/, '').normalize('NFC').toLowerCase();
+  const an = normalize(a),
+    bn = normalize(b);
+  const aGlob = /[*?]/.test(an),
+    bGlob = /[*?]/.test(bn);
+  if (an === bn || an.startsWith(bn + '/') || bn.startsWith(an + '/')) return true;
+  if (!aGlob && !bGlob) return false;
+  if (aGlob !== bGlob) {
+    const [glob, concrete] = aGlob ? [an, bn] : [bn, an];
+    if (literalPrefix(glob).startsWith(concrete + '/')) return true;
+    const re = globToRegex(glob);
+    for (let file = concrete; file !== '.' && file !== '/'; file = path.posix.dirname(file)) {
+      if (re.test(file)) return true;
+    }
+    return false;
+  }
   const ap = literalPrefix(an);
   const bp = literalPrefix(bn);
   return ap.startsWith(bp) || bp.startsWith(ap);
@@ -64,79 +73,99 @@ export function pathsOverlap(a: string, b: string): boolean {
 
 function pidAlive(pid: number): boolean {
   if (pid === process.pid) return true;
-  try { process.kill(pid, 0); return true; } catch (e: any) { return e?.code === 'EPERM'; }
-}
-
-/** Block the current thread for `ms` without busy-spinning — used for lock backoff. */
-function sleepSyncMs(ms: number): void {
-  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
-  catch { /* SAB unavailable — fall through, caller re-checks the deadline */ }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e: any) {
+    return e?.code !== 'ESRCH';
+  }
 }
 
 export class FileClaims {
-  private filePath: string;
-  private lockPath: string;
-  // A crashed holder must never wedge the store, so a lock older than this is stolen. Critical
-  // sections here are a single small read+write (milliseconds), so 5s is safely beyond any real hold.
-  private static readonly STALE_LOCK_MS = 5_000;
-  // Total time to wait for the lock before proceeding UNLOCKED. Falling back keeps behavior no worse
-  // than the pre-lock code (a rare lost update) instead of blocking the agent loop indefinitely.
-  private static readonly LOCK_WAIT_MS = 2_000;
-
-  constructor(projectRoot: string = process.cwd()) {
-    this.filePath = path.join(stateDir('.bimax', projectRoot), 'claims.json');
-    this.lockPath = `${this.filePath}.lock`;
+  private readonly filePath: string;
+  private readonly owner = randomUUID();
+  constructor(projectRoot: string = process.cwd(), ledger?: string) {
+    this.filePath = ledger ?? path.join(stateDir('.bimax', projectRoot), 'claims.json');
   }
 
-  /**
-   * Run `fn` while holding an exclusive cross-process lock so the read-modify-write is atomic.
-   * The atomic rename in write() only stops a half-written FILE; it does NOT stop two processes
-   * from both reading, both seeing no conflict, and both writing (lost update / double-grant). An
-   * O_EXCL lockfile is the actual mutex. Best-effort: after LOCK_WAIT_MS we run unlocked rather
-   * than wedge, and a stale lock (crashed holder) is stolen.
-   */
   private withLock<T>(fn: () => T): T {
-    try { fs.mkdirSync(path.dirname(this.filePath), { recursive: true }); } catch { /* best-effort */ }
-    const deadline = Date.now() + FileClaims.LOCK_WAIT_MS;
-    let fd: number;
-    for (;;) {
-      try { fd = fs.openSync(this.lockPath, 'wx'); break; }
-      catch {
-        try {
-          const st = fs.statSync(this.lockPath);
-          if (Date.now() - st.mtimeMs > FileClaims.STALE_LOCK_MS) { fs.unlinkSync(this.lockPath); continue; }
-        } catch { continue; } // lock vanished between open and stat — retry immediately
-        if (Date.now() >= deadline) return fn(); // give up locking; proceed rather than block forever
-        sleepSyncMs(15);
-      }
+    const dir = path.dirname(this.filePath);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (!fs.lstatSync(dir).isDirectory()) throw new Error('Unsafe claim directory.');
+    const lock = this.filePath + '.sqlite';
+    for (const file of [lock, this.filePath]) {
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (stat && (!stat.isFile() || stat.nlink !== 1)) throw new Error('Unsafe claim file.');
     }
-    try { return fn(); }
-    finally {
-      try { fs.closeSync(fd); } catch { /* already closed */ }
-      try { fs.unlinkSync(this.lockPath); } catch { /* already gone */ }
-    }
+    const db = openSqlite(lock);
+    if (!db) throw new Error('File claims unavailable. No write started.');
+    try {
+      db.exec('PRAGMA busy_timeout = 250');
+      db.exec('BEGIN IMMEDIATE');
+      // An older build may still own the former mutex. Age is never proof of death.
+      if (fs.lstatSync(this.filePath + '.lock', { throwIfNoEntry: false })) throw new Error('File claims are locked.');
+      return fn();
+    } finally {
+      db.close();
+    } // releases the OS reservation even after a throwing write
   }
 
   private read(): Claim[] {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf-8'));
-      return Array.isArray(parsed) ? parsed : [];
-    } catch { return []; }
+    if (!fs.lstatSync(this.filePath, { throwIfNoEntry: false })) return [];
+    const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
+    if (
+      !Array.isArray(parsed) ||
+      !parsed.every(
+        (c) =>
+          c &&
+          typeof c.id === 'string' &&
+          typeof c.agent === 'string' &&
+          Number.isSafeInteger(c.pid) &&
+          c.pid > 0 &&
+          c.pid <= 2147483647 &&
+          Number.isFinite(c.at) &&
+          Number.isFinite(c.ttlMs) &&
+          c.ttlMs > 0 &&
+          Array.isArray(c.paths) &&
+          c.paths.length &&
+          c.paths.every((v: unknown) => typeof v === 'string' && v.length),
+      )
+    )
+      throw new Error('Invalid file claims.');
+    return parsed;
   }
 
   private write(claims: Claim[]): void {
+    const tmp = this.filePath + '.' + randomUUID() + '.tmp';
+    const fd = fs.openSync(tmp, 'wx', 0o600);
     try {
-      fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-      const tmp = `${this.filePath}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(claims, null, 2), 'utf-8');
-      fs.renameSync(tmp, this.filePath); // atomic on POSIX — no half-written file is ever observed
-    } catch { /* best-effort */ }
+      try {
+        fs.writeFileSync(fd, JSON.stringify(claims));
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      fs.renameSync(tmp, this.filePath);
+      const directory = fs.openSync(path.dirname(this.filePath), 'r');
+      try {
+        fs.fsyncSync(directory);
+      } finally {
+        fs.closeSync(directory);
+      }
+    } catch (error) {
+      try {
+        fs.unlinkSync(tmp);
+      } catch {
+        /* rename already completed */
+      }
+      throw error;
+    }
   }
 
   /** Pure prune: drop expired leases and leases whose holder process died. No I/O of its own. */
   private prune(all: Claim[]): Claim[] {
     const now = Date.now();
-    return all.filter(c => now - c.at <= c.ttlMs && pidAlive(c.pid));
+    return all.filter((c) => (c.pinned || now - c.at <= c.ttlMs) && pidAlive(c.pid));
   }
 
   /** Live claims only: expired leases and leases whose holder process died are pruned. */
@@ -150,14 +179,16 @@ export class FileClaims {
   }
 
   /** Try to lease `paths` for `agent`. Overlap with another holder → not granted, holders named. */
-  acquire(agent: string, paths: string[], opts?: { ttlMs?: number }): AcquireResult {
-    const wanted = paths.filter(Boolean);
+  acquire(agent: string, paths: string[], opts?: { ttlMs?: number; pinned?: boolean }): AcquireResult {
+    if (opts?.ttlMs !== undefined && (!Number.isFinite(opts.ttlMs) || opts.ttlMs <= 0))
+      throw new Error('Invalid lease duration.');
+    const wanted = [...new Set(paths.filter(Boolean))];
     if (wanted.length === 0) return { granted: true, id: undefined, conflicts: [] };
     return this.withLock(() => {
       const live = this.prune(this.read());
       const conflicts: { path: string; holder: string }[] = [];
       for (const c of live) {
-        if (c.agent === agent) continue; // re-entrant: an agent never conflicts with itself
+        if (!c.pinned && c.owner === this.owner && c.agent === agent) continue; // re-entrant: an agent never conflicts with itself
         for (const mine of wanted) {
           for (const theirs of c.paths) {
             if (pathsOverlap(mine, theirs)) conflicts.push({ path: mine, holder: c.agent });
@@ -165,43 +196,88 @@ export class FileClaims {
         }
       }
       if (conflicts.length > 0) {
-        try { getEventLedger().append('file_claim', { agent, paths: wanted.slice(0, 20), granted: false, conflicts: conflicts.slice(0, 5) }); } catch { /* best-effort */ }
+        try {
+          getEventLedger().append('file_claim', {
+            agent,
+            paths: wanted.slice(0, 20),
+            granted: false,
+            conflicts: conflicts.slice(0, 5),
+          });
+        } catch {
+          /* best-effort */
+        }
         return { granted: false, conflicts };
       }
       const claim: Claim = {
-        id: `${agent}-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`,
-        agent, pid: process.pid, paths: wanted, at: Date.now(), ttlMs: opts?.ttlMs ?? DEFAULT_TTL_MS,
+        id: randomUUID(),
+        owner: this.owner,
+        pinned: opts?.pinned,
+        worker: process.env.BIMAX_WRITE_OWNER,
+        agent,
+        pid: process.pid,
+        paths: wanted,
+        at: Date.now(),
+        ttlMs: opts?.ttlMs ?? DEFAULT_TTL_MS,
       };
       this.write([...live, claim]);
-      try { getEventLedger().append('file_claim', { agent, paths: wanted.slice(0, 20), granted: true, id: claim.id }); } catch { /* best-effort */ }
+      try {
+        getEventLedger().append('file_claim', { agent, paths: wanted.slice(0, 20), granted: true, id: claim.id });
+      } catch {
+        /* best-effort */
+      }
       return { granted: true, id: claim.id, conflicts: [] };
     });
   }
 
   /** Queue politely: retry acquire until granted or the timeout — the merge-queue verb. */
-  async awaitAcquire(agent: string, paths: string[], opts?: { ttlMs?: number; timeoutMs?: number; pollMs?: number }): Promise<AcquireResult> {
+  async awaitAcquire(
+    agent: string,
+    paths: string[],
+    opts?: { ttlMs?: number; timeoutMs?: number; pollMs?: number },
+  ): Promise<AcquireResult> {
     const timeoutMs = opts?.timeoutMs ?? 60_000;
     const pollMs = opts?.pollMs ?? 500;
     const start = Date.now();
     for (;;) {
       const res = this.acquire(agent, paths, opts);
       if (res.granted || Date.now() - start >= timeoutMs) return res;
-      await new Promise(r => setTimeout(r, pollMs));
+      await new Promise((r) => setTimeout(r, pollMs));
     }
   }
 
   release(idOrAgent: string): number {
+    return this.remove((c) => c.owner === this.owner && (c.id === idOrAgent || (!c.pinned && c.agent === idOrAgent)));
+  }
+
+  releaseStoppedWorker(worker: string): number {
+    return this.remove((c) => c.pid === process.pid && c.worker === worker);
+  }
+
+  private remove(matches: (claim: Claim) => boolean): number {
     return this.withLock(() => {
       const live = this.prune(this.read());
-      const keep = live.filter(c => c.id !== idOrAgent && c.agent !== idOrAgent);
+      const keep = live.filter((c) => !matches(c));
       const released = live.length - keep.length;
       if (released > 0) {
         this.write(keep);
-        try { getEventLedger().append('file_release', { idOrAgent, released }); } catch { /* best-effort */ }
+        try {
+          getEventLedger().append('file_release', { released });
+        } catch {
+          /* best-effort */
+        }
       }
       return released;
     });
   }
+}
+
+export function claimWrite(root: string, paths: string[]): () => void {
+  const claims = new FileClaims(root);
+  const lease = claims.acquire('operation-' + randomUUID(), paths, { pinned: true });
+  if (!lease.granted || !lease.id) throw new Error('Another operation owns this path. No write started.');
+  return () => {
+    claims.release(lease.id!);
+  };
 }
 
 let _global: FileClaims | null = null;
@@ -209,4 +285,6 @@ export function getFileClaims(): FileClaims {
   if (!_global) _global = new FileClaims(process.cwd());
   return _global;
 }
-export function __setFileClaims(f: FileClaims | null): void { _global = f; }
+export function __setFileClaims(f: FileClaims | null): void {
+  _global = f;
+}

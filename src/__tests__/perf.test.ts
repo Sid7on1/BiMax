@@ -129,6 +129,8 @@ describe('perf per-round provider accounting', () => {
     expect(s.providerInputTokens).toBeNull();
     expect(s.providerOutputTokens).toBeNull();
     expect(s.providerCachedInputTokens).toBeNull();
+    expect(s.providerCacheCreationTokens).toBeNull();
+    expect(s.cacheBreakdown).toBeNull();
     // The streamed character count is present and stays a character count.
     expect(s.lastTurn?.streamedChars).toBe(4096);
     expect(providerRounds()[0].usage).toEqual(USAGE_UNAVAILABLE);
@@ -136,11 +138,11 @@ describe('perf per-round provider accounting', () => {
 
   it('sums only the rounds a provider actually reported', () => {
     __resetPerf();
-    recordProviderRound({ waitMs: 50 });
-    attachRoundUsage(providerUsage({ inputTokens: 900, outputTokens: 120, cachedInputTokens: 800 }));
+    const first = recordProviderRound({ waitMs: 50 });
+    attachRoundUsage(first, providerUsage({ inputTokens: 900, outputTokens: 120, cachedInputTokens: 800 }));
     recordProviderRound({ waitMs: 60 }); // this round's provider sent no usage chunk
-    recordProviderRound({ waitMs: 70 });
-    attachRoundUsage(providerUsage({ inputTokens: 100, outputTokens: 30 }));
+    const third = recordProviderRound({ waitMs: 70 });
+    attachRoundUsage(third, providerUsage({ inputTokens: 100, outputTokens: 30 }));
 
     const s = perfSnapshot();
     expect(s.providerRounds).toBe(3);
@@ -150,9 +152,21 @@ describe('perf per-round provider accounting', () => {
     expect(s.providerCachedInputTokens).toBe(800); // only the round that reported a cached count
   });
 
-  it('attachRoundUsage is a no-op when no round has been recorded', () => {
+  it('pairs cache reads with uncached tokens only for rounds with a known split', () => {
     __resetPerf();
-    expect(() => attachRoundUsage(providerUsage({ inputTokens: 1, outputTokens: 1 }))).not.toThrow();
+    const hit = recordProviderRound({ waitMs: 80 });
+    const miss = recordProviderRound({ waitMs: 90 });
+    recordProviderRound({ waitMs: 100, usage: providerUsage({ inputTokens: 5000, outputTokens: 50 }) });
+    attachRoundUsage(hit, providerUsage({ inputTokens: 300, outputTokens: 2, cachedInputTokens: 250 }), 50);
+    attachRoundUsage(miss, providerUsage({ inputTokens: 150, outputTokens: 3, cachedInputTokens: 0, cacheCreationTokens: 20 }), 150);
+    expect(perfSnapshot()).toMatchObject({ providerRounds: 3, providerInputTokens: 5450,
+      providerCacheCreationTokens: 20, cacheBreakdown: { rounds: 2, cached: 250, uncached: 200 } });
+  });
+
+  it('a late receipt cannot repopulate cleared rounds', () => {
+    const previous = recordProviderRound({ waitMs: 10 });
+    __resetPerf();
+    attachRoundUsage(previous, providerUsage({ inputTokens: 1, outputTokens: 1 }));
     expect(perfSnapshot().providerRounds).toBe(0);
     expect(perfSnapshot().providerInputTokens).toBeNull();
   });

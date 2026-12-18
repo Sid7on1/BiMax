@@ -56,6 +56,17 @@ describe('ProjectMemory.useStore — the container upgrade', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
+  test('automatic recall selects the relevant passage from stored project notes and omits unrelated notes', async () => {
+    const pm = new ProjectMemory(new VectorStore(null));
+    await pm.remember('Unrelated history. '.repeat(180) + '\nThe payoutLedger uses integer cents exclusively.');
+    await pm.remember('The keyboard driver only accepts hardware events.');
+    const block = await pm.recallBlock('What does payoutLedger use?');
+    expect(block).toContain('integer cents');
+    expect(block).not.toContain('keyboard driver');
+    expect(block.length).toBeLessThan(340);
+    expect(await pm.recallBlock('Where do we store archived photographs?')).toBe('');
+  });
+
   test('recall goes through the upgraded hybrid store, not the bare lexical one', async () => {
     const hybrid = new VectorStore(
       new RemoteEmbeddingBackend({ resolve: credentials, transport: semanticTransport }),
@@ -208,6 +219,18 @@ describe('session recall dedup across turns', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
+  test('retrieval for a short correction keeps the active request and excludes previous tasks', async () => {
+    const { AgentLoop } = jest.requireActual('../core/agent.loop');
+    const store = new VectorStore(null);
+    const search = jest.spyOn(store, 'semanticSearch').mockResolvedValue([]);
+    const loop = new AgentLoop(fakeLoopLlm(), new ToolRegistry(), undefined, undefined, undefined, store);
+    loop.messages = [{ role: 'user', content: 'An unrelated old question.' },
+      { role: 'user', content: 'The expanded request', humanText: 'Why do the invoice totals round incorrectly?' },
+      { role: 'user', origin: 'steering', content: 'In exports.' }];
+    await loop.injectRecall();
+    expect(search.mock.calls[0][0]).toBe('In exports.\nWhy do the invoice totals round incorrectly?');
+  });
+
   test('two loop instances sharing the persona’s set inject the recall block once', async () => {
     // The real loop, not the constructor-mock used by the persona test above.
     const { AgentLoop } = jest.requireActual('../core/agent.loop');
@@ -223,7 +246,8 @@ describe('session recall dedup across turns', () => {
       const messages: any[] = [{ role: 'user', content: question }];
       (loop as any).messages = messages;
       await (loop as any).injectRecall();
-      injections += messages.filter((m) => m.role === 'system' && String(m.content).startsWith('[Recalled memory]')).length;
+      expect(messages).toHaveLength(1); // Recall projects a new array for safe rollback.
+      injections += loop.messages.filter((m: any) => m.role === 'system' && String(m.content).startsWith('[Recalled memory]')).length;
     }
     // Turn one recalls; turn two is the same normalized question in the same session and must not.
     expect(injections).toBe(1);
@@ -235,7 +259,8 @@ describe('session recall dedup across turns', () => {
       const messages: any[] = [{ role: 'user', content: question }];
       (loop as any).messages = messages;
       await (loop as any).injectRecall();
-      unshared += messages.filter((m) => m.role === 'system' && String(m.content).startsWith('[Recalled memory]')).length;
+      expect(messages).toHaveLength(1); // Recall projects a new array for safe rollback.
+      unshared += loop.messages.filter((m: any) => m.role === 'system' && String(m.content).startsWith('[Recalled memory]')).length;
     }
     expect(unshared).toBe(2);
   });

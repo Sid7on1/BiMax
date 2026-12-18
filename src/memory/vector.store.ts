@@ -1,3 +1,4 @@
+import { EmbeddingRecovery } from './embedding.recovery';
 import { stateDir } from '../utils/state.dir';
 import { reportCapability } from '../core/capability.status';
 import * as fs from 'fs/promises';
@@ -6,12 +7,13 @@ import { Logger } from '../utils';
 import { Mutex } from 'async-mutex';
 import { Bm25Index, tokenize } from './bm25';
 import { BoundedTopK } from '../utils/bounded.top.k';
-import { acceptsSemanticRecall, contentStems, recallCalibration, recallQueryEvidence, semanticRecallPassage } from './sufficiency';
+import { acceptsSemanticRecall, contentStems, projectSymbolMatcher, recallCalibration, recallQueryEvidence, semanticRecallPassage } from './sufficiency';
 import { reciprocalRankFusion } from './fusion';
 import { chunkDocument } from './chunking';
 import { dot, type EmbeddingBackend } from './embeddings';
 import type { Reranker } from './rerank';
-import { randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
 import { withMemoryWriteTransaction } from './write.transaction';
 
 /**
@@ -59,6 +61,25 @@ export interface StoredChunk {
   space?: string;
 }
 
+// Keep the retrieval order within each group. A second answer to the same
+// clause should not consume the last slot before a different clause is seen.
+function prioritizeCoverage<T extends { id: string }>(ranked: T[], coverage: Map<string, number[]>): T[] {
+  if (!coverage.size) return ranked;
+  const seen = new Set<number>();
+  const first: T[] = [], remaining: T[] = [];
+  for (const item of ranked) {
+    const facets = coverage.get(item.id) ?? [];
+    const addsEvidence = facets.some(facet => !seen.has(facet));
+    if (addsEvidence) {
+      first.push(item);
+      for (const facet of facets) seen.add(facet);
+    } else remaining.push(item);
+  }
+  return first.concat(remaining);
+}
+
+export type ProjectNoteSource = 'manual' | 'agent' | 'worker';
+
 export interface VectorDocument {
   id: string;
   /** Fresh on each content replacement; binds delayed work even across an old→new→old edit. */
@@ -66,6 +87,12 @@ export interface VectorDocument {
   metadata: {
     tags: string[];
     content: string;
+    projectNote?: {
+      scope: string;
+      source: ProjectNoteSource;
+      revision: number;
+      supersedes?: string;
+    };
   };
   /** Retrieval operates on these; the document is what gets returned. */
   chunks?: StoredChunk[];
@@ -172,8 +199,12 @@ const DEDUP_COSINE = 0.92;
  * of its content words with the original, which a different fact about the same topic does not.
  */
 const DEDUP_CORROBORATION = 0.35;
-/** Near-verbatim, with or without embeddings. */
-const DEDUP_JACCARD = 0.8;
+// A single changed word can reverse a decision. Without a second signal
+// only collapse formatting variants, keeping code punctuation and order.
+function normalizedNote(text: string): string {
+  return text.trim().replace(/\s+/gu, ' ').replace(/^\p{Lu}(?=\p{Ll})/u, c => c.toLowerCase())
+    .replace(/(\p{L})\.$/u, '$1');
+}
 
 /**
  * Unit-length mean of a document's chunk vectors in the given space, or null when it has none
@@ -197,6 +228,8 @@ function centroidOf(chunks: StoredChunk[], spaceId: string | null): number[] | n
 export interface VectorStoreOptions {
   /** Where the JSON store lives. Default: <cwd>/.breakglass/memory/vectors.json. */
   storePath?: string;
+  /** Fixed owner, even when a worker is running inside a temporary worktree. */
+  projectRoot?: string;
   /**
    * Document cap before LRU-by-retrieval eviction. The memory store's 500 is tuned for
    * hand-written notes; a code index over a real repo needs an order of magnitude more.
@@ -220,6 +253,7 @@ export class VectorStore {
   private diskIdentity: string | null = null;
   private readonly STORE_PATH: string;
   private rwMutex = new Mutex();
+  private recovery = new EmbeddingRecovery();
   private readonly MAX_VECTORS: number;
 
   private readonly embeddings: EmbeddingBackend | null;
@@ -239,6 +273,10 @@ export class VectorStore {
   /** Tunable for tests and tight loops; 10s is the production default. */
   private readonly recencyFlushMs = Math.max(1, Number(process.env.BIMAX_RECENCY_FLUSH_MS ?? 10_000));
 
+  private readonly projectScope: string;
+  private readonly localLegacyNotes: boolean;
+  private otherNotes: VectorDocument[] = [];
+
   constructor(
     embeddings: EmbeddingBackend | null = null,
     reranker: Reranker | null = null,
@@ -246,7 +284,12 @@ export class VectorStore {
   ) {
     this.embeddings = embeddings;
     this.reranker = reranker;
-    this.STORE_PATH = options.storePath ?? path.join(stateDir('.breakglass'), 'memory', 'vectors.json');
+    const root = path.resolve(options.projectRoot || process.cwd());
+    this.STORE_PATH = options.storePath ?? path.join(stateDir('.breakglass', root), 'memory', 'vectors.json');
+    let canonical = root;
+    try { canonical = realpathSync(root); } catch { /* unopened folder, use its absolute identity */ }
+    this.projectScope = createHash('sha256').update(canonical).digest('hex');
+    this.localLegacyNotes = path.resolve(this.STORE_PATH) === path.join(root, '.breakglass', 'memory', 'vectors.json');
     this.MAX_VECTORS = Math.max(1, options.maxVectors ?? 500);
     this.chunk = options.chunker ?? ((id, text) => chunkDocument(id, text));
     this.dedup = options.dedup ?? true;
@@ -317,10 +360,19 @@ export class VectorStore {
         const data = await fs.readFile(this.STORE_PATH, 'utf-8');
         const parsed = JSON.parse(data);
         if (!Array.isArray(parsed)) throw new Error('Invalid memory store');
-        // A cold backend may report its requested width until the first query.
-        // Preserve each vector's space stamp. Scoring checks both space and width,
-        // and backfill replaces embeddings from a different space.
-        this.store = parsed;
+        // Keep the persisted model@width stamp. A cold backend only knows its
+        // requested width until the first response. Dense scoring checks the
+        // observed space and vector length, and backfill replaces stale spaces.
+        // Only active records in this folder enter BM25, backfill, eviction and deletion.
+        // Keep foreign rows opaque on the same locked read/modify/write transaction.
+        this.store = [];
+        this.otherNotes = [];
+        for (const doc of parsed as VectorDocument[]) {
+          const note = doc.metadata?.projectNote;
+          const legacy = doc.id.startsWith('pmem-') && doc.metadata?.tags?.includes('project-memory');
+          if (note ? note.scope !== this.projectScope : legacy && !this.localLegacyNotes) this.otherNotes.push(doc);
+          else this.store.push(doc);
+        }
         for (const doc of this.store) {
           if (pendingRecency?.has(doc.id)) {
             doc.lastUsedAt = Math.max(doc.lastUsedAt ?? 0, pendingRecency.get(doc.id) ?? 0);
@@ -341,6 +393,7 @@ export class VectorStore {
       } catch (error: any) {
         if (error?.code === 'ENOENT') {
           this.store = [];
+          this.otherNotes = [];
           this.diskIdentity = null;
           this.indexDirty = true;
           return;
@@ -361,7 +414,8 @@ export class VectorStore {
       await fs.mkdir(path.dirname(this.STORE_PATH), { recursive: true });
       const tmp = `${this.STORE_PATH}.${randomUUID()}.tmp`;
       try {
-        await fs.writeFile(tmp, JSON.stringify(this.store, null, 2), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+        const rows = this.otherNotes.length ? this.store.concat(this.otherNotes) : this.store;
+        await fs.writeFile(tmp, JSON.stringify(rows, null, 2), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
         const written = await fs.stat(tmp, { bigint: true });
         await fs.rename(tmp, this.STORE_PATH);
         const stat = await fs.stat(this.STORE_PATH, { bigint: true });
@@ -429,17 +483,7 @@ export class VectorStore {
     return doc.chunks?.[typeof address === 'number' ? Math.floor(address / this.store.length) : address[1]];
   }
 
-  async storeDocument(id: string, text: string, tags: string[]): Promise<void> {
-    return this.storeDocuments([{ id, text, tags }]);
-  }
-
-  /**
-   * Store many documents with ONE embedding pass over all their chunks. A code index syncing a
-   * directory is hundreds of documents; per-document embed calls would turn that into hundreds of
-   * HTTP round trips carrying one vector each, when the backend exists to batch 64 to a call.
-   */
-  async storeDocuments(inputs: { id: string; text: string; tags: string[] }[]): Promise<void> {
-    if (!inputs.length) return;
+  private async prepareDocuments(inputs: { id: string; text: string; tags: string[] }[]) {
     const prepared = inputs.map((input) => ({
       ...input,
       chunks: this.chunk(input.id, input.text).map((c): StoredChunk => ({ id: c.id, text: c.text })),
@@ -464,15 +508,71 @@ export class VectorStore {
       }
     }
 
+    return prepared;
+  }
+
+  /** Each revision has a fresh ID. A delayed correction can never target a newer or re-created note. */
+  async saveProjectNote(text: string, kind: string, tags: string[], source: ProjectNoteSource, supersedes?: string): Promise<string> {
+    const id = 'pmem-' + randomUUID();
+    const [prepared] = await this.prepareDocuments([{ id, text, tags }]);
+    return this.mutateStore(async () => {
+      const notes = this.store.filter(d => d.id.startsWith('pmem-') && d.metadata.tags.includes('project-memory'));
+      const old = supersedes === undefined ? undefined : notes.find(d => d.id === supersedes);
+      if (supersedes !== undefined && !old) throw new Error('This project note is missing or has changed. Search memory again.');
+      const previous = old?.metadata.projectNote;
+      if (old && source !== 'manual' && (!previous || previous.source === 'manual')) {
+        throw new Error('Only the user can replace a manual or legacy project note.');
+      }
+      const duplicate = notes.find(d => d.metadata.content === text && d.metadata.tags[1] === kind);
+      if (duplicate && old && duplicate !== old) throw new Error('A different note already contains this fact.');
+      const current = old ?? duplicate;
+      const prior = current?.metadata.projectNote;
+      if (duplicate && (source !== 'manual' || prior?.source === 'manual')) return duplicate.id;
+      const doc: VectorDocument = {
+        id, generation: randomUUID(), chunks: prepared.chunks, lastUsedAt: Date.now(),
+        metadata: {
+          tags: Array.from(new Set(['project-memory', kind, ...tags.filter(t => source === 'manual' || t !== 'manual')])), content: text,
+          projectNote: {
+            source, scope: this.projectScope, revision: current ? (prior?.revision ?? 1) + 1 : 1,
+            ...(current ? { supersedes: current.id } : {}),
+          },
+        },
+      };
+      // Keep the predecessor ID for provenance, never its stale text or embeddings.
+      if (current) this.store[this.store.indexOf(current)] = doc;
+      else this.store.push(doc);
+      await this.persistDocuments();
+      return id;
+    });
+  }
+
+  async storeDocument(id: string, text: string, tags: string[]): Promise<void> {
+    return this.storeDocuments([{ id, text, tags }]);
+  }
+
+  /**
+   * Store many documents with ONE embedding pass over all their chunks. A code index syncing a
+   * directory is hundreds of documents; per-document embed calls would turn that into hundreds of
+   * HTTP round trips carrying one vector each, when the backend exists to batch 64 to a call.
+   */
+  async storeDocuments(inputs: { id: string; text: string; tags: string[] }[]): Promise<void> {
+    if (!inputs.length) return;
+    const prepared = await this.prepareDocuments(inputs);
     await this.mutateStore(async () => {
       for (const input of prepared) {
+        if (input.id.startsWith('pmem-') && this.store.some(d => d.id === input.id && d.metadata.projectNote)) {
+          throw new Error('Use an explicit project note correction.');
+        }
         // Near-duplicate merge BEFORE insert (memory only — see VectorStoreOptions.dedup): a
         // store that keeps every phrasing of one fact spends its top-three retrieval budget
         // showing the same memory twice. The incoming text replaces the older copy's content
         // (newest phrasing wins) under the OLD id, so references and the retrieval history
         // attached to that memory survive; tags union so nothing is lost.
         const centroid = this.dedup ? centroidOf(input.chunks, this.embeddings?.id ?? null) : null;
-        const duplicateId = this.dedup ? this.findNearDuplicate(input.id, input.text, centroid) : null;
+        // An explicit update must target its own id, even if the new text
+        // now resembles another document.
+        const duplicateId = this.dedup && !this.store.some(d => d.id === input.id)
+          ? this.findNearDuplicate(input.text, input.tags, centroid) : null;
         const targetId = duplicateId ?? input.id;
         const existing = this.store.find((d) => d.id === targetId);
         const mergedTags = Array.from(new Set([...(existing?.metadata?.tags ?? []), ...input.tags]));
@@ -495,39 +595,46 @@ export class VectorStore {
         Logger.info(`[VectorStore] Memorized ${memorized.length} document(s) (${prepared.reduce((n, p) => n + p.chunks.length, 0)} chunk(s)).`);
       }
 
-      // Least-recently-USED, not first-in. See `lastUsedAt`.
-      if (this.store.length > this.MAX_VECTORS) {
-        this.store.sort((a, b) => (a.lastUsedAt ?? 0) - (b.lastUsedAt ?? 0));
-        this.store.splice(0, this.store.length - this.MAX_VECTORS);
-      }
-      this.indexDirty = true;
-      await this.saveStore();
+      await this.persistDocuments();
     });
   }
 
+  private async persistDocuments() {
+    // Least-recently-USED, not first-in. See `lastUsedAt`.
+    if (this.store.length > this.MAX_VECTORS) {
+      this.store.sort((a, b) => (a.lastUsedAt ?? 0) - (b.lastUsedAt ?? 0));
+      this.store.splice(0, this.store.length - this.MAX_VECTORS);
+    }
+    this.indexDirty = true;
+    await this.saveStore();
+  }
+
   /**
-   * The closest existing memory to the incoming text, or null. Merging is a deletion of the older
-   * copy, so it demands AGREEMENT between two independent signals:
-   *
-   *   - near-verbatim: token Jaccard ≥ 0.8, with or without embeddings; or
-   *   - paraphrase: embedding centroid cosine ≥ 0.92 AND Jaccard ≥ 0.35 — semantic proximity says
-   *     "same idea", lexical overlap says "same words rearranged", and only together do they say
-   *     "same memory". Either alone deletes distinct facts that happen to be nearby in the space.
+   * Keep high lexical similarity for ranking. It cannot establish identity.
+   * Optional dense retrieval can additionally recognize paraphrases with
+   * both centroid and lexical agreement, inside the same scope.
    */
-  private findNearDuplicate(incomingId: string, incomingText: string, incomingCentroid: number[] | null): string | null {
+  private findNearDuplicate(incomingText: string, tags: readonly string[], incomingCentroid: number[] | null): string | null {
     let best: { id: string; cosine: number; jaccard: number } | null = null;
+    // Tag sets are also retrieval boundaries. Combining tags can expose a
+    // note in an unrelated scope. Similar prose with a different literal
+    // (port, version, quantity, ticket) is not evidence of a restatement.
+    const scope = new Set(tags);
+    const literals = (text: string) => JSON.stringify((text.match(/[\p{L}\p{N}._:-]+/gu) ?? [])
+      .filter(token => /\p{N}/u.test(token)).map(token => token.replace(/\.+$/, '')));
+    const key = normalizedNote(incomingText);
+    const values = incomingCentroid ? literals(incomingText) : undefined;
     for (const doc of this.store) {
-      if (doc.id === incomingId) continue; // exact re-store is an update, not a merge
-      const jaccard = tokenJaccard(incomingText, doc.metadata?.content || '');
-      let cosine = 0;
-      if (incomingCentroid) {
-        const c = centroidOf(doc.chunks ?? [], this.embeddings?.id ?? null);
-        if (c) cosine = dot(incomingCentroid, c);
-      }
-      if (
-        jaccard >= DEDUP_JACCARD
-        || (cosine >= DEDUP_COSINE && jaccard >= DEDUP_CORROBORATION)
-      ) {
+      if (doc.metadata.projectNote) continue;
+      const savedTags = doc.metadata.tags ?? [];
+      if (savedTags.length !== scope.size || savedTags.some(tag => !scope.has(tag))) continue;
+      if (key && key === normalizedNote(doc.metadata.content)) return doc.id;
+      if (!incomingCentroid || values !== literals(doc.metadata.content)) continue;
+      const c = centroidOf(doc.chunks ?? [], this.embeddings?.id ?? null);
+      if (!c) continue;
+      const cosine = dot(incomingCentroid, c);
+      const jaccard = tokenJaccard(incomingText, doc.metadata.content);
+      if (cosine >= DEDUP_COSINE && jaccard >= DEDUP_CORROBORATION) {
         if (!best || cosine + jaccard > best.cosine + best.jaccard) best = { id: doc.id, cosine, jaccard };
       }
     }
@@ -557,7 +664,7 @@ export class VectorStore {
    * query-centered lexical coverage, with a separate cosine floor for semantic-only candidates.
    */
   async semanticSearch(query: string, limit: number = 3, minScore: number = 0.25, options: SearchOptions = {}): Promise<VectorDocument[]> {
-    if (!query.trim()) return [];
+    if (!query.trim() || limit <= 0) return [];
 
     const mode = options.mode ?? 'hybrid';
     const relevance = options.requireRelevantEvidence ? recallQueryEvidence(query) : null;
@@ -591,6 +698,9 @@ export class VectorStore {
     const queryVector = this.embeddings && mode !== 'lexical'
       ? (await this.embeddings.embed([query], 'query').catch(() => null))?.[0] ?? null
       : null;
+    // Never replay old source chunks via note search. CodeIndex has its own consent gate.
+    if (queryVector) await this.recovery.run(batch => this.backfillEmbeddings(batch,
+      doc => docAllowed(doc) && !doc.metadata.tags?.includes('code')));
     const calibration = recallCalibration(this.embeddings?.id);
     const denseScore = (chunk: StoredChunk): number | undefined => {
       if (!queryVector || !chunk.embedding || chunk.embedding.length !== queryVector.length || chunk.space !== this.embeddings?.id) return undefined;
@@ -599,10 +709,13 @@ export class VectorStore {
       return score;
     };
 
+    const coverage = new Map<string, number[]>();
+    let rankedVersion: string | null = null;
     // Stages 1–3 under the lock; stage 4 is another network call and must not hold it.
     const fusedCandidates = await this.rwMutex.runExclusive(async () => {
       await this.loadStore(true);
       if (!this.store.length) return null;
+      rankedVersion = this.diskIdentity;
       this.rebuildIndex();
 
       const allowed = (chunkId: string): boolean => docAllowed(this.ownerOf(chunkId));
@@ -619,21 +732,44 @@ export class VectorStore {
         const ownersByFacet: Set<string>[] = [];
         const supported = lexicalHits.map(hit => {
           const owner = this.ownerOf(hit.id)!;
-          const points = relevance.coverage(this.chunkAt(this.chunkOwner.get(hit.id)!, owner)!.text);
+          const text = this.chunkAt(this.chunkOwner.get(hit.id)!, owner)!.text;
+          const points = relevance.coverage(text);
+          // Identical stored copies agree. Different notes with the same
+          // identifier still require disambiguation, even for a shared chunk.
+          const source = owner.metadata.content || owner.id;
           points.forEach((score, i) => {
             if (score <= 0) return;
             if (score > (bestByFacet[i] ?? 0)) {
               bestByFacet[i] = score;
-              ownersByFacet[i] = new Set([owner.id]);
+              ownersByFacet[i] = new Set([source]);
             } else if (score === bestByFacet[i]) {
-              ownersByFacet[i].add(owner.id);
+              ownersByFacet[i].add(source);
             }
           });
-          return { hit, points };
+          return { hit, points, text, owner };
         });
-        lexicalHits = supported.filter(({ points }) => points.some((score, i) =>
-          score > 0 && score === bestByFacet[i] && (!relevance.exactFacets[i] || ownersByFacet[i].size === 1),
-        )).map(({ hit }) => hit);
+        // Deduplicate only after scoping and ambiguity checks. Do it before
+        // the retrieval window, so repeated excerpts cannot crowd out a hit.
+        const passages = new Set<string>();
+        lexicalHits = [];
+        for (const { hit, points, text } of supported) {
+          const facets = points.flatMap((score, i) =>
+            score > 0 && score === bestByFacet[i] && (!relevance.exactFacets[i] || ownersByFacet[i].size === 1) ? [i] : []);
+          if (!facets.length || passages.has(text)) continue;
+          passages.add(text);
+          if (points.length > 1) coverage.set(hit.id, facets);
+          lexicalHits.push(hit);
+        }
+        if (!lexicalHits.length && supported.some(hit => hit.owner.metadata.projectNote)) {
+          const matches = projectSymbolMatcher(query);
+          if (matches) {
+            const exact = supported.filter(({ owner, text }) => owner.metadata.projectNote && matches(text));
+            if (exact.length && exact.every(entry => entry.owner === exact[0].owner)) {
+              lexicalHits = exact.map(entry => entry.hit);
+            }
+          }
+        }
+        if (lexicalHits.length > depth) lexicalHits = prioritizeCoverage(lexicalHits, coverage);
       }
       const lexical = lexicalHits.slice(0, depth).map(h => h.id);
       const supported = relevance ? new Set(lexicalHits.map(hit => hit.id)) : null;
@@ -756,6 +892,19 @@ export class VectorStore {
         ordered = [...ordered].sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity));
         reranked = true;
       }
+      // Reranking ran outside the lock. A sibling worker can have replaced
+      // or removed a memory even if the reranker returned no scores.
+      await this.loadStore();
+      if (!rankedVersion || rankedVersion !== this.diskIdentity) {
+        const current = new Map(this.store.map(doc => [doc.id, doc]));
+        const unchanged = ({ doc }: { doc: VectorDocument }) => {
+          const live = current.get(doc.id);
+          return live && docAllowed(live) && live.generation === doc.generation &&
+            live.metadata.content === doc.metadata.content;
+        };
+        ordered = ordered.filter(unchanged);
+        fusedCandidates.backfill = fusedCandidates.backfill.filter(unchanged);
+      }
     }
 
     this.mode = { lexical: true, dense: fusedCandidates.dense, reranked };
@@ -767,7 +916,7 @@ export class VectorStore {
     // With `passages`, each result also keeps the rest of its matching chunks, in rank order.
     const matched = new Map<string, StoredChunk[]>();
     const results: VectorDocument[] = [];
-    for (const candidate of ordered) {
+    for (const candidate of prioritizeCoverage(ordered, coverage)) {
       const chunks = matched.get(candidate.doc.id);
       if (chunks && !options.passages) continue;
       if (!chunks && results.length >= limit) {
@@ -839,13 +988,14 @@ export class VectorStore {
   }
 
   /** Embed every chunk that has no usable vector. Idempotent; safe to call repeatedly. */
-  async backfillEmbeddings(batch: number = 32): Promise<{ embedded: number; pending: number }> {
+  async backfillEmbeddings(batch: number = 32, allowed?: (doc: VectorDocument) => boolean): Promise<{ embedded: number; pending: number }> {
     if (!this.embeddings) return { embedded: 0, pending: 0 };
 
     const stale = await this.rwMutex.runExclusive(async () => {
       await this.loadStore(true);
       const out: { id: string; text: string; documentId: string; generation?: string; documentText: string; ordinal: number }[] = [];
       for (const doc of this.store) {
+        if (allowed && !allowed(doc)) continue;
         for (const [ordinal, chunk] of (doc.chunks ?? []).entries()) {
           if (!chunk.embedding || chunk.space !== this.embeddings!.id) out.push({
             id: chunk.id, text: chunk.text, documentId: doc.id, generation: doc.generation,
@@ -871,7 +1021,7 @@ export class VectorStore {
       stale.forEach((item, i) => {
         const doc = byId.get(item.documentId);
         const chunk = doc?.chunks?.[item.ordinal];
-        if (!doc || doc.generation !== item.generation || doc.metadata.content !== item.documentText
+        if (!doc || (allowed && !allowed(doc)) || doc.generation !== item.generation || doc.metadata.content !== item.documentText
           || !chunk || chunk.id !== item.id || chunk.text !== item.text
           || !vectors[i] || this.embeddings!.id !== returnedSpace) return;
         chunk.embedding = vectors[i];

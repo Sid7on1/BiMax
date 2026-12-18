@@ -64,7 +64,8 @@ describe('background shell lifecycle and stream regression', () => {
     const { task } = startShellTask('build', { cwd: dir });
     for (let i = 0; i < 1000; i++) child.stdout.emit('data', Buffer.from('x'.repeat(100)));
     child.emit('close', 0, null);
-    expect(registry.output(task.id)).toBe('x'.repeat(500) + '…');
+    // The bounded transcript retains both the command prefix and diagnostic suffix.
+    expect(registry.output(task.id)).toBe('x'.repeat(250) + '…' + 'x'.repeat(250));
   });
   it('BashTool honors an explicit short background timeout', async () => {
     const tool = createBashTool({ approveTaskExecution: jest.fn().mockResolvedValue(undefined) } as any);

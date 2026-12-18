@@ -62,3 +62,31 @@ describe('SubAgentBlackboard', () => {
     expect(t1.result).toBe('done reading graph');
   });
 });
+
+test('busy teams keep live claims and upstream reports without cutting a record or exposing a saved key', () => {
+  const board = new SubAgentBlackboard();
+  const previous = process.env.NVIDIA_API_KEY;
+  process.env.NVIDIA_API_KEY = 'synthetic-note-key';
+  try {
+    board.register('active', 'BiMax', 'still editing', '', undefined, 'team');
+    for (let i = 0; i < 7; i++) {
+      const id = 'reader-' + i;
+      board.register(id, 'BiMax', id, '', undefined, 'team');
+      board.setMemoryNote(id, 'synthetic-note-key ' + 'a'.repeat(300));
+      board.markDone(id, 'first finding' + '"\n'.repeat(300) + 'last finding');
+    }
+    const parent = peerContext(board.all(), 'team', 'active');
+    const data = peerContext(board.all(), 'team', 'child', parent);
+    expect(data.length).toBeLessThanOrEqual(3600);
+    const layers = data.split('\n').map(line => JSON.parse(line));
+    expect(layers).toHaveLength(2);
+    expect(layers[0]).toHaveLength(6);
+    expect(layers[0]).toContainEqual(expect.objectContaining({ scope: 'still editing', status: 'running' }));
+    expect(layers[0]).toContainEqual(expect.objectContaining({ scope: 'reader-6' }));
+    expect(data).not.toContain('synthetic-note-key');
+    expect(data).toContain('last finding');
+  } finally {
+    if (previous === undefined) delete process.env.NVIDIA_API_KEY;
+    else process.env.NVIDIA_API_KEY = previous;
+  }
+});

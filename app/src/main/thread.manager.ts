@@ -1,3 +1,4 @@
+import { historyTerms, inHistoryScope, matchesHistory, type HistoryScope } from './thread.search';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { engineReducer, initialEngineState, interruptTranscript, isVisibleTranscriptItem, type EngineUiState } from '../renderer/src/engine.state';
@@ -333,15 +334,12 @@ export class ThreadManager {
   }
 
   /** The threads whose name, folder or conversation contains every word of `query`, most recent first. */
-  search(query: string): string[] {
-    const words = query.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
-    return this.list().filter((summary) => {
-      if (!words.length) return true;
-      const said = this.records.get(summary.id)!.state.items
-        .map((item) => (item.kind === 'msg' && typeof item.msg.content === 'string' ? item.msg.content : ''));
-      const text = [summary.title, summary.root, ...said].join('\n').toLowerCase();
-      return words.every((word) => text.includes(word));
-    }).map((summary) => summary.id);
+  search(query: string, scope?: HistoryScope): string[] {
+    const terms = historyTerms(query);
+    return this.list().filter(summary =>
+      (!scope || inHistoryScope(summary, scope)) &&
+      matchesHistory(this.records.get(summary.id)!, terms, !scope || 'quick' in scope)
+    ).map(summary => summary.id);
   }
 
   /**
@@ -475,7 +473,7 @@ export class ThreadManager {
     if (!r) throw new Error('Thread not found');
     if (isRetiredComputerRequest(display) || isRetiredComputerRequest(text)) throw new Error('Computer Use has been removed from Bimax.');
     if (text.trim().startsWith('/')) { this.send(id, { t: 'input', text }); return; }
-    const running = r.ready && !!r.engine && (r.summary.status === 'working' || r.summary.status === 'needs-you') && !r.draining && !r.holdInputs && !r.storageBlocked;
+    const running = !r.interruptAsked && r.ready && !!r.engine && (r.summary.status === 'working' || r.summary.status === 'needs-you') && !r.draining && !r.holdInputs && !r.storageBlocked;
     if (!running) { this.submit(id, text, display, echo, inputId, fromComposer); return; }
     if (!text.trim() || text.length > 200_000) throw new Error('Prompt must contain 1–200,000 characters');
     // Saved as being worked on before it is sent (F1): if the engine goes away now, it is reported as possibly run.
@@ -644,6 +642,11 @@ export class ThreadManager {
   receive(id: string, msg: Outbound): void {
     const r = this.records.get(id);
     if (!r?.engine) return;
+    // A frame already in transit can cross Stop. Let receipts and the
+    // interrupted transcript settle, but never restart the cancelled work
+    // from an unused steering message or continue painting stream deltas.
+    if (r.interruptAsked && msg.t === 'event' &&
+        (msg.name === 'steer_unused' || msg.name === 'stream_token' || msg.name === 'thinking')) return;
     if (msg.t === 'health' || (msg.t === 'event' && (
       msg.name === 'stream_token' || msg.name === 'stream_discard' || msg.name === 'tool_progress'
       || msg.name === 'thinking' || msg.name === 'thinking_clear' || msg.name === 'run_checkpoint_changed'
@@ -825,7 +828,7 @@ export class ThreadManager {
   private trackSession(r: LiveThread, msg: Extract<Outbound, { t: 'event' }>): void {
     if (msg.t === 'event' && msg.name === 'ui_snapshot') {
       const current = (msg.args[0] as any)?.sessions?.find((s: any) => s.current);
-      if (current?.id && !r.resumeWanted) r.summary.sessionId = current.id;
+      if (current?.id && !r.resumeWanted && !r.holdInputs) r.summary.sessionId = current.id;
     }
     if (msg.t === 'event' && msg.name === 'session_restore') {
       const restored = (msg.args[0] as any)?.id;
@@ -875,6 +878,12 @@ export class ThreadManager {
       // A turn cut off by the engine: failed when the engine died, interrupted when it restarted or stopped (backlog N12).
       if (r.summary.status === 'working' || r.summary.status === 'needs-you') r.summary.outcome = phase === 'failed' || phase === 'exited' ? 'failed' : 'interrupted';
       r.summary.status = phase === 'restarting' ? 'starting' : 'stopped';
+      if (phase === 'restarting') {
+        // The supervisor replaces the child without calling start(). Keep
+        // queued inputs behind the same restore handshake as explicit starts.
+        r.ready = false;
+        r.resumeWanted ??= r.summary.sessionId;
+      }
       this.dropRequest(r);
       r.state = { ...engineReducer(r.state, { type: 'engineState', state: 'exited', detail }), spinner: { state: 'idle', message: '' } };
       // A failed or restarting engine used to take the queue with it. Queued messages stay; the one being worked on is
@@ -949,7 +958,7 @@ export class ThreadManager {
         return;
       }
       const pending = r.state.request?.id === reconsiderId ? r.pending.get(reconsiderId) : undefined;
-      msg = controls.autonomy === 'auto' && pending && pending.token === approvalToken
+      msg = (controls.autonomy === 'auto' || controls.autonomy === 'turbo') && pending && pending.token === approvalToken
         ? { ...controls, reconsiderId } : controls;
     }
     if (msg.t === 'input' && !msg.text.trim().startsWith('/')) { this.submit(id, msg.text, msg.text, false); return; }
@@ -1348,10 +1357,10 @@ export class ThreadManager {
     r.resumeDeadline?.(); r.resumeDeadline = undefined;
     const sessionId = r.resumeWanted;
     r.resumeWanted = undefined;
-    r.summary.sessionId = undefined;
     r.ready = true;
     r.summary.status = 'idle';
     const waiting = r.inputs.some((input) => input.state === 'queued');
+    if (!waiting) r.summary.sessionId = undefined;
     this.appendNote(r, `Couldn't pick up the saved conversation${sessionId ? ` (${sessionId})` : ''}: ${reason}. ${waiting ? 'Your message is kept and has not been sent.' : 'This task continues as a new conversation.'}`, 'warning', true);
     if (!waiting) return;
     r.holdInputs = true;
@@ -1380,6 +1389,7 @@ export class ThreadManager {
       this.appendNote(r, 'Your message is kept. Send another message, or pick a saved conversation, when you are ready.', 'info', true);
       return;
     }
+    r.summary.sessionId = undefined;
     r.holdInputs = false;
     this.pump(r);
   }

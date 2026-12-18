@@ -1,5 +1,7 @@
 import type { Message } from '../core/llm.provider';
 import { contentToText } from '../core/multimodal';
+import { selectPassages } from '../memory/passage.selection';
+import { contentStems } from '../memory/sufficiency';
 import { isHumanRequest } from './history';
 
 /**
@@ -10,7 +12,7 @@ import { isHumanRequest } from './history';
  * or failed, erased the user's constraint, the tested revision and the approach that had already failed (context
  * benchmark cases L1–L3). This state is kept by the engine from the messages compaction removes, and rendered into every
  * compacted window. It does not interpret what it keeps:
- * - the user's messages are quoted exactly;
+ * - the user's messages are quoted with omissions marked;
  * - commands are what the engine ran, with the exit status it observed and a handle to the whole output;
  * - sentences in which the assistant reported an outcome or an attempt are quoted and labelled as claims, never as
  *   verified facts.
@@ -75,11 +77,26 @@ interface Quote {
 
 interface Command {
   tool: string;
+  args?: string;
   command: string;
   status: string;
   lastLine: string;
   handle?: string;
   order: number;
+}
+
+// Preserve the latest command and prefer dropping an ordinary successful
+// exit over a failure, an ongoing job or an incomplete verification.
+function trimCommand(commands: Command[]): void {
+  // Never infer a retry from the (possibly truncated) display label.
+  const earlier = commands.findIndex((entry, index) => entry.args &&
+    commands.slice(index + 1).some(next => next.tool === entry.tool && next.args === entry.args));
+  if (earlier >= 0) {
+    commands.splice(earlier, 1);
+    return;
+  }
+  const clean = commands.findIndex((entry, index) => index < commands.length - 1 && entry.status === 'exit 0');
+  commands.splice(clean < 0 ? 0 : clean, 1);
 }
 
 export type Archiver = (text: string) => string | null;
@@ -90,7 +107,11 @@ function quote(text: string, archive: Archiver): Omit<Quote, 'order'> {
   const flat = normalize(text);
   if (flat.length <= MAX_QUOTE_CHARS) return { text: flat };
   const handle = archive(text);
-  return { text: `${flat.slice(0, MAX_QUOTE_CHARS).trimEnd()}…`, ...(handle ? { handle } : {}) };
+  // Final constraints often follow a long paste. Keep both ends and
+  // never join them into an apparently verbatim sentence or command.
+  const gap = ' […] ';
+  const side = Math.floor((MAX_QUOTE_CHARS - gap.length) / 2);
+  return { text: flat.slice(0, side).trimEnd() + gap + flat.slice(-side).trimStart(), ...(handle ? { handle } : {}) };
 }
 
 /** The sentences of `text` that report an outcome or an attempt. */
@@ -171,6 +192,19 @@ export class ContinuationState {
     }
   }
 
+  // Only use quotes already held by this thread. Never search arbitrary
+  // archives, tool outputs, model claims or commands as user instructions.
+  // Ties favor newer corrections. Present the result in chronological order.
+  matchingHistory(query: string): string[] {
+    if (!this.evicted.length || !query.trim()) return [];
+    const prior = this.evicted.filter(text => !this.grouped.has(text) && !isAcknowledgement(text)).reverse();
+    const subjects = new Set(contentStems(query));
+    const excerpts = prior.map(text => text.replace(/ \(whole message: archive:[0-9a-f]{32}\)$/, ''));
+    const { picks } = selectPassages(excerpts, query, 3);
+    return picks.filter(i => contentStems(excerpts[i]).filter(term => subjects.has(term)).length >= 2)
+      .sort((a, b) => b - a).map(i => prior[i]);
+  }
+
   /** How much the state carries, for the evidence inspector. */
   counts(): { instructions: number; evicted: number; commands: number; claims: number } {
     return { instructions: this.instructions.length, evicted: this.evictedTotal, commands: this.commands.length, claims: this.claims.length };
@@ -233,12 +267,14 @@ export class ContinuationState {
     let evictedTotal = this.evictedTotal;
     const evictedGrouped = this.evictedGrouped;
     let claims = [...this.claims];
-    let commands = [...this.commands];
+    const commands = [...this.commands];
     let omitted = 0;
     const placeholder = (): string => `archive:${'0'.repeat(32)}`;
     const build = (listHandle: () => string | null): string => {
+      const quoted = instructions.some(entry => entry.text.includes(' […] '))
+        ? 'quoted with omissions marked' : 'quoted exactly';
       const lines = [
-        `${CONTINUATION_PREFIX} — kept from messages that compaction removed. It is not a summary: the user's messages are quoted exactly, commands are what the engine ran, and what the assistant said is a claim, not a verified fact.`,
+        `${CONTINUATION_PREFIX} — kept from messages that compaction removed. It is not a summary: the user's messages are ${quoted}, commands are what the engine ran, and what the assistant said is a claim, not a verified fact.`,
       ];
       if (instructions.length || evicted.length) {
         lines.push('', '## What the user said');
@@ -266,7 +302,7 @@ export class ContinuationState {
     // Trim against a placeholder handle of the real length, so the list is archived once, at the end.
     while (build(placeholder).length > maxChars) {
       if (claims.length) { claims = claims.slice(1); omitted++; }
-      else if (commands.length) { commands = commands.slice(1); omitted++; }
+      else if (commands.length) { trimCommand(commands); omitted++; }
       else if (instructions.length > 1) {
         const [moved] = instructions.splice(evictionIndex(instructions), 1);
         evicted.push(moved.handle ? `${moved.text} (whole message: ${moved.handle})` : moved.text);
@@ -278,7 +314,10 @@ export class ContinuationState {
 
   private addInstruction(text: string, archive: Archiver): void {
     const kept = quote(text, archive);
-    this.instructions = this.instructions.filter((entry) => entry.text !== kept.text);
+    // Two long messages can differ only in the archived middle.
+    const same = (entry: Quote) => entry.text === kept.text && entry.handle === kept.handle;
+    if (this.instructions.length && same(this.instructions[0])) return;
+    this.instructions = this.instructions.filter((entry) => !same(entry));
     this.instructions.push({ ...kept, order: this.order++ });
     // The first message is the task: it stays. Past the cap the oldest acknowledgement, else the oldest of the rest, is
     // archived and named.
@@ -308,10 +347,10 @@ export class ContinuationState {
     const { status, lastLine } = commandOutcome(content, result);
     const handle = HANDLE.exec(content)?.[0] ?? (content.length >= 512 ? archive(content) ?? undefined : undefined);
     this.commands.push({
-      tool: call.name, command: normalize(command).slice(0, 160) || '(no command recorded)', status, lastLine,
+      tool: call.name, args: command ? call.args : undefined, command: normalize(command).slice(0, 160) || '(no command recorded)', status, lastLine,
       ...(handle ? { handle } : {}), order: this.order++,
     });
-    if (this.commands.length > MAX_COMMANDS) this.commands.shift();
+    if (this.commands.length > MAX_COMMANDS) trimCommand(this.commands);
   }
 }
 

@@ -9,7 +9,7 @@ const git = promisify(execFile);
 const MAX_ENTRIES = 12_000;
 const MAX_BYTES = 256 * 1024 * 1024;
 const IGNORED = new Set(['.git', '.breakglass', '.DS_Store', 'node_modules']);
-const BIMAX_RUNTIME_STATE = /^(?:undo|traces|execution|episodes|worktrees|journal|memory|habits|ledger\.db(?:-wal|-shm)?|(?:epistemic|usage|drives|workspace|habits|agent-tree|self-model|claims|subagent-capacity|ide-selection)\.json)$/;
+const BIMAX_RUNTIME_STATE = /^(?:claims\.json(?:\.sqlite(?:-journal)?|\.[\da-f-]+\.tmp)|undo|traces|execution|episodes|worktrees|journal|memory|habits|ledger\.db(?:-wal|-shm)?|(?:epistemic|usage|drives|workspace|habits|agent-tree|self-model|claims|subagent-capacity|ide-selection)\.json)$/;
 
 function runtimeRecord(file: string): boolean {
   return /^\.bimax\/(?:user-model\.json|genome-patterns\.jsonl|harness-patches\.json|harness-lab\/(?:\.eval\.lock|cx-[a-f0-9]{12}\.json(?:\.tmp-\d+-[a-f0-9]{6})?))$/.test(file);
@@ -21,12 +21,25 @@ function workspaceInput(file: string): boolean {
     IGNORED.has(segment) || (segment === '.bimax' && BIMAX_RUNTIME_STATE.test(segments[index + 1] ?? '')));
 }
 
-async function inventory(root: string, includeGenerated: boolean): Promise<{ head: string; files: string[]; generated?: Set<string> }> {
+async function inventory(root: string, includeGenerated: boolean, binary = 'git'): Promise<{ head: string; files: string[]; generated?: Set<string> }> {
   const opts = { cwd: root, timeout: 2500, maxBuffer: 2 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' } };
   try {
-    await git('git', ['rev-parse', '--show-prefix'], opts);
+    await git(binary, ['rev-parse', '--show-prefix'], opts);
   } catch (error) {
-    if (!String((error as { stderr?: string }).stderr).includes('not a git repository')) throw error;
+    const { code, stderr } = error as { code?: number; stderr?: string };
+    // Finder can put Apple's unavailable launcher before a working standalone
+    // Git. Retry only that launcher failure, with the same inventory rules.
+    // Never change PATH for project commands or fall back on repository errors.
+    if (process.platform === 'darwin' && binary === 'git' && code === 69 && stderr?.includes('Xcode license')) {
+      const dirs = (process.env.PATH ?? '').split(path.delimiter);
+      for (const dir of dirs) {
+        if (dir !== '/opt/homebrew/bin' && dir !== '/usr/local/bin') continue;
+        const candidate = path.join(dir, 'git');
+        try { await fs.access(candidate, constants.X_OK); } catch { continue; }
+        return inventory(root, includeGenerated, candidate);
+      }
+    }
+    if (!stderr?.includes('not a git repository')) throw error;
     const files: string[] = [];
     const pending = [''];
     let count = 0;
@@ -43,26 +56,52 @@ async function inventory(root: string, includeGenerated: boolean): Promise<{ hea
     return { head: '', files: files.sort() };
   }
   const [head, listing] = await Promise.all([
-    git('git', ['rev-parse', '--verify', '--quiet', 'HEAD'], opts).then(result => result.stdout.trim(), error => {
+    git(binary, ['rev-parse', '--verify', '--quiet', 'HEAD'], opts).then(result => result.stdout.trim(), error => {
       if (error.code === 1 && !error.stderr) return '';
       throw error;
     }),
-    git('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.'], opts),
+    git(binary, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.'], opts),
   ]);
   // A clean build can still depend on ignored generated assets. Include them
   // in disposable check identity without indexing caches or installed packages.
   let generated: Set<string> | undefined;
   if (includeGenerated) {
-    const extra = await git('git', ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--',
-      ':(glob)**/generated/**', ':(exclude,glob)**/node_modules/**'], opts);
-    generated = new Set(extra.stdout.split('\0').filter(Boolean));
-    listing.stdout += extra.stdout;
+    // Tests in one workspace can import the compiled entry points of a
+    // sibling package. Keep those modules in the check digest only.
+    const sources = listing.stdout.split('\0');
+    const packages = new Set(sources.filter(file =>
+      file.endsWith('/package.json') && workspaceInput(file)).map(file => path.dirname(file)));
+    // Some sibling packages emit src/foo.ts directly to foo.js. Only
+    // collect ignored runtime modules with a corresponding workspace source.
+    const outputs = new Set<string>();
+    for (const file of sources) {
+      const source = /^(.+)\/src\/(.+)\.(m|c)?tsx?$/.exec(file);
+      if (!source || !packages.has(source[1]) || file.endsWith('.d.ts')) continue;
+      outputs.add(source[1] + '/' + source[2] + '.' + (source[3] ?? '') + 'js');
+    }
+    const extra = await git(binary, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--',
+      ':(glob)**/generated/**', ':(glob)**/dist/**/*.js', ':(glob)**/dist/**/*.mjs',
+      ':(glob)**/dist/**/*.cjs', ':(exclude,glob)**/node_modules/**',
+      ':(exclude,glob)**/.bimax/worktrees/**'], opts);
+    generated = new Set(extra.stdout.split('\0').filter(file => {
+      if (file.split('/').includes('generated')) return true;
+      const dist = file.lastIndexOf('/dist/');
+      return dist > 0 && packages.has(file.slice(0, dist));
+    }));
+    // Literal, bounded argument batches avoid scanning every ignored cache.
+    const candidates = [...outputs];
+    for (let i = 0; i < candidates.length; i += 96) {
+      const matches = await git(binary, ['--literal-pathspecs', 'ls-files', '-z', '--others', '--ignored',
+        '--exclude-standard', '--', ...candidates.slice(i, i + 96)], opts);
+      for (const file of matches.stdout.split('\0')) if (outputs.has(file)) generated.add(file);
+    }
+    listing.stdout += [...generated].join('\0');
   }
   const files = [...new Set(listing.stdout.split('\0').filter(Boolean))].filter(workspaceInput).sort();
   // The app updates its own untracked state during a turn. A tracked file
   // at that path is project input, as is a file in any nested project.
   if (files.some(runtimeRecord)) {
-    const tracked = (await git('git', ['ls-files', '-z', '--cached', '--', '.bimax'], opts)).stdout;
+    const tracked = (await git(binary, ['ls-files', '-z', '--cached', '--', '.bimax'], opts)).stdout;
     const projectFiles = new Set(tracked.split('\0'));
     return { head, generated, files: files.filter(file => !runtimeRecord(file) || projectFiles.has(file)) };
   }

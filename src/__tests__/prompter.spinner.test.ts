@@ -31,3 +31,15 @@ describe('a permission prompt resumes the spinner it interrupted', () => {
     expect(seen).toEqual(['vetoing', 'idle']);
   });
 });
+
+test('a worker without a prompt transport returns control without granting permission', async () => {
+  const depth = process.env.BIMAX_SUBAGENT_DEPTH;
+  try {
+    process.env.BIMAX_SUBAGENT_DEPTH = '1';
+    await expect(GlobalPrompter.ask('Allow this action?')).rejects.toThrow(/parent chat/);
+    expect(GlobalPrompter.isBusy()).toBe(false);
+  } finally {
+    if (depth === undefined) delete process.env.BIMAX_SUBAGENT_DEPTH;
+    else process.env.BIMAX_SUBAGENT_DEPTH = depth;
+  }
+});

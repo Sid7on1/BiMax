@@ -1,4 +1,5 @@
 import { stateDir } from '../utils/state.dir';
+import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -24,14 +25,15 @@ export interface Checkpoint {
  * object database (never on a branch), so history stays clean.
  */
 export class CheckpointManager {
-  private readonly dir = stateDir('.breakglass');
+  private readonly root = process.cwd();
+  private readonly dir = stateDir('.breakglass', this.root);
   private readonly metaFile = path.join(this.dir, 'checkpoints.json');
-  private readonly tmpIndex = path.join(this.dir, 'checkpoint-index');
+  private readonly tmpIndex = path.join(this.dir, 'checkpoint-index-' + randomUUID());
   private readonly maxAuto = 20;
 
   private git(args: string[], extraEnv?: Record<string, string>): string {
     return execFileSync('git', args, {
-      cwd: process.cwd(),
+      cwd: this.root,
       encoding: 'utf-8',
       env: { ...process.env, ...extraEnv },
       maxBuffer: 64 * 1024 * 1024,
@@ -82,7 +84,7 @@ export class CheckpointManager {
     try { fs.rmSync(this.tmpIndex, { force: true }); } catch { /* fresh */ }
     const env = { GIT_INDEX_FILE: this.tmpIndex };
     if (head) this.git(['read-tree', head], env);
-    this.git(['add', '-A'], env);
+    this.git(['add', '-A', '--', '.', ':(exclude).breakglass', ':(exclude).bimax'], env);
     const tree = this.git(['write-tree'], env);
     const parents = head ? ['-p', head] : [];
     const commit = this.git(['commit-tree', tree, ...parents, '-m', `bimax-checkpoint: ${label}`]);
@@ -121,10 +123,10 @@ export class CheckpointManager {
 
     const safety = this.create(`before rewind to ${cp.id}`, true);
 
-    // --reset discards index state; -u updates the working tree to match the tree,
-    // restoring deleted files and reverting tracked changes. Untracked files created
-    // after the checkpoint are left in place (conservative, never surprise-deletes).
-    this.git(['read-tree', '--reset', '-u', cp.commit]);
+    if (!safety || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(cp.commit)) return null;
+    // Restore only the worktree. The real index carries independent staged
+    // edits and may differ from both the checkpoint and the safety snapshot.
+    this.git(['restore', '--worktree', '--source=' + cp.commit, '--', '.', ':(exclude).breakglass', ':(exclude).bimax']);
     Logger.info(`[CheckpointManager] Restored working tree to checkpoint ${cp.id}`);
     return { restored: cp, safety };
   }

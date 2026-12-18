@@ -141,3 +141,10 @@ test('Stop retires an enable already awaiting runtime startup, closes LAN and ca
   expect((await connection.enable('192.168.1.20')).ok).toBe(false);
   expect(mockLan.close).toHaveBeenCalled();
 });
+
+test('connection errors redact relay credentials before reaching the UI', async () => {
+  mockInit.mockRejectedValueOnce(new Error('connect ?lanToken=fixture-secret&ticket=second-secret failed'));
+  const result = await connection.enable('192.168.1.20');
+  expect(result.ok).toBe(false);
+  expect(JSON.stringify([result, connection.status()])).not.toContain('secret');
+});

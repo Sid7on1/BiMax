@@ -1,9 +1,13 @@
+import * as path from 'node:path';
 import type { EditEvidence } from '../tools/edit.evidence';
 import { LLMProvider, Message } from '../core/llm.provider';
 import { contentToText } from '../core/multimodal';
 import { Logger } from '../utils/logger';
 import { fileStateCache, hashFileText } from './file-state-cache';
-import { RECALL_PREFIX } from './recall';
+import { workingSet } from '../context/working.set';
+import type { ContextDepth } from '../context/depth';
+import { RECALL_PREFIX, sourceExcerpt } from './recall';
+import { redactSecrets } from '../security/secret.scan';
 import { archiveOutput } from '../context/output.archive';
 import { ContextEvidence, evidenceSpan, fileEvidence, fileVersion, versionOfText } from '../context/evidence';
 import { CONTINUATION_PREFIX, ContinuationState, isContinuationMessage } from '../context/continuation';
@@ -13,10 +17,40 @@ import { IGraphStore } from '../graph/models';
 import { crossRepoMapSync } from '../graph/cross.repo';
 import { compressBacklog, proxyCompress, recordCompression, looksLikeCode } from './headroom.compress';
 import { engineEvents } from '../engine/events';
-import { activeHumanMessages, activeRequestText, latestHumanRequest, retainRecentHistory } from '../context/history';
+import { activeHumanMessages, activeRequestText, carryLaunch, latestHumanRequest, retainRecentHistory } from '../context/history';
 import { withRequestDeadline } from '../utils/request.deadline';
 import { types } from 'node:util';
 
+
+// A surviving read already supplies its own context. Only exact, complete
+// results count, never a path mention, a shortened range or a summary.
+function retainedFileReads(messages: Message[]): Map<string, Set<string>> {
+  const paths = new Map<string, string>();
+  const reads = new Map<string, Set<string>>();
+  for (const m of messages) {
+    if (m.role === 'assistant') {
+      for (const call of m.tool_calls ?? []) {
+        if (call.function.name !== 'ReadFileTool') continue;
+        try {
+          const args = JSON.parse(call.function.arguments);
+          if (typeof args?.path === 'string' && !args.relatedPaths && !args.paths &&
+              args.startLine === undefined && args.endLine === undefined) {
+            paths.set(call.id, path.resolve(process.env.BIMAX_THREAD_ROOT || process.cwd(), args.path));
+          }
+        } catch { /* incomplete call */ }
+      }
+    }
+    if (m.role !== 'tool' || typeof m.content !== 'string' || !m.tool_call_id) continue;
+    const file = paths.get(m.tool_call_id);
+    if (!file) continue;
+    const results = reads.get(file) ?? new Set<string>();
+    const body = m.content.startsWith('<untrusted source="file: ') && m.content.endsWith('\n</untrusted>')
+      ? m.content.slice(m.content.indexOf('\n') + 1, -'\n</untrusted>'.length) : m.content;
+    results.add(body);
+    reads.set(file, results);
+  }
+  return reads;
+}
 
 export type ContextMode = 'smart' | 'full';
 
@@ -43,7 +77,7 @@ const RAW_OUTPUT_NOTE = 'compressed to save context; the raw output is archived 
 /** The raw output's archive handle in a tool result compaction compressed, or null. */
 function rawHandleIn(content: string): string | null {
   const at = content.lastIndexOf(`[${RAW_OUTPUT_NOTE} archive:`);
-  if (at < 0) return null;
+  if (at < 0) return /… \[\d+ chars elided to save context; the full result is archived as (archive:[0-9a-f]{32}) \(ContextArchiveTool\)\] …/.exec(content)?.[1] ?? null;
   return /^archive:[0-9a-f]{32}/.exec(content.slice(at + RAW_OUTPUT_NOTE.length + 2))?.[0] ?? null;
 }
 
@@ -152,6 +186,7 @@ export function boundSummaryInput(messages: { role: string; content: unknown }[]
 }
 
 export class ContextManager {
+  readonly prefixScope = {};
   private readonly MAX_TOKENS: number;
   private readonly COMPACT_THRESHOLD = 0.7; // summarize when reaching 70% of the window
   private readonly WARN_THRESHOLD = 0.5;    // one-time early warning at 50%
@@ -257,13 +292,34 @@ export class ContextManager {
     return this.estimateTokens(messages) + this.overheadTokens;
   }
 
+  // Try reversible excerpts of closed turns before clearing prior evidence
+  // or requesting a summary. Never retain unbounded history in exchange for
+  // a small wire view. Rejected requests use the normal recovery ladder.
+  closedHistoryView(messages: Message[], budget: number, depth?: ContextDepth): Message[] | undefined {
+    if (budget <= 0 || messages.length > this.SNIP_HARD_MESSAGES || depth === 'xhigh') return undefined;
+    const raw = this.requestTokens(messages);
+    if (raw < Math.min(budget, this.MAX_TOKENS * this.WARN_THRESHOLD) - this.overheadTokens) return undefined;
+    // Small model windows should not force early eviction from local memory.
+    // Bound the extra retained text independently of provider capacity.
+    const localLimit = Math.max(this.MAX_TOKENS * 2, Math.min(128_000, this.MAX_TOKENS * 4));
+    if (raw > localLimit) return undefined;
+    // Reserve half the budget for the active turn and framing at a
+    // conservative three characters per token. Check the actual estimate below.
+    const view = workingSet(messages, depth, 'closed', Math.floor(budget * 1.5));
+    if (view === messages) return undefined;
+    const tokens = this.requestTokens(view);
+    if (tokens < raw && tokens <= budget &&
+        tokens + this.overheadTokens <= this.MAX_TOKENS * this.COMPACT_THRESHOLD) return view;
+    return undefined;
+  }
+
   /**
    * Run the layered compaction before an API call. In FULL mode this is a no-op (reactiveCompact
    * still recovers on a 413). In SMART mode it applies the cheap passes always, then summarizes
    * only if still over the token threshold.
    */
   async checkAndCompact(messages: Message[], mode: ContextMode = 'smart', signal?: AbortSignal, messageBudget?: number,
-    omitOutline?: (history: Message[]) => boolean, evidence?: ReadonlyMap<string, EditEvidence[]>): Promise<Message[]> {
+    omitOutline?: (history: Message[]) => boolean, evidence?: ReadonlyMap<string, EditEvidence[]>, preserve = false, closedView?: Message[]): Promise<Message[]> {
     signal?.throwIfAborted();
     if (mode === 'full') {
       // Even with no compaction, record what we're sending so updateTokens can calibrate overhead.
@@ -282,14 +338,14 @@ export class ContextManager {
     // explicit opt-in it is never imported, so a user turn does deterministic in-process work only.
     let msgs: Message[] = messages;
     const pressureRatio = this.effectiveTokens(messages) / this.MAX_TOKENS;
-    if (process.env.BIMAX_DISABLE_COMPRESSION !== '1' && pressureRatio >= this.COMPACT_THRESHOLD) {
+    if (!preserve && process.env.BIMAX_DISABLE_COMPRESSION !== '1' && pressureRatio >= this.COMPACT_THRESHOLD) {
       // Which model the saving is attributed to (for the per-model /headroom report).
       let model = 'unknown';
       try { const c = require('../engine/config').getConfig(); model = c.model || c.liteModel || 'unknown'; } catch { /* config optional */ }
 
       let saved = 0;
       let usedProxy = false;
-      if (process.env.BIMAX_ENABLE_HEADROOM === '1') {
+      if (process.env.BIMAX_ENABLE_HEADROOM === '1' && process.env.BIMAX_DISABLE_HEADROOM !== '1') {
         // Explicitly-enabled ML path. Fire-and-forget warm-up (idempotent); NEVER wait for the
         // sidecar in front of a turn — if it isn't ready, the native pass below covers this turn.
         import('./headroomProxy').then(m => m.ensureHeadroomProxy().catch(() => {})).catch(() => {});
@@ -328,18 +384,18 @@ export class ContextManager {
       }
     }
 
-    msgs = this.capToolResults(msgs);
+    msgs = this.capToolResults(msgs, closedView);
     // microCompact only under pressure (C3): running it unconditionally destroyed old tool results
     // even at 5% usage (context the model may still need, for zero benefit) AND moved its stub
     // boundary every round — rewriting history bytes mid-prefix, churning the provider cache.
     // A large fixed prompt can cross 50% before the first tool runs. Keep
     // early source reads while the usable message budget is still mostly free.
     const usable = this.lastRequest && Math.min(this.lastRequest.messageBudget, this.MAX_TOKENS - this.overheadTokens);
-    if (this.effectiveTokens(msgs) / this.MAX_TOKENS >= this.WARN_THRESHOLD &&
+    if (!preserve && this.effectiveTokens(msgs) / this.MAX_TOKENS >= this.WARN_THRESHOLD &&
         (!usable || this.requestTokens(msgs) >= usable * this.WARN_THRESHOLD)) {
       msgs = this.microCompact(msgs, undefined, undefined, evidence, true);
     }
-    msgs = this.snip(msgs);
+    if (!preserve) msgs = this.snip(msgs);
 
     // RepoMap (aider-style): refresh it EVERY turn so it reflects current files and re-ranks toward
     // THIS request (focus terms from the latest user message). Strip any prior map first so history
@@ -363,7 +419,7 @@ export class ContextManager {
 
     // Heavy fallback: summarize only when the cheap passes left us above the threshold.
     // Ratio includes the calibrated request overhead (system prompt + schemas) — see updateTokens.
-    const ratio = this.effectiveTokens(msgs) / this.MAX_TOKENS;
+    const ratio = this.effectiveTokens(closedView ?? msgs) / this.MAX_TOKENS;
 
     // A budget warning is telemetry. Appending it as a user turn after a tool
     // displaced the request and could trigger a synthetic assistant reply.
@@ -377,7 +433,7 @@ export class ContextManager {
     // Manual compaction and hard request fitting remain independent of this gate.
     // At the wire limit fitWithin gets first chance to reclaim disposable
     // context. A regenerated outline alone should never trigger a model call.
-    if (ratio > this.COMPACT_THRESHOLD &&
+    if (!preserve && ratio > this.COMPACT_THRESHOLD &&
         (messageBudget === undefined || this.requestTokens(msgs) <= messageBudget) &&
         this.effectiveTokens(msgs.filter(m => !this.isRebuiltLater(m))) > this.MAX_TOKENS * this.COMPACT_THRESHOLD &&
         this.hasSummaryBacklog(msgs, ratio < this.SNIP_PRESSURE)) {
@@ -410,6 +466,7 @@ export class ContextManager {
   private keepRawOutput(before: Message[], after: Message[]): Message[] {
     if (before.length !== after.length) return after;
     return after.map((m, i) => {
+      if (m !== before[i]) carryLaunch(before[i], m);
       const raw = before[i]?.content;
       if (m.role !== 'tool' || typeof raw !== 'string' || typeof m.content !== 'string' || m.content === raw) return m;
       if (raw.length < this.MIN_ARCHIVED_RESULT_CHARS || rawHandleIn(m.content)) return m;
@@ -418,14 +475,15 @@ export class ContextManager {
       // A log keeps its shape: the line count and first failures of the raw output lead the compressed form (step 6d).
       const summary = carriedSummary(m.content) ? null : summarizeLog(raw);
       const content = `${summary ? `${summary}\n` : ''}${m.content}\n[${RAW_OUTPUT_NOTE} ${handle} (ContextArchiveTool)]`;
-      return content.length < raw.length ? { ...m, content } : m;
+      return content.length < raw.length ? carryLaunch(m, { ...m, content }) : m;
     });
   }
 
-  private capToolResults(messages: Message[]): Message[] {
+  private capToolResults(messages: Message[], closedView?: Message[]): Message[] {
     const max = this.TOOL_RESULT_MAX_CHARS;
     let trimmed = 0;
-    const out = messages.map(m => {
+    const out = messages.map((m, i) => {
+      if (closedView && closedView[i] !== m) return m;
       if (m.role !== 'tool' || typeof m.content !== 'string' || m.content.length <= max) return m;
       if (looksLikeCode(m.content)) return m; // code survives every compaction path verbatim
       trimmed++;
@@ -437,9 +495,40 @@ export class ContextManager {
       const archived = rawHandleIn(m.content) ?? this.archive(m.content);
       const where = archived ? `; the full result is archived as ${archived} (ContextArchiveTool)` : '';
       const summary = carriedSummary(m.content) ? null : summarizeLog(m.content);
-      return { ...m, content: `${summary ? `${summary}\n` : ''}${head}\n\n… [${elided} chars elided to save context${where}] …\n\n${tail}` };
+      return carryLaunch(m, { ...m, content: `${summary ? `${summary}\n` : ''}${head}\n\n… [${elided} chars elided to save context${where}] …\n\n${tail}` });
     });
     if (trimmed) Logger.info(`[ContextManager] Capped ${trimmed} oversized tool result(s).`);
+    return out;
+  }
+
+  // An archived read cannot authorize an edit. Keep a small, quoted observation
+  // for synthesis on this task only. Never dereference a handle found in text.
+  private readonly discoveryBriefs = new WeakMap<Message, { request: Message; view: Message; compact: Message }>();
+
+  withDiscoveryBriefs(messages: Message[]): Message[] {
+    const request = activeHumanMessages(messages)[0];
+    if (!request) return messages;
+    let out = messages;
+    const start = messages.lastIndexOf(request) + 1;
+    // Change tiers together so early observations stay byte-stable as new ones
+    // arrive. Broad inspections get shorter excerpts before losing whole files.
+    let room = 32_000;
+    let sizeAll = 0;
+    for (let i = start; i < messages.length; i++) {
+      const brief = this.discoveryBriefs.get(messages[i]);
+      if (brief?.request === request) sizeAll += brief.view.content!.length;
+    }
+    const compact = sizeAll > room;
+    for (let i = start; i < messages.length; i++) {
+      const brief = this.discoveryBriefs.get(messages[i]);
+      if (!brief || brief.request !== request) continue;
+      const view = compact ? brief.compact : brief.view;
+      const size = view.content!.length;
+      if (size > room) break;
+      room -= size;
+      if (out === messages) out = messages.slice();
+      out[i] = view;
+    }
     return out;
   }
 
@@ -521,10 +610,14 @@ export class ContextManager {
     // Count results, not paths. One large file can account for dozens of ranges.
     const ordered = ranked.flatMap(item => item.group.slice().reverse());
     let retained = 0;
-    let budget = this.TOOL_RESULT_MAX_CHARS * this.KEEP_RECENT_TOOL_RESULTS;
+    // Use a low-water mark during prolonged discovery. Releasing a single
+    // read on each new call invalidates the whole prefix behind it. Keep
+    // the highest-ranked evidence, in addition to the protected latest batch.
+    const capacity = this.TOOL_RESULT_MAX_CHARS * this.KEEP_RECENT_TOOL_RESULTS;
+    let budget = firstEdit ? capacity : capacity / 2;
     while (retained < Math.min(this.KEEP_RECENT_TOOL_RESULTS, ordered.length)) {
       const size = (ordered[retained].content as string).length;
-      if (retained && size > budget) break;
+      if (retained >= (firstEdit ? 1 : 2) && size > budget) break;
       budget -= size;
       retained++;
     }
@@ -532,7 +625,38 @@ export class ContextManager {
       evidence.get(m.tool_call_id!)!.flatMap(item => item.lineage?.map(link => link.id) ?? [])));
     const retire = new Set(ordered.slice(retained).filter(m => !dependencies.has(m.tool_call_id!)));
     if (!retire.size) return messages;
-    return this.microCompact(messages, 0, retire, evidence);
+    const reduced = this.microCompact(messages, 0, retire, evidence);
+    const query = activeRequestText(messages);
+    for (const [i, stub] of reduced.entries()) {
+      const prior = messages[i];
+      if (prior === stub || !retire.has(prior) || prior.commandResult ||
+          typeof stub.content !== 'string' || !stub.content.includes('Earlier output: archive:') ||
+          typeof prior.content !== 'string' || !prior.content.startsWith('<untrusted source="file: ') ||
+          !prior.content.endsWith('\n</untrusted>')) continue;
+      const digest = hashFileText(prior.content);
+      const parts = evidence.get(prior.tool_call_id!);
+      if (!parts?.length || parts.some(p => p.lineage || p.visibleDiff || p.writtenPath ||
+          p.resultHash !== digest)) continue;
+      const body = prior.content.slice(prior.content.indexOf('\n') + 1, -'\n</untrusted>'.length);
+      const sections = body.split(/\n(?=--- [^\n]+ ---\n)/);
+      // A file may supply several disjoint edit spans. Divide the historical
+      // view by file, keeping the full-result hash and fence checks above.
+      if (sections.length > 4 || sections.length !== new Set(parts.map(p => p.file)).size) continue;
+      const safe = sections.map(section => {
+        const split = sections.length > 1 ? section.indexOf('\n') + 1 : 0;
+        return { header: section.slice(0, split), body: redactSecrets(section.slice(split)) };
+      });
+      const prefix = stub.content + '\nHistorical excerpts only.\n' + prior.content.slice(0, prior.content.indexOf('\n') + 1);
+      const render = (size: number) => {
+        const width = Math.floor(size / safe.length);
+        const snippets = safe.map(s => s.header + sourceExcerpt(s.body, query, width));
+        return { ...stub, content: prefix + snippets.join('\n') + '\n</untrusted>' };
+      };
+      const view = render(800);
+      if (view.content.length >= prior.content.length || view.content.length > 1600) continue;
+      this.discoveryBriefs.set(stub, { request, view, compact: render(400) });
+    }
+    return reduced;
   }
 
   /**
@@ -559,8 +683,23 @@ export class ContextManager {
     return archived.handle;
   }
 
+  /** Explicit cleanup uses this session's archive, receipts and edit dependencies.
+   * Update slots in the live array without changing message objects held by earlier snapshots. */
+  releaseToolResults(messages: Message[], evidence?: ReadonlyMap<string, EditEvidence[]>) {
+    const tokensBefore = this.estimateTokens(messages);
+    const reduced = this.microCompact(messages, undefined, undefined, evidence, false, true);
+    let cleared = 0;
+    reduced.forEach((replacement, i) => {
+      if (replacement !== messages[i]) {
+        messages[i] = replacement;
+        cleared++;
+      }
+    });
+    return { cleared, tokensBefore, tokensAfter: this.estimateTokens(messages) };
+  }
+
   private microCompact(messages: Message[], keep = this.KEEP_RECENT_TOOL_RESULTS, selected?: ReadonlySet<Message>,
-    evidence?: ReadonlyMap<string, EditEvidence[]>, retainBrief = false): Message[] {
+    evidence?: ReadonlyMap<string, EditEvidence[]>, retainBrief = false, manual = false): Message[] {
     const toolIdx = messages.map((m, i) => (m.role === 'tool' ? i : -1)).filter(i => i >= 0);
     if (toolIdx.length <= keep) return messages;
 
@@ -601,7 +740,9 @@ export class ContextManager {
     const out = messages.map((m, i) => {
       if (brief.has(m) || (m.tool_call_id && parents.has(m.tool_call_id))) return m;
       if (m.role !== 'tool' || i >= clearBefore || (selected && !selected.has(m))) return m;
-      if (typeof m.content === 'string' && m.content.startsWith('[tool result cleared')) return m; // already stubbed
+      if (typeof m.content !== 'string' || m.content.startsWith('[tool result cleared')
+        || m.content === '[tool result released via FreeContextTool]') return m;
+      if (manual && m.content.length < 160) return m; // preserve short observations
       // An overflow retry must buy real space, even for short code or highly compressible logs.
       const smaller = (content: string): Message => {
         // The command is paired with this tool message. Retain the observed
@@ -616,7 +757,7 @@ export class ContextManager {
         const replacement = { ...m, content };
         if (this.countMessageTokens(replacement) >= this.countMessageTokens(m)) return m;
         cleared++;
-        return replacement;
+        return carryLaunch(m, replacement);
       };
       // Code is never silently TRUNCATED: an old code result is evicted WHOLE and replaced with a
       // resolvable reference — the file path when the read header carries one — so the model re-reads
@@ -634,7 +775,8 @@ export class ContextManager {
       // A stub with a handle runs to about 130 characters, so a result shorter than MIN_ARCHIVED_RESULT_CHARS
       // keeps the short stub instead: archiving it would make micro-compaction grow the context it shrinks.
       const archived = typeof m.content === 'string' && (rawHandleIn(m.content)
-        ?? (m.content.length >= this.MIN_ARCHIVED_RESULT_CHARS ? this.archive(m.content) : null));
+        ?? (manual || m.content.length >= this.MIN_ARCHIVED_RESULT_CHARS ? this.archive(m.content) : null));
+      if (manual && !archived) return m;
       const saved = archived ? ` Earlier output: ${archived} (ContextArchiveTool).` : '';
       // The paired read already names its paths. Retain only the observed
       // range(s), never source text, requested bounds or a claim of freshness.
@@ -919,6 +1061,7 @@ Comma-separated list of files created, modified, or important to the task.`,
     // compaction just fought to free. Most-recent files first; one oversized file can't starve a
     // smaller, newer one behind it.
     const recentReads = restoreFiles ? fileStateCache.getRecentReads() : [];
+    const retained = retainedFileReads(recentMessages);
     const fileAttachments: Message[] = [];
     let restoreUsed = 0, restoreSkipped = 0, restoreStale = 0;
     const sourceVersions: Array<{ id: string; version: string | null }> = [];
@@ -943,6 +1086,7 @@ Comma-separated list of files created, modified, or important to the task.`,
         mtimeHolds = (require('fs') as typeof import('fs')).statSync(f.path).mtimeMs === f.mtime;
       } catch { /* deleted/unreadable — do not restore */ }
       if (!claimed || !mtimeHolds || current !== claimed) { restoreStale++; continue; }
+      if (f.complete && retained.get(f.path)?.has(f.content)) continue;
       restoreUsed += f.content.length;
       // A partial read is labeled as exactly that — never presented as the complete file.
       const scope = f.complete
@@ -1025,6 +1169,24 @@ Comma-separated list of files created, modified, or important to the task.`,
   private continuationMessages(maxChars?: number): Message[] {
     const text = this.continuation.render((saved) => this.archive(saved), maxChars);
     return text ? [{ role: 'system', content: text }] : [];
+  }
+
+  /** A request-only view. Never persist a recalled quote as a fresh turn. */
+  focusHistory(messages: Message[], budget: number): Message[] {
+    const at = messages.findIndex(isContinuationMessage);
+    if (at < 0) return messages;
+    const block = messages[at];
+    if (typeof block.content !== 'string') return messages;
+    const marker = '\n## What the user said';
+    const offset = block.content.indexOf(marker);
+    if (offset < 0) return messages;
+    const earlier = this.continuation.matchingHistory(activeRequestText(messages, 'newest-first'));
+    if (!earlier.length) return messages;
+    const view = messages.slice();
+    const lines = earlier.map(text => '- ' + JSON.stringify(text)).join('\n');
+    view[at] = { ...block, content: block.content.slice(0, offset)
+      + '\n## Earlier user history (archived, may have been superseded)\n' + lines + '\n' + block.content.slice(offset) };
+    return this.requestTokens(view) <= budget ? view : messages;
   }
 
   /** The model's context window this manager budgets for, in tokens. */

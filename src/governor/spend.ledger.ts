@@ -1,3 +1,4 @@
+import { openSqlite } from '../core/sqlite';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -20,9 +21,8 @@ import * as path from 'path';
  * WHY A NEW LEDGER RATHER THAN A SHARED PATH. Pointing every engine at one `spend.json` would have
  * been a one-line fix and a lost-update race: `BudgetVeto`'s mutex is an in-process `async-mutex`,
  * and each Bimax Thread is a separate OS process. Two engines would each read $2, each add $1, and
- * each write $3 — with $4 actually spent. Money needs cross-process atomicity, so this follows the
- * pattern already proven in `src/core/subagent.capacity.ts`: an O_EXCL lock file, a read-modify-
- * write inside it, and an atomic rename.
+ * each write $3 — with $4 actually spent. Money needs cross-process atomicity, so a SQLite write reservation
+ * protects the JSON read, update and atomic rename across workers and processes.
  *
  * TWO CEILINGS, BOTH ENFORCED. The machine total is what protects the bill. The per-Thread ceiling
  * is what stops ONE unattended folder task eating the whole day before the others start — the
@@ -33,10 +33,8 @@ export const SPEND_LEDGER_ENV = 'BIMAX_SPEND_LEDGER_PATH';
 /** Per-Bimax-Thread ceiling, as a fraction of the machine's daily cap. Absent → no per-Thread limit. */
 export const SPEND_SCOPE_ENV = 'BIMAX_SPEND_SCOPE';
 
-const LOCK_STALE_MS = 5_000;
-const LOCK_ATTEMPTS = 50;
-
 export interface SpendLedgerFile {
+  importedLegacy?: boolean;
   version: 1;
   /** ISO date (UTC) the totals belong to. A new day resets everything. */
   date: string;
@@ -92,10 +90,6 @@ export class SpendLedgerError extends Error {}
 
 function today(now: number): string {
   return new Date(now).toISOString().slice(0, 10);
-}
-
-function wait(ms: number): void {
-  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* retry */ }
 }
 
 function fresh(date: string): SpendLedgerFile {
@@ -171,30 +165,29 @@ export class SpendLedger {
     private readonly now: () => number = Date.now,
   ) {}
 
-  private lockPath(): string { return `${this.filePath}.lock`; }
-
-  /**
-   * Read-modify-write under an exclusive lock. Mirrors SubAgentCapacityCoordinator.withLock, with
-   * one deliberate difference: a corrupt ledger here does NOT throw. Refusing to spend because a
-   * JSON file went bad would brick every task on the machine; losing today's running total is the
-   * cheaper failure, and it is loud in the returned state rather than silent.
-   */
   private withLock<T>(fn: (file: SpendLedgerFile, now: number) => T): T {
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-    const lock = this.lockPath();
-    let fd: number | null = null;
-    for (let attempt = 0; attempt < LOCK_ATTEMPTS; attempt++) {
-      try { fd = fs.openSync(lock, 'wx', 0o600); break; } catch (error: any) {
-        if (error?.code !== 'EEXIST') throw Object.assign(new SpendLedgerError(`Spend ledger unavailable: ${error?.message || error}`), { code: error?.code });
-        try {
-          if (this.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) fs.unlinkSync(lock);
-        } catch { /* another process released it */ }
-        wait(5);
-      }
-    }
-    if (fd === null) throw new SpendLedgerError('Spend ledger is busy.');
-
+    fs.mkdirSync(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
+    const mutex = this.filePath + '.mutex.sqlite';
+    const stat = fs.lstatSync(mutex, { throwIfNoEntry: false });
+    if (stat && (!stat.isFile() || stat.nlink !== 1)) throw new SpendLedgerError('Unsafe spend mutex.');
+    const db = openSqlite(mutex);
+    if (!db) throw new SpendLedgerError('Spend mutex unavailable.');
+    // The OS releases this reservation on worker teardown, even if JS finally
+    // never runs. A directory at the old lock path also fences older writers.
+    const legacy = this.filePath + '.lock';
+    let fenced = false;
     try {
+      db.exec('PRAGMA busy_timeout = 250');
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        fs.mkdirSync(legacy, { mode: 0o700 });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        // Only another SQLite holder could have left the directory. Never
+        // steal a regular file from an older build based on wall-clock age.
+        if (!fs.lstatSync(legacy).isDirectory()) throw new SpendLedgerError('Spend ledger is busy.');
+      }
+      fenced = true;
       const now = this.now();
       const date = today(now);
       let file = fresh(date);
@@ -203,7 +196,7 @@ export class SpendLedger {
         if (parsed?.version === 1 && typeof parsed.total === 'number' && typeof parsed.date === 'string') {
           const map = (v: unknown): Record<string, number> => (v && typeof v === 'object' ? v as Record<string, number> : {});
           file = {
-            version: 1, date: parsed.date, total: parsed.total, scopes: map(parsed.scopes), models: map(parsed.models),
+            version: 1, importedLegacy: parsed.importedLegacy === true, date: parsed.date, total: parsed.total, scopes: map(parsed.scopes), models: map(parsed.models),
             history: Array.isArray(parsed.history) ? parsed.history.filter((d: any) => d && typeof d.date === 'string' && typeof d.total === 'number')
               .map((d: any) => ({ date: d.date, total: d.total, scopes: map(d.scopes), models: map(d.models), ...(d.uncertain ? { uncertain: d.uncertain } : {}) })) : [],
             reservations: parsed.reservations && typeof parsed.reservations === 'object' ? parsed.reservations : undefined,
@@ -236,8 +229,8 @@ export class SpendLedger {
       }
       return result;
     } finally {
-      try { if (fd !== null) fs.closeSync(fd); } catch { /* best-effort */ }
-      try { fs.unlinkSync(lock); } catch { /* best-effort */ }
+      try { if (fenced) fs.rmdirSync(legacy); } catch { /* recovered on next acquisition */ }
+      db.close();
     }
   }
 
@@ -261,11 +254,20 @@ export class SpendLedger {
     return this.withLock(file => this.decide(admittedTotals(file, scope), amountUsd, caps, scope));
   }
 
+  importLegacy(date: string, amount: number): void {
+    this.withLock(file => {
+      if (date !== file.date || file.importedLegacy || !Number.isFinite(amount) || amount <= 0) return;
+      file.total += amount;
+      file.importedLegacy = true;
+    });
+  }
+
   reserve(id: string, usd: number, caps: SpendCaps, scope: string | null, model: string): ChargeResult {
     return this.withLock((file, now) => {
       const verdict = this.decide(admittedTotals(file, scope), usd, caps, scope);
       if (!verdict.ok) return verdict;
       file.reservations ??= {};
+      if (Object.hasOwn(file.reservations, id)) throw new Error('Duplicate spend reservation');
       file.reservations[id] = { day: file.date, usd, scope, model, pid: process.pid, expires: now + 60_000, dispatched: false };
       return verdict;
     });

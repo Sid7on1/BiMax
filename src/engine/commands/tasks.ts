@@ -67,9 +67,13 @@ globalCommandRegistry.register({
 
     if (sub === 'show') {
       const t = reg.find(id);
+      if (!t && id) {
+        const saved = getExecutionLedger().reconstruct().find(item => item.taskId === id && item.kind === 'shell');
+        if (saved?.failureOutput) return msg([`Saved failure for ${id}`, saved.failureReason, saved.failureOutput].join('\n'));
+      }
       if (!t) return msg(`No task ${id || '(missing id)'} — run /tasks for the list.`, 'error');
       reg.seen(t.id);
-      const out = reg.output(t.id, 60);
+      const out = reg.displayOutput(t.id, 60);
       return msg([
         `● **${t.title}** \`${t.id}\``,
         '',

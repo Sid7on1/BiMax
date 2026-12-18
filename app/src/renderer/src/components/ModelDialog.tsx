@@ -57,7 +57,7 @@ export function ModelDialog({
   }, [open, openProviders]);
 
   useEffect(() => {
-    if (!open || !engineReady) return;
+    if (!open || !engineReady) return undefined;
     void refresh();
     return () => { request.current++; };
   }, [open, engineReady, refresh]);
@@ -155,7 +155,7 @@ export function ModelDialog({
         </div>
         <footer className="flex items-center gap-3 border-t border-line px-5 py-3">
           <div className="min-w-0 flex-1 text-[11px] text-dim" role="status">
-            {error || (catalog?.error ? 'Check the provider connection and refresh.' : loading ? 'Refreshing from the provider…' : saving ? 'Applying model…' : missing ? 'The provider no longer lists the current model.' : !providers && catalog ? `${available.length} chat models` : notice)}
+            {error || (catalog?.error ? 'Check the provider connection and refresh.' : loading ? 'Refreshing from the provider…' : saving ? 'Saving…' : missing ? 'The provider no longer lists the current model.' : !providers && catalog ? `${available.length} chat models` : notice)}
           </div>
           <button onClick={onClose} className="pressable rounded-lg bg-ember px-3.5 py-1.5 text-xs font-semibold text-bg hover:bg-ember-bright">Done</button>
         </footer>

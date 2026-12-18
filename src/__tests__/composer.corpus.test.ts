@@ -231,3 +231,59 @@ describe('a bad file never costs the good ones', () => {
     await expect(corpus.ingest([file])).resolves.toMatchObject({ skipped: [] });
   });
 });
+
+test('after a restart, search repairs only eligible offline passages and preserves citations', async () => {
+  const recovered: string[] = [];
+  let online = false;
+  const backend = {
+    id: 'local@2', dimensions: 2,
+    async embed(texts: string[], role: 'query' | 'passage') {
+      if (!online) return null;
+      if (role === 'passage') recovered.push(...texts);
+      return texts.map(() => [1, 0]);
+    },
+  };
+  const open = () => new ComposerCorpus(createComposerStore(backend, null, path.join(workdir, 'docs.sqlite')),
+    { manifestPath: path.join(workdir, 'manifest.json') });
+  const first = open();
+  const file = await write('poem.txt', 'A sparrow nested in the oak.');
+  await first.ingest([await write('other.txt', 'Private library content.')], 'library');
+  await first.ingest([file]);
+  expect((await first.search('sparrow'))[0].file).toBe(file);
+  online = true;
+  const second = open();
+  expect((await second.ingest([file])).unchanged).toBe(1);
+  for (let i = 0; i < 2; i++) {
+    expect((await second.search('bird habitat', 1, ['session'])).map(h => h.file)).toEqual([file]);
+  }
+  expect(recovered).toHaveLength(1);
+  expect(recovered[0]).toContain('sparrow');
+});
+
+test('refused writes publish neither entries nor identifiers and can be retried', async () => {
+  const store = createComposerStore(null, null, path.join(workdir, 'composer.index.sqlite'));
+  const corpus = new ComposerCorpus(store, { manifestPath: path.join(workdir, 'composer.json') });
+  const file = await write('report.txt', 'Pump P-310A has abnormal vibration.');
+  jest.spyOn(store, 'storeDocuments').mockResolvedValueOnce(false);
+  const report = await corpus.ingest([file]);
+  expect(report.ingested).toHaveLength(0);
+  expect(report.skipped).toHaveLength(1);
+  expect(await corpus.list()).toEqual([]);
+  expect((await corpus.ingest([file])).ingested).toHaveLength(1);
+  corpus.close();
+});
+
+test('promotion preserves indexed bytes after original is gone, clear removes old identifier filters', async () => {
+  const corpus = newCorpus();
+  const file = await write('reading.txt', 'Vessel E-204 has corrosion and cracking on the left panel.');
+  await corpus.ingest([file]);
+  fs.unlinkSync(file);
+  expect((await corpus.promote(file))?.scope).toBe('library');
+  corpus.close();
+  const reopened = newCorpus();
+  expect(await reopened.search('corrosion', 5, ['library'])).toHaveLength(1);
+  expect(await reopened.search('corrosion', 5, ['session'])).toHaveLength(0);
+  await reopened.clear('library');
+  expect(JSON.parse(fs.readFileSync(path.join(workdir, 'composer.json'), 'utf8')).identifiers).toEqual({});
+  reopened.close();
+});

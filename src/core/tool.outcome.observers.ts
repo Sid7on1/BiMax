@@ -15,7 +15,8 @@ import { reviewGeneration } from '../review/review.generation';
 import { checkpointVerificationCommand } from './run.verification';
 
 /** The mutating tools whose success opens a correctness claim and a Review entry. */
-export const CLAIMING_TOOLS = new Set(['EditFileTool', 'WriteFileTool', 'MultiEditTool', 'SymbolEditTool']);
+import { writesFile } from '../tools/edit.capabilities';
+export { FILE_WRITERS as CLAIMING_TOOLS } from '../tools/edit.capabilities';
 
 /** A span the observers can annotate — the tracer's execute_tool span. */
 type ToolSpanLike = Parameters<typeof observeClaim>[0];
@@ -30,6 +31,7 @@ export interface ToolOutcome {
   cwd: string;
   /** The call ran in the background (`BashTool` with `background: true`): its exit code is not its outcome yet. */
   background: boolean;
+  onCheck?: (passed: boolean) => void;
 }
 
 /**
@@ -118,7 +120,7 @@ export function observeToolOutcome(o: ToolOutcome): string {
     // output must name the claim's file, green repo-wide runs cover everything in the window.
     if (removedPath) {
       engineEvents.emit('review_change', { tool: call.name, file: removedPath, callId: call.id });
-    } else if (outcome === 'ok' && CLAIMING_TOOLS.has(call.name)) {
+    } else if (outcome === 'ok' && writesFile(call.name, call.name === 'NotebookEditTool' || call.name === 'DocumentTool' ? JSON.parse(args) : {})) {
       const claimFiles = typed?.editedFiles?.map(edit => edit.path) ?? [pathOf(args)];
       for (const [index, claimFile] of claimFiles.entries()) {
         engineEvents.emit('review_change', { tool: call.name, file: claimFile, callId: call.id,
@@ -142,7 +144,7 @@ export function observeToolOutcome(o: ToolOutcome): string {
             const problem = exitCode === 0 && !typed.shellChecks.some(check => check.exitCode !== 0)
               ? typed.verificationProblem : undefined;
             engineEvents.emit('review_evidence', { command, ok: exitCode === 0 && !problem, problem, repoWide: false,
-              generation, workspaceRevision, settled: 0 });
+              generation, workspaceRevision, settled: 0, wrapped: command !== bashCmd });
           }
         }
         return result;
@@ -159,6 +161,7 @@ export function observeToolOutcome(o: ToolOutcome): string {
       });
       if (resolution) {
         if (typeof typed?.exitCode === 'number') getCompletionChecks()?.noteVerification(bashCmd, cwd, typed.exitCode, evidenceOutput);
+        o.onCheck?.(resolution.ok);
         engineEvents.emit('review_evidence', { command: bashCmd, ...resolution, generation, workspaceRevision, executionGaps: typed?.executionGaps });
       } else if (!o.background && typed?.exitCode != null && Number.isInteger(typed.exitCode) &&
         typed.exitCode >= 0 && NODE_SCRIPT_COMMAND.test(script.trim())) {
@@ -167,6 +170,7 @@ export function observeToolOutcome(o: ToolOutcome): string {
         // summary. Keep the failure available for correction in that case.
         if (problem || (typed.exitCode > 0 && checkpointVerificationCommand(script))) {
           getCompletionChecks()?.noteVerification(bashCmd, cwd, typed.exitCode, evidenceOutput);
+          o.onCheck?.(false);
           engineEvents.emit('review_evidence', { command: script, ok: false, problem, generation, workspaceRevision });
           return result;
         }
@@ -174,11 +178,13 @@ export function observeToolOutcome(o: ToolOutcome): string {
         const report = reportedNodeTests(script, evidenceOutput, cwd);
         if (report) {
           getCompletionChecks()?.noteVerification(bashCmd, cwd, typed.exitCode, evidenceOutput);
+          o.onCheck?.(report.passes > 0);
           engineEvents.emit('review_test_report', { command: script, ...report, generation, workspaceRevision, executionGaps: typed.executionGaps });
         } else if (checkpointVerificationCommand(script) && workspaceRevision && cwd === process.env.BIMAX_THREAD_ROOT) {
           // A standalone assertion script may never print a test count. Its
           // exit resolves this command only, without claiming project coverage.
           getCompletionChecks()?.noteVerification(bashCmd, cwd, typed.exitCode, evidenceOutput);
+          o.onCheck?.(true);
           engineEvents.emit('review_evidence', { command: script, ok: true, repoWide: false, settled: 0,
             generation, workspaceRevision, executionGaps: typed.executionGaps });
         }

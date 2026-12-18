@@ -136,8 +136,8 @@ const api = {
     context: () => ipcRenderer.invoke('threads:context'),
     onContext: (cb: (value: any) => void) => subscribe('threads:context', cb),
     // N10: a correction offers to become one of the folder's rules; `teach` saves it, as edited.
-    onTeachOffer: (cb: (offer: { root: string; rule: string; samples: string[] }) => void) => subscribe('threads:teach-offer', cb),
-    teach: (rule: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('threads:teach', rule),
+    onTeachOffer: (cb: (offer: { id: string; root: string; rule: string; samples: string[] }) => void) => subscribe('threads:teach-offer', cb),
+    teach: (id: string, rule: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('threads:teach', { id, rule }),
     pickFolder: () => ipcRenderer.invoke('threads:pick-folder'),
     // The welcome screen: choose a folder and open the ⌘2 bar on it (backlog N14).
     startInFolder: () => ipcRenderer.invoke('threads:start-in-folder'),
@@ -149,13 +149,15 @@ const api = {
     // Rename, search, archive, restore and move threads to the Bin (main/thread.manager.ts, backlog N11).
     rename: (id: string, title: string) => ipcRenderer.invoke('threads:rename', id, title),
     search: (query: string) => ipcRenderer.invoke('threads:search', query),
-    archived: () => ipcRenderer.invoke('threads:archived'),
+    archived: (query = '') => ipcRenderer.invoke('threads:archived', query),
+    projectHistory: (root: string, query: string): Promise<import('../shared/threads').ProjectHistory | null> =>
+      ipcRenderer.invoke('threads:project-history', root, query),
     exportRecovery: (id: string, archived: boolean, backup = false, changes = false): Promise<{ ok: boolean; error?: string; cancelled?: boolean }> => ipcRenderer.invoke('threads:export-recovery', id, archived, backup, changes),
     archive: (id: string) => ipcRenderer.invoke('threads:archive', id),
-    unarchive: (id: string) => ipcRenderer.invoke('threads:unarchive', id),
+    unarchive: (id: string, root?: string) => ipcRenderer.invoke('threads:unarchive', id, root),
     moveToBin: (id: string, archived: boolean) => ipcRenderer.invoke('threads:bin', id, archived),
-    binProjectChat: (root: string, id: string, legacy: boolean): Promise<{ ok: boolean; error?: string }> =>
-      ipcRenderer.invoke('threads:bin-project-chat', root, id, legacy),
+    binProjectChat: (root: string, id: string, legacy: boolean, archived = false): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke('threads:bin-project-chat', root, id, legacy, archived),
     undoBin: (id: string) => ipcRenderer.invoke('threads:undo-bin', id),
     // The ⌘2 bar: its own thread, its own message stream, and its size.
     quickCurrent: () => ipcRenderer.invoke('threads:quick-current'),

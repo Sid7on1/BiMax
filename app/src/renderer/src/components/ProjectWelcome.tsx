@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowRight, Check, Folder, FolderOpen, GitFork, KeyRound, LayoutGrid, Settings2 } from 'lucide-react';
 import { BrandMark } from './BrandMark';
-import { workspaceRuns, type WorkspaceRun } from '../workspace.activity';
+import { welcomePriority, workspaceRuns, type WorkspaceRun } from '../workspace.activity';
 import type { ThreadList } from '../../../shared/threads';
 import { Button } from './ui/button';
 
@@ -33,16 +33,12 @@ export function ProjectWelcome({ list, onOpenRun, onOpenWorkspace, onOpenSetting
   const primaryButton = useRef<HTMLButtonElement>(null);
   const runs = workspaceRuns(list?.threads ?? []).filter(run => !unavailable.includes(run.thread.id));
   const recent = recents?.[0];
-  const continuing = runs.find(run => run.action === 'approval')
-    ?? runs.find(run => run.action === 'resume')
-    ?? runs.find(run => run.action === 'review' && run.group === 'attention')
-    ?? runs.find(run => run.group === 'active')
-    ?? runs.find(run => run.group === 'attention');
+  const continuing = welcomePriority(runs);
   const primaryLabel = continuing?.action === 'approval' ? 'Review approval'
     : continuing?.action === 'resume' ? 'Resume mission'
-      : continuing?.group === 'active' ? 'View run'
-        : continuing?.group === 'attention' ? continuing.action === 'review' ? 'Open Tool calls' : 'Open chat'
-          : recent ? 'Continue project' : 'Open project';
+      : continuing?.action === 'review' ? 'Open Tool calls'
+        : continuing?.group === 'active' ? 'View run'
+          : continuing ? 'Open chat' : recent ? 'Continue project' : 'Open project';
 
   useEffect(() => {
     let live = true;

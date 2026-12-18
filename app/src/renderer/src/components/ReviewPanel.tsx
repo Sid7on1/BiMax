@@ -1,20 +1,24 @@
 import React from 'react';
 import { CheckCircle2, ChevronRight, CircleSlash, Clock3, Terminal } from 'lucide-react';
-import type { ReviewSnapshot } from '../protocol';
+import type { ReviewSnapshot, SubAgentClaim } from '../protocol';
 import type { TranscriptItem } from '../engine.state';
-import { toolProblem } from '../../../../../src/protocol/protocol';
+import { currentEvidence, toolProblem } from '../protocol';
 import { ToolCard } from './Transcript';
 
-export function ReviewPanel({ review, activity, items }: {
+export function ReviewPanel({ review, activity, items, subagents = [] }: {
   review: ReviewSnapshot | null;
   activity?: React.ReactNode;
   items: TranscriptItem[];
+  subagents?: SubAgentClaim[];
 }): React.ReactElement {
   const approvals = review?.approvals.filter(a => a.kind !== 'question').reverse() ?? [];
   const pending = approvals.filter(a => !a.resolution);
   const decisions = approvals.filter(a => a.resolution);
+  const checks = review ? currentEvidence(review.changes, review.verifications) : [];
+  const failed = checks.filter(check => !check.ok).length;
+  const reported = checks.filter(check => check.reportedPasses !== undefined).length;
   const calls = items.filter(item => item.kind === 'tool').slice(-12).reverse();
-  const issues = calls.filter(({ call }) => toolProblem(call)).length;
+  const issues = calls.filter(({ call }) => !call.recovered && toolProblem(call)).length;
   const running = calls.filter(({ call }) => call.status === 'running').length;
 
   return <div className="tool-call-panel h-full overflow-y-auto px-1 pb-4 text-xs">
@@ -23,6 +27,29 @@ export function ReviewPanel({ review, activity, items }: {
       <div className="mb-1 flex items-center gap-1.5 font-medium text-amber"><Clock3 size={13} /> Waiting for approval</div>
       <p className="break-words text-ink">{a.question}</p>
     </div>)}
+    {checks.length > 0 && <details className="group my-2 rounded-xl border border-line px-3">
+      <summary className="flex cursor-pointer list-none items-center gap-2 py-2.5 text-dim">
+        <ChevronRight size={13} className="group-open:rotate-90" />
+        <span className="mr-auto font-medium text-ink">Current checks</span>
+        {checks.length > failed + reported && <span>{checks.length - failed - reported} passed</span>}
+        {failed > 0 && <span className="text-rust">{failed} failed</span>}
+        {reported > 0 && <span>{reported} reported</span>}
+      </summary>
+      <ul className="divide-y divide-line">
+        {checks.slice().reverse().map(check => {
+          const count = check.reportedPasses ?? check.testPasses;
+          const scope = check.repoWide ? 'Project check' : check.coveredFiles.length
+            ? `${check.coveredFiles.length} changed file${check.coveredFiles.length === 1 ? '' : 's'} covered`
+            : 'Coverage unconfirmed';
+          return <li key={check.commandHash ?? check.command} className="py-2">
+            <code className="text-ink [overflow-wrap:anywhere]">{check.command}</code>
+            <p className="mt-1 text-dim">{!check.ok ? 'Failed' : count
+              ? `${count} test${count === 1 ? '' : 's'} reported passing · ${scope}` : 'Passed · ' + scope}</p>
+          </li>;
+        })}
+      </ul>
+    </details>}
+    {subagents.length > 0 && <WorkerPanel agents={subagents} items={items} />}
     {calls.length ? (
       <section aria-label="Recent tool calls">
         <header className="flex flex-wrap items-center gap-2 py-3">
@@ -36,7 +63,7 @@ export function ReviewPanel({ review, activity, items }: {
           </div>)}
         </div>
       </section>
-    ) : !activity && !pending.length && <div className="flex flex-col items-center gap-2 py-10 text-center">
+    ) : !activity && !checks.length && !pending.length && !subagents.length && <div className="flex flex-col items-center gap-2 py-10 text-center">
       <Terminal size={20} className="text-faint" />
       <h3 className="font-medium text-ink">No tool calls yet</h3>
       <p className="max-w-52 leading-5 text-dim">When Bimax uses a tool, you can open its result here.</p>
@@ -57,4 +84,42 @@ export function ReviewPanel({ review, activity, items }: {
       ))}
     </details>}
   </div>;
+}
+
+
+export function WorkerPanel({ agents, items }: { agents: SubAgentClaim[]; items: TranscriptItem[] }) {
+  const workers = [...agents].sort((a, b) =>
+    Number(b.status === 'running') - Number(a.status === 'running') || b.startedAt - a.startedAt);
+  return <section aria-label="Sub-agents" className="pb-2">
+    <h3 className="py-3 font-medium text-ink">Sub-agents</h3>
+    <div className="divide-y divide-line rounded-xl border border-line bg-well/40">
+      {workers.map(agent => {
+        const active = agent.status === 'running';
+        const label = active ? agent.queued ? 'Waiting' : 'Running'
+          : agent.status === 'done' ? 'Reported' : 'Stopped';
+        const scope = agent.scope === '(unscoped)' ? agent.agentType : agent.scope;
+        const calls = items.filter(item => item.kind === 'tool' && item.call.parentId === agent.taskId).slice(-6).reverse();
+        return <details key={agent.taskId} className="group px-3">
+          <summary className="flex cursor-pointer list-none items-center gap-2 py-2.5">
+            <ChevronRight size={12} className="shrink-0 text-dim group-open:rotate-90" />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-ink">{scope}</div>
+              <div className="mt-1 flex items-center gap-1.5 text-dim">
+                <span className={active && !agent.queued ? 'text-moss' : agent.status === 'failed' ? 'text-amber' : ''}>{label}</span>
+                <span>· {agent.toolCalls} {agent.toolCalls === 1 ? 'call' : 'calls'}</span>
+              </div>
+            </div>
+          </summary>
+          <div className="space-y-2 pb-3 text-dim">
+            <p className="break-words">{scope}</p>
+            {agent.status === 'failed' ? <p>No report was returned.</p>
+              : agent.queued ? <p>Waiting for capacity in this turn.</p>
+              : active && agent.progress ? <p className="break-words">{agent.progress}</p>
+              : !active && agent.result ? <p className="max-h-48 overflow-auto whitespace-pre-wrap break-words">{agent.result}</p> : null}
+            {calls.map(item => item.kind === 'tool' && <ToolCard key={item.call.activityId ?? item.call.id} call={item.call} />)}
+          </div>
+        </details>;
+      })}
+    </div>
+  </section>;
 }

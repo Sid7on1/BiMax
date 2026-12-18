@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { buildProfile, buildBwrapArgv, sandboxArgv, sandboxBin, setSandboxEnabled, sandboxAvailable, sandboxBackend } from '../sandbox/exec.sandbox';
+import { checkCache, buildProfile, buildBwrapArgv, sandboxArgv, sandboxBin, setSandboxEnabled, sandboxAvailable, sandboxBackend } from '../sandbox/exec.sandbox';
 import { createBashTool } from '../tools/implementations/bash.tool';
 import { IGovernor } from '../core/interfaces';
 
@@ -31,6 +31,17 @@ describe('exec.sandbox (B3, pure)', () => {
   it('buildBwrapArgv adds --unshare-net for the network-denying floor', () => {
     expect(buildBwrapArgv('/ep/root', true)).toContain('--unshare-net');
   });
+
+  if (process.platform !== 'darwin') {
+    it('refuses Isolated execution without Seatbelt, even with a Local sandbox', () => {
+      const env = jest.replaceProperty(process, 'env', { ...process.env, BIMAX_ISOLATED_PROJECT: '1' });
+      try {
+        expect(() => sandboxArgv('true', process.cwd())).toThrow(/macOS shell sandbox/);
+      } finally {
+        env.restore();
+      }
+    });
+  }
 
   it('sandboxArgv is null when disabled', () => {
     setSandboxEnabled(false);
@@ -82,3 +93,31 @@ describe(`BashTool × sandbox (B3, ${sandboxBackend() ?? 'no'} backend)`, () => 
     expect(leaked).toBe(false);
   });
 });
+
+if (process.platform === 'darwin') {
+  test('Expo homes are private per command, scoped to offline scratch and removed on close', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bimax-cache-test-'));
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'bimax-check-test-'));
+    const env = jest.replaceProperty(process, 'env', { ...process.env, BIMAX_THREAD_ROOT: root });
+    try {
+      const first = checkCache('npm run check 2>&1 | tail -60', true, scratch)!;
+      const second = checkCache('npm test', true, scratch)!;
+      const dir = first.env.__UNSAFE_EXPO_HOME_DIRECTORY;
+      expect(path.dirname(dir)).toEqual(scratch);
+      expect(first.env.XDG_CONFIG_HOME).toBe(path.join(dir, 'config'));
+      expect(first.env.WRANGLER_LOG_PATH).toBe(path.join(dir, 'logs'));
+      expect(first.env.EXPO_OFFLINE).toEqual('1');
+      expect(fs.statSync(dir).mode & 0o077).toBe(0);
+      expect(dir).not.toEqual(second.env.__UNSAFE_EXPO_HOME_DIRECTORY);
+      expect(checkCache('npm test', true)).toBeUndefined();
+      expect(checkCache('git status')).toBeUndefined();
+      first.dispose();
+      expect(fs.existsSync(dir)).toBe(false);
+      expect(fs.existsSync(second.env.__UNSAFE_EXPO_HOME_DIRECTORY)).toBe(true);
+      second.dispose();
+    } finally {
+      env.restore();
+      for (const dir of [root, scratch]) fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}

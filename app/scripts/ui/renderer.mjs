@@ -1,3 +1,4 @@
+/* global window, process, setTimeout */
 // The renderer, served, and the stand-in for the preload bridge it talks to.
 //
 // Split out of harness.mjs (2026-09-30) so a runner that is not Puppeteer can use them: the morph
@@ -183,6 +184,11 @@ export function installBridge(fixture) {
       rename: async (id, title) => { record('threads.rename', {id,title}); return {ok:false,error:'No native storage in this harness'}; },
       search: async query => (H.fixture.threads ?? []).filter(t => `${t.title} ${t.root}`.toLowerCase().includes(query.toLowerCase())).map(t => t.id),
       archived: async () => [],
+      projectHistory: async (root, query) => ({
+        current: (H.fixture.threads ?? []).filter(t => t.root === root && t.origin === 'project'
+          && t.title.toLowerCase().includes(query.toLowerCase())).map(t => t.id),
+        archived: [], linked: [], skipped: 0,
+      }),
       archive: async id => { record('threads.archive',id); return {ok:false,error:'No native storage in this harness'}; },
       unarchive: async id => { record('threads.unarchive',id); return {ok:false,error:'No native storage in this harness'}; },
       moveToBin: async (id,archived) => { record('threads.moveToBin',{id,archived}); return {ok:false,error:'No native Bin in this harness'}; },

@@ -1,5 +1,6 @@
-import { readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { copyFileSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import process from 'node:process';
 
 const [, , bundle, checkout] = process.argv;
 const directory = path.dirname(bundle);
@@ -22,7 +23,16 @@ const escaped = prefix.replace(/[.*+?^{}$()|[\]\\]/g, '\\$&');
 const absoluteLiteral = new RegExp('"' + escaped + '((?:[^"\\\\]|\\\\.)*)"', 'g');
 const source = readFileSync(bundle, 'utf8');
 // Bun's source comments can also name dependency checkouts outside the project.
-const relocated = source.replace(/^\/\/ (?:\.\.\/)+[^\r\n]+\r?\n/gm, '').replace(absoluteLiteral, (_literal, encoded) => {
+// Keep the compiler out of every thread's startup parse. Resolve only the
+// packaged dependency, never a TypeScript installation from the open project.
+const compiler = path.join(root, 'node_modules', 'typescript');
+const lazy = source.replace(/\b(__require|require)\("typescript"\)/g, '$1("./typescript.cjs")');
+if (lazy === source) throw new Error('Expected an external TypeScript compiler in the engine bundle.');
+copyFileSync(path.join(compiler, 'lib/typescript.js'), path.join(directory, 'typescript.cjs'));
+for (const notice of ['LICENSE.txt', 'ThirdPartyNoticeText.txt']) {
+  copyFileSync(path.join(compiler, notice), path.join(directory, 'typescript-' + notice));
+}
+const relocated = lazy.replace(/^\/\/ (?:\.\.\/)+[^\r\n]+\r?\n/gm, '').replace(absoluteLiteral, (_literal, encoded) => {
   const relative = JSON.parse('"' + encoded + '"');
   return '__bimaxPackagedPath(' + JSON.stringify(packagedAssets.get(relative) ?? relative) + ')';
 });

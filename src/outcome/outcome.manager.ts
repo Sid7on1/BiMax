@@ -25,7 +25,7 @@ import {
 } from './outcome.model';
 import { computeAdaptiveSchedule } from './adaptive.scheduler';
 import type { SubAgentResultEnvelope } from '../core/subagent.result';
-import { inspectWorktreeChanges, integrateWorktree } from '../core/worktree.manager';
+import { checkSettlement, parentMismatches, snapshotWorktree, integrateWorktree } from '../core/worktree.manager';
 import { requiresBuildVerification } from '../review/verification.scope';
 
 type CriterionInput = string | Partial<OutcomeCriterion>;
@@ -322,6 +322,9 @@ export class OutcomeManager {
           path: report.isolation.path,
           branch: report.isolation.branch,
           baseCommit: report.isolation.baseCommit,
+          identity: report.isolation.identity,
+          parentRef: report.isolation.parentRef,
+          settled: report.isolation.settled ?? snapshotWorktree(report.isolation),
         } } : {}),
       };
     }
@@ -484,32 +487,13 @@ export class OutcomeManager {
       this.saveNow();
       throw new Error(message);
     };
-    let currentManifest: string[];
+    let mismatches: string[];
     try {
-      currentManifest = inspectWorktreeChanges({
-        repoRoot: receipt.isolation.repoRoot,
-        path: receipt.isolation.path,
-        branch: receipt.isolation.branch,
-        baseCommit: receipt.isolation.baseCommit,
-      });
+      const snapshot = checkSettlement(receipt.isolation, receipt.observedChangedFiles);
+      mismatches = parentMismatches(receipt.isolation, snapshot);
     } catch (error: any) {
       return fail(`Cannot reinspect task ${id}'s worktree: ${error?.message || error}`);
     }
-    const expected = [...receipt.observedChangedFiles].sort();
-    if (JSON.stringify(currentManifest) !== JSON.stringify(expected)) {
-      return fail(`Task ${id}'s worktree changed after settlement; review it again before integration.`);
-    }
-
-    const mismatches = expected.filter(relative => {
-      const parentFile = path.join(receipt.isolation!.repoRoot, relative);
-      const workerFile = path.join(receipt.isolation!.path, relative);
-      const parentExists = fs.existsSync(parentFile);
-      const workerExists = fs.existsSync(workerFile);
-      if (parentExists !== workerExists) return true;
-      if (!parentExists) return false;
-      try { return !fs.readFileSync(parentFile).equals(fs.readFileSync(workerFile)); }
-      catch { return true; }
-    });
     if (mismatches.length) return fail(`Task ${id} is not integrated in the parent checkout: ${mismatches.join(', ')}`);
 
     const at = Date.now();

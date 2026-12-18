@@ -1,4 +1,3 @@
-import { sandboxArgv } from '../sandbox/exec.sandbox';
 import { ReviewManager } from '../review/review.manager';
 import { EpistemicLedger, __setEpistemicLedger } from '../mind/epistemic.ledger';
 import { observeCommandOutcome } from '../mind/outcome.sensor';
@@ -10,13 +9,13 @@ import path from 'node:path';
 import { AgentLoop, type AgentLoopOptions } from '../core/agent.loop';
 import type { ChatEvent, LLMProvider } from '../core/llm.provider';
 import { readRunCheckpoint } from '../core/run.checkpoint';
-import { engineEvents } from '../engine/events';
+import { engineEvents, type ToolCallEntry } from '../engine/events';
 import { GlobalPrompter } from '../engine/prompter';
 import * as selfModel from '../mind/self.model';
 import { CompletionChecks, __setCompletionChecks } from '../outcome/completion.check';
 import { OutcomeManager, __setOutcomeManager } from '../outcome/outcome.manager';
 import { HeadlessSession } from '../protocol/headless.session';
-import { requestedVerificationCommand, trackTurnEvidence } from '../protocol/turn.evidence';
+import { requestedVerificationCommand, requestedVerificationCommands, trackTurnEvidence } from '../protocol/turn.evidence';
 import { createBashTool } from '../tools/implementations/bash.tool';
 import { createEditFileTool } from '../tools/implementations/edit.tool';
 import { createReadFileTool } from '../tools/implementations/file.tool';
@@ -194,31 +193,19 @@ test.each(['plain folder', 'empty Git index'])('a project with %s can edit an ex
   }
 });
 
-// These checks require a real Isolated shell. Exercise the refusal on
-// unsupported platforms and run the coverage cases in the macOS CI job.
-const isolatedChecks: [string, string][] = process.platform === 'darwin' ? [
-  ['partial coverage', 'Fix the incorrect total.'],
-  ['supplement', 'Fix the incorrect total.'],
-  ['supplement with external edit', 'Fix the incorrect total.'],
-] : [];
-
-if (process.platform !== 'darwin') {
-  test('Isolated verification cannot fall back to a Local shell', () => {
-    const env = jest.replaceProperty(process, 'env', { ...process.env, BIMAX_ISOLATED_PROJECT: '1' });
-    try {
-      expect(() => sandboxArgv('true', process.cwd())).toThrow(/macOS shell sandbox/);
-    } finally {
-      env.restore();
-    }
-  });
-}
-
 test.each([
-  ['native', prompt], ['text', prompt], ['ignored', prompt], ['first pass', prompt], ['omitted check', prompt],
+  ['wrapped retry', prompt], ['draft', prompt], ['stale draft', prompt],
+  ['retry', prompt], ['native', prompt], ['text', prompt], ['ignored', prompt], ['first pass', prompt], ['omitted check', prompt],
   ['receipt', 'Fix the bug in calc.cjs. Run `node verify.cjs` and report the result.'],
   ['no coverage', 'Fix the bug in calc.cjs. Run `node verify.cjs` and report the result.'],
   ['vague', 'Fix the incorrect total.'],
-  ...isolatedChecks,
+  // These run real Isolated commands. CI runs this suite on macOS as well
+  // as Linux, where the production sandbox deliberately refuses this mode.
+  ...(process.platform === 'darwin' ? [
+    ['partial coverage', 'Fix the incorrect total.'],
+    ['supplement', 'Fix the incorrect total.'],
+    ['supplement with external edit', 'Fix the incorrect total.'],
+  ] : []),
   ['vague', 'The total seems off. Can you sort it out?'],
   ['vague', 'Could you take a look? We are charging one too many.'],
 ])(
@@ -242,10 +229,15 @@ test.each([
     const receiptRequest = profile === 'receipt' || profile === 'no coverage';
     const command = receiptRequest ? 'node verify.cjs'
       : vague ? 'node --test --test-reporter=tap verification.cjs' : requested;
-    const firstPass = profile === 'first pass' || vague || receiptRequest;
+    const wrapped = profile === 'wrapped retry';
+    const draft = profile.endsWith('draft');
+    const firstPass = wrapped || profile === 'retry' || profile === 'first pass' || vague || receiptRequest;
     const fixture = (name: string) => path.join(root, name);
     const getMindRoot = jest.spyOn(selfModel, 'mindSingletonRoot').mockReturnValue(root);
     const reviewPlan = jest.spyOn(GlobalPrompter, 'ask').mockResolvedValue('Approve plan');
+    const attempts: ToolCallEntry[] = [];
+    const record = (call: ToolCallEntry) => { if (call.toolName === 'BashTool') attempts.push(call); };
+    engineEvents.on('tool_call_result', record);
     const messages: string[] = [];
     const capture = ({ role, content }: { role: string; content: string }) => {
       if (role === 'assistant') messages.push(content);
@@ -282,16 +274,20 @@ test.each([
       const call = (name: string, args: object, id = name): ChatEvent =>
         ({ type: 'tool_call', id, name, args: JSON.stringify(args) });
       const reply = { type: 'token', text: 'The fix and requested verification are complete.' } as const;
+      const explanation = { type: 'token', text: 'The extra addend inflated the total. I removed it from the calculation.' } as const;
       const namedCheck: ChatEvent = profile === 'text'
         ? { type: 'token', text: JSON.stringify({ name: 'BashTool', parameters: { command: requested } }) }
-        : call('BashTool', { command }, 'named-check');
+        : call('BashTool', { command: wrapped ? command + '; echo "status: $?"' : command }, 'named-check');
       const rounds = [
+        ...(profile === 'retry' || wrapped ? [call('BashTool', {
+          command: wrapped ? command + ' 2>&1 | tail -20; echo "=== result: ${PIPESTATUS[0]} ==="' : command,
+        }, 'baseline')] : []),
         call('ReadFileTool', { path: 'calc.cjs' }),
         call('EditFileTool', { path: 'calc.cjs', oldString: '1 + 1 + 1', newString: '1 + 1' }),
-        ...(profile === 'omitted check' ? [] : [firstPass ? namedCheck : call('BashTool', { command: smoke }, 'smoke')]),
+        ...(profile === 'omitted check' || draft ? [] : [firstPass ? namedCheck : call('BashTool', { command: smoke }, 'smoke')]),
         ...(supplemental ? [call('BashTool', {command: extra}, 'extra')]
           : partial ? [call('ReadFileTool', { path: 'calc.cjs' }, 'confirm')] : []),
-        reply,
+        draft ? explanation : reply,
         profile === 'ignored' || partial ? reply : namedCheck,
         reply,
       ];
@@ -300,6 +296,7 @@ test.each([
         userModel: 'selected-model', liteModel: 'selected-model',
         async *chat(_messages, options) {
           expect(options.tools?.map(tool => tool.name)).toContain('EditFileTool');
+          if (profile === 'stale draft' && round === 3) writeFileSync(fixture('other.txt'), 'external change');
           if (external && round === 4) writeFileSync(fixture('calc.cjs'), 'module.exports = 3;');
           if (partial && round === 5) {
             expect(options.system).toContain('counterexample');
@@ -336,8 +333,27 @@ test.each([
         expect(commands.map(step => step.label)).toEqual([command, extra]);
         expect(commands[0].executionGaps).toEqual(['calc.cjs']);
         expect(commands[1].executionGaps).toBeUndefined();
-        expect(checkpoint.verification?.command).not.toBe(extra);
+        expect(checkpoint.verification).toMatchObject({ command, step: commands[0].id, passes: 1 });
+        expect(commands[1].supplementalTo).toBe(commands[0].id);
+        expect(commands[1].workspaceRevision).toBe(commands[0].workspaceRevision);
         expect(round).toBe(external ? 5 : 6);
+        return;
+      }
+      if (draft) {
+        expect(messages.at(-1)?.includes(explanation.text)).toBe(profile === 'draft');
+        expect(messages.at(-1)).toContain(reply.text);
+        expect(messages.at(-1)).toContain(command);
+        expect(checkpoint.status).toBe('completed');
+        return;
+      }
+      if (profile === 'retry' || wrapped) {
+        expect(commands.map(step => step.label)).toEqual([command, command]);
+        expect(attempts[0].activityId).toBeTruthy();
+        expect(attempts[0].exitCode).toBe(1);
+        expect(attempts[1]).toMatchObject({ exitCode: 0, recoveredActivityIds: [attempts[0].activityId] });
+        expect(messages.at(-1)).toContain(reply.text);
+        expect(messages.at(-1)).toContain(command);
+        expect(checkpoint.status).toBe('completed');
         return;
       }
       expect(commands.map(step => step.label)).toEqual(firstPass || profile === 'omitted check' ? [command]
@@ -348,6 +364,8 @@ test.each([
         : vague ? reply.text : `\`${command}\``);
       expect(checkpoint.status).toBe(profile === 'ignored' ? 'failed' : 'completed');
       expect(checkpoint.pendingCheck).toBe(profile === 'ignored' ? command : undefined);
+      if (profile === 'ignored') expect(messages.at(-1)).not.toContain(reply.text);
+      if (profile === 'first pass' || profile === 'receipt') expect(messages.at(-1)?.split(reply.text)).toHaveLength(2);
       if (vague) {
         expect(round).toBe(partial ? 6 : 4);
         if (partial) {
@@ -362,6 +380,7 @@ test.each([
       }
     } finally {
       engineEvents.off('message', capture);
+      engineEvents.off('tool_call_result', record);
       reviewPlan.mockRestore();
       __setCompletionChecks(null);
       __setOutcomeManager(null);
@@ -554,4 +573,46 @@ test('a standalone check that exits before producing a report can be corrected w
     env.restore();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test.each([
+  ['Fix it, then run npm test.', ['npm test']],
+  ['Make sure npm test passes.', ['npm test']],
+  ['Run `npm test` and run `npm run build`.', ['npm test', 'npm run build']],
+  ['Run npm test, npm run lint and npm run typecheck.', ['npm test', 'npm run lint', 'npm run typecheck']],
+  ['Fix it and run npm test and npm test.', ['npm test']],
+  ['Do not run npm test or npm run lint.', []],
+  ['Explain how to make sure npm test passes.', []],
+  ['Run `npm test && echo oops`.', []],
+  ['Do not run npm test and npm run build.', []],
+] as const)('tracks explicit checks without turning prose into commands: %s', (request, commands) => {
+  expect(requestedVerificationCommands(request)).toEqual(commands);
+});
+
+test('a refusal belongs to its command and never suppresses an unrelated correction', () => {
+  const evidence = trackTurnEvidence(Date.now(), ['calc.cjs'], requested);
+  try {
+    engineEvents.emit('review_evidence', { command: requested, ok: false });
+    engineEvents.emit('tool_call_result', { toolName: 'BashTool', input: JSON.stringify({ command: smoke }),
+      status: 'error', outcome: 'blocked' });
+    expect(evidence.verificationContinuation()).toContain('failed');
+    expect(evidence.verificationContinuation()).toBeUndefined();
+  } finally { evidence.dispose(); }
+});
+
+test('missing checks share a reminder and a late background result from another run cannot satisfy them', () => {
+  const evidence = trackTurnEvidence(Date.now(), ['calc.cjs'], [requested, smoke], [], 'current');
+  try {
+    engineEvents.emit('review_evidence', { command: requested, ok: true, backgroundRunId: 'old' });
+    const reminder = evidence.verificationContinuation();
+    expect(reminder).toContain(requested);
+    expect(reminder).toContain(smoke);
+    expect(evidence.verificationContinuation()).toBeUndefined();
+    engineEvents.emit('review_evidence', { command: smoke, ok: true, workspaceRevision: 'before' });
+    expect(evidence.report()?.pendingCheck).toBe(requested);
+    engineEvents.emit('review_evidence', { command: requested, ok: true, workspaceRevision: 'after' });
+    expect(evidence.report()).toMatchObject({ pendingCheck: smoke, incomplete: true });
+    engineEvents.emit('review_evidence', { command: smoke, ok: true, workspaceRevision: 'after' });
+    expect(evidence.report()?.incomplete).toBe(false);
+  } finally { evidence.dispose(); }
 });

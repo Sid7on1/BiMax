@@ -1,3 +1,4 @@
+import type {} from '../global';
 import React, { useEffect, useState } from 'react';
 import { Cable, Plus } from 'lucide-react';
 import { Button } from './ui/button';

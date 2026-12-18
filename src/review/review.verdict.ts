@@ -32,20 +32,21 @@ export function requiresBuildVerification(file?: string): boolean {
 }
 
 export interface VerdictChange { file: string; lastAt: number; generation?: number }
-export interface VerdictRun { command?: string; commandHash?: string; reportedPasses?: number; ok: boolean; at: number; generation?: number; repoWide?: boolean; coveredFiles?: string[]; stale?: boolean }
+export interface VerdictRun { command?: string; commandHash?: string; reportedPasses?: number; ok: boolean; at: number; generation?: number; repoWide?: boolean; coveredFiles?: string[]; stale?: boolean; revisionUnknown?: boolean; workspaceRevision?: string }
 export type VerificationState = 'unverified' | 'verification_failed' | 'verified';
 
 function norm(file: string): string { return String(file || '').replace(/\\/g, '/').replace(/^\.\//, ''); }
 
 export function describesCurrentChanges(changes: VerdictChange[], run: VerdictRun): boolean {
-  return !run.stale && changes.every(change => change.generation !== undefined
+  return typeof run.ok === 'boolean' && Number.isFinite(run.at) && !run.stale && !run.revisionUnknown
+    && run.workspaceRevision !== null && changes.every(change => change.generation !== undefined
     ? run.generation !== undefined && run.generation >= change.generation
     : run.at > change.lastAt);
 }
 
 /** Legacy records require a strict timestamp order. Current records use observed mutation generations. */
 export function freshTestReport(changes: VerdictChange[], runs: VerdictRun[]): number | undefined {
-  const report = runs[runs.length - 1];
+  const report = currentEvidence(changes, runs).at(-1);
   return report?.ok && describesCurrentChanges(changes, report) ? report.reportedPasses : undefined;
 }
 
@@ -62,6 +63,9 @@ export function verificationCovers(changes: VerdictChange[], runs: VerdictRun[])
     if (!candidate) continue;
     if (paths.has(candidate)) matched.add(candidate);
     else {
+      // Only old, pre-generation records used display basenames. Current
+      // claims must match their canonical project paths.
+      if (changes.some(change=>change.generation!==undefined)) continue;
       const possible = [...paths].filter(file => candidate.endsWith(`/${file}`) || file.endsWith(`/${candidate}`));
       if (possible.length === 1) matched.add(possible[0]);
     }
@@ -71,16 +75,21 @@ export function verificationCovers(changes: VerdictChange[], runs: VerdictRun[])
 
 // Only a retry of the same command replaces its result. An unrelated green
 // command cannot resolve a failure. Wrapper reports do not supply coverage.
-export function currentChecks<T extends VerdictRun>(changes: VerdictChange[], runs: T[]): T[] {
+export function currentEvidence<T extends VerdictRun>(changes: VerdictChange[], runs: T[]): T[] {
   const latest = new Map<string, T>();
   for (const run of runs) {
     if (!describesCurrentChanges(changes, run)) continue;
     const key = run.commandHash ? 'hash:' + run.commandHash : 'text:' + (run.command?.trim() ?? '');
+    if ((latest.get(key)?.at ?? -Infinity) > run.at) continue;
     latest.delete(key);
-    // A successful wrapper retry resolves its own failure without granting coverage.
-    if (run.reportedPasses === undefined) latest.set(key, run);
+    latest.set(key, run);
   }
-  return [...latest.values()];
+  return [...latest.values()].sort((a,b)=>a.at-b.at);
+}
+
+export function currentChecks<T extends VerdictRun>(changes: VerdictChange[], runs: T[]): T[] {
+  // A successful wrapper retry resolves its own failure without granting coverage.
+  return currentEvidence(changes, runs).filter(run=>run.reportedPasses===undefined);
 }
 
 export function verificationState(changes: VerdictChange[], runs: VerdictRun[]): VerificationState {

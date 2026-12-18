@@ -152,3 +152,16 @@ describe('config wire — a write reaches the live adapter', () => {
     expect(adapter.applied).toEqual([]);
   });
 });
+
+it('persists sub-agent preferences without allowing clients to raise the CPU ceiling', async () => {
+  const { wire, saved } = harness({ maxSubAgents: 4 });
+  const host = wire.read().subAgentHostLimit;
+  expect(host).toBeGreaterThanOrEqual(1);
+  await wire.write({ subAgentsEnabled: false, maxSubAgents: 2, subAgentHostLimit: 99 });
+  expect(saved).toEqual([{ subAgentsEnabled: false, maxSubAgents: 2 }]);
+  expect(wire.read()).toMatchObject({ subAgentsEnabled: false, maxSubAgents: 2, subAgentHostLimit: host });
+  await wire.write({ subAgentsEnabled: true });
+  expect(wire.read().subAgentsEnabled).toBe(true);
+  for (const limit of [0, 1.5, 5, '3']) await expect(wire.write({ maxSubAgents: limit })).rejects.toThrow();
+  await expect(wire.write({ subAgentsEnabled: 'false' })).rejects.toThrow();
+});

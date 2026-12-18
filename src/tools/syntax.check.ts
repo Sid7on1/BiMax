@@ -1,4 +1,5 @@
-import * as ts from 'typescript';
+import type * as ts from 'typescript';
+import { loadCompiler } from '../utils/compiler';
 import * as path from 'path';
 import { execFileSync } from 'child_process';
 
@@ -69,6 +70,7 @@ function externalSyntaxErrors(ext: string, content: string): { count: number; me
  */
 /** Syntax-error diagnostics for one file's content ([] when clean or not a JS/TS file). */
 function syntaxErrors(filePath: string, content: string): ts.Diagnostic[] {
+  const ts = loadCompiler();
   const ext = path.extname(filePath).toLowerCase();
   if (!CHECKABLE.has(ext)) return [];
   const compilerOptions: ts.CompilerOptions = { noEmit: true, allowJs: true, target: ts.ScriptTarget.Latest, isolatedModules: true };
@@ -78,6 +80,7 @@ function syntaxErrors(filePath: string, content: string): ts.Diagnostic[] {
 }
 
 function formatDiagnostics(errors: ts.Diagnostic[], max = 3): string {
+  const ts = loadCompiler();
   return errors.slice(0, max).map(d => {
     const msg = ts.flattenDiagnosticMessageText(d.messageText, ' ');
     if (d.file && d.start != null) {
@@ -123,6 +126,7 @@ export function shieldEdit(filePath: string, before: string, after: string): str
 }
 
 export function checkEditSyntax(filePath: string, content: string): string | null {
+  const ts = loadCompiler();
   try {
     const ext = path.extname(filePath).toLowerCase();
     // Non-JS languages: post-write warning via the native toolchain when present.

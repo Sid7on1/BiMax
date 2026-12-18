@@ -1,0 +1,148 @@
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { tmpdir } from 'node:os';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { FailedVerificationCache } from '../core/failed.verification';
+import { hashFileText } from '../memory/file-state-cache';
+import { engineEvents } from '../engine/events';
+import { requestedVerificationCommands, trackTurnEvidence } from '../protocol/turn.evidence';
+import { offlineProjectCheck, traceShellChecks } from '../tools/shell.checks';
+
+describe('bounded CommonJS verification', () => {
+  let cwd: string;
+  const save = (file: string, text: string) => writeFileSync(path.join(cwd, file), text);
+  beforeEach(() => {
+    cwd = realpathSync(mkdtempSync(path.join(tmpdir(), 'bimax-imports-')));
+    mkdirSync(path.join(cwd, 'lib'));
+    save('package.json', JSON.stringify({ scripts: { test: 'node --test unit.cjs' } }));
+    save('unit.cjs', "const check = require('./'); check();");
+    save('index.js', "module.exports = require('./lib/impl');");
+    save('lib/impl.js', "require('node:stream'); require('string_decoder');");
+  });
+  afterEach(() => rmSync(cwd, {recursive:true, force:true}));
+
+  async function failed() {
+    const cache = new FailedVerificationCache();
+    const attempt = (await cache.inspect('npm test', cwd))!;
+    expect(await attempt.beforeLaunch()).toBeUndefined();
+    attempt.record(1, '');
+    return cache;
+  }
+
+  test('binds a package main and extensionless transitive reads to a verified edit', async () => {
+    save('package.json', JSON.stringify({main:'index.js', scripts:{test:'node --test unit.cjs'}}));
+    const cache = await failed();
+    const text = 'module.exports = () => 1;';
+    save('lib/impl.js', text);
+    cache.noteEdits([{path:path.join(cwd, 'lib/impl.js'),hash:hashFileText(text)}]);
+    const retry = (await cache.inspect('npm test',cwd))!;
+    expect(retry.refusal).toBeUndefined();
+    expect(await retry.beforeLaunch()).toBeUndefined();
+    expect(retry.observedInputs?.()?.size).toBe(4);
+  });
+
+  test('rechecks shadowing and external edits between approval and dispatch', async () => {
+    const cache = await failed();
+    const attempt = (await cache.inspect('npm test',cwd))!;
+    expect(attempt.refusal).toBeUndefined();
+    save('lib/impl','module.exports = 0');
+    expect(await attempt.beforeLaunch()).toBeDefined();
+    rmSync(path.join(cwd,'lib/impl'));
+    save('lib/impl.js', 'module.exports = 2');
+    expect((await cache.inspect('npm test',cwd))?.refusal).toBeDefined();
+  });
+
+  test.each(["require('node:fs')", "require(process.argv[1])", "import './lib/impl'", "require('../outside')",
+    "require('./link')"])('opaque or escaping dependencies stay blocked: %s', async code => {
+    symlinkSync('index.js', path.join(cwd,'link.js'));
+    save('index.js',code);
+    expect((await (await failed()).inspect('npm test',cwd))?.refusal).toBeDefined();
+  });
+});
+
+test('a separate diagnostic cannot turn a failed producer green or allow automatic execution', async () => {
+  const command = 'node --test does-not-exist.cjs; echo "diagnostic"; node /dev/null.js';
+  const trace = traceShellChecks(command)!;
+  expect(offlineProjectCheck(command)).toBe(false);
+  expect(trace.commands).toEqual(['node --test does-not-exist.cjs']);
+  const child = spawn('/bin/sh', ['-c', trace.script], {stdio:['ignore','ignore','ignore','pipe']});
+  trace.attach(child);
+  await once(child,'close');
+  trace.collect();
+  expect(trace.receipts).toEqual([{command:trace.commands[0],exitCode:1}]);
+});
+
+test('explicit timing, masked checks and unsupported totals stay distinct', () => {
+  const request = 'Run npm test before and after the change. Explain any limitations.';
+  expect(requestedVerificationCommands(request)).toEqual(['npm test']);
+  const evidence = trackTurnEvidence(Date.now(), ['src.js'], 'npm test');
+  try {
+    engineEvents.emit('review_evidence',{command:'npm test',ok:true,wrapped:true});
+    expect(evidence.report()?.incomplete).toBe(true);
+    expect(evidence.report()?.text).toContain('inside a shell command');
+    expect(evidence.verificationContinuation()).toContain('npm test');
+    engineEvents.emit('review_evidence',{command:'npm test',ok:true,passes:2});
+    expect(evidence.report()?.incomplete).toBe(false);
+    const text = evidence.qualifyCounts('Fixed the parser. 2 tests passed. All 51 assertions passed. 80 tests passed.');
+    expect(text).toContain('Fixed the parser. 2 tests passed.');
+    expect(text).not.toMatch(/51|80/);
+    expect(evidence.qualifyCounts('`20 assertions passed`')).toBe('`20 assertions passed`');
+    const probe = evidence.qualifyCounts('I also ran 30 ad-hoc assertions against the API. All passed. Tests remain unchanged.');
+    expect(probe).not.toMatch(/30|all passed/i);
+    expect(probe).toContain('against the API');
+    expect(probe).toContain('Tests remain unchanged.');
+    expect(evidence.qualifyCounts('We executed 19 manual tests.')).not.toContain('19');
+    expect(evidence.qualifyCounts('Run 5 tests tomorrow. I ran 2 tests.')).toBe('Run 5 tests tomorrow. I ran 2 tests.');
+    expect(evidence.qualifyCounts('I ran 3 assertions. One failed.')).toContain('One failed.');
+  } finally { evidence.dispose(); }
+});
+
+test('a version prefix and a display filter still require approval and cannot mask the producer exit', async () => {
+  const cmd = 'node --version && node --test does-not-exist.cjs 2>&1 | tail -30';
+  const trace = traceShellChecks(cmd)!;
+  expect(offlineProjectCheck(cmd)).toBe(false);
+  const child = spawn('/bin/sh', ['-c',trace.script], {stdio:['ignore','ignore','ignore','pipe']});
+  trace.attach(child);
+  const [exit] = await once(child,'close');
+  trace.collect();
+  expect(exit).toBe(0);
+  expect(trace.receipts).toEqual([{command:'node --test does-not-exist.cjs',exitCode:1}]);
+});
+
+test('printing the first pipeline status cannot hide a failed test or confer permission', async () => {
+  const command = 'node --test does-not-exist.cjs 2>&1 | tail -60; echo "=== TEST EXIT: ${PIPESTATUS[0]} ==="';
+  expect(offlineProjectCheck(command)).toBe(false);
+  expect(traceShellChecks(command.replace('[0]', '[$(false)]'), true)).toBeUndefined();
+  const trace = traceShellChecks(command, true)!;
+  expect(trace.commands).toEqual(['node --test does-not-exist.cjs']);
+  const child = spawn('/bin/sh', ['-c', trace.script], {stdio:['ignore','ignore','ignore','pipe']});
+  trace.attach(child);
+  await once(child, 'close');
+  trace.collect();
+  expect(child.exitCode).toBe(0);
+  expect(trace.receipts).toEqual([{ command:trace.commands[0], exitCode:1 }]);
+});
+
+test.each([0, 1])('a background typecheck and lint chain preserves the lint exit %i', async lintExit => {
+  const cwd = mkdtempSync(path.join(tmpdir(), 'bimax-check-chain-'));
+  try {
+    writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({
+      private: true, scripts: { typecheck: 'exit 0', lint: 'exit ' + lintExit },
+    }));
+    const cmd = 'echo "===== TYPECHECK =====" && npm run typecheck 2>&1 | tail -30 && echo "===== LINT =====" && npm run lint 2>&1 | tail -40';
+    const trace = traceShellChecks(cmd, true)!;
+    const child = spawn('/bin/sh', ['-c', trace.script], {
+      cwd, env: { ...process.env, npm_config_offline: 'true', npm_config_update_notifier: 'false' },
+      stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
+    });
+    trace.attach(child);
+    await once(child, 'close');
+    trace.collect();
+    expect(child.exitCode).toBe(0);
+    expect(trace.receipts).toEqual([
+      { command: 'npm run typecheck', exitCode: 0 },
+      { command: 'npm run lint', exitCode: lintExit },
+    ]);
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});

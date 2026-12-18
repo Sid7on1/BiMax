@@ -63,3 +63,13 @@ export function sampleApplications(rule: string, earlier: readonly string[], lim
   }
   return out;
 }
+
+// A confirmation belongs to the exact offer shown in this conversation.
+// A later suggestion (even in the same folder) cannot inherit the click.
+export interface RuleOffer { id:string; threadId:string; root:string }
+export function confirmedRule(offer: RuleOffer | null, threadId: string | null, root: string | undefined, input:unknown): string | null {
+  if (!offer || !threadId || offer.threadId!==threadId || offer.root!==root || !input || typeof input!=='object') return null;
+  const { id, rule }=input as {id?:unknown;rule?:unknown};
+  if (id!==offer.id || typeof rule!=='string' || rule.length>400) return null;
+  return /[\r\n]/.test(rule) ? null : rule.trim() || null;
+}

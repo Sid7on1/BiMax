@@ -370,6 +370,21 @@ describe('AgentLoop — honors an AbortSignal', () => {
     expect(out).toContain('starting…');
   });
 
+  it('ends a pending provider read on stop even if the transport ignores cancellation', async () => {
+    const ctrl = new AbortController();
+    let calls = 0;
+    const loop = new AgentLoop({
+      async *chat(): AsyncGenerator<ChatEvent> {
+        calls++;
+        setImmediate(() => ctrl.abort(new Error('user stopped')));
+        await new Promise<void>(() => {});
+      },
+    }, new ToolRegistry());
+    const run = loop.execute([{ role: 'user', content: 'go' }], 'sys', { signal: ctrl.signal });
+    await expect(run.next()).resolves.toMatchObject({ done: true });
+    expect(calls).toBe(1);
+  }, 2000);
+
   it('does not start a new iteration when aborted between turns', async () => {
     let calls = 0;
     const ctrl = new AbortController();

@@ -11,6 +11,7 @@
 import Foundation
 import Vision
 import AppKit
+import CoreML
 
 struct PageResult: Encodable {
     let path: String
@@ -34,12 +35,27 @@ func recognize(path: String) -> PageResult {
     // recognizer, a different model (~50 ms): when it finds MORE lines, `accurate` is asked once
     // more, and the read with the most lines wins, preferring `accurate` text on a tie (the fast
     // model misreads characters — "Augusl" for "August" — but it does not invent whole lines).
-    func pass(_ level: VNRequestTextRecognitionLevel) throws -> (lines: [String], confidence: Double) {
+    func pass(_ level: VNRequestTextRecognitionLevel, retryOnCPU: Bool) throws -> (lines: [String], confidence: Double) {
         let request = VNRecognizeTextRequest()
         // `accurate` over `fast`: an inspection report is read once and acted on, so a second of extra
         // compute is worth more than a misread tag number.
         request.recognitionLevel = level
         request.usesLanguageCorrection = true
+        // Vision can fail while compiling an accelerated recognition model.
+        // Keep its default device on the normal path and change it only on retry.
+        if retryOnCPU {
+            if #available(macOS 14.0, *) {
+                let devices = try? request.supportedComputeStageDevices
+                if let cpu = devices?[.main]?.first(where: { device in
+                    if case .cpu = device { return true }
+                    return false
+                }) {
+                    request.setComputeDevice(cpu, for: .main)
+                }
+            } else {
+                request.usesCPUOnly = true
+            }
+        }
         // Vision's language models are on-device; this must never be allowed to fetch.
         if #available(macOS 13.0, *) { request.automaticallyDetectsLanguage = true }
         try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
@@ -53,15 +69,26 @@ func recognize(path: String) -> PageResult {
         return (found, confidence)
     }
 
-    var best: (lines: [String], confidence: Double)
-    do {
-        best = try pass(.accurate)
-    } catch {
-        return PageResult(path: path, text: "", confidence: nil, lines: 0, error: "\(error)")
+    // A transient failure of either recognizer must not discard a usable
+    // result from the other. Retry accurate at most once per page.
+    var failure: NSError?
+    func attempt(_ level: VNRequestTextRecognitionLevel, retryOnCPU: Bool = false) -> (lines: [String], confidence: Double)? {
+        do { return try pass(level, retryOnCPU: retryOnCPU) }
+        catch { failure = error as NSError; return nil }
     }
-    if let quick = try? pass(.fast), quick.lines.count > best.lines.count {
-        if let again = try? pass(.accurate), again.lines.count > best.lines.count { best = again }
-        if quick.lines.count > best.lines.count { best = quick }
+    var accurate = attempt(.accurate)
+    let quick = attempt(.fast)
+    if accurate == nil || (quick?.lines.count ?? 0) > (accurate?.lines.count ?? 0) {
+        if let retry = attempt(.accurate, retryOnCPU: accurate == nil), retry.lines.count > (accurate?.lines.count ?? -1) {
+            accurate = retry
+        }
+    }
+    var selected = accurate
+    if let quick, quick.lines.count > (accurate?.lines.count ?? -1) { selected = quick }
+    guard let best = selected, !best.lines.isEmpty || failure == nil else {
+        let detail = failure.map { "\($0.domain) (\($0.code)): \($0.localizedDescription)" }
+        return PageResult(path: path, text: "", confidence: nil, lines: 0,
+                          error: detail ?? "Vision could not recognize this page")
     }
     let lines = best.lines
     let confidenceSum = best.confidence

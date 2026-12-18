@@ -57,6 +57,65 @@ export interface ApiKeyManagerOptions {
 export class ApiKeyManager {
   private keyStates: KeyState[] = [];
   private keyRR: number = 0;
+  // Keep only hashed key IDs. A thread can reuse a healthy route across a
+  // follow-up without inheriting the previous turn's throttle or retry state.
+  private prefixKeys = new WeakMap<object, { id: string; at: number; input: number; reusable: number; anchor: number }>();
+  private readonly scopes = new WeakMap<object, object>();
+
+  bindPrefixScope(turn: object, scope: object): void {
+    this.scopes.set(turn, scope);
+  }
+
+  private prefix(turn: object) {
+    const hint = this.prefixKeys.get(this.scopes.get(turn) ?? turn);
+    return hint && this.clock() - hint.at < 300_000 ? hint : undefined;
+  }
+  private throttled = new WeakMap<object, { tried: Set<string>; peers: Set<string>; attempts: number }>();
+
+  // A cooldown can expire during Retry-After. Keep that key behind
+  // untried siblings for this exchange, even if it had a warm prefix.
+  noteThrottle(turn: object, key: KeyResult): number {
+    this.prefixKeys.delete(this.scopes.get(turn) ?? turn);
+    const state = key.idx === null ? undefined : this.keyStates[key.idx];
+    if (!state || state.keyStr !== key.keyStr) return 0;
+    const prior = this.throttled.get(turn);
+    const tried = prior?.tried ?? new Set<string>();
+    const attempts = (prior?.attempts ?? 0) + 1;
+    tried.add(state.id);
+    const peers = this.keyStates.filter(k => k.provider === state.provider &&
+      k.model === state.model && k.baseURL === state.baseURL).map(k => k.id);
+    this.throttled.set(turn, { tried, peers: new Set(peers), attempts });
+    // A sibling can hold the only untried key. Reusing a free slot then
+    // must not count as trying that sibling. Allow at most one extra pass,
+    // still subject to the turn's wait budget and every key's own cooldown.
+    const retries = peers.length - 1;
+    return peers.some(id => !tried.has(id)) ? retries + Math.min(retries, attempts - tried.size) : 0;
+  }
+
+  poolExhausted(turn: object): boolean {
+    const state = this.throttled.get(turn);
+    return !!state && state.peers.size > 1 && [...state.peers].every(id => state.tried.has(id));
+  }
+
+  rememberPrefix(turn: object, key: KeyResult, input: number, cached: number | undefined): void {
+    this.throttled.delete(turn);
+    const scope = this.scopes.get(turn);
+    const prior = this.prefix(turn);
+    this.prefixKeys.delete(scope ?? turn);
+    const state = key.idx === null ? undefined : this.keyStates[key.idx];
+    if (!state || key.keyStr !== state.keyStr || cached === undefined || !(input > 0 && cached >= 0 && cached <= input)) return;
+    // A first request cannot hit its own prefix. Give that route one opportunity
+    // to reuse it. Compare with the previous size when a large tool result lands.
+    const same = prior?.id === state.id;
+    const cold = scope && !prior;
+    // Compaction rewrites old observations, even when the original prompt
+    // still hits. Compare against the smallest request on this warm route
+    // instead of requiring the latest (possibly very large) prefix again.
+    const anchor = same ? Math.min(prior.anchor, input) : input;
+    if (cold || cached > anchor / 2) {
+      this.prefixKeys.set(scope ?? turn, { id: state.id, input, anchor, reusable: cold ? 0 : cached, at: this.clock() });
+    }
+  }
   private readonly store: KeyUsageStore;
   private readonly clock: () => number;
   private readonly preferredKeyId?: string;
@@ -85,6 +144,8 @@ export class ApiKeyManager {
    * so a key on 429 cooldown doesn't get a clean slate just because a sibling was added.
    */
   public setKeys(keys: KeyConfig[]): void {
+    this.prefixKeys = new WeakMap();
+    this.throttled = new WeakMap();
     const prior = new Map(this.keyStates.map(s => [s.keyStr, s]));
     const uniqueKeys = new Map<string, KeyConfig>();
     for (const k of keys) {
@@ -131,7 +192,7 @@ export class ApiKeyManager {
    * Ties go to rotation order. When no key is usable, nothing is reserved and `waitTimeSecs`
    * says when the earliest one frees; the caller waits and asks again.
    */
-  public async getNextKey(options: { exclude?: number } = {}): Promise<KeyResult> {
+  public async getNextKey(options: { exclude?: number; toolTurn?: object } = {}): Promise<KeyResult> {
     return await this.mutex.runExclusive(async () => {
       if (this.keyStates.length === 0) return { keyStr: null, model: null, baseURL: null, provider: null, idx: null, waitTimeSecs: 0 };
 
@@ -144,7 +205,16 @@ export class ApiKeyManager {
         // Compute spacing inside the ledger lock. Concurrent workers must not
         // wake together and each claim a different key for the same slot.
         poolReady = this.poolReadyAt(usage, nowMs);
-        pickedIdx = poolReady > nowMs ? -1 : this.choose(usage, nowMs, options.exclude);
+        const retry = options.toolTurn && this.throttled.get(options.toolTurn);
+        if (retry && options.exclude === undefined) {
+          // Prefer a brief wait to racing another worker back onto a key
+          // that already returned 429. Never stall behind a benched key.
+          const freshAt = this.keyStates.reduce((at, key) =>
+            retry.peers.has(key.id) && !retry.tried.has(key.id)
+              ? Math.min(at, this.freeAt(key, usage.get(key.id), nowMs)) : at, Infinity);
+          if (freshAt - nowMs <= this.KEY_COOLDOWN_BASE * 1000) poolReady = Math.max(poolReady, freshAt);
+        }
+        pickedIdx = poolReady > nowMs ? -1 : this.choose(usage, nowMs, options.exclude, options.toolTurn);
         return pickedIdx >= 0 ? this.keyStates[pickedIdx].id : null;
       };
       try {
@@ -188,6 +258,7 @@ export class ApiKeyManager {
    * Past the budget the returned key is only a wait estimate, never permission to dispatch.
    */
   public async acquire(options: {
+    toolTurn?: object;
     maxWaitMs?: number;
     signal?: AbortSignal;
     sleep?: (ms: number) => Promise<void>;
@@ -199,16 +270,17 @@ export class ApiKeyManager {
       ? (ms: number) => waitWithSignal(ms, options.signal!)
       : (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
     const started = this.clock();
-    let kr = await this.getNextKey();
+    const selection = options.toolTurn ? { toolTurn: options.toolTurn } : undefined;
+    let kr = await this.getNextKey(selection);
     options.signal?.throwIfAborted();
     while (kr.keyStr && kr.waitTimeSecs > 0 && !this.allKeysAuthDead()) {
       const remaining = maxWaitMs - (this.clock() - started);
       if (remaining <= 0) break;
       options.onWait?.(kr.waitTimeSecs);
       // Never sleep less than a beat: a slot that frees "in 0.001s" would otherwise spin the loop.
-      await sleep(Math.max(50, Math.min(kr.waitTimeSecs * 1000, remaining)));
+      await sleep(Math.min(remaining, Math.max(50, Math.ceil(kr.waitTimeSecs * 1000))));
       options.signal?.throwIfAborted();
-      kr = await this.getNextKey();
+      kr = await this.getNextKey(selection);
       options.signal?.throwIfAborted();
     }
     return kr;
@@ -218,23 +290,28 @@ export class ApiKeyManager {
    * Index of the key to use now, or -1 when every key is cooling down or at its limit. `exclude` is a
    * key that must not be picked — the one a hedged request is already waiting on.
    */
-  private choose(usage: Map<string, KeyUsage>, nowMs: number, exclude?: number): number {
+  private choose(usage: Map<string, KeyUsage>, nowMs: number, exclude?: number, turn?: object): number {
     const n = this.keyStates.length;
     const now = nowMs / 1000;
     const known = this.keyStates.filter(s => s.ewma_first_ms > 0).map(s => s.ewma_first_ms).sort((a, b) => a - b);
     const median = known.length ? known[Math.floor(known.length / 2)] : 1000;
     let bestIdx = -1;
+    const prefix = turn && this.prefix(turn);
+    const retry = turn && this.throttled.get(turn);
+    const untried = (key: KeyState) => retry?.peers.has(key.id) && !retry.tried.has(key.id);
+    const preferFresh = retry && this.keyStates.some((key, idx) => idx !== exclude &&
+      untried(key) && this.freeAt(key, usage.get(key.id), nowMs) <= nowMs);
+    let hit: number | undefined;
     let bestScore = Infinity;
     let bestWarmStart = Infinity;
     let fewestWarmStarts = Infinity;
     for (let i = 0; i < n; i++) {
       const idx = (this.keyRR + i) % n;
-      if (idx === exclude) continue;
+      if (idx === exclude || (preferFresh && !untried(this.keyStates[idx]))) continue;
       const state = this.keyStates[idx];
       const u = usage.get(state.id) ?? { recent: 0, cooldownUntil: 0, starts: [] };
-      if (now < state.cooldown_until || u.cooldownUntil > nowMs) continue;
+      if (this.freeAt(state, u, nowMs) > nowMs) continue;
       const rpm = state.rpm || 0;
-      if (rpm > 0 && u.recent >= rpm) continue;
       if (state.id === this.preferredKeyId) return idx;
       const latency = state.ewma_first_ms > 0 ? state.ewma_first_ms : median;
       const load = rpm > 0 ? u.recent / rpm : 0;
@@ -243,6 +320,7 @@ export class ApiKeyManager {
       const warmStart = warm ? lastStart : -Infinity;
       const recentWarmStarts = warm ? u.recent : 0;
       const score = latency * (1 + load);
+      if (!warm && prefix?.id === state.id) hit = idx;
       if (warmStart < bestWarmStart || (warmStart === bestWarmStart && (
         recentWarmStarts < fewestWarmStarts || (recentWarmStarts === fewestWarmStarts && score < bestScore)
       ))) {
@@ -251,6 +329,15 @@ export class ApiKeyManager {
         bestScore = score;
         bestIdx = idx;
       }
+    }
+    // Compare expected time to first token. Discount only the prefill
+    // portion using the last measured hit. Reserve at least half for
+    // network and generation so a slow route cannot win on cache alone.
+    if (prefix && hit !== undefined && bestIdx >= 0) {
+      const cached = this.keyStates[hit], best = this.keyStates[bestIdx];
+      const discount = 1 - 0.5 * prefix.reusable / prefix.input;
+      if (cached.provider === best.provider && cached.model === best.model && cached.baseURL === best.baseURL &&
+          (cached.ewma_first_ms || median) * discount <= (best.ewma_first_ms || median)) return hit;
     }
     return bestIdx;
   }
@@ -270,19 +357,23 @@ export class ApiKeyManager {
   }
 
   private poolSpacingMs(now: number, usage?: Map<string, KeyUsage>): number {
-    let cooling = false;
+    let cooling = 0;
     let availableRpm = 0;
     for (const key of this.keyStates) {
       const entry = usage?.get(key.id);
       if ((entry?.cooldownUntil ?? 0) > now || key.cooldown_until * 1000 > now) {
-        cooling = true;
+        cooling++;
       } else {
         availableRpm += key.rpm && key.rpm > 0 ? key.rpm : Infinity;
       }
     }
     const ceiling = this.poolRpm > 0 ? this.poolRpm : Infinity;
     const rpm = cooling && availableRpm > 0 ? Math.min(ceiling, availableRpm) : ceiling;
-    return Math.ceil(RPM_WINDOW_MS / rpm);
+    // Multiple simultaneous rejections are a shared pressure signal.
+    // Schedule starts across workers under the same ledger lock, even
+    // when the surviving keys have no explicit RPM configuration.
+    const pressure = cooling >= 2 && availableRpm > 0 ? this.KEY_COOLDOWN_BASE * 1000 : 0;
+    return Math.max(pressure, Math.ceil(RPM_WINDOW_MS / rpm));
   }
 
   /** Read configuration without consuming a request slot. */
@@ -294,7 +385,20 @@ export class ApiKeyManager {
   private freeAt(state: KeyState, u: KeyUsage | undefined, nowMs: number): number {
     let at = Math.max(nowMs, state.cooldown_until * 1000, u?.cooldownUntil ?? 0);
     const rpm = state.rpm || 0;
-    if (rpm > 0 && u && u.recent >= rpm) at = Math.max(at, u.starts[u.recent - rpm] + RPM_WINDOW_MS);
+    if (!u || rpm <= 0) return at;
+    // The hard rolling ceiling always wins, including after an RPM reduction.
+    if (u.recent >= rpm) return Math.max(at, u.starts[u.recent - rpm] + RPM_WINDOW_MS);
+
+    // Allow a short interactive burst. If starts are running ahead of the
+    // sustainable rate, spread remaining admissions up to the next expiry.
+    // Include the gap to that expiry. Anchor to the last *start*, never the
+    // current poll, so waiting or slow inference pays down the delay.
+    const burst = Math.max(4, Math.ceil(2 * Math.sqrt(rpm)));
+    if (u.recent >= burst) {
+      const last = u.starts[u.recent - 1];
+      const spacing = (u.starts[0] + RPM_WINDOW_MS - last) / (rpm - u.recent + 1);
+      if (spacing > RPM_WINDOW_MS / rpm) at = Math.max(at, last + Math.ceil(spacing));
+    }
     return at;
   }
 
@@ -315,8 +419,8 @@ export class ApiKeyManager {
     const s = this.keyStates[idx];
     if (!s) return undefined;
 
-    // Status 0 = the failure was LOCAL (DNS, socket, connect) — the provider never saw the
-    // request, so the key is not to blame. Neutral: no health counters, no cooldown. Billing
+    // Status 0 = a transport failure (DNS, socket, connect). Do not infer
+    // bad credentials. Neutral: no health counters, no cooldown. Billing
     // the machine's network to the key is how one blip snowballed into a benched pool.
     if (status === 0) return undefined;
 

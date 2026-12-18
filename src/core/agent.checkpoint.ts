@@ -1,3 +1,4 @@
+import { interruptedWorkers, reserveRecovery, type InterruptedEvidence } from './worker.recovery';
 import { stateDir } from '../utils/state.dir';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -6,11 +7,8 @@ import { SubAgentClaim } from './subagent.blackboard';
 import type { SubAgentConfig } from './subagent.manager';
 
 /**
- * Agent-tree checkpointing (the Claude Code agent-tree checkpoint pattern): every change to the
- * sub-agent board is snapshotted to .bimax/agent-tree.json — each agent's claim (status, scope,
- * tool count, result/error) plus the full SubAgentConfig it was spawned with. If the parent
- * process crashes mid-swarm, the next session finds the agents that were still 'running' under
- * a dead pid and can respawn them with their original prompts instead of losing the whole tree.
+ * Keep legacy aggregate snapshots readable for review only. New workers
+ * have independent private records and pre-write markers in worker.recovery.
  *
  * BIMAX_AGENT_TREE_PATH overrides the file location (tests point it at a tmpdir).
  */
@@ -18,6 +16,7 @@ import type { SubAgentConfig } from './subagent.manager';
 export interface CheckpointedAgent {
   claim: SubAgentClaim;
   config: SubAgentConfig;
+  interruption?: InterruptedEvidence;
 }
 
 export interface AgentTreeCheckpoint {
@@ -95,12 +94,18 @@ export function clearCheckpoint(): void {
  * previous attempt got (tool calls) as a hint about likely progress on disk.
  */
 export function resumeConfigFor(a: CheckpointedAgent): SubAgentConfig {
+  if (a.interruption?.reason) throw new Error(a.interruption.reason);
   const progress = a.claim.toolCalls > 0
     ? ` The previous attempt made ${a.claim.toolCalls} tool call(s) before dying, so some of its work may already be on disk — check before redoing it.`
     : '';
   // Lease/run identity belongs to the dead process tree. Reusing it could adopt or release a
   // stale slot, so the resumed manager must allocate fresh capacity context.
   const stable = { ...a.config };
+  if (a.interruption && stable.parentMode!=='plan') stable.parentMode='default';
+  delete stable.runBudget;
+  delete stable.preferredKeyId;
+  delete stable.workerDeadline;
+  delete stable.tokenRunId;
   delete stable.capacityPath;
   delete stable.capacityRunId;
   delete stable.capacityLeaseId;
@@ -126,6 +131,8 @@ export function planAutomaticRecovery(
   const list = [...agents];
   if (list.length === 0) return { automatic: false, reason: 'No crashed agents are recoverable.', agents: [] };
   if (options.enabled === false) return { automatic: false, reason: 'Automatic agent recovery is disabled.', agents: list };
+  const blocked = list.find(a => a.interruption?.reason);
+  if (blocked) return {automatic:false,reason:blocked.interruption!.reason!,agents:list};
   const uncoordinated = list.find(agent => !agent.config.outcomeTaskId || !agent.config.outcomeSessionId);
   if (uncoordinated) {
     return { automatic: false, reason: 'A crashed agent is not bound to a durable outcome task and requires manual review.', agents: list };
@@ -161,9 +168,13 @@ let crashedCache: CheckpointedAgent[] | null = null;
  * Returns the number of recoverable agents.
  */
 export function detectCrashedTree(): number {
-  crashedCache = loadCrashedAgents();
+  const legacy = loadCrashedAgents();
+  // The old aggregate snapshot had no write-ahead marker. Never infer
+  // absence of effects from a missing last tool event.
+  for (const old of legacy) old.interruption={reason:'Legacy interrupted worker lacks a safe replay record. Review its files.'};
+  crashedCache = [...legacy,...interruptedWorkers()];
   if (crashedCache.length > 0) {
-    Logger.warn(`[AgentCheckpoint] Found ${crashedCache.length} sub-agent(s) from a crashed session — '/subagents resume' respawns them.`);
+    Logger.warn(`[AgentCheckpoint] Found ${crashedCache.length} interrupted worker(s). Review their recovery state in /subagents.`);
   }
   return crashedCache.length;
 }
@@ -175,9 +186,18 @@ export function crashedAgents(): CheckpointedAgent[] {
 
 /** Consume the OLD crash snapshot before respawning, so new live checkpoints are never deleted. */
 export function consumeCrashedAgents(): CheckpointedAgent[] {
-  const agents = [...(crashedCache ?? [])];
-  crashedCache = [];
-  clearCheckpoint();
+  const agents = crashedAgents().filter(a=>!a.interruption?.reason);
+  const reserved: Array<()=>void>=[];
+  try {
+    for (const agent of agents) {
+      const undo=reserveRecovery(agent);
+      if (undo) reserved.push(undo);
+    }
+  } catch(error) {
+    for (const undo of reserved) undo();
+    throw error;
+  }
+  crashedCache = crashedAgents().filter(a=>a.interruption?.reason);
   return agents;
 }
 

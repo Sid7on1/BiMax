@@ -1,0 +1,228 @@
+{
+  "date": "2026-12-18",
+  "signed": {
+    "scope": "Packaged engine with disposable folders and a loopback provider. Two roots deliberately share one state directory.",
+    "memoryGraderSha256": "9f09b807f3003d653fdf6438afabbd3f0499fbf05681002e477e8e94f7a2221e",
+    "phase1": {
+      "cdhash": "b90d14116e17e0a3130dcdddb227f20f4c8508b8",
+      "engine": "66f3b8ac7280184a2bc740c4e201faf93b29c62827df803403bdbc4c937b66b0",
+      "accepted": false,
+      "failure": "Folder B received the marker saved in A on its first automatic recall."
+    },
+    "phase2": {
+      "cdhash": "06988859b9600f04e5849f8942807bae9cc38e24",
+      "engine": "a9a7bf08dc07b221eb36765a8aaf281d07b875526aa5ab61f9eb855e49802d44",
+      "transport": "loopback",
+      "workers": 10,
+      "recalls": 6,
+      "explicitQueries": 6,
+      "accepted": true,
+      "stress": [
+        {
+          "count": 48,
+          "reads": 48,
+          "group": 1,
+          "ranges": false,
+          "seen": 48,
+          "returned": 48,
+          "unchanged": true,
+          "accepted": true
+        },
+        {
+          "count": 48,
+          "reads": 24,
+          "group": 2,
+          "ranges": true,
+          "seen": 48,
+          "returned": 48,
+          "unchanged": true,
+          "accepted": true
+        }
+      ],
+      "packageExchanges": 7
+    }
+  },
+  "offline": {
+    "scope": "Offline scripted repairs, lexical search and synthetic history. Timings include a local stand-in only.",
+    "node": "v24.15.0",
+    "packageLock": "fcdeedc1056de2735907912320556d7e28bb967964a16c133b2469cc84eeef3b",
+    "tools": {
+      "paired-history.cjs": "a15e400ad31f2cbd5608b92e143d67de367fb04d14ac5a3ce2edcaaea295eed6",
+      "retrieval.cjs": "4d8df759aba3f9c6700000382f06c97b4a7e007f2c4151b0c29b7a55fd69a3f6",
+      "compare.cjs": "e3ac93c4c3e2b606055ef13527e7a52e43edb212ca06d28285b1fd8403c1cbd6",
+      "../autonomy/package-repairs.cjs": "048c32b3c8a133c934c44671dd23eace3ca7b8501c6faf885f59e1d63c631087",
+      "../autonomy/run.ts": "9e6785cdf8d5484c81ec96ab51ecbfee5deb529c67ab8759458b81776752e606"
+    },
+    "taskHash": "b1456f1edccf2bf5e70d4e4d20a50634746e33650039e62970773da6f9b165ca",
+    "base": {
+      "sourceHash": "fc271a106a7fd20ae63ba30a4c911371b1e34611462e7186a73453100adf3347",
+      "repairs": {
+        "accepted": 30,
+        "diffHash": "d042938709fd962abe1779a3e1935102febb572b3dab4bf26520f1947cb1e3b0",
+        "calls": 104,
+        "callSequenceHash": "10c0ef72bb760739fa4574e799078c744601b4f56ac72322f452a7df6e0414dc",
+        "exactRepeats": 1,
+        "estimatedInput": 178461,
+        "estimatedOutput": 3923
+      },
+      "context": {
+        "passed": 43,
+        "graded": 43,
+        "measured": 3,
+        "outcomes": "412ef1873c972fbbd88083a77450a69e60ad362f01c2d6b60b50aea1b863228a"
+      },
+      "questions": "f0c28e2122b23a6acd0973e912024a075e55fdc896296ed8b5e0ecdaed9b8630",
+      "searches": [
+        {
+          "phase": "first",
+          "top1": 23,
+          "top3": 38,
+          "top5": 43,
+          "p50Ms": 10.29,
+          "p95Ms": 13.76,
+          "rankingHash": "bf1e4ed63998c06ab78babe8272b0c99e5eee17186a35ba1d8f7cad3bc3cad52",
+          "misses": [
+            "tools/thread.scope.ts",
+            "core/task.registry.ts",
+            "core/subagent.context.ts",
+            "context/continuation.ts",
+            "context/depth.ts",
+            "security/network.consent.ts",
+            "telemetry/perf.ts"
+          ]
+        },
+        {
+          "phase": "repeat",
+          "top1": 23,
+          "top3": 38,
+          "top5": 43,
+          "p50Ms": 10.27,
+          "p95Ms": 12.96,
+          "rankingHash": "bf1e4ed63998c06ab78babe8272b0c99e5eee17186a35ba1d8f7cad3bc3cad52",
+          "misses": [
+            "tools/thread.scope.ts",
+            "core/task.registry.ts",
+            "core/subagent.context.ts",
+            "context/continuation.ts",
+            "context/depth.ts",
+            "security/network.consent.ts",
+            "telemetry/perf.ts"
+          ]
+        }
+      ]
+    },
+    "candidate": {
+      "sourceHash": "a47eef5bbe7d9a5b4882232382a251c0d0751d63de630fe8d406050a758d237d",
+      "repairs": {
+        "accepted": 30,
+        "diffHash": "d042938709fd962abe1779a3e1935102febb572b3dab4bf26520f1947cb1e3b0",
+        "calls": 104,
+        "callSequenceHash": "10c0ef72bb760739fa4574e799078c744601b4f56ac72322f452a7df6e0414dc",
+        "exactRepeats": 1,
+        "estimatedInput": 178461,
+        "estimatedOutput": 3923
+      },
+      "context": {
+        "passed": 43,
+        "graded": 43,
+        "measured": 3,
+        "outcomes": "412ef1873c972fbbd88083a77450a69e60ad362f01c2d6b60b50aea1b863228a"
+      },
+      "questions": "f0c28e2122b23a6acd0973e912024a075e55fdc896296ed8b5e0ecdaed9b8630",
+      "searches": [
+        {
+          "phase": "first",
+          "top1": 23,
+          "top3": 38,
+          "top5": 43,
+          "p50Ms": 11.2,
+          "p95Ms": 17.3,
+          "rankingHash": "bf1e4ed63998c06ab78babe8272b0c99e5eee17186a35ba1d8f7cad3bc3cad52",
+          "misses": [
+            "tools/thread.scope.ts",
+            "core/task.registry.ts",
+            "core/subagent.context.ts",
+            "context/continuation.ts",
+            "context/depth.ts",
+            "security/network.consent.ts",
+            "telemetry/perf.ts"
+          ]
+        },
+        {
+          "phase": "repeat",
+          "top1": 23,
+          "top3": 38,
+          "top5": 43,
+          "p50Ms": 11.08,
+          "p95Ms": 23,
+          "rankingHash": "bf1e4ed63998c06ab78babe8272b0c99e5eee17186a35ba1d8f7cad3bc3cad52",
+          "misses": [
+            "tools/thread.scope.ts",
+            "core/task.registry.ts",
+            "core/subagent.context.ts",
+            "context/continuation.ts",
+            "context/depth.ts",
+            "security/network.consent.ts",
+            "telemetry/perf.ts"
+          ]
+        }
+      ]
+    },
+    "history": {
+      "fixtureHash": "490ff40dd632da0111e0e65d490044240818cf8b3029dc0290337b07660acce7",
+      "controlPairs": 30,
+      "pairs": 30,
+      "timingVerdict": "no-change",
+      "jointPeakKiB": 220896,
+      "providerUsageCount": 0,
+      "cacheReadTokens": null,
+      "uncachedTokens": null,
+      "baseline": {
+        "accepted": 30,
+        "requests": 60,
+        "estimatedInput": 428517,
+        "bytes": 1339146,
+        "prefixBytes": 667878,
+        "secondRequestSuffixBytes": 3330,
+        "payloadMedianMs": 1.16,
+        "firstTextMedianMs": 10.08,
+        "pairP50Ms": 21.08,
+        "pairP95Ms": 38.69,
+        "peakRssDeltaBytes": 13729792
+      },
+      "candidate": {
+        "accepted": 30,
+        "requests": 60,
+        "estimatedInput": 314175,
+        "bytes": 1004442,
+        "prefixBytes": 500526,
+        "secondRequestSuffixBytes": 3330,
+        "payloadMedianMs": 1.24,
+        "firstTextMedianMs": 10.57,
+        "pairP50Ms": 21.73,
+        "pairP95Ms": 42.5,
+        "peakRssDeltaBytes": 5881856
+      },
+      "byGroup": [
+        {
+          "group": "unique",
+          "pairs": 10,
+          "before": 140148,
+          "after": 140148
+        },
+        {
+          "group": "occasional",
+          "pairs": 10,
+          "before": 141296,
+          "after": 114070
+        },
+        {
+          "group": "frequent",
+          "pairs": 10,
+          "before": 147073,
+          "after": 59957
+        }
+      ]
+    }
+  }
+}

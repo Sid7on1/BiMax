@@ -20,7 +20,8 @@ import * as path from 'path';
  * file. An already-set value is respected, so a test that wants its own directory still wins.
  */
 if (!process.env.BIMAX_BREAKGLASS_DIR) {
-  process.env.BIMAX_BREAKGLASS_DIR = path.join(os.tmpdir(), 'bimax-jest-breakglass', String(process.pid));
+  const root = process.env.BIMAX_JEST_ROOT ?? os.tmpdir();
+  process.env.BIMAX_BREAKGLASS_DIR = path.join(root, 'bimax-jest-breakglass', String(process.pid));
 }
 
 /**

@@ -3,7 +3,7 @@ import { buildTool } from '../tool.factory';
 import { globalSubAgentBlackboard, SubAgentClaim } from '../../core/subagent.blackboard';
 import { globalSubAgentManager } from '../../core/subagent.manager';
 import { getTaskRegistry, WorkspaceTask } from '../../core/task.registry';
-import { TERMINAL_STATES } from '../../core/execution.ledger';
+import { getExecutionLedger, TERMINAL_STATES } from '../../core/execution.ledger';
 
 // Task management — inspect and control the sub-agents (background tasks) spawned via
 // SpawnSubagentTool. Sub-agents are otherwise fire-and-forget: the orchestrator could spawn a swarm
@@ -32,7 +32,7 @@ function shellRow(task: WorkspaceTask): string {
 }
 
 function shellResult(task: WorkspaceTask): string {
-  const output = getTaskRegistry().output(task.id);
+  const output = getTaskRegistry().displayOutput(task.id);
   return `${shellRow(task)}\n\n${output || '(no captured output)'}`;
 }
 
@@ -96,6 +96,10 @@ export const createTasksTool = (governor: IGovernor) => buildTool({
     }
 
     const shell = args.taskId ? registry.get(args.taskId) : undefined;
+    if (!shell && args.taskId && action === 'get' && !bb.all().some(c => c.taskId === args.taskId)) {
+      const saved = getExecutionLedger().reconstruct().find(item => item.taskId === args.taskId && item.kind === 'shell');
+      if (saved?.failureOutput) return [saved.failureReason, saved.failureOutput].join('\n');
+    }
     if (shell?.kind === 'shell') {
       if (action === 'get') return shellResult(shell);
       if (action === 'stop') return registry.cancel(shell.id);

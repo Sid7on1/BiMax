@@ -136,6 +136,7 @@ describe('item 12 — the permission pill states the engine\'s gates', () => {
     expect(approvalLevel({ askBeforeEdits: false, readOnly: false, unattended: true })).toBe('unattended');
     // Read-only wins: nothing is written, whatever else is set.
     expect(approvalLevel({ askBeforeEdits: true, readOnly: true, unattended: true })).toBe('readOnly');
+    expect(approvalLevel({ askBeforeEdits: false, readOnly: false, unattended: false, turbo: true })).toBe('turbo');
     expect(approvalLevel(undefined)).toBeNull();
   });
   test('the permission pill reads the confirmed engine state', () => {

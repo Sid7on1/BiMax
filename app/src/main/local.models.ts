@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, readdirSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -65,12 +65,18 @@ async function getJson(url: string, timeoutMs = 1500): Promise<unknown | null> {
   }
 }
 
-function onPath(cmd: string): boolean {
-  try {
-    return existsSync(`/usr/local/bin/${cmd}`) || existsSync(`/opt/homebrew/bin/${cmd}`) || existsSync(`/usr/bin/${cmd}`);
-  } catch {
-    return false;
+export function onPath(cmd: string): boolean {
+  const dirs = new Set([...(process.env.PATH || '').split(path.delimiter), '/usr/local/bin', '/opt/homebrew/bin', '/usr/bin']);
+  for (const dir of dirs) {
+    if (!path.isAbsolute(dir)) continue;
+    try {
+      const bin = path.join(dir, cmd);
+      if (!statSync(bin).isFile()) continue;
+      accessSync(bin, constants.X_OK);
+      return true;
+    } catch { /* continue to the next executable */ }
   }
+  return false;
 }
 
 function bytesOf(dir: string, depth = 0, seen = new Set<string>()): number {
@@ -164,7 +170,7 @@ function detectHuggingFace(): LocalRuntime {
     let entries: string[] = [];
     try { entries = readdirSync(hub).filter(e => e.startsWith('models--')); } catch { /* unreadable */ }
     for (const entry of entries.slice(0, 200)) {
-      const repo = entry.replace(/^models--/, '').replace(/--/g, '/');
+      const repo = entry.slice('models--'.length).replace('--', '/');
       const sizeBytes = bytesOf(path.join(hub, entry));
       // A `models--org--name` directory is created before anything is fetched, and an aborted or
       // metadata-only download leaves the shell behind. Measured on this machine: six such entries

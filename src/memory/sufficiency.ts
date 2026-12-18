@@ -69,6 +69,16 @@ export function acceptsSemanticRecall(calibration: RecallCalibration, score: num
 }
 
 const WORD = /[\p{L}\p{N}]+(?:[-_][\p{L}\p{N}]+)*/gu;
+// A single exact code symbol can locate a project note even when surrounding
+// prose dilutes lexical coverage. Never drop a second identifier or a version.
+export function projectSymbolMatcher(query: string): ((text: string) => boolean) | undefined {
+  const words = [...query.matchAll(WORD)].map(match => match[0]);
+  const symbols = new Set(words.filter(w => /\p{Ll}\p{Lu}|\p{L}_\p{L}/u.test(w)));
+  if (symbols.size !== 1 || words.some(w => /\p{N}/u.test(w))) return undefined;
+  const [symbol] = symbols;
+  return text => [...text.matchAll(WORD)].some(word => word[0] === symbol);
+}
+
 const IDENTIFIER = /^(?=.{3,}$)(?=[\p{L}])[\p{L}\p{N}_-]*\p{N}/u;
 const QUESTION_GRAMMAR = new Set([
   'many', 'much', 'use', 'go', 'get', 'current', 'latest', 'actual', 'right', 'called',

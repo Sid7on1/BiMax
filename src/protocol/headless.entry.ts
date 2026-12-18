@@ -177,7 +177,8 @@ export async function startHeadless(container: any, config: any, transport: Head
   // The approval gates as the engine will apply them — the composer's permission pill shows this, not
   // what it last sent (fix list item 12).
   setApprovalsReader(() => ({
-    askBeforeEdits: process.env.BIMAX_THREAD_ROOT ? governor?.mode !== 'auto' : require('../engine/diffApproval').isDiffApprovalEnabled(),
+    ...(governor?.mode === 'turbo' && { turbo: true }),
+    askBeforeEdits: process.env.BIMAX_THREAD_ROOT ? governor?.mode !== 'auto' && governor?.mode !== 'turbo' : require('../engine/diffApproval').isDiffApprovalEnabled(),
     readOnly: governor?.mode === 'plan',
     unattended: governor?.mode === 'bypass' || governor?.mode === 'unattended',
   }));

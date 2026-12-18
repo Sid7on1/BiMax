@@ -148,9 +148,9 @@ export class ReviewManager {
     if (c.moduleExports?.length) this.saveNow();
   }
 
-  onEvidence(e: { command: string; ok: boolean; settled: number; coveredFiles?: string[]; checkedFiles?: string[];
+  onEvidence(e: { command: string; ok: boolean; settled: number; passes?: number; coveredFiles?: string[]; checkedFiles?: string[];
     repoWide?: boolean; generation?: number; workspaceRevision?: string }): void {
-    if (!e || !e.command) return;
+    if (!e?.command?.trim() || typeof e.ok !== 'boolean' || e.workspaceRevision === null) return;
     let coveredFiles = Array.isArray(e.coveredFiles) ? [...new Set(e.coveredFiles.map(String))] : [];
     if (e.ok && e.checkedFiles) {
       // Intersect canonical runner paths with recorded edits before saving.
@@ -161,16 +161,17 @@ export class ReviewManager {
     }
     this.addVerification({
       command: String(e.command),
-      ok: !!e.ok, settled: Number(e.settled) || 0, at: Date.now(),
+      ...(e.ok && Number.isSafeInteger(e.passes) && e.passes!>0 ? {testPasses:e.passes} : {}),
+      ok: e.ok, settled: Number(e.settled) || 0, at: Date.now(),
       generation: e.generation ?? reviewGeneration(),
       workspaceRevision: e.workspaceRevision,
       coveredFiles,
-      repoWide: e.repoWide === true || (e.repoWide === undefined && !!e.ok && isRepoWideEvidenceCommand(e.command)),
+      repoWide: e.ok && e.checkedFiles === undefined && (e.repoWide === true || (e.repoWide === undefined && isRepoWideEvidenceCommand(e.command))),
     });
   }
 
   onReportedTests(report: { command: string; passes: number; reportedCoverageFiles?: string[]; generation?: number; workspaceRevision?: string }): void {
-    if (!report?.command || !Number.isSafeInteger(report.passes) || report.passes < 1) return;
+    if (!report?.command?.trim() || report.workspaceRevision === null || !Number.isSafeInteger(report.passes) || report.passes < 1) return;
     this.addVerification({
       command: report.command, ok: true, settled: 0, at: Date.now(),
       reportedPasses: report.passes, coveredFiles: [], repoWide: false,
@@ -289,7 +290,7 @@ export class ReviewManager {
         approvals: parsed.approvals,
         changes: Array.isArray(parsed.changes) ? parsed.changes : [],
         moduleExports: Array.isArray(parsed.moduleExports) ? parsed.moduleExports : undefined,
-        verifications: Array.isArray(parsed.verifications) ? parsed.verifications.map((v: any) => ({
+        verifications: Array.isArray(parsed.verifications) ? parsed.verifications.filter((v: any) => v && typeof v.ok === 'boolean' && Number.isFinite(v.at) && typeof v.command === 'string' && v.command.trim()).map((v: any) => ({
           ...v,
           coveredFiles: Array.isArray(v.coveredFiles) ? v.coveredFiles.map(String) : [],
           repoWide: v.repoWide === true || (v.repoWide === undefined && !!v.ok && isRepoWideEvidenceCommand(String(v.command || ''))),

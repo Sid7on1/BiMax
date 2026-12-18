@@ -5,7 +5,7 @@
 // coordinated map→reduce.
 
 export type SubAgentStatus = 'running' | 'done' | 'failed';
-export type SubAgentPhase = 'booting' | 'working' | 'researching' | 'editing' | 'testing' | 'done' | 'failed';
+export type SubAgentPhase = 'queued' | 'booting' | 'working' | 'researching' | 'editing' | 'testing' | 'done' | 'failed';
 
 export interface SubAgentClaim {
   taskId: string;
@@ -20,6 +20,10 @@ export interface SubAgentClaim {
   endedAt?: number;
   toolCalls: number;        // live count of tool activity relayed from the agent
   memoryNote?: string;
+  notice?: string;
+  dependencies?: string[];
+  assignment?: string;
+  progress?: string;
   result?: string;
   error?: string;
 }
@@ -37,7 +41,7 @@ export function scopesOverlap(a: string, b: string): boolean {
   const ta = tokens(a), tb = tokens(b);
   for (const x of ta) {
     for (const y of tb) {
-      if (x === y) return true;
+      if (x === y || ['*','.','repo'].includes(x) || ['*','.','repo'].includes(y)) return true;
       if (x.startsWith(y + '/') || y.startsWith(x + '/')) return true;
     }
   }
@@ -75,6 +79,16 @@ export class SubAgentBlackboard {
   incTool(taskId: string): void {
     const c = this.claims.get(taskId);
     if (c) c.toolCalls++;
+  }
+
+  setProgress(taskId: string, text: string): void {
+    const claim = this.claims.get(taskId);
+    if (claim?.status === 'running') claim.progress = text;
+  }
+
+  setNotice(taskId:string, notice:string):void {
+    const c=this.claims.get(taskId);
+    if (c?.status==='running') c.notice=notice;
   }
 
   setMemoryNote(taskId: string, note: string): void {

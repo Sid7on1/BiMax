@@ -1,3 +1,4 @@
+import { historyTerms, inHistoryScope, matchesHistory, type HistoryScope } from './thread.search';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
@@ -284,21 +285,69 @@ export class ThreadStorage {
     }
   }
 
+  // Archives are full snapshots. Read one at a time off the main thread, without
+  // creating a second disk index that can outlive a move to the Bin.
+  async searchArchive(query: string, scope: HistoryScope) {
+    const terms = historyTerms(query);
+    const linked: string[] = [];
+    const archived = await this.archived(Infinity, value => {
+      if (!inHistoryScope(value.summary, scope)) return false;
+      if (value.summary.sessionId) linked.push(value.summary.sessionId);
+      return matchesHistory(value, terms, 'quick' in scope);
+    });
+    // Never send pending prompts, agent activity or other summary details in search results.
+    const rows = archived.map(({ id, root, title, updatedAt, lastMessageAt, origin, sessionId }) =>
+      ({ id, root, title, updatedAt, lastMessageAt, origin, sessionId, status: 'stopped' as const, peers: [] }));
+    return { archived: rows, linked, skipped: this.recoverable().filter(item => item.archived).length };
+  }
+
+  private scans = new Map<string, Worker>();
+  async searchInWorker(entry: string, query: string, scope: HistoryScope) {
+    const key = 'project' in scope ? 'project' : 'quick';
+    const previous = this.scans.get(key);
+    if (previous) void previous.terminate();
+    const worker = new Worker(entry, { workerData: { dir: this.dir, query, scope }, name: 'Bimax archive search' });
+    this.scans.set(key, worker);
+    try {
+      return await new Promise<Awaited<ReturnType<ThreadStorage['searchArchive']>> | null>((resolve, reject) => {
+        worker.once('message', ({ result, recovery }) => {
+          if (worker !== this.scans.get(key)) { resolve(null); return; }
+          for (const [id, entry] of this.recovery) if (entry.archived) this.recovery.delete(id);
+          for (const entry of recovery) this.recovery.set(this.recoveryKey(entry.id, true), entry);
+          resolve(result);
+        });
+        worker.once('error', reject);
+        worker.once('exit', () => resolve(null));
+      });
+    } finally {
+      if (this.scans.get(key) === worker) this.scans.delete(key);
+    }
+  }
+
   /** Archived threads, most recently archived first, without their conversations. */
-  async archived(limit = 100): Promise<ThreadSummary[]> {
-    const names = await fsp.readdir(this.archiveDir()).catch(() => [] as string[]);
-    const files = await Promise.all(names.filter((n) => /^[\w-]+\.json$/.test(n)).map(async (n) => {
+  async archived(limit = 100, include?: (value: SavedThread) => boolean): Promise<ThreadSummary[]> {
+    const names = await fsp.readdir(this.archiveDir()).catch(error => {
+      if (error.code === 'ENOENT') return [] as string[];
+      throw error;
+    });
+    const files: { file: string; name: string; mtimeMs: number }[] = [];
+    for (const n of names) {
+      if (!/^[\w-]{1,80}\.json$/.test(n)) continue;
       const file = path.join(this.archiveDir(), n);
-      const stat = await fsp.stat(file).catch(() => null);
-      if (stat && stat.size > THREAD_SNAPSHOT_MAX_BYTES) this.reportRecovery(file, n.slice(0, -5), true);
-      return stat && stat.size <= THREAD_SNAPSHOT_MAX_BYTES ? { file, name: n, mtimeMs: stat.mtimeMs } : null;
-    }));
-    const newest = files.filter((f): f is NonNullable<typeof f> => !!f).sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, limit);
+      const stat = await fsp.lstat(file).catch(() => null);
+      if (!stat) continue;
+      if (!stat.isFile() || stat.size > THREAD_SNAPSHOT_MAX_BYTES) {
+        this.reportRecovery(file, n.slice(0, -5), true);
+        continue;
+      }
+      files.push({ file, name: n, mtimeMs: stat.mtimeMs });
+    }
+    const newest = files.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, limit);
     const out: ThreadSummary[] = [];
     for (const { file, name } of newest) {
       try {
         const value = await readThreadSnapshotAsync(file, name.slice(0, -5));
-        if (value?.summary && `${value.summary.id}.json` === name) out.push({ ...value.summary, status: 'stopped', peers: [] });
+        if (value?.summary && `${value.summary.id}.json` === name && (!include || include(value))) out.push({ ...value.summary, status: 'stopped', peers: [] });
         this.recovery.delete(this.recoveryKey(name.slice(0, -5), true));
       } catch { this.reportRecovery(file, name.slice(0, -5), true); }
     }
@@ -312,13 +361,19 @@ export class ThreadStorage {
     return file;
   }
 
+  async archivedSummary(id: string): Promise<ThreadSummary> {
+    return (await readThreadSnapshotAsync(this.archivedFile(id), id)).summary;
+  }
+
   /** Move an archived thread back into the list's folder and return it. */
-  async unarchive(id: string): Promise<SavedThread> {
+  async unarchive(id: string, scope?: HistoryScope, beforeMove?: () => void): Promise<SavedThread> {
     const source = this.archivedFile(id);
     const value = await readThreadSnapshotAsync(source, id);
     if (!value?.summary || value.summary.id !== id || !Array.isArray(value.state?.items)) throw new Error('That archived thread cannot be read.');
+    if (scope && !inHistoryScope(value.summary, scope)) throw new Error('This chat belongs to another workspace.');
     const target = path.join(this.dir, `${id}.json`);
     if (fs.existsSync(target)) throw new Error('That thread is already in the list.');
+    beforeMove?.();
     await fsp.rename(source, target);
     this.readmit(id);
     return value;

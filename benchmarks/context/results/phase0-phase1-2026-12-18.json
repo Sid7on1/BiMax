@@ -1,0 +1,183 @@
+{
+  "scope": "Offline scripted repairs, lexical search and synthetic history. Timings include a local stand-in only.",
+  "node": "v24.15.0",
+  "packageLock": "fcdeedc1056de2735907912320556d7e28bb967964a16c133b2469cc84eeef3b",
+  "tools": {
+    "paired-history.cjs": "a15e400ad31f2cbd5608b92e143d67de367fb04d14ac5a3ce2edcaaea295eed6",
+    "retrieval.cjs": "4d8df759aba3f9c6700000382f06c97b4a7e007f2c4151b0c29b7a55fd69a3f6",
+    "compare.cjs": "e3ac93c4c3e2b606055ef13527e7a52e43edb212ca06d28285b1fd8403c1cbd6",
+    "../autonomy/package-repairs.cjs": "048c32b3c8a133c934c44671dd23eace3ca7b8501c6faf885f59e1d63c631087",
+    "../autonomy/run.ts": "9e6785cdf8d5484c81ec96ab51ecbfee5deb529c67ab8759458b81776752e606"
+  },
+  "taskHash": "b1456f1edccf2bf5e70d4e4d20a50634746e33650039e62970773da6f9b165ca",
+  "base": {
+    "sourceHash": "fc271a106a7fd20ae63ba30a4c911371b1e34611462e7186a73453100adf3347",
+    "repairs": {
+      "accepted": 30,
+      "diffHash": "d042938709fd962abe1779a3e1935102febb572b3dab4bf26520f1947cb1e3b0",
+      "calls": 104,
+      "callSequenceHash": "10c0ef72bb760739fa4574e799078c744601b4f56ac72322f452a7df6e0414dc",
+      "exactRepeats": 1,
+      "estimatedInput": 178461,
+      "estimatedOutput": 3923
+    },
+    "context": {
+      "passed": 43,
+      "graded": 43,
+      "measured": 3,
+      "outcomes": "412ef1873c972fbbd88083a77450a69e60ad362f01c2d6b60b50aea1b863228a"
+    },
+    "questions": "f0c28e2122b23a6acd0973e912024a075e55fdc896296ed8b5e0ecdaed9b8630",
+    "searches": [
+      {
+        "phase": "first",
+        "top1": 23,
+        "top3": 38,
+        "top5": 43,
+        "p50Ms": 9.24,
+        "p95Ms": 15.26,
+        "rankingHash": "bf1e4ed63998c06ab78babe8272b0c99e5eee17186a35ba1d8f7cad3bc3cad52",
+        "misses": [
+          "tools/thread.scope.ts",
+          "core/task.registry.ts",
+          "core/subagent.context.ts",
+          "context/continuation.ts",
+          "context/depth.ts",
+          "security/network.consent.ts",
+          "telemetry/perf.ts"
+        ]
+      },
+      {
+        "phase": "repeat",
+        "top1": 23,
+        "top3": 38,
+        "top5": 43,
+        "p50Ms": 9.07,
+        "p95Ms": 11.19,
+        "rankingHash": "bf1e4ed63998c06ab78babe8272b0c99e5eee17186a35ba1d8f7cad3bc3cad52",
+        "misses": [
+          "tools/thread.scope.ts",
+          "core/task.registry.ts",
+          "core/subagent.context.ts",
+          "context/continuation.ts",
+          "context/depth.ts",
+          "security/network.consent.ts",
+          "telemetry/perf.ts"
+        ]
+      }
+    ]
+  },
+  "candidate": {
+    "sourceHash": "8a7f7df2801ab3cdd8ad753c722ddeeb3135c566df0d4a468b7f41a7fbb2fa4b",
+    "repairs": {
+      "accepted": 30,
+      "diffHash": "d042938709fd962abe1779a3e1935102febb572b3dab4bf26520f1947cb1e3b0",
+      "calls": 104,
+      "callSequenceHash": "10c0ef72bb760739fa4574e799078c744601b4f56ac72322f452a7df6e0414dc",
+      "exactRepeats": 1,
+      "estimatedInput": 178461,
+      "estimatedOutput": 3923
+    },
+    "context": {
+      "passed": 43,
+      "graded": 43,
+      "measured": 3,
+      "outcomes": "412ef1873c972fbbd88083a77450a69e60ad362f01c2d6b60b50aea1b863228a"
+    },
+    "questions": "f0c28e2122b23a6acd0973e912024a075e55fdc896296ed8b5e0ecdaed9b8630",
+    "searches": [
+      {
+        "phase": "first",
+        "top1": 23,
+        "top3": 38,
+        "top5": 43,
+        "p50Ms": 12.39,
+        "p95Ms": 17.71,
+        "rankingHash": "bf1e4ed63998c06ab78babe8272b0c99e5eee17186a35ba1d8f7cad3bc3cad52",
+        "misses": [
+          "tools/thread.scope.ts",
+          "core/task.registry.ts",
+          "core/subagent.context.ts",
+          "context/continuation.ts",
+          "context/depth.ts",
+          "security/network.consent.ts",
+          "telemetry/perf.ts"
+        ]
+      },
+      {
+        "phase": "repeat",
+        "top1": 23,
+        "top3": 38,
+        "top5": 43,
+        "p50Ms": 11.92,
+        "p95Ms": 16.68,
+        "rankingHash": "bf1e4ed63998c06ab78babe8272b0c99e5eee17186a35ba1d8f7cad3bc3cad52",
+        "misses": [
+          "tools/thread.scope.ts",
+          "core/task.registry.ts",
+          "core/subagent.context.ts",
+          "context/continuation.ts",
+          "context/depth.ts",
+          "security/network.consent.ts",
+          "telemetry/perf.ts"
+        ]
+      }
+    ]
+  },
+  "history": {
+    "fixtureHash": "490ff40dd632da0111e0e65d490044240818cf8b3029dc0290337b07660acce7",
+    "controlPairs": 30,
+    "pairs": 30,
+    "timingVerdict": "no-change",
+    "jointPeakKiB": 282704,
+    "providerUsageCount": 0,
+    "cacheReadTokens": null,
+    "uncachedTokens": null,
+    "baseline": {
+      "accepted": 30,
+      "requests": 60,
+      "estimatedInput": 428517,
+      "bytes": 1339146,
+      "prefixBytes": 667878,
+      "secondRequestSuffixBytes": 3330,
+      "payloadMedianMs": 0.97,
+      "firstTextMedianMs": 8.36,
+      "pairP50Ms": 17.21,
+      "pairP95Ms": 32.14,
+      "peakRssDeltaBytes": 10780672
+    },
+    "candidate": {
+      "accepted": 30,
+      "requests": 60,
+      "estimatedInput": 314175,
+      "bytes": 1004442,
+      "prefixBytes": 500526,
+      "secondRequestSuffixBytes": 3330,
+      "payloadMedianMs": 1.03,
+      "firstTextMedianMs": 8.38,
+      "pairP50Ms": 17.06,
+      "pairP95Ms": 21.89,
+      "peakRssDeltaBytes": 4964352
+    },
+    "byGroup": [
+      {
+        "group": "unique",
+        "pairs": 10,
+        "before": 140148,
+        "after": 140148
+      },
+      {
+        "group": "occasional",
+        "pairs": 10,
+        "before": 141296,
+        "after": 114070
+      },
+      {
+        "group": "frequent",
+        "pairs": 10,
+        "before": 147073,
+        "after": 59957
+      }
+    ]
+  }
+}

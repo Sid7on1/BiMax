@@ -80,6 +80,8 @@ export class TaskGuard {
   /** Operation-prefix → the authority its signed manifest declares. See registerCapabilityAuthority. */
   private readonly capabilityAuthority = new Map<string, DeclaredEffects>();
   /** Operation id for the tool call currently in flight, so children can name their parent. */
+  private readonly operationScope = new AsyncLocalStorage<string>();
+  withOperation<T>(id: string, action: () => T): T { return this.operationScope.run(id, action); }
   private currentOperationId: string | null = null;
 
   constructor(summary: string, projectRoot: string | null, options: TaskGuardOptions = {}) {
@@ -270,7 +272,7 @@ export class TaskGuard {
   ): GuardVerdict {
     const operation = this.ledger.append(record.operationIntent({
       taskIntentId: this.task.id,
-      parentOperationId: this.currentOperationId,
+      parentOperationId: this.operationScope.getStore() ?? this.currentOperationId,
       subsystem: mapped.subsystem,
       operation: mapped.operation,
       actor,
@@ -417,9 +419,15 @@ const rankOfLayer = (layer: Finding['layer']): number => 'FEDCBA'.indexOf(layer)
 // guard is installed on the module the same way `cliEvents` and `recordGuard` already are. Absent
 // guard means absent feature: every code path degrades to exactly the behaviour it had before.
 
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+const taskScope = new AsyncLocalStorage<TaskGuard>();
+export function withTaskGuard<T>(guard: TaskGuard, run: () => T): T {
+  return taskScope.run(guard, run);
+}
 let active: TaskGuard | null = null;
 
 export function installTaskGuard(guard: TaskGuard | null): void { active = guard; }
-export function activeTaskGuard(): TaskGuard | null { return active; }
+export function activeTaskGuard(): TaskGuard | null { return taskScope.getStore() ?? active; }
 
 export { noEffects, dispositionRank, RULE_VERSION };

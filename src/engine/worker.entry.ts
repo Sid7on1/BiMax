@@ -12,8 +12,8 @@ import * as os from 'os';
 import { EventBus } from '../core/event.bus';
 import { buildKeyPool } from './provider';
 import { SubAgentConfig, SUB_RESULT, SUB_ERROR, SUB_EVENT, SUB_READY, SUB_MEMORY, MAX_SUBAGENT_DEPTH, globalSubAgentManager } from '../core/subagent.manager';
-import { teamText } from '../core/subagent.context';
-import { stateDir } from '../utils/state.dir';
+import { connectWorkerApprovals } from '../core/worker.approval';
+import { PEER_CONTEXT_CHARS, teamText } from '../core/subagent.context';
 import { loadConfig } from './config';
 import { PersonaConfigLoader } from './persona.config.loader';
 import { DynamicPersona } from './personas/dynamic.persona';
@@ -50,12 +50,14 @@ import { createMemoryQueryTool } from '../tools/implementations/memory.tool';
 // worker thread would race against the parent's connections and create duplicate sessions.
 import { GraphStore } from '../graph/graph.store';
 import { engineEvents } from './events';
+import { workerReport } from './worker.report';
 import { floorRoot } from '../sandbox/exec.sandbox';
 import { SafetyPolicy } from '../governor/policy.engine';
 import { OutcomeManager, __setOutcomeManager } from '../outcome/outcome.manager';
 import { createOutcomeTool } from '../tools/implementations/outcome.tool';
 import { createTasksTool } from '../tools/implementations/tasks.tool';
 import {
+  runtimeConcurrentSubagentLimit,
   CAPACITY_LEASE_ENV,
   CAPACITY_PATH_ENV,
   CAPACITY_RUN_ENV,
@@ -68,7 +70,7 @@ import {
 // failure so each caller reports it its own way.
 async function runSubAgentCore(
   config: SubAgentConfig,
-  emitEvent: (subtype: 'tool_call' | 'tool_call_result' | 'tool_progress', call: any) => void,
+  emitEvent: (subtype: 'tool_call' | 'tool_call_result' | 'tool_progress' | 'worker_progress' | 'worker_notice', call: any) => void,
   signalReady?: () => void,
   coordination?: { read: () => string; publish: (note: string) => void },
 ): Promise<string> {
@@ -76,7 +78,7 @@ async function runSubAgentCore(
   // lives in bash.tool.ts (kernel sandbox via the thread-local FLOOR_ENV), but the Node-side
   // file tools must be confined too — narrow the governor's workspace boundary to the episode
   // root so Write/Edit/Delete outside the worktree are vetoed in-process.
-  inheritRunBudget(config.runBudget instanceof SharedArrayBuffer ? config.runBudget : workerData?.runBudget);
+  inheritRunBudget(config.runBudget instanceof SharedArrayBuffer ? config.runBudget : workerData?.runBudget, config.workerDeadline);
   inheritTokenRun(config.tokenRunId);
   const episodeFloor = floorRoot();
   if (episodeFloor) SafetyPolicy.allowedWorkspace = episodeFloor;
@@ -91,6 +93,10 @@ async function runSubAgentCore(
   process.env.BIMAX_SUBAGENT_DEPTH = String(depth);
   let capacity: SubAgentCapacityCoordinator | null = null;
   let capacityHeartbeat: ReturnType<typeof setInterval> | null = null;
+  // A nested worker inherits the tighter of the parent's selection and host CPU limit.
+  if (config.workerLimit && Number.isInteger(config.workerLimit)) {
+    process.env.BIMAX_MAX_CONCURRENT_SUBAGENTS = String(Math.min(config.workerLimit, runtimeConcurrentSubagentLimit()));
+  }
   if (config.capacityPath && config.capacityRunId) {
     process.env[CAPACITY_PATH_ENV] = config.capacityPath;
     process.env[CAPACITY_RUN_ENV] = config.capacityRunId;
@@ -105,6 +111,7 @@ async function runSubAgentCore(
     }
   }
 
+  const disconnect = connectWorkerApprovals(config, episodeFloor ? null : parentPort);
   try {
     const pool = buildKeyPool();
     const apiKeyManager = new ApiKeyManager(pool, { preferredKeyId: config.preferredKeyId });
@@ -143,7 +150,14 @@ async function runSubAgentCore(
     });
     workerOutcome.syncSession();
     __setOutcomeManager(workerOutcome);
-    const onReviewChange = () => workerOutcome.onMutation();
+    const onReviewChange = (change: { file?: string; moduleExports?: import('../review/module.exports').ModuleExportChange[] }) => {
+      workerOutcome.onMutation();
+      if (!config.team) return;
+      const exports = change?.moduleExports?.slice(0,3).map(e => ({
+        file:e.file, added:e.added.slice(0,6), removed:e.removed.slice(0,6),
+      }));
+      if (change?.file || exports?.length) emitEvent('worker_notice',JSON.stringify({ changed:change?.file, exports }));
+    };
     const onReviewEvidence = (event: any) => workerOutcome.onBuildEvidence(event);
     engineEvents.on('review_change', onReviewChange);
     engineEvents.on('review_evidence', onReviewEvidence);
@@ -181,15 +195,18 @@ async function runSubAgentCore(
     toolRegistry.register(createGitTool(governor));
     // Shared project memory is a persistence channel out of the episode — floored workers'
     // lessons re-enter only via the dream grader, never directly.
-    if (!episodeFloor) toolRegistry.register(createRememberTool(governor, globalProjectMemory, coordination?.publish));
+    if (!episodeFloor) toolRegistry.register(createRememberTool(governor, globalProjectMemory, coordination?.publish, 'worker'));
     // Same retrieval policy as the parent; this isolate owns a distinct instance. Shared-file
     // writes are coordinated by VectorStore's transaction protocol, not a shared JS mutex.
     // Floored episodes cannot read/write shared memory.
     if (!episodeFloor && apiKeyManager) {
       const { createMemoryRetrieval } = await import('../memory/retrieval.factory');
       const retrieval = createMemoryRetrieval({
-        ...(botRun ? { store: { storePath: botPolicy!.botMemoryFile(botRun) } }
-          : config.projectMemoryRoot ? { store: { storePath: path.join(stateDir('.breakglass', config.projectMemoryRoot), 'memory', 'vectors.json') } } : {}),
+        store: {
+          projectRoot: config.projectMemoryRoot || config.cwd,
+          ...(process.env.BIMAX_WORKER_MEMORY_FILE ? {storePath:process.env.BIMAX_WORKER_MEMORY_FILE} : {}),
+          ...(botRun ? { storePath: botPolicy!.botMemoryFile(botRun) } : {}),
+        },
         resolveChat: () => reserveRetrieval(apiKeyManager),
       });
       globalProjectMemory.useStore(retrieval.store);
@@ -259,13 +276,16 @@ async function runSubAgentCore(
       // Keep recall anchored to the exact task. Using the entire handoff as its query makes
       // wrapper/instruction words drown the subject and can trigger lexical abstention.
       const team = !botRun && !episodeFloor ? config.team : undefined;
-      const sharedRequest = team?.request ? 'Parent user request (scope reference)\n' + JSON.stringify(team.request) : '';
-      return await agent.execute(botRun?.task ?? config.prompt, undefined, { streamToolActivity: true, ...(team && {
-        subAgentTeam: team,
-        projectMemoryRoot: config.projectMemoryRoot,
-        preferredSubAgentKeyId: config.preferredKeyId,
-        peerContext: () => [sharedRequest, coordination?.read()].filter(Boolean).join('\n'),
-      }) });
+      return await workerReport(() => agent.execute(botRun?.task ?? config.prompt, undefined, {
+        streamToolActivity: true,
+        ...(team && {
+          onWorkerProgress: (message: string) => emitEvent('worker_progress', teamText(message, 320)),
+          subAgentTeam: team,
+          projectMemoryRoot: config.projectMemoryRoot,
+          preferredSubAgentKeyId: config.preferredKeyId,
+          peerContext: coordination?.read,
+        }),
+      }));
     } finally {
       engineEvents.off('tool_call', onCall);
       engineEvents.off('tool_call_result', onResult);
@@ -276,6 +296,7 @@ async function runSubAgentCore(
       __setOutcomeManager(null);
     }
   } finally {
+    disconnect();
     if (capacityHeartbeat) clearInterval(capacityHeartbeat);
     if (capacity && config.capacityLeaseId) {
       try { capacity.release(config.capacityLeaseId); } catch { /* TTL reclaims it */ }
@@ -286,7 +307,7 @@ async function runSubAgentCore(
 function subscribeToTeam(config: SubAgentConfig, publish: (note: string) => void) {
   let latest = '';
   const accept = (context: unknown) => {
-    if (typeof context !== 'string' || context.length > 3600) return;
+    if (typeof context !== 'string' || context.length > PEER_CONTEXT_CHARS) return;
     latest = context;
     globalSubAgentManager.updateUpstreamContext(context);
   };

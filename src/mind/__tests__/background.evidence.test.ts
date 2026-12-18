@@ -84,6 +84,15 @@ describe('background evidence identity and completion gates', () => {
     expect(coverageExecutedPaths('.'.repeat(EVIDENCE_OUTPUT_MAX_CHARS) + attest('src/a.ts', 3))).toEqual([]);
   });
 
+  it('a failed suite cannot confirm a claim even with LCOV hits and exit 0', () => {
+    const sensor = beginBackgroundEvidence('pytest', root, origin)!;
+    sensor.append(attest('src/a.ts', 3));
+    sensor.append('\n1 failed, 1 passed in 0.45s\n', 'stderr');
+    sensor.finish('task', 0, true);
+    expect(ep.stats()).toMatchObject({ resolved: 0, open: 1 });
+    expect(ev.byType('evidence_skipped')[0].payload).toMatchObject({ ok: false, reason: 'runner-failed' });
+  });
+
   it('settles a claim on a green run the runner attests executed it, as CORRECT', () => {
     const sensor = beginBackgroundEvidence('tsc src/a.ts', root, origin)!;
     sensor.append(attest('src/a.ts', 3));

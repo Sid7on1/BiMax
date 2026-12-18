@@ -23,6 +23,29 @@ function personaOver(events: ChatEvent[]): TestPersona {
 }
 
 describe('AgentPersona.converse — the lite conversation lane', () => {
+  it('stops on a stalled provider read and never renders a late response', async () => {
+    let release!: () => void;
+    const stall = new Promise<void>(resolve => { release = resolve; });
+    let started!: () => void;
+    const reading = new Promise<void>(resolve => { started = resolve; });
+    const controller = new AbortController();
+    const seen: string[] = [];
+    const llm = { async *chat() {
+      yield { type: 'token', text: 'visible' };
+      started();
+      await stall;
+      yield { type: 'token', text: 'late' };
+    } } as unknown as LlmAdapter;
+    const persona = new TestPersona({ name: 'test', allowedTools: [] } as any, new ToolRegistry(), llm);
+    const run = persona.converse('hi', t => seen.push(t), { signal: controller.signal });
+    await reading;
+    controller.abort();
+    try { await expect(run).rejects.toMatchObject({ name: 'AbortError' }); }
+    finally { release(); }
+    await new Promise(resolve => setImmediate(resolve));
+    expect(seen).toEqual(['visible']);
+  });
+
   it('returns the streamed text on a normal reply', async () => {
     const p = personaOver([{ type: 'token', text: 'Hey ' }, { type: 'token', text: 'there.' }]);
     await expect(p.converse('hi')).resolves.toBe('Hey there.');
@@ -64,4 +87,21 @@ describe('AgentPersona.converse — the lite conversation lane', () => {
     await expect(p.converse('hi')).rejects.toThrow();
     expect((p as any).messages).toHaveLength(0);
   });
+});
+
+test('quick follow-ups avoid replaying tool payloads and retain bounded observations for action status', async () => {
+  const requests: any[][] = [];
+  const llm = { async *chat(messages: any[]) { requests.push(messages); yield { type: 'token', text: 'OK' }; } };
+  const p = new TestPersona({ name: 'test', allowedTools: [] } as any, new ToolRegistry(), llm as any);
+  const large = 'old output '.repeat(18000);
+  p.messages.push({ role: 'user', content: 'Check this' },
+    { role: 'assistant', tool_calls: [{ id: 'a', type: 'function', function: {name: 'BashTool', arguments: '{}'} }] },
+    { role: 'tool', tool_call_id: 'a', commandResult: {exitCode: 1}, content: large },
+    { role: 'assistant', content: 'The check failed.' });
+  await p.converse('thanks');
+  await p.converse('did it pass?', undefined, {actionStatus: true});
+  expect(requests[0].map(m => m.content)).toEqual(['Check this','The check failed.', 'thanks']);
+  expect(JSON.stringify(requests[1])).toContain('exitCode');
+  expect(JSON.stringify(requests[1]).length).toBeLessThan(16000);
+  expect(p.messages[2].content).toEqual(large);
 });

@@ -1,4 +1,7 @@
-import { latestHumanRequest } from '../../context/history';
+import { turnStream } from '../../core/turn.stream';
+import { withRequestDeadline } from '../../utils/request.deadline';
+import { reportEvidence, reportExcerpts } from '../../context/report.evidence';
+import { isHumanRequest, latestHumanRequest, retainRecentHistory } from '../../context/history';
 import { ToolRegistry } from '../../tools/tool.registry';
 import { BuiltTool } from '../../tools/tool.factory';
 import { LlmAdapter } from '../../core/llm.adapter';
@@ -10,7 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { allowsRepairPreloads } from '../../core/focused.repair';
 import { currentRun } from '../../core/run.checkpoint';
 import { AgentLoop, type AgentLoopOptions } from '../../core/agent.loop';
-import { peerContext } from '../../core/subagent.context';
+import { peerContext, teamText } from '../../core/subagent.context';
 import { globalSubAgentBlackboard } from '../../core/subagent.blackboard';
 import { globalProjectMemory } from '../../memory/project.memory';
 import { isSelfCriticEnabled } from '../selfCritic';
@@ -33,6 +36,7 @@ import { journalPreloadBlock } from '../../mind/daily.journal';
 import { getDrivesEngine } from '../../mind/drives.engine';
 import { getEpistemicLedger } from '../../mind/epistemic.ledger';
 import { getEventLedger } from '../../mind/event.ledger';
+import { solutionHint } from '../../mind/solution.receipt';
 import { getExemplarStore } from '../../mind/exemplar.store';
 import { getPolicyArms } from '../../mind/policy.arms';
 import { getHarnessTuner } from '../../mind/harness.tuner';
@@ -42,7 +46,7 @@ import { Logger } from '../../utils/logger';
 type PersonaTurnOptions = Pick<AgentLoopOptions,
   'maxIterations' | 'useLite' | 'signal' | 'sessionId' | 'toolNames' | 'requireTool' | 'verificationContinuation'
   | 'askForCompletionCheck' | 'finishVerifiedRepair' | 'requestProjectRepair' | 'subAgentTeam' | 'peerContext' | 'projectMemoryRoot'
-  | 'preferredSubAgentKeyId' | 'onTextBoundary' | 'streamToolActivity'
+  | 'preferredSubAgentKeyId' | 'onTextBoundary' | 'streamToolActivity' | 'onWorkerProgress'
 > & { planMode?: boolean; images?: string[]; internalTurn?: boolean; humanText?: string };
 
 type PersonaPromptOptions = {
@@ -396,7 +400,7 @@ export abstract class AgentPersona {
     const turnContext = [
       sections.folder,        // the folder's top level, read fresh each turn (folder.glance.ts)
       optional(sections.memory),        // recalled project memory — retrieved per prompt
-      optional(sections.exemplars),     // mind: verified past episodes similar to THIS task (v2 §9.3)
+      optional(sections.exemplars),     // historical examples for this task
       optional(sections.selfKnowledge), // mind: learned failure rates → routing rules
       optional(sections.habits),        // mind: compiled procedural memory
       sections.userModel,     // mind: learned user preferences (theory of mind)
@@ -505,17 +509,20 @@ export abstract class AgentPersona {
     // Self-writing project memory: pull in any learned conventions/decisions relevant
     // to this prompt and inject them into the system prompt for this turn.
     let memory = '';
-    if (!compactRepair) {
-      try { memory = await globalProjectMemory.recallBlock(prompt); } catch { /* memory is best-effort */ }
+    if (!compactRepair && cfg.memoryAutoRecall !== false) {
+      try {
+        memory = await withRequestDeadline(30_000, options?.signal, () => new Error('Project recall timed out.'),
+          () => globalProjectMemory.recallBlock(options?.humanText ?? prompt));
+      } catch { options?.signal?.throwIfAborted(); }
     }
 
-    // Experience retrieval (v2 §9.3): the few most similar past episodes that VERIFIED —
-    // dream self-play fixes, regenerations, replayed wins — injected as evidence for this
-    // task. Every injection is a ledger event so the feature's effect stays measurable
-    // (which turns showed exemplars is exactly what off-policy evaluation needs).
+    // Historical context never supplies a verification receipt for this turn.
     let exemplars = '';
     try {
-      if (!compactRepair) exemplars = getExemplarStore().getPromptBlock(prompt);
+      if (!compactRepair && cfg.memoryAutoRecall !== false) {
+        const hint = await solutionHint(this.cwd, options?.humanText ?? prompt, options?.signal);
+        exemplars = hint || getExemplarStore().getPromptBlock(prompt);
+      }
       if (exemplars && !getPolicyArms().decide('exemplars').show) exemplars = ''; // §4.4 holdout/shadow
       if (exemplars) getEventLedger().append('exemplar_injected', { task: prompt.slice(0, 200), block: exemplars.slice(0, 600) });
     } catch { /* best-effort */ }
@@ -570,7 +577,7 @@ export abstract class AgentPersona {
       'For substantial work, send a brief user-facing update in the same response as your first tool calls. ' +
       'During work, share meaningful findings, completed actions, blockers, or a change of approach alongside the next set of calls. ' +
       'If issuing a tool-only response, include ReportProgress alongside the actual tools for these updates. This sends public text without exposing private reasoning. ' +
-      'This progress is the exception to the earlier instruction against prefaces. Group related actions and omit routine narration. ' +
+      'This progress is the exception to the earlier instruction against prefaces. Report what the evidence changes or what remains uncertain. Avoid listing files or narrating routine calls. ' +
       'Base claims on actual results, keep internal reasoning private, and do not claim a check passed before it ran. ' +
       'When finished, give a concise final answer covering the outcome, verification, and remaining issues without repeating the progress updates.' : systemPrompt;
     AgentPersona.injectTurnContext(this.messages, parts?.turnContext ?? '');
@@ -580,18 +587,21 @@ export abstract class AgentPersona {
     const maxMinutes = Number(minutesEnv ? minutesEnv : cfg.taskMaxMinutes) || 0;
     let requestedRepair = false;
     const team = options?.subAgentTeam ?? { id: randomUUID(), request: prompt };
+    const parentRequest = options?.subAgentTeam?.request
+      ? 'Parent user request (scope reference)\n' + teamText(team.request, 2200) : '';
     const passOpts = {
       focusedRepair,
       subAgentTeam: team,
       projectMemoryRoot: options?.projectMemoryRoot ?? this.cwd,
       preferredSubAgentKeyId: options?.preferredSubAgentKeyId,
       peerContext: () => [
-        options?.peerContext?.(),
-        peerContext(globalSubAgentBlackboard.all(), team.id, ''),
-      ].filter(Boolean).join('\n').slice(0, 6000),
+        parentRequest,
+        peerContext(globalSubAgentBlackboard.all(), team.id, '', options?.peerContext?.()),
+      ].filter(Boolean).join('\n'),
       skipRepoMap: focusedRepair || compactRepair,
       maxIterations,
       contextMode,
+      contextDepth: cfg.contextDepth,
       useLite: options?.useLite,
       signal: options?.signal,
       sessionId: options?.sessionId,
@@ -605,6 +615,7 @@ export abstract class AgentPersona {
       askForCompletionCheck: options?.askForCompletionCheck,
       onTextBoundary: options?.onTextBoundary,
       streamToolActivity: options?.streamToolActivity,
+      onWorkerProgress: options?.onWorkerProgress,
       finishVerifiedRepair: (focusedRepair || run?.approvedCompactRepair) && !extraReview
         ? options?.finishVerifiedRepair : undefined,
       ...(maxMinutes > 0 ? { maxMinutes } : {}),
@@ -617,7 +628,8 @@ export abstract class AgentPersona {
     // interrupted (don't spend a model call reviewing work the user just cancelled).
     if (!options?.toolNames && !options?.signal?.aborted && isSelfCriticEnabled() && !options?.planMode && executionLog.trim().length > 40) {
       try {
-        let review = await this.critique(prompt, executionLog);
+        let review = await this.critique(prompt, executionLog, options?.signal);
+        options?.signal?.throwIfAborted();
         // Assertion extraction rides the critic pass (v2 §3.5.2 — the lite model is
         // already reading this turn; one PREF line costs zero extra API calls). The
         // regex opener path catches "don't …"; this catches every other phrasing.
@@ -645,7 +657,8 @@ export abstract class AgentPersona {
     // Only fires when enabled, the turn touched real code, and is NOT in plan mode.
     if (!options?.toolNames && !options?.signal?.aborted && isAdversarialVerifyEnabled() && !options?.planMode && looksLikeCodeWork(executionLog)) {
       try {
-        const findings = await runAdversarialVerifier(prompt, executionLog, this.llmAdapter);
+        const findings = await runAdversarialVerifier(prompt, executionLog, this.llmAdapter, options?.signal);
+        options?.signal?.throwIfAborted();
         if (findings) {
           if (options?.onTextBoundary) options.onTextBoundary('discard');
           else onToken?.(`\n\n_Red-team review found potential issues; addressing…_\n`);
@@ -686,7 +699,14 @@ export abstract class AgentPersona {
   ): Promise<string> {
     this.messages.push({ role: 'user', origin: 'human', humanText: prompt, content: prompt });
     const HISTORY = parseInt(process.env.BIMAX_CONVO_HISTORY || '20', 10);
-    const window = this.messages.slice(-HISTORY);
+    // A raw suffix can begin halfway through a tool exchange, or send a
+    // whole audit for a quick reply. Keep conversation and recorded checks
+    // distinct. Never modify the history used by the next coding turn.
+    const count = Number.isSafeInteger(HISTORY) && HISTORY > 0 ? HISTORY : 20;
+    const window = options?.actionStatus
+      ? reportEvidence(reportExcerpts(retainRecentHistory(this.messages, count), prompt, true))
+      : this.messages.filter(m => isHumanRequest(m) ||
+          (m.role === 'assistant' && !m.tool_calls?.length)).slice(-count);
     let out = '';
     // A RECOVERABLE error still ends this stream — chat() yields it and returns. Ignoring it used to
     // leave `out` empty and return normally, so the caller saw "the model had nothing to say" and
@@ -697,12 +717,12 @@ export abstract class AgentPersona {
     try {
       const system = options?.actionStatus ? AgentPersona.ACTION_STATUS_SYSTEM
         : options?.inlineCode ? AgentPersona.INLINE_CODE_SYSTEM : AgentPersona.CONVERSATION_SYSTEM;
-      for await (const ev of this.llmAdapter.chat(window, {
+      for await (const ev of turnStream(this.llmAdapter.chat(window, {
         system,
         lite: options?.useLite,
         signal: options?.signal,
         // No tools: the model can only answer, never act — that IS the lane's contract.
-      })) {
+      }), options?.signal)) {
         if (ev.type === 'token' && ev.text) { out += ev.text; if (onToken) onToken(ev.text); }
         else if (ev.type === 'error' && (!ev.recoverable || ev.stallPhase)) throw new Error(ev.message);
         else if (ev.type === 'error') softError = ev.message;
@@ -758,7 +778,7 @@ export abstract class AgentPersona {
   }
 
   /** One-shot self-review. Returns "DONE" (no issues) or a bulleted defect list. */
-  private async critique(originalPrompt: string, work: string): Promise<string> {
+  private async critique(originalPrompt: string, work: string, signal?: AbortSignal): Promise<string> {
     const system = `You are a meticulous senior reviewer checking another agent's work before it is shown to the user. Judge ONLY against the user's request and basic correctness.
 - If the work fully and correctly satisfies the request, reply with exactly: DONE
 - Otherwise, list the concrete defects or missing pieces as a short bulleted list (no preamble). Be specific and actionable. Do not invent requirements the user did not ask for.
@@ -766,7 +786,7 @@ export abstract class AgentPersona {
     return this.llmAdapter.chatCompletion(
       [{ role: 'user', content: `User's request:\n${originalPrompt}\n\nThe agent's work/response:\n${work}` }],
       system,
-      { lite: true } // self-review is cheap aux work
+      { lite: true, signal } // self-review is cheap aux work
     );
   }
 }

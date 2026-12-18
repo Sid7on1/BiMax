@@ -29,8 +29,9 @@ const QUEUE_STATUS: Record<Waiting, string> = {
   turn: 'Waiting for the current reply to finish.',
 };
 
-export function RunTimeline({ threadId, needsInput, onReview, onEvidence, compact = false }: {
+export function RunTimeline({ threadId, answeredTurn, needsInput, onReview, onEvidence, compact = false }: {
   threadId: string;
+  answeredTurn?: string;
   needsInput: boolean;
   onReview: () => void;
   onEvidence: (threadId: string, command: string | undefined, recordedCheck: boolean, interrupted: boolean) => void;
@@ -140,6 +141,7 @@ export function RunTimeline({ threadId, needsInput, onReview, onEvidence, compac
   const changed = new Set(run?.steps.filter(step => step.kind === 'edit' && step.state === 'finished').map(step => step.label)).size;
   const staleLabel = run?.verificationUnknown ? 'Unconfirmed' : 'Out of date';
   const title = needsInput ? 'Waiting for you' : run?.status === 'recovering' ? STATUS.recovering
+    : run?.status === 'failed' && answeredTurn === run.id ? 'Answer delivered · Work incomplete'
     : run?.status === 'needs-review' && run.verificationStale ? `Saved check · ${staleLabel}`
     : current?.verifying ? 'Running verification' : current ? ACTIVE_STEP[current.kind] : run ? STATUS[run.status] : undefined;
   const resume = run?.canResume && !needsInput && (

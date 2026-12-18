@@ -133,15 +133,17 @@ describe('hybrid retrieval', () => {
     expect(raw[0].chunks[0].space).toBe('model-a@2');
 
     // Reopen under a different model: the stale vector must not be used.
-    const second = new VectorStore(fakeBackend(ANGLES, 'model-b@2'));
-    await second.semanticSearch('anything', 3, 0);
-    const reread = JSON.parse(fs.readFileSync(path.join(tmp, '.breakglass/memory/vectors.json'), 'utf8'));
-    expect(reread[0].chunks[0].space === 'model-a@2' && reread[0].chunks[0].embedding).toBeTruthy();
-
-    // …and a backfill under the new model re-embeds it into the new space.
-    const result = await second.backfillEmbeddings();
-    expect(result.embedded).toBe(1);
+    const calls: string[][] = [];
+    const second = new VectorStore({ id: 'model-b@2', dimensions: 2, async embed(texts, role) {
+      if (role === 'passage') calls.push(texts);
+      // The old vector points at the query. Its replacement points away.
+      return texts.map(() => role === 'query' ? [1, 0] : [-1, 0]);
+    } });
+    expect(await second.semanticSearch('anything', 3, 0, { mode: 'dense' })).toEqual([]);
+    expect(calls).toEqual([[CI_RED]]);
+    expect((await second.backfillEmbeddings()).embedded).toBe(0);
     const after = JSON.parse(fs.readFileSync(path.join(tmp, '.breakglass/memory/vectors.json'), 'utf8'));
+    expect(after[0].chunks[0].embedding).toEqual([-1, 0]);
     expect(after[0].chunks[0].space).toBe('model-b@2');
   });
 
@@ -180,4 +182,42 @@ describe('hybrid retrieval', () => {
     await store.storeDocument('ci', CI_RED, []);
     expect(await store.semanticSearch('   ', 3, 0)).toEqual([]);
   });
+});
+
+test('recovery respects memory filters, lexical-only mode and concurrent searches', async () => {
+  const saved: string[] = [];
+  const first = new VectorStore();
+  await first.storeDocument('a', 'Emergency parachute', ['private']);
+  await first.storeDocument('b', 'Release reversal procedure', ['visible']);
+  const store = new VectorStore({ id: 'test@2', dimensions: 2,
+    async embed(texts, role) {
+      if (role === 'passage') saved.push(...texts);
+      return texts.map(() => [1, 0]);
+    },
+  });
+  await store.semanticSearch('parachute', 1, 0, { mode: 'lexical' });
+  expect(saved).toEqual([]);
+  const search = () => store.semanticSearch('rollback', 1, 0, { tags: ['visible'] });
+  for (const hits of await Promise.all([search(), search()])) expect(hits.map(h => h.id)).toEqual(['b']);
+  expect(store.lastSearchMode().dense).toBe(true);
+  expect(saved).toEqual(['Release reversal procedure']);
+  expect(store.stats().pending).toBe(1);
+});
+
+test('failed repair keeps lexical results, cools down and skips legacy code chunks', async () => {
+  const first = new VectorStore();
+  await first.storeDocument('source', 'Excluded code', ['code']);
+  await first.storeDocument('note', 'For emergencies use the parachute', []);
+  const attempts: string[][] = [];
+  const store = new VectorStore({ id: 'test@2', dimensions: 2,
+    async embed(texts, role) {
+      if (role === 'query') return [[1, 0]];
+      attempts.push(texts);
+      return null;
+    },
+  });
+  for (let i = 0; i < 3; i++) {
+    expect((await store.semanticSearch('parachute', 1, 0))[0].id).toBe('note');
+  }
+  expect(attempts).toEqual([['For emergencies use the parachute']]);
 });

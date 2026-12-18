@@ -11,6 +11,7 @@
 // guard attaches an evidence gap to it. A finding built on a static reading says so, and no
 // verification built on one can ever report `satisfied: true`.
 
+import { isApprovalReadOnlyShellCommand } from '../tools/shell.readonly';
 import * as path from 'path';
 import { DeclaredEffects, Subsystem, noEffects } from './schema';
 
@@ -32,7 +33,7 @@ const READ_ONLY_TOOLS = new Set([
   'LspQueryTool', 'RelatedTestsTool', 'ToolSearchTool', 'SkillTool', 'TodoWriteTool', 'AskUserTool',
 ]);
 
-const WRITE_TOOLS = new Set(['WriteFileTool', 'EditFileTool', 'SymbolEditTool', 'NotebookEditTool']);
+import { writesFile, isNotebookRead } from '../tools/edit.capabilities';
 
 const resolve = (candidate: unknown, cwd: string): string | null => {
   if (typeof candidate !== 'string' || !candidate.trim()) return null;
@@ -85,9 +86,6 @@ export function processTokens(command: string): string[] {
 const INSTALL_PATTERN =
   /\b(npm|pnpm|yarn|bun)\s+(i|in|install|add|ci)\b|\bpip3?\s+install\b|\bbrew\s+(install|upgrade)\b|\bcargo\s+(install|add)\b|\bgem\s+install\b|\bgo\s+install\b/;
 
-/** Commands that only inspect. Kept small and literal — a guess here would be a false silence. */
-const READ_ONLY_COMMAND = /^\s*(cat|less|head|tail|ls|pwd|echo|grep|rg|find|which|type|file|stat|wc|diff|git\s+(status|log|diff|show|branch))\b/;
-
 /**
  * Path- and URL-shaped values in an MCP call's arguments.
  *
@@ -133,18 +131,18 @@ export function mapToolCall(toolName: string, args: Record<string, unknown>, cwd
         hosts: hostTokens(command),
         processes: processTokens(command),
         installsDependencies: INSTALL_PATTERN.test(command),
-        readOnly: READ_ONLY_COMMAND.test(command) && !INSTALL_PATTERN.test(command),
+        readOnly: isApprovalReadOnlyShellCommand(command) && !INSTALL_PATTERN.test(command),
       }),
       staticReading: 'the effects of this shell command were read from its text, not observed',
     };
   }
 
-  if (WRITE_TOOLS.has(toolName)) {
+  if (toolName !== 'MultiEditTool' && (writesFile(toolName, args) || isNotebookRead(toolName, args))) {
     const target = resolve(args.path ?? args.file_path ?? args.target, cwd);
     return {
       subsystem: 'engine-tool',
       operation: `${toolName}(${target ?? 'unknown'})`,
-      effects: noEffects({ writes: target ? [target] : [] }),
+      effects: isNotebookRead(toolName, args) ? noEffects({ reads: target ? [target] : [], readOnly: true }) : noEffects({ writes: target ? [target] : [] }),
       staticReading: target ? null : 'the tool call named no resolvable target path',
     };
   }

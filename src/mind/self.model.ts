@@ -20,11 +20,10 @@ import { betaTailProb, betaMean } from './stats';
  */
 let _cachedRoot: string | null = null;
 export function mindSingletonRoot(): string {
-  if (process.env.JEST_WORKER_ID) {
-    return fs.mkdtempSync(path.join(os.tmpdir(), 'bimax-mind-singleton-'));
-  }
   if (_cachedRoot) return _cachedRoot;
-  _cachedRoot = findProjectRoot(process.cwd());
+  _cachedRoot = process.env.JEST_WORKER_ID
+    ? fs.mkdtempSync(path.join(process.env.BIMAX_JEST_ROOT ?? os.tmpdir(), 'bimax-mind-singleton-'))
+    : findProjectRoot(process.cwd());
   return _cachedRoot;
 }
 

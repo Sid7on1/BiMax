@@ -1,5 +1,6 @@
 import path from 'node:path';
-import * as ts from 'typescript';
+import type * as ts from 'typescript';
+import { loadCompiler } from '../utils/compiler';
 import { fenceUntrusted } from '../mind/taint';
 import { fileStateCache, hashFileText } from '../memory/file-state-cache';
 import type { EditEvidence } from '../tools/edit.evidence';
@@ -13,6 +14,7 @@ interface Facts { calls: Usage[]; definitions: Definition[]; labels: string[] }
 // Parse only complete JSX snapshots the model actually saw. No module resolution,
 // filesystem lookups or new edit evidence. Retain summaries, never syntax trees.
 function summarize({ file, text }: EditEvidence): Facts {
+  const ts = loadCompiler();
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
   const imports = new Map<string, { specifier: string; symbol: string }>();
   const calls: Usage[] = [];
@@ -83,6 +85,7 @@ function summarize({ file, text }: EditEvidence): Facts {
 }
 
 function optionalProps(file: string, text: string, impl: Definition, omitted: string[]): string[] {
+  const ts = loadCompiler();
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
   const props: string[] = [];
   for (const stmt of source.statements) {

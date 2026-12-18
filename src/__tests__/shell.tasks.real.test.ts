@@ -6,7 +6,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { startShellTask } from '../core/shell.tasks';
 import { __resetTaskRegistryForTests, TaskRegistry } from '../core/task.registry';
-import { __resetExecutionLedgerForTests } from '../core/execution.ledger';
+import { getExecutionLedger, __resetExecutionLedgerForTests } from '../core/execution.ledger';
 import { createTasksTool } from '../tools/implementations/tasks.tool';
 
 const quote = (s: string) => "'" + s.replace(/'/g, "'\\''") + "'";
@@ -25,6 +25,21 @@ describe('real background shell end states', () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bimax-shell-real-'));
     __resetExecutionLedgerForTests(dir); registry = __resetTaskRegistryForTests(); pids = [];
   });
+  test('failed shell diagnostics survive restart with bounded, redacted output', async () => {
+    const secret = 'sk-' + 'z'.repeat(45);
+    const { task } = startShellTask("echo unneeded; echo 'TypeError EPERM " + secret + "' >&2; seq 120 >&2; exit 1", { cwd: dir });
+    await until(() => registry.live().length === 0);
+    expect(registry.displayOutput(task.id)).toContain('TypeError EPERM');
+    expect(registry.displayOutput(task.id)).not.toContain(secret);
+    __resetTaskRegistryForTests();
+    const output = getExecutionLedger().reconstruct().find(t => t.taskId === task.id)?.failureOutput;
+    expect(output).toContain('EPERM');
+    expect(output).not.toContain(secret);
+    expect(output).not.toContain('unneeded');
+    const tasks = createTasksTool({ approveTaskExecution: async () => {} } as unknown as IGovernor);
+    expect(await tasks.execute({ action: 'get', taskId: task.id })).toContain(output);
+    expect(await tasks.execute({ action: 'get', taskId: task.id + 'x' })).not.toContain(output);
+  });
   afterEach(async () => {
     for (const task of registry.live()) registry.cancel(task.id);
     for (const pid of pids) { try { process.kill(-pid, 'SIGKILL'); } catch { /* already dead */ } }
@@ -36,6 +51,21 @@ describe('real background shell end states', () => {
     fs.writeFileSync(file, body);
     return startShellTask(`exec ${quote(process.execPath)} ${quote(file)}`, { cwd: dir }).task;
   }
+  it('stop only cancels the parent turn’s own background checks', async () => {
+    const stop = new AbortController();
+    const other = startShellTask('sleep 30', { cwd: dir }).task;
+    const owned = startShellTask('sleep 30', { cwd: dir, signal: stop.signal }).task;
+    stop.abort();
+    await until(() => registry.get(owned.id)?.state === 'cancelled');
+    expect(registry.get(other.id)?.state).toBe('running');
+  });
+
+  it('keeps a background runner failure separate from a successful wrapper exit', async () => {
+    fs.writeFileSync(path.join(dir, 'verify.cjs'), "console.error('1 failed, 2 passed in 0.42s');");
+    const { task } = startShellTask('node verify.cjs', { cwd: dir });
+    await until(() => registry.live().length === 0);
+    expect(registry.get(task.id)).toMatchObject({ exitCode: 0, state: 'failed-resumable' });
+  });
   it.each([false, true])('tracks the actual background check despite a successful log wrapper (changed: %s)', async changed => {
     const env = process.env;
     const evidence = jest.fn();

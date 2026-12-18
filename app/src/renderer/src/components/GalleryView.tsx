@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, MessageSquare, Search, Trash2 } from 'lucide-react';
-import type { ThreadBinUndo, ThreadSummary } from '../../../shared/threads';
+import type { ProjectHistory, ThreadBinUndo, ThreadSummary } from '../../../shared/threads';
 import type { SessionMetaRecord } from '../global';
 import { hasProjectDraft, projectChatTitle } from '../project.chats';
 import { Button } from './ui/button';
@@ -18,11 +18,12 @@ function legacyTitle(session: SessionMetaRecord): string {
 }
 
 export function GalleryView({
-  project, chats, undoBin, onOpenChat, onResume, onBack,
+  project, chats, undoBin, archiveCount, onOpenChat, onResume, onBack,
 }: {
   project: string;
   chats: ThreadSummary[];
   undoBin?: ThreadBinUndo;
+  archiveCount?: number;
   onOpenChat: (id: string) => Promise<void>;
   onResume: (id: string) => void;
   onBack: () => void;
@@ -31,7 +32,7 @@ export function GalleryView({
   const [artifactOwners, setArtifactOwners] = useState<ReadonlySet<string> | null>();
   const [search, setSearch] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
-  const [removal, setRemoval] = useState<{ id: string; title: string; legacy: boolean; sessionId?: string } | null>(null);
+  const [removal, setRemoval] = useState<{ id: string; title: string; legacy: boolean; archived?: boolean; sessionId?: string } | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const [removed, setRemoved] = useState<typeof removal>(null);
@@ -41,11 +42,12 @@ export function GalleryView({
     setPending(true);
     setError('');
     try {
-      const result = await window.bimax.threads.binProjectChat(project, removal.id, removal.legacy);
+      const result = await window.bimax.threads.binProjectChat(project, removal.id, removal.legacy, removal.archived);
       if (!result.ok) throw new Error(result.error || 'Could not move the chat to the Bin.');
       const session = removal.legacy ? removal.id : removal.sessionId;
       if (session) setLegacySessions(rows => rows?.filter(row => row.id !== session) ?? rows);
       setRemoved(removal);
+      setRefresh(n => n + 1);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Could not move the chat to the Bin.');
     } finally {
@@ -62,6 +64,7 @@ export function GalleryView({
       const result = await window.bimax.threads.undoBin(undoBin.id);
       if (!result.ok) throw new Error(result.error || 'Could not restore the chat.');
       setRemoved(null);
+      setRefresh(n => n + 1);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Could not restore the chat.');
     } finally { setPending(false); }
@@ -79,12 +82,42 @@ export function GalleryView({
   }, [project]);
 
   const q = search.trim().toLocaleLowerCase();
+  const [result, setResult] = useState<{ key: string; value: ProjectHistory | null }>();
+  const [refresh, setRefresh] = useState(0);
+  const key = JSON.stringify([project, q, archiveCount, refresh, chats.map(c => [c.id, c.lastMessageAt, c.title, c.status])]);
+  useEffect(() => {
+    let live = true;
+    const timer = setTimeout(() => {
+      void window.bimax.threads.projectHistory(project, q).then(value => {
+        if (live) setResult({ key, value });
+      }, () => { if (live) setResult({ key, value: null }); });
+    }, q ? 150 : 0);
+    return () => { live = false; clearTimeout(timer); };
+  }, [key, project, q]);
+  const history = result?.key === key ? result.value : undefined;
+  const ids = new Set(history?.current);
+  const archived = history?.archived.filter(item => !chats.some(chat => chat.id === item.id)) ?? [];
+  async function restore(id: string) {
+    if (pending) return;
+    setPending(true);
+    setError('');
+    try {
+      const restored = await window.bimax.threads.unarchive(id, project);
+      if (!restored?.ok) throw new Error(restored?.error || 'Could not restore the chat.');
+      setRefresh(n => n + 1);
+      await onOpenChat(id);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Could not restore the chat.');
+    } finally { setPending(false); }
+  }
+
   const matches = (text: string): boolean => text.toLocaleLowerCase().includes(q);
   const projectName = project.split('/').filter(Boolean).at(-1);
-  const visibleChats = chats.filter(chat => matches(projectChatTitle(chat))
-    && (!chat.empty || hasProjectDraft(chat) || artifactOwners === null || artifactOwners?.has(chat.id)));
-  const linked = new Set(chats.map(chat => chat.sessionId));
-  const olderChats = (legacySessions ?? []).filter(session => session.id && !linked.has(session.id) && (legacyTitle(session) || session.messageCount > 0));
+  const visibleChats = chats.filter(chat => (matches(projectChatTitle(chat)) || ids.has(chat.id))
+    && (!chat.empty || hasProjectDraft(chat) || artifactOwners === null || artifactOwners?.has(chat.id)))
+    .sort((a, b) => (b.lastMessageAt ?? b.updatedAt) - (a.lastMessageAt ?? a.updatedAt));
+  const linked = new Set([...chats.map(chat => chat.sessionId), ...(history?.linked ?? [])]);
+  const olderChats = (history ? legacySessions ?? [] : []).filter(session => session.id && !linked.has(session.id) && (legacyTitle(session) || session.messageCount > 0));
   const visibleOlder = olderChats.filter(session => matches(legacyTitle(session) || 'Chat without a title') || matches(chatDate(Date.parse(session.startedAt))));
 
   return (
@@ -100,7 +133,7 @@ export function GalleryView({
         <label className="mt-5 flex items-center gap-2 rounded-lg border border-line bg-raise px-3 py-2.5">
           <Search size={15} className="shrink-0 text-faint" aria-hidden />
           <input ref={searchRef} autoFocus value={search} onChange={event => setSearch(event.target.value)} aria-label="Search chats"
-            placeholder="Search chat titles" className="min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-faint" />
+            maxLength={200} placeholder="Search titles and messages" className="min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-faint" />
         </label>
 
         {error && <p role="alert" className="mt-3 text-sm text-rust">{error}</p>}
@@ -112,10 +145,24 @@ export function GalleryView({
 
         {visibleChats.length > 0 && <ul className="mt-4 divide-y divide-line/65 overflow-hidden rounded-lg border border-line">
           {visibleChats.map(chat => <li key={chat.id}>
-            <ChatRow title={projectChatTitle(chat)} time={chat.updatedAt} onOpen={() => void onOpenChat(chat.id)}
+            <ChatRow title={projectChatTitle(chat)} time={chat.lastMessageAt || chat.updatedAt} onOpen={() => void onOpenChat(chat.id)}
               onDelete={() => setRemoval({ id: chat.id, title: projectChatTitle(chat), legacy: false, sessionId: chat.sessionId })} />
           </li>)}
         </ul>}
+
+        {history === undefined && <p role="status" className="mt-4 text-sm text-dim">Searching saved chats…</p>}
+        {history === null && <p role="alert" className="mt-4 text-sm text-rust">Could not search saved chats. <button onClick={() => setRefresh(n => n + 1)}>Retry</button></p>}
+        {!!history?.skipped && <p role="status" className="mt-4 text-sm text-dim">Some archived chats could not be read.</p>}
+        {archived.length > 0 && <section aria-labelledby="archive-heading" className="mt-6">
+          <h2 id="archive-heading" className="mb-2 text-sm font-semibold text-ink">Archived chats</h2>
+          <ul className="divide-y divide-line/65 overflow-hidden rounded-lg border border-line">
+            {archived.map(chat => <li key={chat.id}>
+              <ChatRow title={projectChatTitle(chat)} time={chat.lastMessageAt || chat.updatedAt} detail="Restore and open"
+                disabled={pending} onOpen={() => void restore(chat.id)}
+                onDelete={() => setRemoval({ id: chat.id, title: projectChatTitle(chat), legacy: false, archived: true, sessionId: chat.sessionId })} />
+            </li>)}
+          </ul>
+        </section>}
 
         {visibleOlder.length > 0 && <section aria-labelledby="older-chats-heading" className="mt-6">
           <h2 id="older-chats-heading" className="mb-2 text-sm font-semibold text-ink">Older sessions</h2>
@@ -131,7 +178,7 @@ export function GalleryView({
 
         {legacySessions === undefined && <p role="status" className="mt-4 text-sm text-dim">Loading older sessions…</p>}
         {legacySessions === null && <p role="status" className="mt-4 text-sm text-dim">Could not load older sessions.</p>}
-        {legacySessions && !visibleChats.length && !visibleOlder.length && <p className="mt-4 text-sm text-dim">
+        {history && !archived.length && legacySessions && !visibleChats.length && !visibleOlder.length && <p className="mt-4 text-sm text-dim">
           {q ? 'No chats match this search.' : 'No saved chats in this project yet.'}
         </p>}
       </div>
@@ -152,17 +199,18 @@ export function GalleryView({
   );
 }
 
-function ChatRow({ title, time, detail, onOpen, onExport, onDelete }: {
+function ChatRow({ title, time, detail, disabled, onOpen, onExport, onDelete }: {
   title: string;
   time: number;
   detail?: string;
+  disabled?: boolean;
   onOpen: () => void;
   onExport?: () => void;
   onDelete: () => void;
 }): React.ReactElement {
   const date = chatDate(time);
   return <div className="group flex min-w-0 items-center gap-1 px-1.5 hover:bg-hover/55">
-    <button type="button" onClick={onOpen}
+    <button type="button" disabled={disabled} onClick={onOpen}
     onContextMenu={onExport ? event => { event.preventDefault(); onExport(); } : undefined}
     className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 px-1.5 py-2.5 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ember">
     <MessageSquare size={15} aria-hidden className="shrink-0 text-faint" />
@@ -171,7 +219,7 @@ function ChatRow({ title, time, detail, onOpen, onExport, onDelete }: {
       {(date || detail) && <span className="block text-[11px] tabular-nums text-dim">{[date, detail].filter(Boolean).join(' · ')}</span>}
     </span>
     </button>
-    <button type="button" aria-label={`Delete ${title}`} title="Delete chat" onClick={onDelete}
+    <button type="button" disabled={disabled} aria-label={`Delete ${title}`} title="Delete chat" onClick={onDelete}
       className="workbench-tool mr-1 shrink-0 text-faint hover:text-rust focus-visible:outline-2 focus-visible:outline-ember">
       <Trash2 size={14} aria-hidden />
     </button>

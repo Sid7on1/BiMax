@@ -1,0 +1,600 @@
+{
+  "date": "2026-12-18",
+  "scope": "Local Mac signatures and disposable profiles. Frozen signed read, memory, load and repair controls are from phase-final-2026-12-18.json with the identical baseline engine. Source comparisons, signed behavioral checks and live MiniMax ran again on both sides. Repair edits and loopback replies were scripted.",
+  "builds": {
+    "frozen": {
+      "cdhash": "7b4702337cb6f38fbc2b5298192e58b33043bcd1",
+      "engineSha256": "e2d0d0c45f9e94496fb13d445c1f31506935e049a665de15c1ce038515e04993",
+      "appAsarSha256": "e82e22e772b2286fae39adfbbe0510601359f529e0386de66ac5720193770f9d"
+    },
+    "prior": {
+      "cdhash": "cd7703bb77ee36108321429304954aef3a62e01d",
+      "engineSha256": "5de3cec94abbfaee808b3a9d0be58420eb7d7e653003a61a67a88d117de1d128",
+      "appAsarSha256": "6d0425da796b45ef7389a1d4c2d10578a2a2bf02d559197bc3eeea24a5d03ed2"
+    },
+    "final": {
+      "cdhash": "502194ebcc7f30a17e484e2beadc0eac097b55a8",
+      "engineSha256": "9cf20a62aa692427dcd1250b0790dffdeddc1e96ad4875c13b074c868de4f58a",
+      "appAsarSha256": "6d0425da796b45ef7389a1d4c2d10578a2a2bf02d559197bc3eeea24a5d03ed2"
+    }
+  },
+  "source": {
+    "node": "v24.15.0",
+    "taskHash": "b1456f1edccf2bf5e70d4e4d20a50634746e33650039e62970773da6f9b165ca",
+    "controls": {
+      "paired-history.cjs": "a15e400ad31f2cbd5608b92e143d67de367fb04d14ac5a3ce2edcaaea295eed6",
+      "retrieval.cjs": "4d8df759aba3f9c6700000382f06c97b4a7e007f2c4151b0c29b7a55fd69a3f6",
+      "compare.cjs": "0fabbf67d7b24304fb8883716aaeb73d4364dd396064cf2bb4c63e022ff56ba2",
+      "../autonomy/package-repairs.cjs": "048c32b3c8a133c934c44671dd23eace3ca7b8501c6faf885f59e1d63c631087",
+      "../autonomy/run.ts": "9e6785cdf8d5484c81ec96ab51ecbfee5deb529c67ab8759458b81776752e606"
+    },
+    "history": {
+      "fixtureHash": "490ff40dd632da0111e0e65d490044240818cf8b3029dc0290337b07660acce7",
+      "controlPairs": 30,
+      "pairs": 30,
+      "timingVerdict": "no-change",
+      "jointPeakKiB": 279824,
+      "providerUsageCount": 0,
+      "cacheReadTokens": null,
+      "uncachedTokens": null,
+      "baseline": {
+        "accepted": 30,
+        "requests": 60,
+        "estimatedInput": 428517,
+        "bytes": 1339146,
+        "prefixBytes": 667878,
+        "secondRequestSuffixBytes": 3330,
+        "payloadMedianMs": 1.26,
+        "firstTextMedianMs": 11.13,
+        "pairP50Ms": 23.11,
+        "pairP95Ms": 42.93,
+        "peakRssDeltaBytes": 2719744
+      },
+      "candidate": {
+        "accepted": 30,
+        "requests": 60,
+        "estimatedInput": 314175,
+        "bytes": 1004442,
+        "prefixBytes": 500526,
+        "secondRequestSuffixBytes": 3330,
+        "payloadMedianMs": 1.34,
+        "firstTextMedianMs": 11.28,
+        "pairP50Ms": 22.91,
+        "pairP95Ms": 31.71,
+        "peakRssDeltaBytes": 12025856
+      },
+      "byGroup": [
+        {
+          "group": "unique",
+          "pairs": 10,
+          "before": 140148,
+          "after": 140148
+        },
+        {
+          "group": "occasional",
+          "pairs": 10,
+          "before": 141296,
+          "after": 114070
+        },
+        {
+          "group": "frequent",
+          "pairs": 10,
+          "before": 147073,
+          "after": 59957
+        }
+      ]
+    },
+    "builds": {
+      "base": {
+        "sourceHash": "fc271a106a7fd20ae63ba30a4c911371b1e34611462e7186a73453100adf3347",
+        "repairs": {
+          "accepted": 30,
+          "diffHash": "d042938709fd962abe1779a3e1935102febb572b3dab4bf26520f1947cb1e3b0",
+          "calls": 104,
+          "callSequenceHash": "10c0ef72bb760739fa4574e799078c744601b4f56ac72322f452a7df6e0414dc",
+          "exactRepeats": 1,
+          "estimatedInput": 178461,
+          "estimatedOutput": 3923
+        },
+        "context": {
+          "passed": 43,
+          "graded": 43,
+          "measured": 3,
+          "outcomes": "412ef1873c972fbbd88083a77450a69e60ad362f01c2d6b60b50aea1b863228a"
+        }
+      },
+      "candidate": {
+        "sourceHash": "7a8c26fea67e3448ba5fe67c34d8dbaf3e3c731663dafb696b4ee25abf213c6f",
+        "repairs": {
+          "accepted": 30,
+          "diffHash": "d042938709fd962abe1779a3e1935102febb572b3dab4bf26520f1947cb1e3b0",
+          "calls": 104,
+          "callSequenceHash": "10c0ef72bb760739fa4574e799078c744601b4f56ac72322f452a7df6e0414dc",
+          "exactRepeats": 1,
+          "estimatedInput": 178461,
+          "estimatedOutput": 3923
+        },
+        "context": {
+          "passed": 43,
+          "graded": 43,
+          "measured": 3,
+          "outcomes": "412ef1873c972fbbd88083a77450a69e60ad362f01c2d6b60b50aea1b863228a"
+        }
+      }
+    }
+  },
+  "signed": {
+    "before": {
+      "retrieval": {
+        "transport": "loopback",
+        "questionsHash": "f0c28e2122b23a6acd0973e912024a075e55fdc896296ed8b5e0ecdaed9b8630",
+        "top1": 23,
+        "top3": 38,
+        "top5": 43,
+        "duplicates": 0
+      },
+      "single": {
+        "count": 48,
+        "reads": 24,
+        "group": 1,
+        "ranges": false,
+        "seen": 24,
+        "returned": 10,
+        "unchanged": true,
+        "accepted": false,
+        "lastRequestTokensEstimate": 26782,
+        "totalInputEstimate": 628011
+      },
+      "pairs": {
+        "count": 48,
+        "reads": 23,
+        "group": 2,
+        "ranges": true,
+        "seen": 46,
+        "returned": 12,
+        "unchanged": true,
+        "accepted": false,
+        "lastRequestTokensEstimate": 26670,
+        "totalInputEstimate": 608465
+      },
+      "preview": {
+        "count": 18,
+        "reads": 9,
+        "group": 2,
+        "ranges": false,
+        "seen": 16,
+        "returned": 12,
+        "unchanged": true,
+        "accepted": false,
+        "lastRequestTokensEstimate": 26504,
+        "totalInputEstimate": 206066
+      },
+      "preview48": {
+        "count": 48,
+        "reads": 24,
+        "group": 2,
+        "ranges": false,
+        "seen": 41,
+        "returned": 14,
+        "unchanged": true,
+        "accepted": false,
+        "lastRequestTokensEstimate": 26285,
+        "totalInputEstimate": 609388
+      },
+      "memory": {
+        "accepted": false,
+        "failure": "Project A marker recalled in project B"
+      },
+      "scriptedRepairs": {
+        "externalAndReceipt": 30,
+        "unchangedAccepted": 0,
+        "multiFile": 7,
+        "orderedDiffDigest": "0f37dde9bb776e1a71b6ab8d8d2ad1f59c9533b2f9a12e6278a5d1bcd8c4e600"
+      },
+      "loopbackLoad": {
+        "rounds": 41,
+        "turns": 82,
+        "requests": 165,
+        "injected": [
+          "interrupt",
+          "outage",
+          "throttle"
+        ],
+        "elapsedMs": 120520,
+        "peakRSSMiB": 706.6,
+        "lastRSSMiB": 321.8
+      },
+      "scriptedBehavior": {
+        "variantsPerTask": 2,
+        "passedPerVariant": 33,
+        "incompleteReportedComplete": 0,
+        "incompleteTrials": 6
+      }
+    },
+    "after": {
+      "retrieval": {
+        "transport": "loopback",
+        "questionsHash": "f0c28e2122b23a6acd0973e912024a075e55fdc896296ed8b5e0ecdaed9b8630",
+        "top1": 24,
+        "top3": 42,
+        "top5": 50,
+        "duplicates": 0
+      },
+      "single": {
+        "count": 48,
+        "reads": 48,
+        "group": 1,
+        "ranges": false,
+        "seen": 48,
+        "returned": 48,
+        "unchanged": true,
+        "accepted": true,
+        "lastRequestTokensEstimate": 32944,
+        "totalInputEstimate": 1271902
+      },
+      "pairs": {
+        "count": 48,
+        "reads": 24,
+        "group": 2,
+        "ranges": true,
+        "seen": 48,
+        "returned": 48,
+        "unchanged": true,
+        "accepted": true,
+        "lastRequestTokensEstimate": 31094,
+        "totalInputEstimate": 637615
+      },
+      "preview": {
+        "count": 18,
+        "reads": 9,
+        "group": 2,
+        "ranges": false,
+        "seen": 18,
+        "returned": 18,
+        "unchanged": true,
+        "accepted": true,
+        "lastRequestTokensEstimate": 21969,
+        "totalInputEstimate": 185780
+      },
+      "preview48": {
+        "count": 48,
+        "reads": 24,
+        "group": 2,
+        "ranges": false,
+        "seen": 48,
+        "returned": 48,
+        "unchanged": true,
+        "accepted": true,
+        "lastRequestTokensEstimate": 28307,
+        "totalInputEstimate": 567788
+      },
+      "memory": {
+        "transport": "loopback",
+        "workers": 10,
+        "recalls": 6,
+        "explicitQueries": 6,
+        "accepted": true
+      },
+      "scriptedRepairs": {
+        "externalAndReceipt": 30,
+        "unchangedAccepted": 0,
+        "multiFile": 7,
+        "orderedDiffDigest": "0f37dde9bb776e1a71b6ab8d8d2ad1f59c9533b2f9a12e6278a5d1bcd8c4e600"
+      },
+      "loopbackLoad": {
+        "rounds": 41,
+        "turns": 82,
+        "requests": 165,
+        "injected": [
+          "interrupt",
+          "outage",
+          "throttle"
+        ],
+        "elapsedMs": 120469,
+        "peakRSSMiB": 491.1,
+        "lastRSSMiB": 301.7
+      },
+      "scriptedBehavior": {
+        "variantsPerTask": 2,
+        "passedPerVariant": 33,
+        "incompleteReportedComplete": 0,
+        "incompleteTrials": 6
+      }
+    },
+    "engineExchanges": 7,
+    "workers": [
+      {
+        "interrupt": false,
+        "restartRefused": false,
+        "transport": "loopback",
+        "workerEdit": true,
+        "parentUntouched": true
+      },
+      {
+        "interrupt": true,
+        "restartRefused": true,
+        "transport": "loopback",
+        "workerEdit": true,
+        "parentUntouched": true
+      }
+    ],
+    "history": {
+      "workerSha256": "18d6e997943c062f24c78bf6dda271ad4bf2acd590db9e9c34d54803b510e0fd",
+      "snapshots": 103,
+      "elapsedMs": 31,
+      "scoped": true,
+      "excludedToolAndThought": true,
+      "refusedSymlink": true,
+      "latestQueryOnly": true,
+      "removedAndRestored": true,
+      "reopened": true
+    },
+    "renderer": "Packaged assets in headless Chrome with a simulated bridge. Recency, crossed search responses, archived body search and restore dispatch passed.",
+    "sharedProfilePrivacy": "Blocked synthetic credentials before web search, shell and fetch. Nine more blocked calls across three repeated restart trials. Independent npm check matched the saved result.",
+    "correctionChecks": "Three tasks per variant. Independent graders rejected unchanged originals and deliberately incomplete repairs. Reference edits were supplied."
+  },
+  "retrievalTiming": {
+    "order": [
+      "base",
+      "prior",
+      "candidate",
+      "candidate",
+      "prior",
+      "base"
+    ],
+    "unit": "ms per offline search",
+    "results": {
+      "base": {
+        "n": 200,
+        "medianMs": 9.64,
+        "p95Ms": 11.89,
+        "top5AcrossRuns": 172
+      },
+      "prior": {
+        "n": 200,
+        "medianMs": 14.68,
+        "p95Ms": 21.88,
+        "top5AcrossRuns": 200
+      },
+      "candidate": {
+        "n": 200,
+        "medianMs": 7.27,
+        "p95Ms": 11.9,
+        "top5AcrossRuns": 200
+      }
+    }
+  },
+  "localTests": {
+    "suites": 182,
+    "passed": 2203,
+    "skipped": 1,
+    "skippedReason": "Retired Computer Use bridge",
+    "typescript": [
+      "engine",
+      "app"
+    ],
+    "eslint": "changed TypeScript paths, errors only",
+    "bunPassed": 149,
+    "releaseScriptTestsPassed": 12,
+    "ocr": "Vision fell back to fast recognition with 0.5 confidence while the Neural Engine compiler reported disk exhaustion. After clearing stale build caches, accurate recognition returned 8 lines at 1.0 in the diagnostic run. The unchanged document suite passed on repeat."
+  },
+  "live": {
+    "scope": "One matched 8-file read and a follow-up. MiniMax M3.1 Flash, five configured keys, 2 RPM. Turn times exclude the pause between turns. No provider latency or cache guarantee.",
+    "model": "minimaxai/minimax-m3.1-flash",
+    "frozen": {
+      "inputs": [
+        "a2a16c521a7f81cbbce4a81c924ff7ed6d5a0efdfa541b2fd3e2879df5b676b1",
+        "c0222624a66df25b21e075f1da347e97da077088595c947a363a52ce503a9878"
+      ],
+      "fixture": "97a920b94c048964ecd989311f115d5b3e4a4275feb831df681d9e303b10be18",
+      "elapsedMs": [
+        93878,
+        3505
+      ],
+      "firstTokenMs": [
+        93347,
+        3023
+      ],
+      "toolCalls": [
+        4,
+        0
+      ],
+      "exact": [
+        true,
+        true
+      ],
+      "filesUnchanged": true,
+      "input": 72537,
+      "output": 821,
+      "cachedInput": 29848,
+      "cacheFraction": 0.4115
+    },
+    "final": {
+      "inputs": [
+        "a2a16c521a7f81cbbce4a81c924ff7ed6d5a0efdfa541b2fd3e2879df5b676b1",
+        "c0222624a66df25b21e075f1da347e97da077088595c947a363a52ce503a9878"
+      ],
+      "fixture": "97a920b94c048964ecd989311f115d5b3e4a4275feb831df681d9e303b10be18",
+      "elapsedMs": [
+        64496,
+        2638
+      ],
+      "firstTokenMs": [
+        63970,
+        2266
+      ],
+      "toolCalls": [
+        4,
+        0
+      ],
+      "exact": [
+        true,
+        true
+      ],
+      "filesUnchanged": true,
+      "input": 66417,
+      "output": 718,
+      "cachedInput": 18910,
+      "cacheFraction": 0.2847
+    },
+    "priorAttempt": {
+      "baseline": [
+        true,
+        true
+      ],
+      "candidate": "Connection error before first answer. No follow-up. Cause unconfirmed.",
+      "successfulTools": 3,
+      "elapsedMs": 90392,
+      "filesUnchanged": true
+    },
+    "retry": "The benchmark launcher exited between builds. Only the candidate leg was restarted, with matching signed engine hashes, prompt hashes and fixture hash. No automatic recovery is claimed."
+  },
+  "observations": [
+    "The four desktop misses remain open. The familiar 50 searches were used during development.",
+    "The helper exit trial reproduces a failure mode. It does not establish the cause of the earlier missing result.",
+    "One live read task plus one follow-up per build does not measure autonomous repair or guarantee cache hit rates. Memory and latency may vary across runs."
+  ],
+  "verificationHelper": {
+    "trial": "Forced invalid supervisor startup with a three-second deadline in source. Both reports absent, command never ran.",
+    "elapsedMs": {
+      "prior": 3043,
+      "candidate": 103
+    }
+  },
+  "desktopHoldout": {
+    "scope": "Extra offline desktop questions, selected before the comparison. Top five exact file matches on app/src. A useful related file still counts as a miss.",
+    "questions": [
+      [
+        "how many conversations can stay loaded under memory pressure",
+        "main/thread.budget.ts"
+      ],
+      [
+        "where are provider secrets encrypted for storage",
+        "main/provider.credentials.ts"
+      ],
+      [
+        "how long can a deleted conversation be restored from trash",
+        "main/thread.bin.recovery.ts"
+      ],
+      [
+        "how are transcripts converted to markdown and html",
+        "main/thread.export.ts"
+      ],
+      [
+        "where do keyword searches look inside older chat messages",
+        "main/thread.search.ts"
+      ],
+      [
+        "which worker handles storage off the desktop main thread",
+        "main/thread.storage.worker.ts"
+      ],
+      [
+        "where can I list local branches and inspect commit changes",
+        "main/git.ts"
+      ],
+      [
+        "how is a separate working directory created for isolated edits",
+        "main/isolated.project.ts"
+      ],
+      [
+        "how does the user review a patch before applying isolated changes",
+        "main/isolated.handoff.ts"
+      ],
+      [
+        "how are installed dependencies copied to an isolated project",
+        "main/isolated.dependencies.ts"
+      ],
+      [
+        "how is a previous file version restored after an edit",
+        "main/thread.undo.ts"
+      ],
+      [
+        "how do I browse a folder without leaving the project directory",
+        "main/project.files.ts"
+      ],
+      [
+        "why does the desktop load earlier history pages in batches",
+        "main/thread.history.pages.ts"
+      ],
+      [
+        "how is a skill archive checked before import",
+        "main/extension.archive.ts"
+      ],
+      [
+        "where are extension credentials kept separate from chat transcripts",
+        "main/extension.credentials.ts"
+      ],
+      [
+        "how are icons loaded for extensions",
+        "main/extension.icons.ts"
+      ]
+    ],
+    "scores": {
+      "prior": {
+        "top1": 7,
+        "top3": 12,
+        "top5": 12,
+        "ranks": [
+          1,
+          1,
+          3,
+          2,
+          null,
+          2,
+          1,
+          null,
+          1,
+          1,
+          1,
+          null,
+          3,
+          2,
+          1,
+          null
+        ]
+      },
+      "candidate": {
+        "top1": 7,
+        "top3": 12,
+        "top5": 12,
+        "ranks": [
+          1,
+          1,
+          3,
+          1,
+          null,
+          3,
+          1,
+          null,
+          1,
+          1,
+          1,
+          null,
+          3,
+          2,
+          2,
+          null
+        ]
+      }
+    },
+    "exploratoryTop20": [
+      1,
+      1,
+      3,
+      1,
+      null,
+      3,
+      1,
+      8,
+      1,
+      1,
+      1,
+      10,
+      3,
+      2,
+      2,
+      6
+    ],
+    "questionHash": "1327445d32b8c03c4ed84509b65f244b685d4ffc9771cee74147c4835b34c7ba"
+  }
+}
