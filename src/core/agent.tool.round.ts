@@ -615,10 +615,22 @@ async function executeToolCall(
       // Compare complete lines and the same revision, never the disk cache alone.
       const visits = toolContext.compactReads && !isReplayActive() && tool.name === 'ReadFileTool' && !isError
         ? excerpts.map(e => st.observeRead(e)) : [];
+      // Keep the byte-exact snapshot for edit matching and the tool log. Only
+      // number a complete single source in the conversational model view.
+      let presentation = resultStr;
+      if (options?.onTextBoundary && !context?.workflowEvidence && !isReplayActive() &&
+          tool.name === 'ReadFileTool' && !argsObj.relatedPaths && argsObj.startLine == null &&
+          argsObj.endLine == null && excerpts.length === 1 && excerpts[0].text === resultStr &&
+          !excerpts[0].firstLine && resultStr.includes('\n') && !resultStr.includes('\0')) {
+        const lines = resultStr.split('\n');
+        if (lines.length <= 600) {
+          presentation = lines.map((text, i) => !text && i === lines.length - 1 ? '' : (i + 1) + ': ' + text).join('\n');
+        }
+      }
       let repeated = false;
       let contained = false;
       if (!isReplayActive() && tool.name === 'ReadFileTool' && argsObj.relatedPaths === undefined && resultStr.length > 512) {
-        const fenced = fenceUntrusted(tc.name, tc.args, resultStr, tool.outputSource);
+        const fenced = fenceUntrusted(tc.name, tc.args, presentation, tool.outputSource);
         const [read] = excerpts;
         // A navigation note appended to an otherwise identical read is not a file change.
         const body = fenced.replace(/\n<\/untrusted>$/, '');
@@ -663,8 +675,9 @@ async function executeToolCall(
         // After compaction supply the real bytes again. A previous visit
         // is a progress signal only, never a substitute for current source.
         if (visits.length === 1 && visits[0] > 1 && !argsObj.relatedPaths) {
-          readResult = resultStr + '\n\n[Same excerpt at this revision returned ' + visits[0] + ' times this turn.]';
+          readResult = presentation + '\n\n[Same excerpt at this revision returned ' + visits[0] + ' times this turn.]';
         }
+        if (!readResult && presentation !== resultStr) readResult = presentation;
         st.editEvidence.set(tc.id, excerpts);
         while (st.editEvidence.size > 64) st.editEvidence.delete(st.editEvidence.keys().next().value!);
         if (!isReplayActive() && (tool.name === 'ReadFileTool' || tool.name === 'GrepTool')) {
@@ -1239,8 +1252,11 @@ export async function runToolRound(
   // No-signal gaps include detector cooldowns, so they cannot erase prior hard strikes.
   if (hard) st.hardLoopRounds++;
   if (loopSignals.some(signal => signal.type === 'circuit_breaker') || st.hardLoopRounds >= 3) {
-    if (allowReport && st.discovery === 'reading' && !st.checkpointError && !st.checkpointBlocked &&
+    if (allowReport && !st.checkpointError && !st.checkpointBlocked &&
         !st.gapReview && !st.documentDraftPending && !signal?.aborted && !getCompletionChecks()?.snapshot().checks.length) {
+      // Reporting a partial edit cannot discharge the task or authorize a
+      // follow-up check. Preserve the failure even if the summary succeeds.
+      if (st.discovery !== 'reading') engineEvents.emit('turn_failure', { kind: 'loop_limit' });
       engineEvents.emit('status', 'Investigation stopped. Summarizing the evidence collected so far.');
       return 'report';
     }

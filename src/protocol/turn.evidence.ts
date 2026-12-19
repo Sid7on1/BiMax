@@ -182,6 +182,23 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
   engineEvents.on('completion_check', onCompletion);
 
   return {
+    hasOpenFailure(): boolean {
+      return !steered && !limited && !failure && [...checks].some(([command, check]) =>
+        !check.ok && !!check.workspaceRevision && !unavailable(command));
+    },
+    verificationSnapshot(): string | undefined {
+      if (steered || !checks.size) return undefined;
+      const outcomes = [...checks.values()].slice(-8).map(check => ({
+        command: redactForLedger(check.command).slice(0, 300),
+        result: check.problem || (check.ok ? 'exited zero' : 'failed'),
+        ...(check.wrapped ? { wrapped: true } : {}),
+        ...(check.ok && check.passes !== undefined ? { reportedPasses: check.passes } : {}),
+      }));
+      return JSON.stringify({
+        outcomes,
+        scope: 'Separate command results, including background completions. An earlier pipeline stopping does not cancel a separate invocation. A failure does not establish its cause or how many cases ran.',
+      });
+    },
     // Runner totals count tests, not individual assertions or console
     // examples. Limit corrections to explicit counts in prose, not code.
     qualifyCounts(text: string): string {

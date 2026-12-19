@@ -1,3 +1,4 @@
+import { groupedListing } from './report.inventory';
 import type { Message } from '../core/llm.provider';
 import { contentToText, isScreenshotObservationMessage } from '../core/multimodal';
 
@@ -151,7 +152,7 @@ export function shareClosedReadOutput(messages: Message[], originals: readonly M
 // Project only the current request. Never cache command executions or erase
 // receipts. The first identical, visible result stays inline, so dropping it
 // in a later compaction automatically brings the next copy back in full.
-export function shareCommandOutput(messages: Message[]): Message[] {
+export function shareCommandOutput(messages: Message[], packPaths = false): Message[] {
   const seen = new Map<string, string>();
   let projected = messages;
   for (let i = 0; i < messages.length; i++) {
@@ -181,6 +182,21 @@ export function shareCommandOutput(messages: Message[]): Message[] {
     const prior = seen.get(key);
     if (!prior) {
       seen.set(key, m.tool_call_id);
+      // Pack on first display. The next request reuses the same bytes
+      // instead of shortening a directory listing once it ages.
+      if (packPaths && body.length > 1200 && !m.observationFailed) {
+        try {
+          const data = JSON.parse(body.slice(0, -'\n</untrusted>'.length));
+          if (data?.exitCode === 0 && !data.stderr && !data.checks && typeof data.stdout === 'string') {
+            const stdout = groupedListing(data.stdout);
+            if (stdout) {
+              if (projected === messages) projected = messages.slice();
+              const json = JSON.stringify({...data, stdout}).replace(/<(\/?)untrusted/gi, '<$1untrusted-quoted');
+              projected[i] = {...m, content: text.slice(0, start) + json + '\n</untrusted>'};
+            }
+          }
+        } catch { /* Keep non-JSON, clipped or partial results verbatim. */ }
+      }
       continue;
     }
     if (prior === m.tool_call_id || /[<>]/.test(prior)) continue;

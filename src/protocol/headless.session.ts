@@ -419,6 +419,8 @@ export class HeadlessSession {
         await this.runFullHarness(active, query, !!opts.autonomous || !!opts.recoveredFiles, onToken, !!opts.projectCheckpoint, opts.toolScope,
           verify, finishVerifiedRepair, {
             askForCompletionCheck: !!opts.autonomous && !requestedCheck,
+            hasOpenFailure: enforceEvidence ? evidence.hasOpenFailure : undefined,
+            verificationSnapshot: enforceEvidence ? evidence.verificationSnapshot : undefined,
             onTextBoundary,
             requestProjectRepair,
           }, opts.displayText ?? query);
@@ -483,8 +485,9 @@ export class HeadlessSession {
           ? this.cleanTurnText(last.content) : '';
       const finalText = this.cleanTurnText(streamed) || (turnSignal.aborted ? '' : fallback);
       const staged = opts.run?.staged && !this.turnAbort.signal.aborted ? await opts.run.stagedResult() : undefined;
+      const stoppedEdit = !staged && !this.turnAbort.signal.aborted && evidence.loopStopped && evidence.hasRecordedChanges;
       const report = staged ? { text: staged.note, incomplete: !staged.complete, pendingCheck: undefined }
-        : enforceEvidence && !this.turnAbort.signal.aborted && evidence.canReport ? evidence.report() : undefined;
+        : stoppedEdit || (enforceEvidence && !this.turnAbort.signal.aborted && evidence.canReport) ? evidence.report() : undefined;
       pendingCheck = report?.pendingCheck;
       const explanation = report && !report.incomplete && !staged ? evidence.verifiedExplanation : undefined;
       const originalText = explanation && !finalText.includes(explanation)
@@ -499,7 +502,10 @@ export class HeadlessSession {
       // A successful requested check verifies the work. Its receipt should
       // accompany the final explanation, never replace it.
       const includeReceipt = requestedCheck || report?.incomplete || report?.coverageNote || report?.commandNote;
-      const content = staged || (report?.incomplete && (requestedCheck || evidence.hasRecordedChanges)) || !observedText
+      const content = stoppedEdit
+        ? ['**Partial result.** Tool execution stopped before the task finished.', report?.text,
+          report?.incomplete ? undefined : observedText].filter(Boolean).join('\n\n')
+        : staged || (report?.incomplete && (requestedCheck || evidence.hasRecordedChanges)) || !observedText
         ? report?.text ?? observedText
         : includeReceipt && report?.text && !observedText.includes(report.text)
           ? observedText + '\n\n' + report.text : observedText;
@@ -660,7 +666,7 @@ export class HeadlessSession {
   private async runFullHarness(active: AgentPersona, query: string, autonomous: boolean, onToken: (t: string) => void, forceHeavy = false,
     toolScope?: TurnToolScope, verificationContinuation?: AgentLoopOptions['verificationContinuation'],
     finishVerifiedRepair?: (files: readonly string[]) => Promise<string | undefined>,
-    repairOptions?: Pick<AgentLoopOptions, 'requestProjectRepair' | 'askForCompletionCheck' | 'onTextBoundary'>, humanText?: string): Promise<void> {
+    repairOptions?: Pick<AgentLoopOptions, 'hasOpenFailure' | 'verificationSnapshot' | 'requestProjectRepair' | 'askForCompletionCheck' | 'onTextBoundary'>, humanText?: string): Promise<void> {
     // Routing is local and deterministic (no model call) — it resolves in ~0ms. Kicked off before
     // @-mention expansion purely so the decision is ready the moment expansion completes.
     const tierPromise = decideTier(this.deps.options.llmAdapter, query, this.pinnedTier)

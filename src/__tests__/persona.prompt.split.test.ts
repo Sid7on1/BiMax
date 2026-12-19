@@ -200,3 +200,12 @@ test('reporting removes only the unavailable action catalog and retains policy a
   expect(split.turnContext).toContain('pending');
   expect(split.dynamicSuffix).toContain('lookup-only');
 });
+
+test('progress-enabled work does not simultaneously prohibit interleaved updates', () => {
+  const p = persona();
+  expect(p.getSystemPrompt()).toContain('Do NOT preface');
+  const active = p.getSystemPrompt({progressEnabled:true});
+  expect(active).not.toContain('Do NOT preface');
+  expect(active).toContain('relevant findings');
+  expect(active).not.toContain('SpawnSubagentTool');
+});

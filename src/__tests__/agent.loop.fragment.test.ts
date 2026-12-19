@@ -704,3 +704,30 @@ test('a budget forecast and a failed answer attempt do not consume the final sta
     expect(loop.messages.at(-1)?.content).toBe(out);
   } finally {due.mockRestore();seen.mockRestore();clearActiveTodos();}
 });
+
+test('reserve the last available discovery round for an answer using the read and current receipt', async () => {
+  const { RunState } = await import('../core/agent.run.state');
+  const seen = jest.spyOn(RunState.prototype, 'hasInspectedSources', 'get').mockReturnValue(true);
+  const registry = new ToolRegistry();
+  registry.register({name:'ReadFileTool',description:'Read',schema:{},isDestructive:false,isConcurrencySafe:true,
+    execute:async () => 'export const tax = 3;'});
+  const requests:{tools:number,body:string}[] = [];
+  const llm:LLMProvider = {...scripted([]).llm, async *chat(messages, opts):AsyncGenerator<ChatEvent> {
+    const tools=opts?.tools?.length ?? 0;
+    requests.push({tools,body:JSON.stringify(messages)});
+    if (tools) yield {type:'tool_call',id:'read'+requests.length,name:'ReadFileTool',args:JSON.stringify({path:'tax.ts'})};
+    else yield {type:'token',text:'The observed rate is 3.'};
+    yield {type:'done'};
+  }};
+  try {
+    const loop=new AgentLoop(llm,registry);
+    let text='';
+    for await (const t of loop.execute([{role:'user',content:'Explain the rate.'}], 'system',
+      {maxIterations:2, verificationSnapshot:()=> 'captured result'})) text+=t;
+    expect(text).toBe('The observed rate is 3.');
+    expect(requests.map(r => r.tools)).toEqual([1,0]);
+    expect(requests[1].body).toContain('tax = 3');
+    expect(requests[1].body).toContain('captured result');
+    expect(loop.messages.at(-1)?.content).toBe(text);
+  } finally {seen.mockRestore();}
+});

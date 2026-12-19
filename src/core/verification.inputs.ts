@@ -13,7 +13,7 @@ const MAX_INPUTS = 96;
 const MAX_INPUT_BYTES = 1024 * 1024;
 const SOURCE_FILE = /^(?:\.\/)?(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.[cm]?js$/;
 const LOCAL_INPUT = /\.(?:[cm]?js|json)$/;
-const SCOPED_BUILTINS = new Set(['assert', 'assert/strict', 'test', 'test/reporters', 'path', 'path/posix', 'path/win32', 'url', 'util', 'stream', 'string_decoder']);
+const SCOPED_BUILTINS = new Set(['assert', 'assert/strict', 'crypto', 'test', 'test/reporters', 'path', 'path/posix', 'path/win32', 'url', 'util', 'stream', 'string_decoder']);
 const DYNAMIC_INPUTS = new Set(['eval', 'Function', 'global', 'globalThis', 'fetch', 'WebSocket', 'Deno', 'Bun', '__non_webpack_require__']);
 
 // Direct, npm and child-process checks share the same static argument parser.
@@ -107,14 +107,30 @@ interface ImportEdge {
 function localImports(file: string, text: string, root: string, entry: boolean) {
   const ts = loadCompiler();
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const environment = new Set<string>();
   const forwarded = entry && forwardedEntries(source, root);
-  if (forwarded) return { imports: forwarded, opaqueBuiltin: false, forwarded: true };
+  if (forwarded) return { imports: forwarded, opaqueBuiltin: false, forwarded: true, environment };
   const imports: ImportEdge[] = [];
   let opaqueBuiltin = false;
   const declarationsOnly = file.endsWith('.mjs') && source.statements.every(statement =>
     ts.isFunctionDeclaration(statement) || ts.isImportDeclaration(statement));
   function unknown(): never { throw new Error('Check has unresolved inputs'); }
   const add = (spec: ts.Node | undefined, edge: Omit<ImportEdge, 'file'> = {}) => {
+    // A constant suffix on the check's working directory is independent of
+    // the importing file. Resolve it without evaluating any project code.
+    // Other references (including rebinding process or chdir) still fail closed.
+    if (edge.commonJS && spec && ts.isBinaryExpression(spec) &&
+        spec.operatorToken.kind === ts.SyntaxKind.PlusToken && ts.isCallExpression(spec.left) &&
+        !spec.left.arguments.length && ts.isStringLiteral(spec.right)) {
+      const callee = spec.left.expression;
+      const suffix = spec.right.text;
+      if (!ts.isPropertyAccessExpression(callee) || !ts.isIdentifier(callee.expression) ||
+          callee.expression.text !== 'process' || callee.name.text !== 'cwd' ||
+          !/^\/(?:[\w.-]+\/)*[\w.-]+\/?$/.test(suffix) ||
+          suffix.split('/').some(part => part === '.' || part === '..')) unknown();
+      imports.push({ ...edge, file: path.resolve(root, '.' + suffix), directoryOnly: suffix.endsWith('/') });
+      return;
+    }
     if (!spec || !ts.isStringLiteral(spec)) unknown();
     const value = spec.text;
     if (SCOPED_BUILTINS.has(value.replace(/^node:/, ''))) return;
@@ -146,6 +162,28 @@ function localImports(file: string, text: string, root: string, entry: boolean) 
     }
     if (ts.isIdentifier(node)) {
       const parent = node.parent;
+      if (node.text === 'process') {
+        if (ts.isTypeOfExpression(parent)) return;
+        if (ts.isPropertyAccessExpression(parent) && parent.expression === node && parent.name.text === 'env') {
+          const access = parent.parent;
+          // A truthiness guard cannot select a file. Never allow enumeration,
+          // computed lookups, aliasing the environment, or mutation.
+          let guard: ts.Node = parent;
+          while (ts.isBinaryExpression(guard.parent) &&
+                 guard.parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+            if (guard.parent.left === guard) return;
+            guard = guard.parent;
+          }
+          if (ts.isPropertyAccessExpression(access) && access.expression === parent) {
+            const use = access.parent;
+            if (ts.isDeleteExpression(use) || ts.isPostfixUnaryExpression(use) ||
+                ts.isPrefixUnaryExpression(use) && use.operator !== ts.SyntaxKind.ExclamationToken ||
+                ts.isBinaryExpression(use) && use.left === access && use.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && use.operatorToken.kind <= ts.SyntaxKind.LastAssignment) unknown();
+            environment.add(access.name.text);
+            return;
+          }
+        }
+      }
       if (DYNAMIC_INPUTS.has(node.text) || node.text === 'require' ||
         (node.text === 'process' && !(ts.isPropertyAccessExpression(parent) && parent.expression === node && parent.name.text === 'pid')) ||
         (node.text === 'module' && !(ts.isPropertyAccessExpression(parent) && parent.expression === node && parent.name.text === 'exports'))) {
@@ -155,7 +193,7 @@ function localImports(file: string, text: string, root: string, entry: boolean) 
     ts.forEachChild(node, visit);
   };
   visit(source);
-  return { imports, opaqueBuiltin, source };
+  return { imports, opaqueBuiltin, source, environment };
 }
 
 // ESM loads even unused named re-exports. Keep their full dependency hashes.
@@ -178,6 +216,7 @@ interface Input {
   hash: string;
   mode: number;
   entry?: boolean;
+  environment?: string[];
 }
 export type VerificationInputs = ReadonlyMap<string, Input>;
 
@@ -319,7 +358,8 @@ export async function verificationInputs(cwd: string, entries: string[] | undefi
         if (directory === root) break;
       }
       if (file.endsWith('.json')) continue;
-      const { imports, opaqueBuiltin, forwarded, source } = localImports(file, text, path.resolve(root, packageDir ?? '.'), main.has(file));
+      const { imports, opaqueBuiltin, forwarded, source, environment } = localImports(file, text, path.resolve(root, packageDir ?? '.'), main.has(file));
+      if (environment.size) inputs.get(file)!.environment = [...environment].sort();
       if (source && !file.endsWith('.mjs')) {
         try { observeShape(inputs.get(file)!, source); } catch { /* Optional observations never grant verification. */ }
       }

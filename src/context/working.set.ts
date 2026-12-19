@@ -1,5 +1,6 @@
 import type { Message } from '../core/llm.provider';
 import { evidenceLimits as policy } from './evidence.limits';
+import { groupedListing } from './report.inventory';
 import { sourceExcerpt } from '../memory/recall';
 import { activeRequestText, isHumanRequest } from './history';
 import { isOfflineInspection, scopedInspection } from '../tools/shell.readonly';
@@ -51,6 +52,7 @@ function inspectionText(m: Message, args: string) {
     const start = text.indexOf('\n') + 1;
     const body = JSON.parse(text.slice(start, -'\n</untrusted>'.length));
     if (body.exitCode !== 0 || body.checks || body.stderr || typeof body.stdout !== 'string') return undefined;
+    if (groupedListing(body.stdout)) return undefined;
     return (query: string) => {
       // Multi-file shell reads often label each result. Preserve every
       // label and evidence from each section, including the ones in the middle.

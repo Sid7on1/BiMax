@@ -169,7 +169,16 @@ function instrument(command: string, background: boolean, authorized: boolean, p
   // A literal diagnostic can mask the producer's status. Trace the producer
   // on fd 3, never trust the printed value. Keep this outside permission parsing.
   const diagnostic = /; *(echo +"[\w =:.-]*\$\{PIPESTATUS\[0\]\}[\w =:.-]*")$/.exec(command);
-  const parsed = checkParts(diagnostic ? command.slice(0, diagnostic.index) : command);
+  // Only after approval, allow a literal diagnostic (including line breaks) as the
+  // final argument. Parse the prefix separately so unquoted newlines,
+  // interpolation and redirects cannot become receipt-bearing commands.
+  const tail = authorized && command.length <= 4096
+    ? / && (node -e (?:"(?:[^"$`\\\r]|\\[^\r\n])*"|'[^'\r]*'))$/.exec(command) : null;
+  const parsed = checkParts(tail ? command.slice(0, tail.index) : diagnostic ? command.slice(0, diagnostic.index) : command);
+  if (tail && parsed) {
+    if (parsed.grouped || parsed.ranges.length) return undefined;
+    parsed.parts.push('&&', tail[1]);
+  }
   if (diagnostic && parsed) {
     if (parsed.grouped || parsed.ranges.length || command.length > 4096) return undefined;
     parsed.parts.push(';', diagnostic[1]);
@@ -196,7 +205,7 @@ function instrument(command: string, background: boolean, authorized: boolean, p
         /^(?:node|npm|yarn|pnpm|bun) +(?:--version|-v)$/.test(part) ||
         // A trailing diagnostic script still requires approval. Its exit
         // cannot verify the preceding check and it cannot write to fd 3.
-        (checks.length && i === parts.length - 1 && /^node (?:[\w./-]+\.[cm]?js|-e (?:"[^"$`\\]*"|'[^']*'))$/.test(part))) {
+        (checks.length && i === parts.length - 1 && (tail?.[1] === part || /^node (?:[\w./-]+\.[cm]?js|-e (?:"[^"$`\\]*"|'[^']*'))$/.test(part)))) {
       parts[i] = part + ' 3>&-';
     } else return undefined;
   }

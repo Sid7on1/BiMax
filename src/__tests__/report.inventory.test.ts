@@ -111,7 +111,8 @@ test('missing paths, literal metacharacters and project links cannot add inferre
   const paths = 'src/[lost].ts\nmissing.ts\n../other.ts\n/src/other.ts\n:(glob)**\n.git/config.js\n' + inventory;
   const result = String((await moduleEvidence([user, ...list(paths)], root))?.content);
   expect(result).not.toMatch(/unrelated|1999|missing\.ts|\.git\/config/);
-  expect(result).toContain('"unresolved":2');
+  expect(result).toContain('"pathsWithUnknownGitStatus":2');
+  expect(result).not.toContain('"unresolved":');
   expect(result).toContain('"ignoredUntrackedCount":2');
 });
 
@@ -269,4 +270,176 @@ test('exact diagnostic lines from sibling files outrank directory diversity with
   const result = await index.reportSources(root, new Set(files), 'pricing', new Map(files.map(f => [f, 1])));
   expect(result?.samples).toHaveLength(4);
   expect(result?.samples.every(s => s.diagnosticLine === 1 && s.excerpt.length <= 900)).toBe(true);
+});
+
+function display(command: string, stdout: string) {
+  const result = list(stdout, 'display');
+  result[0].tool_calls![0].function.arguments = JSON.stringify({ command });
+  return result;
+}
+
+test.each(["sed -n '1,80p' guide.md", 'head -20 guide.md', 'cat -- "past results.md"', 'tail -n 7 guide.md', 'cat guide.md 2>/dev/null | head -200'])(
+  'labels documentary shell input without treating its contents as a listing: %s', command => {
+    const messages = [user, ...display(command, 'src/other.ts\nsrc/new.ts\n')];
+    const cache = new ReportInventory();
+    expect(cache.record(messages, root).listed.size).toBe(0);
+    expect(cache.takeGuideSample()).toBe(false);
+    const text = String(reportEvidence(messages).at(-1)?.content);
+    expect(text).toContain('documentarySources');
+    expect(text).not.toContain('inventoryScope');
+    cache.record([...messages, ...list(inventory)], root);
+    expect(cache.takeGuideSample()).toBe(true);
+    expect(cache.takeGuideSample()).toBe(false);
+    cache.record([{ ...user }, ...list(inventory)], root);
+    expect(cache.takeGuideSample()).toBe(false);
+  },
+);
+
+test('guide references rank only listed, byte-verified code and cannot inject new paths', async () => {
+  const history = [{ ...user, content: 'Review this' }, ...list('src/other.ts\nsrc/pricing.ts'),
+    ...display('cat guide.md', 'See src/other.ts:1 and src/rules.ts and ../private.ts')];
+  const sampled = async () => String((await moduleEvidence(history, root))?.content);
+  expect(await sampled()).toContain('return 1999');
+  expect(await sampled()).not.toContain('Math.floor');
+  fs.writeFileSync(path.join(root, 'src/other.ts'), 'export function unrelated() { return 2026; }');
+  expect(await sampled()).not.toMatch(/1999|2026/);
+});
+
+test('ambiguous or unconfirmed displays cannot promote guide references', () => {
+  for (const command of ['cat $(echo x.md)', 'echo cat x.md', 'cat a.md | wc', 'sed -i 1d a.md', 'cat a.md']) {
+    const result = display(command, 'See src/other.ts');
+    if (command === 'cat a.md') result[1].commandResult = { exitCode: 1 };
+    const cache = new ReportInventory();
+    expect(cache.record([user, ...list(inventory), ...result], root).references.size).toBe(0);
+    expect(cache.takeGuideSample()).toBe(false);
+  }
+});
+
+test('separates a documented class and an injected type from construction in a test', async () => {
+  fs.writeFileSync(path.join(root, 'src/adapter.ts'), [
+    'export class DemoAdapter {}',
+    'interface Options { adapter: DataPort; }',
+    'interface DataPort { start(): void }',
+    '// new DemoAdapter()',
+    'const note = "new DemoAdapter()";',
+  ].join('\n'));
+  fs.writeFileSync(path.join(root, 'src/adapter.test.ts'), 'const demo = new DemoAdapter();');
+  await index.sync();
+  const messages = [user, ...list('src/adapter.ts\nsrc/adapter.test.ts'), ...display('cat history.md', 'DemoAdapter is our DataPort.')];
+  const evidence = String((await moduleEvidence(messages, root))?.content);
+  expect(JSON.parse(evidence.split('\n')[1]).staticSites).toEqual([
+    expect.objectContaining({kind: 'declaration', name: 'DemoAdapter'}),
+    expect.objectContaining({kind: 'type declaration', name: 'DataPort', line: 3}),
+    expect.objectContaining({path: 'src/adapter.test.ts', line: 1, kind: 'construction', name: 'DemoAdapter'}),
+    expect.objectContaining({kind: 'dependency type', name: 'DataPort', line: 2}),
+  ]);
+  fs.writeFileSync(path.join(root, 'src/adapter.test.ts'), '// gone');
+  expect(String((await moduleEvidence(messages, root))?.content)).not.toContain('"kind":"construction"');
+  const files = new Set(['src/adapter.ts']);
+  const names = new Set(['DemoAdapter']);
+  expect(await index.guideBindings(path.dirname(root), files, names)).toEqual([]);
+  expect(await index.guideBindings(root, files, names, AbortSignal.abort())).toEqual([]);
+});
+
+test('mixed shell output carries documentary provenance without promoting it to a confirmed file read', () => {
+  const history = [user, ...display('ls -la && cat RELEASE.md', 'app.ts\nRollout on 1 April')];
+  const evidence = JSON.parse(String(reportEvidence(history).at(-1)?.content).split('\n')[1]);
+  expect(evidence.documentarySources).toEqual(['RELEASE.md']);
+  expect(evidence.scope).toContain('not current runtime');
+  const cache = new ReportInventory();
+  cache.record([...history, ...list(inventory)], root);
+  expect(cache.takeGuideSample()).toBe(false);
+});
+
+test('an observed package manifest retains the actual task keys after compaction, never inferred script aliases', async () => {
+  const cache = new ReportInventory();
+  const paths = [user, ...list(inventory)];
+  const read = list('', 'manifest');
+  read[0].tool_calls![0].function = { name:'ReadFileTool', arguments: JSON.stringify({path:'package.json'}) };
+  const body = JSON.stringify({scripts:{'quality:ci': 'node imaginary-task.js ' + 'x'.repeat(500), test:'node suite.js'}});
+  read[1].content = '<untrusted source="file: package.json">\n' + body + '\n</untrusted>';
+  cache.record([...paths, ...read], root);
+  const facts = JSON.parse(String((await moduleEvidence(paths, root, undefined, cache))?.content).split('\n')[1]);
+  expect(facts.observedManifests[0].declaredScriptNames).toEqual(['quality:ci','test']);
+  expect(facts.observedManifests[0].count).toBe(2);
+  expect(JSON.stringify(facts.observedManifests)).not.toContain('imaginary-task');
+  expect(cache.record([{...user}, ...read.slice(0,1), {...read[1], observationFailed:true}], root).manifests.size).toBe(0);
+});
+
+test('exact intersections keep asymmetric filenames separate even across three similarly named directories', async () => {
+  const { matchingPaths } = await import('../context/report.inventory');
+  const result = matchingPaths(['a/x.ts','a/y.ts','a/adapter.ts','b/x.ts','b/y.ts','c/adapter.ts','c/y.ts']);
+  expect(result).toContainEqual({directories:['a','b'],sharedNames:['x.ts','y.ts']});
+  expect(result).toHaveLength(2);
+});
+
+test('lossless path grouping keeps the prefix stable on append and leaves failures, counts and originals intact', async () => {
+  const { shareCommandOutput } = await import('../context/history');
+  const files = Array.from({length:120},(_,i) => './project/workspace/services/file-' + i + '.ts');
+  files.push('./other/workspace/services/file-0.ts', 'root.ts');
+  const [cmd, res] = list(files.join('\n'));
+  const raw = [user, cmd, res];
+  const projected = shareCommandOutput(raw,true);
+  const packed = JSON.parse(String(projected[2].content).split('\n')[1]).stdout;
+  const unpacked = packed.split('\n').slice(1).flatMap((line:string) => {
+    const [folder,names] = line.split('  ');
+    return names.split(' ').map(name => folder + name);
+  });
+  expect(unpacked).toEqual(files);
+  expect(packed.length).toBeLessThan(files.join('\n').length / 2);
+  expect(shareCommandOutput([...raw,...list('more','more')],true).slice(0,3)).toEqual(projected);
+  expect(res.content).toContain(files.at(-1));
+  const failed = {...res,commandResult:{exitCode:1}};
+  expect(shareCommandOutput([cmd,failed],true)[1]).toBe(failed);
+  const withCounts = list('123 src/a.ts\n'.repeat(300));
+  expect(shareCommandOutput(withCounts,true)).toBe(withCounts);
+});
+
+test('a shell manifest followed by a guide retains exact script names without treating guide text as code', async () => {
+  const cache = new ReportInventory();
+  const body = JSON.stringify({scripts:{'report:ci':'node runner.js'}}, null, 2);
+  const mixed = display("cat package.json && echo '===NOTES===' && head -120 GUIDE.md",
+    body + '\n===NOTES===\nsrc/imaginary.ts\nsrc/other.ts\n');
+  const paths = [user, ...list(inventory, 'paths')];
+  const state = cache.record([...paths, ...mixed], root);
+  expect(state.listed.has('src/imaginary.ts')).toBe(false);
+  expect(cache.hasDocumentation).toBe(true);
+  expect(cache.takeGuideSample()).toBe(false);
+  expect(String((await moduleEvidence(paths, root, undefined, cache))?.content)).toContain('"declaredScriptNames":["report:ci"]');
+  const report = String(reportEvidence([user, ...mixed]).at(-1)?.content);
+  expect(report).toContain('"documentarySources":["GUIDE.md"]');
+  expect(report).not.toContain('inventoryScope');
+});
+
+test.each(['cat package.json | sed s/old/new/', 'echo ok && cat package.json', 'cat package.json.bak'])(
+  'cannot assign shell output to a manifest from %s', command => {
+    const state = new ReportInventory().record([user, ...display(command, '{"scripts":{"fake":"x"}}')], root);
+    expect(state.manifests.size).toBe(0);
+  },
+);
+
+test('a long failure retains its exact summary and representative diagnostics from that command', () => {
+  const [call, result] = display('npm run lint', '');
+  const summary = '✖ 33 problems (30 errors, 3 warnings)';
+  const stdout = ['src/view.ts', ...Array.from({length:30}, (_,i) => '  '+(i+1)+':7  error  Unresolved import'),
+    summary, ''].join('\n');
+  result.commandResult = { exitCode: 1 };
+  result.content = fenceUntrusted('BashTool', '{}', JSON.stringify({exitCode:1, stdout}));
+  const evidence = JSON.parse(String(reportEvidence([user, call, result]).at(-1)?.content).split('\n')[1]);
+  expect(evidence.processOutcome).toBe('failed');
+  expect(evidence.diagnosticExcerpts).toContain(summary);
+  expect(evidence.diagnosticExcerpts.join('\n')).toContain('1:7  error  Unresolved import');
+  expect(evidence.diagnosticExcerpts.length).toBeLessThanOrEqual(3);
+});
+
+test('a reproduced failure leaves a single soft-limit decision after reading the implementation', () => {
+  const cache = new ReportInventory();
+  const read = list('file data', 'read');
+  read[0].tool_calls![0].function = {name:'ReadFileTool',arguments:JSON.stringify({path:'src/pricing.ts'})};
+  cache.record([user, ...read],root);
+  expect(cache.takeSourceOpportunity(false)).toBe(false);
+  expect(cache.takeSourceOpportunity(true)).toBe(true);
+  expect(cache.takeSourceOpportunity(true)).toBe(false);
+  cache.record([{...user}],root);
+  expect(cache.takeSourceOpportunity(true)).toBe(false);
 });

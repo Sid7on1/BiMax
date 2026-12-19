@@ -233,6 +233,7 @@ async function run(
   tools: ToolRegistry,
   respond: (round: number, messages: Message[], schemas: OfferedTool[]) => [string, object][],
   subAgentTeam?: { id: string; request: string },
+  interactive = false,
 ) {
   let round = 0;
   const llm = {
@@ -250,7 +251,7 @@ async function run(
   for await (const token of new AgentLoop(llm, tools).execute(
     [{ role: 'user', content: 'Check the project.' }],
     'sys',
-    { maxIterations: 6, subAgentTeam },
+    { maxIterations: 6, subAgentTeam, ...(interactive && { onTextBoundary: () => {} }) },
     { cwd },
   ))
     void token;
@@ -697,6 +698,35 @@ test('a hard discovery stop transfers the inspected sources to a tool-free answe
   expect(summary).toBe(true);
 });
 
+test('the tool limit after an edit allows one tool-free explanation but leaves the turn failed', async () => {
+  const { LoopDetector } = await import('../core/loop-detector');
+  const { engineEvents } = await import('../engine/events');
+  const tools = new ToolRegistry();
+  tools.register(createReadFileTool(governor));
+  tools.register(createEditFileTool(governor));
+  const file = path.join(cwd, 'sample.txt');
+  writeFileSync(file, 'old value');
+  const detector = jest.spyOn(LoopDetector.prototype, 'record');
+  const failed = jest.fn();
+  engineEvents.on('turn_failure', failed);
+  try {
+    const rounds = await run(tools, (i, messages, schemas) => {
+      if (i === 0) return [['ReadFileTool', { path: 'sample.txt' }]];
+      if (i === 1) return [['EditFileTool', { path: 'sample.txt', oldString: 'old value', newString: 'new value' }]];
+      if (i === 2) {
+        detector.mockReturnValueOnce({ type: 'circuit_breaker', severity: 'hard', count: 2000, tool: 'ReadFileTool', argsHash: 'x' });
+        return [['ReadFileTool', { path: 'sample.txt' }]];
+      }
+      expect(schemas ?? []).toHaveLength(0);
+      expect(JSON.stringify(messages)).toContain('new value');
+      return [];
+    });
+    expect(readFileSync(file, 'utf8')).toBe('new value');
+    expect(failed).toHaveBeenCalledWith({ kind: 'loop_limit' });
+    expect(rounds).toBe(4);
+  } finally { engineEvents.off('turn_failure', failed); }
+});
+
 test('a refusal and a masked check failure remain visible without counting as tool malfunctions', async () => {
   const { LoopDetector } = await import('../core/loop-detector');
   const { createBashTool } = await import('../tools/implementations/bash.tool');
@@ -809,4 +839,24 @@ test('a cold reasoning request can use the full header deadline, then only the u
   expect(durations[0]).toBeLessThanOrEqual(120_000);
   expect(durations[1]).toBeGreaterThan(59_000);
   expect(durations[1]).toBeLessThanOrEqual(60_000);
+});
+
+test('interactive full reads ground citations without changing raw edit text or numbering ranges twice', async () => {
+  const tools = new ToolRegistry();
+  tools.register(createReadFileTool(governor));
+  tools.register(createEditFileTool(governor));
+  const file = path.join(cwd, 'source.js');
+  writeFileSync(file, 'const a = 1;\n\nmodule.exports = a;\n');
+  const outputs: string[] = [];
+  await run(tools, (i, messages) => {
+    if (i) outputs.push(String(messages.filter(m => m.role === 'tool').at(-1)?.content));
+    if (!i) return [['ReadFileTool', { path: 'source.js' }]];
+    if (i === 1) return [['ReadFileTool', { path: 'source.js', startLine: 3, endLine: 3 }]];
+    if (i === 2) return [['EditFileTool', {path:'source.js', oldString:'const a = 1;', newString:'const a = 2;'}]];
+    return [];
+  }, undefined, true);
+  expect(outputs[0]).toContain('1: const a = 1;\n2: \n3: module.exports = a;');
+  expect(outputs[1]).toContain('3: module.exports = a;');
+  expect(outputs[1]).not.toContain('1: 3:');
+  expect(readFileSync(file,'utf8')).toBe('const a = 2;\n\nmodule.exports = a;\n');
 });

@@ -5,7 +5,7 @@ import { readPaths, toolProblem, type ActivityResult } from '../protocol/tool.ac
 export class TurnProgress {
   private since = Date.now();
   private count = 0;
-  private areas = new Map<string, string>();
+  private areas = new Set<string>();
   private seen = new Set<string>();
   private fresh = 0;
   private lastCheck?: string;
@@ -56,7 +56,7 @@ export class TurnProgress {
       const area = parts.length && parent && !/^(?:[A-Za-z]:|[\\/])/.test(file)
         ? clean(parts.pop() ?? '') + '/' + parent : parent;
       if (name && !name.startsWith('.') && parent && parent !== '.' && parent !== '..')
-        this.areas.set(area, name);
+        this.areas.add(area);
     }
   }
 
@@ -67,12 +67,11 @@ export class TurnProgress {
     // Give a single coverage milestone for a stretch of silent reads. The
     // activity timeline already names every file. Never invent a finding.
     if (!update && this.fresh >= 2) {
-      if (areas.length) {
+      if (areas.length >= 2) {
         const recent = areas.slice(-2);
-        const examples = [...new Set(recent.map(area => this.areas.get(area)))].join(' and ');
         const shared = recent.length === 2 && recent[0].split('/')[0] === recent[1].split('/')[0];
         const regions = shared ? recent.map(area => area.split('/').at(-1)) : recent;
-        update = 'I’ve read ' + examples + ' in ' + regions.join(' and ') + '.';
+        update = 'I’ve read ' + this.fresh + ' files, including material in ' + regions.join(' and ') + '.';
       } else {
         update = this.fresh === this.seen.size
           ? 'I’ve read ' + this.fresh + ' files so far.'

@@ -710,7 +710,8 @@ export class CodeIndex {
   // candidates, never evidence of behavior. Only admit indexed bytes that
   // still match this checkout. Do not refresh the index or run a reranker.
   async reportSources(cwd: string, listed: ReadonlySet<string>, query: string,
-    locations: ReadonlyMap<string, number>, signal?: AbortSignal, read?: ReadonlySet<string>) {
+    locations: ReadonlyMap<string, number>, signal?: AbortSignal, read?: ReadonlySet<string>,
+    references?: ReadonlySet<string>) {
     const inventory = this.inventory;
     const manifest = this.manifest;
     if (!inventory || !manifest || signal?.aborted || path.resolve(cwd) !== this.root ||
@@ -731,7 +732,12 @@ export class CodeIndex {
       // Spend the bounded sample on a complementary implementation
       // when relevance is comparable. A diagnostic or named target wins.
       const novelty = read?.size && !read.has(file) ? 2 : 0;
-      return { file, score: (locations.has(file) ? 100 : 0) + 4 * named + novelty +
+      // Cross-check guide references against the indexed implementation.
+      // Large test suites have high fan-out but do not establish runtime use.
+      const referenced = references?.has(file) ? 3 : 0;
+      const fixture = /(?:^|\/)(?:__tests__|tests?|fixtures?)\/|\.(?:test|spec)\./i.test(file);
+      const testPenalty = fixture && !named && !locations.has(file) ? 5 : 0;
+      return { file, score: (locations.has(file) ? 100 : 0) + 4 * named + novelty + referenced - testPenalty +
         Math.log2(1 + links) + Math.log2(1 + manifest[file].s / 1024) / 2 };
     }).sort((a, b) => b.score - a.score);
     const samples: { path: string; startLine: number; endLine: number; diagnosticLine?: number; excerpt: string }[] = [];
@@ -795,6 +801,63 @@ export class CodeIndex {
     }
     if (signal?.aborted || inventory !== this.inventory || manifest !== this.manifest) return undefined;
     return { indexedCandidates: candidates.length, samples };
+  }
+
+  // Look for code behind named types in documentation. Use syntax, not
+  // comment/string matches. Report local sites, never inferred runtime wiring.
+  async guideBindings(cwd: string, listed: ReadonlySet<string>, names: ReadonlySet<string>, signal?: AbortSignal) {
+    const inventory = this.inventory;
+    const manifest = this.manifest;
+    const sites: {path:string; line:number; kind:string; name:string; excerpt:string}[] = [];
+    if (!inventory || !manifest || !names.size || signal?.aborted || path.resolve(cwd) !== this.root ||
+        await fs.realpath(cwd).catch(() => null) !== inventory.root) return sites;
+    const terms = new Set([...names].flatMap(tokenize));
+    const ranked = [...listed].filter(rel => inventory.paths.has(rel) && manifest[rel]?.h &&
+      !this.excludePath?.(rel) && !rel.startsWith('.') && /\.[cm]?[jt]sx?$/.test(rel) && !/\.d\.ts$/.test(rel))
+      .map(rel => ({rel, score: tokenize(path.basename(rel)).filter(t => terms.has(t)).length}))
+      .sort((a,b) => b.score - a.score);
+    let remaining = 512_000;
+    const seen = new Set<string>();
+    const uses: typeof sites = [];
+    for (const {rel} of ranked.slice(0, 48)) {
+      if (signal?.aborted || inventory !== this.inventory || sites.length >= 16) break;
+      const entry = manifest[rel];
+      if (entry.s > remaining || entry.s > MAX_FILE_BYTES) continue;
+      remaining -= entry.s;
+      const bytes = await readSource(inventory.root, rel).catch(() => undefined);
+      if (!bytes || hashSource(bytes) !== entry.h) continue;
+      const text = bytes.toString('utf8');
+      if (![...names].some(name => text.includes(name))) continue;
+      const ts = loadCompiler();
+      const file = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest);
+      if ((file as typeof file & {parseDiagnostics?: unknown[]}).parseDiagnostics?.length) continue;
+      const lines = text.split(/\r?\n/);
+      const visit = (node: import('typescript').Node): void => {
+        if (sites.length >= 16) return;
+        const site = ts.isNewExpression(node) ? {kind:'construction', target:node.expression} :
+          ts.isClassDeclaration(node) && node.name ? {kind:'declaration', target:node.name} :
+          ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) ? {kind:'type declaration', target:node.name} :
+          (ts.isPropertySignature(node) || ts.isParameter(node)) && node.type && ts.isTypeReferenceNode(node.type)
+            ? {kind:'dependency type', target:node.type.typeName} : undefined;
+        if (site && ts.isIdentifier(site.target) && names.has(site.target.text)) {
+          const name = site.target.text, kind = site.kind;
+          const line = file.getLineAndCharacterOfPosition(site.target.getStart(file)).line;
+          const excerpt = lines[line]?.trim();
+          // Repeated uses must not crowd out the defining line or be
+          // mistaken for the declaration of their enclosing interface.
+          const key = kind + ':' + name + ':' + rel;
+          const bucket = kind === 'dependency type' ? uses : sites;
+          if (bucket.length >= 16) return;
+          if (excerpt && excerpt.length <= 180 && !seen.has(key)) {
+            seen.add(key);
+            bucket.push({path:rel, line:line + 1, name, kind, excerpt});
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(file);
+    }
+    return signal?.aborted || inventory !== this.inventory || manifest !== this.manifest ? [] : [...sites, ...uses].slice(0, 16);
   }
 
   // Resolve conflicting descriptions against the indexed revision. Only

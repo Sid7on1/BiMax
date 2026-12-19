@@ -80,3 +80,12 @@ test('a wrapped failed check takes precedence over both file lists and the final
     [{ command: 'npm test', exitCode: 2 }]);
   expect(progress.afterRound()).toBe('npm test exited with code 2.');
 });
+
+test('mixed grouped reads never present only the last filename as the progress of the round', () => {
+  const progress = new TurnProgress();
+  progress.record({ ...ok, input: JSON.stringify({path:'src/main.js',relatedPaths:['spec.js','src/package.json','src/readme.md']}) });
+  for (let i=0;i<4;i++) progress.record({ ...ok, toolName:'GlobTool', input:'{}' });
+  const text = progress.afterRound();
+  expect(text).toContain('4 files');
+  expect(text).not.toContain('readme.md');
+});

@@ -42,6 +42,23 @@ describe('bounded CommonJS verification', () => {
     expect(retry.observedInputs?.()?.size).toBe(4);
   });
 
+  test('tracks a fixed working-directory import through an edit and rechecks it at dispatch', async () => {
+    save('unit.cjs', "require('./lib/runner');");
+    save('lib/runner.js', "require(process.cwd() + '/lib/impl');");
+    const cache = await failed();
+    const text = 'module.exports = 42;';
+    save('lib/impl.js', text);
+    cache.noteEdits([{ path: path.join(cwd, 'lib/impl.js'), hash: hashFileText(text) }]);
+    const retry = (await cache.inspect('npm test', cwd))!;
+    expect(retry.refusal).toBeUndefined();
+    expect(await retry.beforeLaunch()).toBeUndefined();
+    expect(retry.observedInputs?.()?.get(path.join(cwd, 'lib/impl.js'))?.hash).toBe(hashFileText(text));
+    const next = (await cache.inspect('npm test', cwd))!;
+    expect(next.refusal).toBeUndefined();
+    save('lib/impl.js', 'module.exports = null;');
+    expect(await next.beforeLaunch()).toBeDefined();
+  });
+
   test('rechecks shadowing and external edits between approval and dispatch', async () => {
     const cache = await failed();
     const attempt = (await cache.inspect('npm test',cwd))!;
@@ -53,7 +70,26 @@ describe('bounded CommonJS verification', () => {
     expect((await cache.inspect('npm test',cwd))?.refusal).toBeDefined();
   });
 
-  test.each(["require('node:fs')", "require(process.argv[1])", "import './lib/impl'", "require('../outside')",
+  test.each(['node:crypto','crypto'])('tracks builtins and fixed environment reads, including drift at launch (%s)', async builtin => {
+    save('lib/impl.js', `require('${builtin}'); typeof process === 'object' && process.env && process.env.LOG_CHANNEL;`);
+    const cache = new FailedVerificationCache();
+    const inspect = async () => (await cache.inspect('npm test',cwd))!;
+    const first = await inspect();
+    expect(await first.beforeLaunch(undefined,{LOG_CHANNEL:'a'})).toBeUndefined();
+    first.record(1, '');
+    const changed = await inspect();
+    expect(changed.refusal).toBeUndefined();
+    expect(await changed.beforeLaunch(undefined,{LOG_CHANNEL:'b'})).toBeDefined();
+    const retry = await inspect();
+    expect(await retry.beforeLaunch(undefined,{LOG_CHANNEL:'a'})).toBeUndefined();
+    expect(retry.observedInputs?.()?.size).toBe(4);
+  });
+
+  test.each(['process.env[key]', 'process.env.LOG_CHANNEL = "changed"', 'const snapshot = process.env', 'require("node:fs")', "require(process.argv[1])", "import './lib/impl'", "require('../outside')",
+    "require(process.cwd() + '/' + name)", "require(process.cwd() + '/../outside')",
+    "require(process.cwd() + '/link')", "require(process.cwd() + 'index.js')",
+    "const process = other; require(process.cwd() + '/lib/impl')",
+    "process.chdir('lib'); require(process.cwd() + '/lib/impl')",
     "require('./link')"])('opaque or escaping dependencies stay blocked: %s', async code => {
     symlinkSync('index.js', path.join(cwd,'link.js'));
     save('index.js',code);
@@ -156,4 +192,39 @@ test('only an authorized offline macOS job substitutes a process deadline for ti
     expect(trace.script).not.toContain('timeout 2m');
     expect(trace.script).toContain('npm test 2>&1');
   } else expect(trace.script).toContain('timeout 2m');
+});
+
+test('reporting keeps a separately attempted suite distinct from a failed pipeline until the revision changes', () => {
+  const turn = trackTurnEvidence(Date.now());
+  try {
+    expect(turn.verificationSnapshot()).toBeUndefined();
+    engineEvents.emit('review_evidence', {command:'npm run quality',ok:false,workspaceRevision:'a'});
+    engineEvents.emit('review_evidence', {command:'npm test',ok:false,workspaceRevision:'a'});
+    expect(JSON.parse(turn.verificationSnapshot()!).outcomes).toEqual([
+      {command:'npm run quality',result:'failed'}, {command:'npm test',result:'failed'},
+    ]);
+    engineEvents.emit('review_evidence', {command:'npm test',ok:true,passes:4,workspaceRevision:'a'});
+    expect(JSON.parse(turn.verificationSnapshot()!).outcomes).toHaveLength(2);
+    expect(turn.verificationSnapshot()).toContain('"reportedPasses":4');
+    engineEvents.emit('review_evidence', {command:'npm run lint',ok:true,workspaceRevision:'b'});
+    expect(JSON.parse(turn.verificationSnapshot()!).outcomes).toEqual([{command:'npm run lint',result:'exited zero'}]);
+  } finally { turn.dispose(); }
+});
+
+test('a resolved, refused or stale check cannot extend investigation', () => {
+  const turn = trackTurnEvidence(Date.now());
+  const command = 'node regression.cjs';
+  try {
+    const failed = {command, ok:false, workspaceRevision:'a'};
+    engineEvents.emit('review_evidence', failed);
+    expect(turn.hasOpenFailure()).toBe(true);
+    engineEvents.emit('review_evidence', {...failed,ok:true});
+    expect(turn.hasOpenFailure()).toBe(false);
+    engineEvents.emit('review_evidence', failed);
+    engineEvents.emit('verification_started',{command,workspaceRevision:'b'});
+    expect(turn.hasOpenFailure()).toBe(false);
+    engineEvents.emit('review_evidence', failed);
+    engineEvents.emit('verification_retry_blocked',{command,reason:'changed'});
+    expect(turn.hasOpenFailure()).toBe(false);
+  } finally { turn.dispose(); }
 });

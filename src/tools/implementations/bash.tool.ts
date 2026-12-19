@@ -245,8 +245,15 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
     if (guiRefusal.refused) {
       throw classifiedError(`Command blocked: ${guiRefusal.reason}`, 'permission', 'blocked');
     }
-    const offline = context?.[OFFLINE_CHECK] !== undefined;
-    if (offline && (args.command !== context[OFFLINE_CHECK] || !(offlineProjectCheck(args.command) ||
+    // A manual Allow still needs the linked snapshot in isolated projects:
+    // the thread sandbox cannot access a sibling desktop tree. Use the same
+    // restricted clone as automatic mode, after all normal permission checks.
+    const approvedOffline = context?.[OFFLINE_CHECK] !== undefined;
+    const root = process.env.BIMAX_THREAD_ROOT;
+    const offline = approvedOffline || !!(root && process.env.BIMAX_ISOLATED_PROJECT === '1' &&
+      context?.cwd === root && offlineEligible(args.command) && needsCheckWorkspace(args.command) &&
+      existsSync(join(root, '.bimax-desktop-link.json')));
+    if (approvedOffline && (args.command !== context[OFFLINE_CHECK] || !(offlineProjectCheck(args.command) ||
         isOfflineInspection(args.command) || scopedInspection(args.command))))
       throw classifiedError('The check changed after approval.', 'permission', 'blocked');
     // In a desktop thread a plain `rm`/`rmdir` sends the items to the Bin through the Bimax app instead of deleting
@@ -395,7 +402,7 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       const bootId = durable ? await verificationBootId() : undefined;
       if (durable && step.retryOf) await recorder.confirmRetry(step);
       const verificationAttempt: VerificationAttempt | undefined = context?.verificationAttempt;
-      const refusal = await verificationAttempt?.beforeLaunch(workspace?.snapshot);
+      const refusal = await verificationAttempt?.beforeLaunch(workspace?.snapshot, execOpts.env);
       if (refusal) {
         engineEvents.emit('verification_retry_blocked', { command, reason: refusal.message });
         return outcomeError('interrupted', refusal.message);

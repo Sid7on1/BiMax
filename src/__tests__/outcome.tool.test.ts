@@ -48,6 +48,59 @@ describe('OutcomeTool', () => {
     expect(await tool.execute({ action: 'status' })).toMatch(/No outcome contract/);
   });
 
+  it('returns generated IDs and rejects unknown references without changing a live contract', async () => {
+    const tool = createOutcomeTool(governor);
+    const status = await tool.execute({ action: 'define', objective: 'Inspect',
+      criteria: [{ description: 'Document current behavior', verification: 'build_test' }] });
+    const id = manager.current()!.criteria[0].id;
+    expect(status).toContain(id);
+    const before = manager.current();
+    const reportOutcome = jest.fn();
+    for (const args of [
+      { action: 'set_criterion', criterion_id: '1', criterion_status: 'passed' },
+      { action: 'set_criterion', criterion_id: id, criterion_status: 'passed', evidence_ids: ['unknown'] },
+      { action: 'record_evidence', criterion_ids: ['1'], evidence_summary: 'Proposed', evidence_kind: 'test', evidence_ok: true },
+    ]) {
+      await tool.execute(args, { reportOutcome });
+      expect(manager.current()).toEqual(before);
+    }
+    expect(reportOutcome).toHaveBeenCalledTimes(3);
+    for (const [outcome] of reportOutcome.mock.calls)
+      expect(outcome).toMatchObject({status:'error',errorClass:'invalid_args'});
+    expect(manager.snapshot()?.canComplete).toBe(false);
+  });
+
+  it('a bad criterion reference leaves the next tool usable and a clean checkpoint', async () => {
+    const root = fs.realpathSync(dir);
+    const file = path.join(root, 'observed.json');
+    const run = new RunRecorder(file, {version:1, id:'observed', root, title:'Example', status:'running',
+      repair:false, verify:true, steps:[]});
+    const registry = new ToolRegistry();
+    registry.register(createOutcomeTool(governor));
+    const attempts = [
+      {action:'define',objective:'Inspection',criteria:[{description:'Identify cause'}]},
+      {action:'set_criterion',criterion_id:'1',criterion_status:'passed'},
+      {action:'status'},
+    ];
+    let i = 0;
+    const loop = new AgentLoop({
+      async *chat() {
+        if (i < attempts.length) {
+          yield {type:'tool_call',id:'call-'+i,name:'OutcomeTool',args:JSON.stringify(attempts[i++])};
+        } else yield {type:'token',text:'The check remains unverified.'};
+        yield {type:'done'};
+      }
+    },registry,null!);
+    await run.within(async () => {
+      for await (const part of loop.execute([{role:'user',content:'Inspect'}],'sys',{maxIterations:6})) void part;
+    });
+    const saved=readRunCheckpoint(file,root)!;
+    expect(i).toBe(3);
+    expect(saved.steps.some(step => step.state === 'started')).toBe(false);
+    expect(saved.steps.at(-1)).toMatchObject({tool:'OutcomeTool',state:'finished'});
+    expect(manager.snapshot()?.canComplete).toBe(false);
+  });
+
   it('keeps the checkpoint usable when finish follows a rejected definition', async () => {
     const root = fs.realpathSync(dir);
     const file = path.join(root, 'run.json');

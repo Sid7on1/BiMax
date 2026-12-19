@@ -121,7 +121,12 @@ interface PreparedFile {
   writtenStamp?: string;
 }
 
-interface PatchContext extends EditEvidenceSink { cwd?: string; signal?: AbortSignal; editEvidence?: readonly EditEvidence[] }
+interface PatchContext extends EditEvidenceSink {
+  cwd?: string;
+  signal?: AbortSignal;
+  editEvidence?: readonly EditEvidence[];
+  reportToolNotRun?(): void;
+}
 
 function lineExcerpt(text: string, offset: number): string {
   const before = offset > 0 ? text.lastIndexOf('\n', offset - 1) : -1;
@@ -376,7 +381,22 @@ export async function applyExactPatch(tool: PatchTool, raw: unknown, governor: I
     const result = tool === 'EditFileTool'
       ? 'Edited ' + first.display + ' (' + first.replacements + ' replacement' + (first.replacements === 1 ? '' : 's') + ')'
       : 'Applied ' + rawHunks.length + ' edit(s) across ' + targets.length + ' file(s)';
-    const outcome = outcomeOk(result + ':\n' + diff + warnings, { moduleExports: exports, editedFiles });
+    // Hunk headers refer to the context, not the changed lines. Supply
+    // post-edit anchors directly from the diff structure, without numbering
+    // source text or changing the excerpt used by the next exact edit.
+    const anchors: string[] = [];
+    if (diff === fullDiff) patches.forEach((hunks, index) => {
+      for (const hunk of hunks) {
+        let line = hunk.newStart;
+        for (const row of hunk.lines) {
+          if (row.startsWith('+') && anchors.length < 8)
+            anchors.push(targets[index].display + ':' + line);
+          if (row.startsWith('+') || row.startsWith(' ')) line++;
+        }
+      }
+    });
+    const locations = anchors.length ? '\nChanged lines in the saved version include ' + anchors.join(', ') : '';
+    const outcome = outcomeOk(result + ':\n' + diff + warnings + locations, { moduleExports: exports, editedFiles });
     // The shown post-image is as specific as a fresh read at the committed revision.
     // Never join separate hunks, attest removed lines or use truncated output.
     if (context?.reportEditEvidence && diff === fullDiff && diff.length <= 128 * 1024) {
@@ -417,6 +437,9 @@ export async function applyExactPatch(tool: PatchTool, raw: unknown, governor: I
     const code = (error as NodeJS.ErrnoException).code;
     const permission = (error as Error).name === 'GovernorVetoError' || (error as { errorClass?: string }).errorClass === 'permission';
     if (error instanceof RunReplayRefusal) return outcomeError('interrupted', error.message);
+    // Exact edits request permission inside the tool, after the dispatcher
+    // records a start. A veto before the first write is a known non-execution.
+    if (permission && !mayHaveWritten) context?.reportToolNotRun?.();
     if (permission || context?.signal?.aborted && !mayHaveWritten) throw error;
     const message = (error as Error).message;
     const rollback = mayHaveWritten && globalTransactionManager.isOpen()

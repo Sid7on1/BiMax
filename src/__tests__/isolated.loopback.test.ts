@@ -211,3 +211,14 @@ mac('offline lint ignores other Bimax checkouts and preserves the source', async
   expect(existsSync(path.join(cwd, 'scratch'))).toBe(false);
   expect(existsSync(path.join(cwd, '.bimax/worktrees/other'))).toBe(true);
 }, 15000);
+
+mac.each([true,false])('explicitly approved linked checks fail closed on an invalid link (background %s)', async background => {
+  const approval = jest.fn(async () => undefined);
+  const shell = createBashTool({approveTaskExecution:approval} as unknown as IGovernor);
+  writeFileSync(path.join(cwd,'.bimax-desktop-link.json'),JSON.stringify({desktopRoot:owner}));
+  const reportToolNotRun = jest.fn();
+  await expect(shell.execute({command:'npm run check 2>&1 | tail -40',background},
+    {cwd,reportToolNotRun})).rejects.toThrow(/No check ran/);
+  expect(approval).toHaveBeenCalledTimes(1);
+  expect(reportToolNotRun).toHaveBeenCalledTimes(1);
+});

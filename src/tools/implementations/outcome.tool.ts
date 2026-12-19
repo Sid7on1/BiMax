@@ -62,6 +62,13 @@ function renderStatus(manager = getOutcomeManager()): string {
     `Completion gate: ${snapshot.canComplete ? 'OPEN' : 'CLOSED'}`,
     `Scheduler: ${snapshot.schedule.activeAgents} active · ${snapshot.schedule.parallelTasks} safe dispatch · critical ${snapshot.schedule.criticalTaskId || 'none'}`,
     `Next: ${snapshot.nextAction}`,
+    // A generated ID may differ from the description or a supplied alias.
+    // Return the references callers need to address this contract exactly.
+    JSON.stringify({
+      criteria: contract.criteria.map(({ id, status }) => ({ id, status })),
+      tasks: contract.tasks.map(task => task.id),
+      recentEvidence: contract.evidence.slice(-10).map(item => item.id),
+    }),
   ];
   return lines.join('\n');
 }
@@ -166,6 +173,16 @@ export const createOutcomeTool = (governor: IGovernor) => buildTool({
     // checkpoint admission would leave an unconfirmed operation on disk.
     if (args.action !== 'define' && args.action !== 'status' && args.action !== 'schedule' && !manager.hasContract()) {
       return outcomeError('invalid_args', 'No outcome contract is active.');
+    }
+    // Reject reference errors before the manager can mutate or persist
+    // state. Unexpected failures after dispatch must still fail closed.
+    if (args.action === 'set_criterion' || args.action === 'record_evidence') {
+      const contract = manager.current()!;
+      const ids = args.action === 'set_criterion' ? [args.criterion_id] : (args.criterion_ids ?? []);
+      if (ids.some(id => !contract.criteria.some(item => item.id === id)))
+        return outcomeError('invalid_args', 'Unknown acceptance criterion. Use an existing criterion ID.\n' + renderStatus(manager));
+      if (args.action === 'set_criterion' && args.evidence_ids?.some(id => !contract.evidence.some(item => item.id === id)))
+        return outcomeError('invalid_args', 'Unknown evidence reference. Use a recorded evidence ID.\n' + renderStatus(manager));
     }
     switch (args.action) {
       case 'define':

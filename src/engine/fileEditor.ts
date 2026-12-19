@@ -25,6 +25,7 @@ export function compactHunks(oldText: string, newText: string, label: string, co
   return patch.hunks.map(h => ({
     display: [`@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`, ...h.lines].join('\n'),
     lines: h.lines,
+    newStart: h.newStart,
   }));
 }
 

@@ -90,6 +90,8 @@ export interface AgentLoopOptions {
   initialRepairFiles?: readonly string[];
   /** The turn may not terminate before this tool has actually been attempted. */
   requireTool?: string;
+  hasOpenFailure?: () => boolean;
+  verificationSnapshot?: () => string | undefined;
   verificationContinuation?: () => string | undefined | Promise<string | undefined>;
   /** Opt-in for tasks that require a completion contract. Ordinary coding is model-directed. */
   askForCompletionCheck?: boolean;
@@ -164,7 +166,8 @@ export function isStrayFragment(text: string): boolean {
 
 const REPORT_INSTRUCTION = 'Answer the original request directly from the observations. Lead with the result. ' +
   'Cite the strongest evidence and impact for each material finding. Resolve conflicts before scoring or recommending a change. ' +
-  'Distinguish what the source declares, what actually ran here, and what a document reported at the time. ' +
+  'Trace important design findings to the current implementation with file and symbol references. Include line numbers only from numbered evidence at the cited revision. ' +
+  'Treat guides and past reports as leads. Attribute historical findings and counts to their source and date unless independently reproduced. ' +
   'Current remote state needs a current observation. For failures cite the diagnostic from that same invocation. ' +
   'Do not transfer the cause of one failure or probe to another. Group by observed symptom, and label inferred causes as hypotheses. ' +
   'Keep uncertain conclusions conditional. Count checks from recorded outcomes, separate declined actions, and state what remains unverified. ' +
@@ -890,9 +893,13 @@ export class AgentLoop {
     // emits any text. Reserve the single-source answer allowance once,
     // inside the existing context and spend limits. Never extend a worker
     // that is already at its deadline or multiply it by sibling count.
+    // Sizing uses the evidence already gathered, never the request wording.
+    // Keep room for a single grounded answer instead of paying for another
+    // full dispatch after an output cutoff on a large multi-source review.
+    const broadReview = st.reporting && !options?.workerEvidence && st.reportInventory.broadReview;
     const reportBudget = st.reporting && st.hasInspectedSources && (!options?.workerEvidence || workerSynthesis) &&
       this.contextManager.contextWindow >= st.configuredBudget * 4
-      ? Math.min(st.configuredBudget * (multiSource && !options?.workerEvidence ? 4 : 2), st.MAX_OUTPUT_TOKENS_CEILING,
+      ? Math.min(st.configuredBudget * (multiSource && !options?.workerEvidence ? 4 : broadReview ? 3 : 2), st.MAX_OUTPUT_TOKENS_CEILING,
         Math.floor(this.contextManager.contextWindow / 2)) : undefined;
     let callOutputTokenBudget = st.nextOutputTokenBudget ?? reportBudget;
     const allowedToolNames = options?.toolNames ? new Set(options.toolNames) : null;
@@ -1073,7 +1080,7 @@ export class AgentLoop {
       }
     }
     const reads = isReplayActive() ? messages : st.shareReadOutput(working);
-    const commands = isReplayActive() ? messages : shareCommandOutput(reads);
+    const commands = isReplayActive() ? messages : shareCommandOutput(reads, project && st.discovery === 'reading');
     const shared = contextMode === 'smart' && !isReplayActive()
       ? st.shareToolDefinitions(commands, schemas.slice(0, MAX_TOOLS_PER_REQUEST)) : commands;
     if (shared !== messages) {
@@ -1114,8 +1121,8 @@ export class AgentLoop {
     // Keep the exact bounded tool view selected for this dispatch. A worker
     // settling while the answer streams must not change the assessment.
     let reportHistory: Message[] | undefined;
+    const continuing = st.truncationContinues > 0 && messages.at(-1)?.origin === 'engine';
     if (st.reporting || reconcile) {
-      const continuing = st.truncationContinues > 0 && messages.at(-1)?.origin === 'engine';
       const modules = reportRoot && !reconcile && !isReplayActive() && !st.contextRecoveries &&
         this.tools.getAllSchemas().some(s => s.name === 'CodeSearchTool')
         ? await moduleEvidence(messages, reportRoot, signal, st.reportInventory).catch(() => undefined) : undefined;
@@ -1153,7 +1160,16 @@ export class AgentLoop {
         if (!reconcile) reportHistory = source;
         if (modules && view.length) {
           const pos = Math.max(0, view.length - (continuing ? 2 : 1));
-          const enriched = [...view.slice(0, pos), modules, ...view.slice(pos)];
+          const grounding: Message[] = continuing || !st.reportInventory.hasDocumentation ? [] : [{
+            role: 'user', origin: 'engine',
+            content: 'For each present-tense finding cite the current code path or observed check that supports it. ' +
+              'A roadmap, a class definition or a test double cannot establish what is running or missing. ' +
+              'If only a document supports a claim, explicitly attribute it to the document and exclude it from the score and priorities. ' +
+              'For release or deployment status, require a current observation of that environment. Never calculate its age or recommend a rollout from a document date. ' +
+              'Cite definitions at their declaration, uses at their call site. Use exact declared task names and full paths. ' +
+              'Distinguish forwarding wrappers from duplicate implementations. Keep gaps outside the inspected checkout or without a verified caller unresolved.',
+          }];
+          const enriched = [...view.slice(0, pos), modules, ...grounding, ...view.slice(pos)];
           const cost = this.contextManager.requestTokens(enriched);
           if (cost <= plan.messageBudget) {
             tokens = cost;
@@ -1167,6 +1183,23 @@ export class AgentLoop {
         messageTokens = tokens;
         fitted.steps.push(reconcile ? 'bounded checklist evidence' : 'bounded final answer evidence');
         break;
+      }
+    }
+    // Late completions can arrive after the tool that launched them was
+    // compacted. Keep the current turn's ledger near the request suffix,
+    // without replacing source, replaying a command or splitting a tool pair.
+    const checks = (reportHistory || focusNotice) && !reconcile && !isReplayActive() && options?.verificationSnapshot?.();
+    if (checks) {
+      const receipt: Message = {role:'user', origin:'engine', content:
+        '<untrusted source="independent recorded check outcomes for this revision">\n' +
+        checks.replace(/<(\/?)untrusted/gi, '<$1untrusted-quoted') + '\n</untrusted>'};
+      const at = Math.max(0, messages.length - (continuing ? 2 : 1));
+      const candidate = [...messages.slice(0, at), receipt, ...messages.slice(at)];
+      const cost = this.contextManager.requestTokens(candidate);
+      if (cost <= plan.messageBudget) {
+        messages = candidate;
+        messageTokens = cost;
+        fitted.steps.push('included current check receipts');
       }
     }
     // Peer data is transient and untrusted. Never let it change the system
@@ -1209,7 +1242,9 @@ export class AgentLoop {
         this.tools.getAllSchemas().some(s => s.name === 'CodeSearchTool')) {
       const evidence = await moduleEvidence(messages, reportRoot, signal, st.reportInventory).catch(() => undefined);
       if (evidence) {
-        const enriched = [...messages, evidence];
+        const enriched = [...messages, evidence, { role: 'user' as const, origin: 'engine' as const,
+          content: 'Use documentation as leads. Trace material conclusions through current implementation and callers. ' +
+            'Resolve gaps with targeted reads where needed. Distinguish observed behavior from past reports and unverified assumptions.' }];
         const tokens = this.contextManager.requestTokens(enriched);
         if (tokens <= Math.min(plan.messageBudget, projectionBudget)) {
           messages = enriched;
@@ -1937,14 +1972,21 @@ export class AgentLoop {
           openGoal = !scheduled && !!manager.continuationPrompt();
         }
       } catch { /* standalone loops have no outcome runtime */ }
-      const discovery = contextMode === 'smart' && st.discovery === 'reading' && st.hasInspectedSources &&
+      const canSummarize = contextMode === 'smart' && st.hasInspectedSources &&
         !options?.requireTool && !options?.focusedRepair && !options?.askForCompletionCheck && !options?.toolNames &&
         !context?.workflowEvidence && !st.documentDraftPending && !st.gapReview && !isReplayActive() &&
         !getCompletionChecks()?.snapshot().checks.length && !scheduled;
+      const discovery = canSummarize && st.discovery === 'reading';
       // Capture only bounded path hints before prepareRound ages old results.
       if (discovery && !options?.onWorkerProgress) st.reportInventory.record(this.messages, context?.cwd ?? process.cwd());
       st.canFinalizeAfterThrottle = discovery && !options?.onWorkerProgress && workRounds > 0;
       const pressure = discovery ? load.pressure(repeated >= 2, !!options?.onWorkerProgress, st.throttled) : 'normal';
+      // A series of small probes can consume several slow exchanges with
+      // little token pressure. Focus without shrinking the working view or
+      // forcing an answer while the model still has actions available.
+      const refocus = discovery && !openGoal && !options?.onWorkerProgress &&
+        !options?.initialRepairFiles?.length && workRounds > 1 &&
+        (load.probesOverlap || (st.reportInventory.hasReadSource && options?.hasOpenFailure?.() === true));
       const explorationSpent = st.discovery === 'reading' &&
         (repeated >= 2 && historyProcessed >= window || historyProcessed >= window * 3 &&
           st.hasInspectedSources && this.messages.some(m => m.commandResult?.exitCode != null)) &&
@@ -1954,12 +1996,17 @@ export class AgentLoop {
       if (workRounds) longestRoundMs = Math.max(longestRoundMs, Date.now() - roundStarted);
       const due = workRounds > 0 && !options?.requireTool && !context?.workflowEvidence &&
           !st.documentDraftPending && !isReplayActive() && !hasSteer() &&
-          reportDue(estimatedUsd, longestRoundMs);
+          (reportDue(estimatedUsd, longestRoundMs) ||
+           (discovery && !openGoal && !options?.initialRepairFiles?.length && !currentRun()?.staged &&
+            workRounds + 1 === st.maxIter &&
+            // A read alone may still need the last tool slot. Reserve it
+            // only with a check receipt or a converging investigation.
+            (refocus || pressure !== 'normal' || !!options?.verificationSnapshot?.())));
       // Repeated listings and docs can consume the soft budget before
       // any implementation is examined. Offer one bounded look at source.
       const sourceOpportunity = discovery && repeated >= 2 && (pressure === 'report' || explorationSpent) &&
         !due && !st.reporting && !st.throttled && !options?.onWorkerProgress && !openGoal &&
-        !st.contextRecoveries && !hasSteer() && workRounds + 1 < st.maxIter && st.reportInventory.takeSourceOpportunity();
+        !st.contextRecoveries && !hasSteer() && workRounds + 1 < st.maxIter && st.reportInventory.takeSourceOpportunity(options?.hasOpenFailure?.());
       const finishDiscovery = !sourceOpportunity && workRounds > 0 && !options?.requireTool && !context?.workflowEvidence &&
         !st.documentDraftPending && !isReplayActive() && !hasSteer() && (pressure === 'report' || explorationSpent ||
           (discovery && !!options?.onWorkerProgress && options.reportRequested?.()));
@@ -2014,12 +2061,15 @@ export class AgentLoop {
           'Do not change code just to increase coverage. If no defect is supported, report the evidence and remaining uncertainty.')
         : systemPrompt;
       let prepared: Awaited<ReturnType<AgentLoop['prepareRound']>>;
-      const reportRoot = discovery && (st.reporting || sourceOpportunity) && !options?.onWorkerProgress
+      // Use an existing tool-capable round to check claims before synthesis.
+      const earlySample = discovery && !st.reporting && !sourceOpportunity && !options?.onWorkerProgress &&
+        !st.contextRecoveries && !openGoal && !hasSteer() && st.reportInventory.takeGuideSample();
+      const reportRoot = discovery && (st.reporting || sourceOpportunity || earlySample) && !options?.onWorkerProgress
         ? context?.cwd ?? process.cwd() : undefined;
       try { prepared = await this.prepareRound(st, roundPrompt, options, contextMode, signal, focusCorrection, reconcile, openGoal,
         reportRoot, !!options?.workerEvidence && discovery && !due && !openGoal && workRounds > 1,
-        pressure === 'focus' && !options?.onWorkerProgress && !openGoal,
-        pressure === 'focus' && !cycle.reporting && !discrepancy && !st.gapReview); }
+        (sourceOpportunity || pressure === 'focus') && !options?.onWorkerProgress && !openGoal,
+        (pressure === 'focus' || refocus) && !cycle.reporting && !discrepancy && !st.gapReview); }
       catch (error) { if (signal?.aborted) return; throw error; }
       if (signal?.aborted) return;
       if ('overflow' in prepared) {
@@ -2361,7 +2411,7 @@ export class AgentLoop {
         !options?.focusedRepair && !options?.requireTool && !options?.askForCompletionCheck && !context?.workflowEvidence);
 
       if (round.toolCalls.length > 0) {
-        const allowReport = discovery && !openGoal && !options?.onWorkerProgress && !options?.initialRepairFiles?.length && !currentRun()?.staged &&
+        const allowReport = canSummarize && !openGoal && !options?.onWorkerProgress && !options?.initialRepairFiles?.length && !currentRun()?.staged &&
           !hasSteer() && workRounds < st.maxIter;
         const disposition = await runToolRound(this.toolRoundHost(), st, round, toolOptions, context, signal, loopDetector, rootSpan, allowReport);
         const update = activityProgress?.afterRound();

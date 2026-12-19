@@ -1,10 +1,11 @@
 import { evidenceLimits as policy } from './evidence.limits';
 import { sourceExcerpt } from '../memory/recall';
+import { hashFileText } from '../memory/file-state-cache';
 import { redactLedgerText } from '../core/execution.ledger';
 import { offlineProjectCheck } from '../tools/shell.checks';
 import { readPaths } from './working.set';
 import { activeHumanMessages, activeRequestText, isHumanRequest } from './history';
-import { gitInventory, listingPaths } from './report.inventory';
+import { gitInventory, groupedListing, listingPaths } from './report.inventory';
 import type { TodoItem } from '../tools/implementations/todo.tool';
 import type { Message } from '../core/llm.provider';
 
@@ -18,10 +19,17 @@ export class DiscoveryLoad {
   private replayed = 0;
   private command = false;
   private delegated = false;
+  private readonly observed = new Set<string>();
+  private readonly samples = new Set<string>();
+  private overlappingRounds = 0;
+  // A decision hint only. It never changes the evidence budget or tool list.
+  get probesOverlap() { return this.overlappingRounds >= 2; }
 
   record(view: readonly Message[], beforeFocus?: ReadonlyMap<Message, number>): void {
     const previous = this.seen;
     this.seen = new Set();
+    let total = 0, overlap = 0;
+    const fresh = new Set<string>();
     for (let i = view.length - 1; i >= 0; i--) {
       const m = view[i];
       if (isHumanRequest(m)) break;
@@ -32,7 +40,30 @@ export class DiscoveryLoad {
       if (m.commandResult?.exitCode != null && !m.commandResult.running) this.command = true;
       if (previous.has(m.tool_call_id)) this.replayed += beforeFocus?.get(m) ?? m.content.length;
       this.seen.add(m.tool_call_id);
+      // Replaying the same history is not another experiment. Count only
+      // distinct, completed observations, and never retain their raw values.
+      const result = m.commandResult;
+      if (previous.has(m.tool_call_id) || this.observed.has(m.tool_call_id) ||
+          m.observationFailed || result?.exitCode !== 0 || result.running ||
+          result.failedToStart || result.stale || result.verificationProblem ||
+          m.content.length > policy.chunk || !m.content.startsWith('<untrusted source="shell: ')) continue;
+      const shell = observation(m.content);
+      if (typeof shell === 'string' || typeof shell.data.stdout !== 'string' ||
+          shellObservation(m, shell) !== 'exited zero') continue;
+      this.observed.add(m.tool_call_id);
+      if (this.observed.size > 512) this.observed.delete(this.observed.values().next().value!);
+      for (const line of shell.data.stdout.split('\n', 64)) {
+        const value = line.trim();
+        if (value) fresh.add(hashFileText(value));
+      }
     }
+    for (const hash of fresh) {
+      total++;
+      if (this.samples.delete(hash)) overlap++;
+      this.samples.add(hash);
+      if (this.samples.size > 256) this.samples.delete(this.samples.values().next().value!);
+    }
+    if (total) this.overlappingRounds = overlap * 2 > total ? this.overlappingRounds + 1 : 0;
   }
 
   pressure(repeated: boolean, worker: boolean, throttled = false): 'normal' | 'focus' | 'report' {
@@ -103,7 +134,7 @@ export function discoveryFocus(history: Message[], items: readonly TodoItem[]): 
   const context = open.length || outcomes.length ? redactLedgerText(JSON.stringify({open, checks:outcomes.slice(-4)}))
     .replace(/<(\/?)untrusted/gi, '<$1untrusted-quoted') : '';
   return {role:'user',origin:'engine',content:
-    'The investigation is reusing substantial prior output. Answer from the evidence if sufficient. ' +
+    'Reuse the evidence already collected. If the request requires a change and the cause is established, act within scope. For diagnosis alone, answer once supported. ' +
     'Before further calls, identify the unresolved requirement or decision that would change. Group independent reads. ' +
     'Reuse recorded results. If a check stopped early, consider independent checks that still answer an open question. ' +
     'Do not repeat a blocked action. Honor requested checks and verify implementation claims against source.' +
@@ -113,7 +144,7 @@ export function discoveryFocus(history: Message[], items: readonly TodoItem[]): 
 // Index compact declarations from complete, already observed objects. A
 // negative search, a prefix of a file or a path is never a declaration.
 // Do not resolve paths, load additional files or parse executable config.
-function declarations(text: string, paths: string[]) {
+function declarations(text: string, paths: string[], manifests?: Map<string, string>) {
   if (!paths.length || !text.startsWith('<untrusted source="file: ') || !text.endsWith('\n</untrusted>')) return [];
   const body = text.slice(text.indexOf('\n') + 1, -'\n</untrusted>'.length);
   const parts = paths.length === 1 ? [body] : body.split(/\n(?=--- [^\n]+ ---\n)/);
@@ -131,13 +162,29 @@ function declarations(text: string, paths: string[]) {
       json = lines.map(line => line.slice(line.indexOf(': ') + 2)).join('\n');
     }
     try {
-      const entries = Object.entries(JSON.parse(json)).slice(0, 24);
+      const parsed = JSON.parse(json);
+      const scripts = /(?:^|\/)package\.json$/.test(path) && parsed?.scripts;
+      const names = scripts && typeof scripts === 'object' && !Array.isArray(scripts)
+        ? Object.keys(scripts).filter(name => typeof scripts[name] === 'string') : undefined;
+      const entries = Object.entries(parsed).slice(0, 24);
       const fields = entries.map(([name, value]) => {
         const literal = JSON.stringify(value);
         return literal.length <= 180 ? [name, value] : [name, { omitted: true }];
       });
       const record = redactLedgerText(JSON.stringify({path, observedFields: Object.fromEntries(fields)}));
-      return record.length <= 1200 ? [record] : [];
+      const records = record.length <= 1200 ? [record] : [];
+      if (names && names.length <= 128) {
+        const declared = redactLedgerText(JSON.stringify({path, declaredScriptNames: names, count: names.length,
+          scope: 'Only these names are scripts in this manifest. Script bodies and file names are not additional tasks.'}));
+        if (declared.length <= 2048) {
+          // Retain only complete redacted records, even when the original
+          // file observation is later replaced by an excerpt.
+          if (manifests && (manifests.has(path) || manifests.size < 4) && JSON.parse(declared).path === path)
+            manifests.set(path, declared);
+          records.push(declared);
+        }
+      }
+      return records;
     } catch { return []; }
   });
 }
@@ -215,6 +262,61 @@ function observationText(observed: ReturnType<typeof observation>): string {
      observed.data.sourceExcerpts, observed.data.partialReadExcerpts].filter(v => typeof v === 'string').join('\n');
 }
 
+// Only a leading plain cat can attribute a complete JSON object to a
+// manifest without guessing where a previous command ended. Keep this
+// separate from execution and from the file-read evidence used for edits.
+function shellManifest(args: string, stdout: string, manifests: Map<string, string>) {
+  try {
+    const command = JSON.parse(args).command;
+    if (typeof command !== 'string' || command.length > 4096) return;
+    const match = /^\s*cat\s+(?:--\s+)?((?:\.\/)?(?:[\w@-]+\/)*package\.json)\s*(&&|$)/.exec(command);
+    if (!match) return;
+    const prefix = stdout.slice(0, 64_001).trimStart();
+    const json = /^(?:\{[^\n]*\}|\{[\s\S]*?\n\})(?=\r?\n|$)/.exec(prefix)?.[0];
+    if (!json || json.length > 64_000 || (!match[2] && stdout.trim() !== json)) return;
+    declarations('<untrusted source="file: ' + match[1] + '">\n' + json + '\n</untrusted>',
+      [match[1]], manifests);
+  } catch { /* Unrecognized shell observations are not manifest records. */ }
+}
+
+const documentary = /\.(?:mdx?|rst|adoc|txt)$/i;
+
+// Provenance only, never used for execution or permission decisions. Do
+// not infer a read from a search, a substitution, or an arbitrary pipeline.
+function shellReadPaths(args: string, includeMixed = false): string[] {
+  let command: unknown;
+  try { command = JSON.parse(args)?.command; } catch { return []; }
+  if (typeof command !== 'string' || command.length > 4096) return [];
+  if (!/&&|;/.test(command)) {
+    command = command.replace(/\s*\|\s*(?:head|tail)\s+-(?:n\s*)?\d+\s*$/, '').replace(/\s+2>\/dev\/null\s*$/, '');
+    if (typeof command !== 'string') return [];
+  }
+  // A plain compound command can mix directory output and a guide.
+  // Label it only for attribution. Never infer a successful individual
+  // command, use its body to select symbols or classify it as a pure read.
+  if (includeMixed && /&&|;/.test(command)) {
+    // Ignore quoted section headings only. Do not split quoted commands,
+    // shell substitutions or escaped separators into invented reads.
+    const simple = command.replace(/(^|&&|;)\s*echo\s+(['"])[\w =:.-]+\2\s*(?=&&|;|$)/g, '$1');
+    if (/['"\\$|()<>\x60\r\n]/.test(simple)) return [];
+    return simple.split(/&&|;/, 16).flatMap(part => shellReadPaths(JSON.stringify({command:part})))
+      .filter(file => documentary.test(file)).slice(0, 16);
+  }
+  const match = /^(?:cat(?:\s+-[nbEsT]+)?|(?:head|tail)(?:\s+-(?:n\s*)?\d+)?|sed\s+-n\s+(?:'(\d+(?:,\d+)?p)'|"(\d+(?:,\d+)?p)"|\d+(?:,\d+)?p))(?:\s+--)?\s+(.+)$/.exec(command.trim());
+  if (!match) return [];
+  const names: string[] = [];
+  let rest = match[3];
+  while (rest && names.length < 16) {
+    const part = /^(?:'([^']+)'|"([^"]+)"|(\S+))(?:\s+|$)/.exec(rest);
+    if (!part) return [];
+    const file = part[1] || part[2] || part[3];
+    if (!/^[\p{L}\p{N}_@./][\p{L}\p{N}_@./ +-]{0,319}$/u.test(file)) return [];
+    names.push(file);
+    rest = rest.slice(part[0].length);
+  }
+  return rest ? [] : names;
+}
+
 // Keep names and diagnostic line numbers before micro-compaction replaces
 // older observations. Never retain the command output or treat a path as a read.
 // This is scoped to a single run, human request and project.
@@ -225,14 +327,48 @@ export class ReportInventory {
   private listed = new Set<string>();
   private locations = new Map<string, number>();
   private read = new Set<string>();
+  private references = new Set<string>();
+  private typeNames = new Set<string>();
+  private manifests = new Map<string, string>();
+  private chars = 0;
+  get broadReview() { return this.hasDocumentation && this.chars > policy.reportTotal; }
+  private sawGuide = false;
+  get hasDocumentation() { return this.sawGuide || this.mixedGuide; }
+  private sampled = false;
+  private mixedGuide = false;
   private substantive = false;
+
+  // Only rank already listed sources. A guide may suggest what to
+  // investigate, but it cannot authorize loading a path or prove a claim.
+  private guide(text: string) {
+    this.sawGuide = true;
+    for (const match of text.slice(0, 64_000).matchAll(/\b[A-Z][a-z0-9]{1,32}[A-Z]\w{1,60}\b/g)) {
+      if (this.typeNames.size === 96) break;
+      this.typeNames.add(match[0]);
+    }
+    for (const match of text.slice(0, 64_000).matchAll(/(?:^|[^\w@./-])(?:\.\/)?([\w@-][\w@./-]{0,235}\.\w+)\b/g)) {
+      if (this.references.size >= 128) break;
+      if (match[1].includes('/') && !match[1].includes('..')) this.references.add(match[1]);
+    }
+  }
+
+  takeGuideSample(): boolean {
+    if (this.sampled || !this.sawGuide || this.read.size || !this.listed.size) return false;
+    this.sampled = true;
+    return true;
+  }
+  get hasReadSource(): boolean { return this.read.size > 0; }
   private extended = false;
 
   // A repeat of a directory listing or a guide is weak evidence for closure.
   // Give the model one ordinary tool-capable round with current source
   // before a soft stop. Explicit limits and user decisions still win.
-  takeSourceOpportunity(): boolean {
-    if (this.extended || this.substantive || !this.listed.size) return false;
+  // A source read after a failing check can be the last prerequisite for
+  // an exact edit. Share the same single opportunity with guide sampling.
+  // This never grants an edit or changes an explicit verification gate.
+  takeSourceOpportunity(hasOpenFailure = false): boolean {
+    const canAct = hasOpenFailure && this.hasReadSource;
+    if (this.extended || (!canAct && (this.substantive || !this.listed.size))) return false;
     this.extended = true;
     return true;
   }
@@ -246,6 +382,11 @@ export class ReportInventory {
       this.listed.clear();
       this.locations.clear();
       this.read.clear();
+      this.references.clear();
+      this.typeNames.clear();
+      this.chars = 0;
+      this.manifests.clear();
+      this.sawGuide = this.mixedGuide = this.sampled = false;
       this.substantive = this.extended = false;
     }
     const { listed, locations } = this;
@@ -260,8 +401,12 @@ export class ReportInventory {
       if (!call) continue;
       const tool = call.name;
       this.seen.add(item);
-      if (tool === 'ReadFileTool' && !item.observationFailed && item.content.trim()) {
+      if (!item.observationFailed && !item.commandResult?.stale) this.chars += item.content.length;
+      if (tool === 'ReadFileTool' && !item.observationFailed && !item.commandResult?.stale && item.content.trim()) {
         const paths = readPaths(call.arguments);
+        if (paths.some(file => /(?:^|\/)package\.json$/.test(file))) {
+          declarations(item.content, paths, this.manifests);
+        }
         const body = item.content.replace(/^<untrusted source="file: [^\n]*\n/, '').replace(/\n<\/untrusted>$/, '');
         const parts = paths.length > 1 ? body.split(/\n(?=--- [^\n]+ ---\n)/) : [body];
         if (parts.length !== paths.length) continue;
@@ -269,7 +414,9 @@ export class ReportInventory {
           const header = '--- ' + file + ' ---\n';
           if (paths.length > 1 && !parts[i].startsWith(header)) continue;
           const part = (paths.length > 1 ? parts[i].slice(header.length) : parts[i]).trim();
-          if (!part || part === '[Read skipped]' || /\.(?:mdx?|rst|adoc|txt|json|ya?ml|toml)$/i.test(file)) continue;
+          if (!part || part === '[Read skipped]') continue;
+          if (documentary.test(file)) { this.guide(part); continue; }
+          if (/\.(?:json|ya?ml|toml)$/i.test(file)) continue;
           this.substantive = true;
           if (this.read.size < 512) this.read.add(file.startsWith(cwd + '/') ? file.slice(cwd.length + 1) : file.replace(/^\.\//, ''));
         }
@@ -280,6 +427,17 @@ export class ReportInventory {
       const observed = observation(item.content);
       const text = observationText(observed);
       const status = tool === 'BashTool' ? shellObservation(item, observed) : undefined;
+      const displayed = status === 'exited zero' ? shellReadPaths(call.arguments) : [];
+      const attached = status === 'exited zero' && !displayed.length ? shellReadPaths(call.arguments, true) : [];
+      if (status === 'exited zero' && !item.observationFailed && !item.commandResult?.stale &&
+          typeof observed !== 'string' && typeof observed.data.stdout === 'string') {
+        shellManifest(call.arguments, observed.data.stdout, this.manifests);
+        // Mixed output needs attribution, never source ranking based on
+        // unlabeled prose or a second copy of the same code sample.
+        if (attached.length) this.mixedGuide = true;
+      }
+      if (displayed.length && typeof observed !== 'string' && typeof observed.data.stdout === 'string' &&
+          observed.data.stdout.trim() && displayed.every(file => documentary.test(file))) this.guide(observed.data.stdout);
       if (status === 'exited zero' && !this.substantive) {
         try {
           const command = JSON.parse(call.arguments)?.command;
@@ -294,7 +452,7 @@ export class ReportInventory {
           if (path.length <= 240 && !locations.has(path)) locations.set(path, Number(match[2]));
         }
       }
-      if (!item.observationFailed && !item.commandResult?.stale && listed.size < 512) {
+      if (!displayed.length && !attached.length && !item.observationFailed && !item.commandResult?.stale && listed.size < 512) {
         const listing = tool === 'GlobTool' ? text :
           status === 'exited zero' && typeof observed !== 'string' ? observed.data.stdout : undefined;
         if (typeof listing === 'string') {
@@ -305,7 +463,7 @@ export class ReportInventory {
         }
       }
     }
-    return {listed, locations, read: this.read};
+    return {listed, locations, read: this.read, references: this.references, typeNames: this.typeNames, manifests: this.manifests};
   }
 }
 
@@ -317,7 +475,7 @@ export async function moduleEvidence(history: Message[], cwd: string, signal?: A
   if (start < 0 || signal?.aborted) return undefined;
   const mentioned = new Set<string>();
   const identifiers = new Set<string>();
-  const { listed, locations, read } = inventory.record(history, cwd);
+  const { listed, locations, read, references, typeNames, manifests } = inventory.record(history, cwd);
   for (const path of listed) mentioned.add(path);
   for (const item of history.slice(start + 1)) {
     if (item.role !== 'tool' || typeof item.content !== 'string') continue;
@@ -342,20 +500,32 @@ export async function moduleEvidence(history: Message[], cwd: string, signal?: A
   const { getActiveCodeIndex } = await import('../memory/code.index');
   const index = getActiveCodeIndex();
   if (!index) return undefined;
-  const facts = await index.forwardingModules(cwd, mentioned, signal);
-  const literals = identifiers.size ? await index.exportedLiterals(cwd, mentioned, identifiers, signal) : [];
   // A failure location may have survived after an inventory was truncated.
   // It can select a verified local code sample, never a Git tracking claim.
   const sourcePaths = locations.size ? new Set([...locations.keys(), ...listed]) : listed;
-  const sources = sourcePaths.size ? await index.reportSources(cwd, sourcePaths, activeRequestText(history), locations, signal, read) : undefined;
+  const [facts, literals, sources, bindings] = await Promise.all([
+    index.forwardingModules(cwd, mentioned, signal),
+    identifiers.size ? index.exportedLiterals(cwd, mentioned, identifiers, signal) : [],
+    sourcePaths.size ? index.reportSources(cwd, sourcePaths, activeRequestText(history), locations, signal, read, references) : undefined,
+    typeNames.size && listed.size ? index.guideBindings(cwd, listed, typeNames, signal).catch(() => []) : [],
+  ]);
   const git = sources ? await gitInventory(cwd, listed, signal) : undefined;
   const versionControl = git && { ...git.summary, workingSources: await index.reportDifferences(cwd, git.blobs, signal) };
   if (signal?.aborted || index !== getActiveCodeIndex() ||
-      (!facts.length && !literals.length && !sources?.samples.length && !versionControl)) return undefined;
+      (!facts.length && !literals.length && !bindings.length && !sources?.samples.length && !versionControl)) return undefined;
+  const forwarding = new Map<string, number>();
+  for (const {path} of facts) {
+    const dir = path.slice(0, path.lastIndexOf('/') + 1) || './';
+    forwarding.set(dir, (forwarding.get(dir) ?? 0) + 1);
+  }
   const body = redactLedgerText(JSON.stringify({
     versionControl,
+    ...(manifests.size ? { observedManifests: Array.from(manifests.values(), row => JSON.parse(row)) } : {}),
+    ...(bindings.length ? { staticSites: bindings,
+      limitations: 'A declaration or an injected dependency does not identify the active implementation. Construction sites may be tests. Callers outside this sample are unknown.' } : {}),
     reExportOnlyModules: facts, sourceDeclarations: literals,
-    scope: 'Re-exports establish only those declarations. Duplication elsewhere and behavior at runtime remain unknown.',
+    ...(facts.length ? { forwardingFilesByDirectory: Object.fromEntries(forwarding) } : {}),
+    scope: 'Only listed paths are observed. Filename overlap does not establish duplicated code or a design flaw. Re-exports do not establish runtime use.',
     implementation: sources && { ...sources, samples: sources.samples.map(s => ({ ...s, excerpt: redactLedgerText(s.excerpt) })) },
   }))
     .replace(/<(\/?)untrusted/gi, '<$1untrusted-quoted');
@@ -411,15 +581,22 @@ function shellObservation(m: Message, raw: ReturnType<typeof observation>) {
 function diagnosticLines(raw: ReturnType<typeof observation>) {
   if (typeof raw === 'string') return undefined;
   const lines = new Set<string>();
+  let summary: string | undefined;
   for (const value of [raw.data.stderr, raw.data.stdout, raw.data.outputTail]) {
     if (typeof value !== 'string') continue;
-    for (const match of value.matchAll(/^.*\b(?:[Ee]rror|[Ff]ailed|[Ff]ailure|[Tt]imed? out|[Tt]imeout|E[A-Z_]{3,}|[A-Z]+\d{3,})\b.*$/gm)) {
-      const line = match[0].trim();
+    for (const row of value.split('\n')) {
+      const line = row.trim();
       if (!line || line.length > 320) continue;
-      lines.add(line);
-      if (lines.size >= 3) return [...lines];
+      // Preserve the runner's own totals even after pages of similar
+      // diagnostics. Quoted text only, never a source of pass/fail status.
+      if (/(?:^|[\s(])\d+\s+(?:errors?|failures?|failed|warnings?|problems?)\b/i.test(line)) {
+        summary = line;
+      } else if (lines.size < 3 && /\b(?:[Ee]rror|[Ff]ailed|[Ff]ailure|[Tt]imed? out|[Tt]imeout|E[A-Z_]{3,}|[A-Z]+\d{3,})\b/.test(line)) {
+        lines.add(line);
+      }
     }
   }
+  if (summary) return [...lines].slice(0, 2).concat(summary);
   return lines.size ? [...lines] : undefined;
 }
 
@@ -428,7 +605,8 @@ function diagnosticLines(raw: ReturnType<typeof observation>) {
 // Neither tool arguments nor tool output can enter the system message.
 export function reportEvidence(view: Message[]): Message[] {
   const projected: Message[] = [];
-  const calls = new Map<string, { name: string; requested?: string[]; search?: Record<string,string> }>();
+  const calls = new Map<string, { name: string; requested?: string[]; search?: Record<string,string>; command?: string }>();
+  let commandRoom = policy.chunk;
   let records: string[] = [];
   const facts: string[] = [];
   function flush() {
@@ -446,27 +624,48 @@ export function reportEvidence(view: Message[]): Message[] {
         const name = call.function.name;
         // A grouped read's outer label can name only its first file. Never
         // treat the requested paths as proof that all returned successfully.
-        const requested = name === 'ReadFileTool' ? readPaths(call.function.arguments)
-          .slice(0, 4).map(p => redactLedgerText(p.slice(0, 320))) : undefined;
-        calls.set(call.id, { name, requested, search: searchScope(name, call.function.arguments) });
+        const paths = name === 'ReadFileTool' ? readPaths(call.function.arguments).slice(0, 4) :
+          name === 'BashTool' ? shellReadPaths(call.function.arguments, true) : [];
+        const requested = paths.length ? paths.map(p => redactLedgerText(p.slice(0, 320))) : undefined;
+        let command: string | undefined;
+        if (name === 'BashTool') {
+          try {
+            const raw = JSON.parse(call.function.arguments)?.command;
+            if (typeof raw === 'string' && raw.length <= 4096) command = redactLedgerText(raw);
+          } catch { /* A malformed call supplies no evidence. */ }
+        }
+        calls.set(call.id, { name, requested, search: searchScope(name, call.function.arguments), command });
       }
     } else if (message.role === 'tool' && typeof message.content === 'string') {
       const call = calls.get(message.tool_call_id ?? '');
       const source = call?.name;
-      if (call?.requested && !message.observationFailed && facts.length < 8) facts.push(...declarations(message.content, call.requested));
+      if (call?.name === 'ReadFileTool' && call.requested && !message.observationFailed && facts.length < 8) facts.push(...declarations(message.content, call.requested));
       const observed = observation(message.content);
+      if (typeof observed !== 'string') observed.label = redactLedgerText(observed.label);
       const listing = source === 'GlobTool' ? message.content :
-        source === 'BashTool' && typeof observed !== 'string' ? observed.data.stdout : undefined;
+        source === 'BashTool' && !call?.requested && typeof observed !== 'string' ? observed.data.stdout : undefined;
+      const grouped = source === 'BashTool' && typeof listing === 'string' && typeof observed !== 'string' &&
+        !observed.data.stderr && !observed.data.checks && shellObservation(message, observed) === 'exited zero'
+        ? groupedListing(listing) : undefined;
       const overlap = typeof listing === 'string' ? inventoryOverlap(listing) : [];
       const inventory = typeof listing === 'string' && listingPaths(listing).length > 0;
       const processOutcome = source === 'BashTool' ? shellObservation(message, observed) : undefined;
+      // Shell labels flatten quotes and truncate long probes. Without the
+      // associated inputs an answer can assign real output to the wrong
+      // example. Keep only the matched invocation, never other tool fields.
+      const invocation = call?.command && call.command.length <= commandRoom &&
+        typeof observed !== 'string' && observed.label.startsWith('<untrusted source="shell: ') &&
+        !message.commandResult?.failedToStart && !message.commandResult?.running &&
+        !message.commandResult?.stale && Number.isInteger(message.commandResult?.exitCode)
+        ? call.command : undefined;
+      if (invocation) commandRoom -= invocation.length;
       const diagnostics = processOutcome === 'failed' ? diagnosticLines(observed) : undefined;
-      const documents = call?.requested?.filter(path => /\.(?:mdx?|rst|adoc|txt)$/i.test(path));
+      const documents = call?.requested?.filter(path => documentary.test(path));
       const data = JSON.stringify({
         id: message.tool_call_id, source, requested: call?.requested, search: call?.search,
         ...(message.observationFailed ? { failed: true } : {}),
         ...(source === 'BashTool' ? {
-          processOutcome, diagnosticExcerpts: diagnostics,
+          processOutcome, invocation, diagnosticExcerpts: diagnostics,
           basis: processOutcome === 'failed' && !diagnostics
             ? 'failure recorded, cause unconfirmed. Other command results cannot establish its cause.'
             : 'local invocation only. Outer exit does not establish individual script outcomes.',
@@ -483,7 +682,9 @@ export function reportEvidence(view: Message[]): Message[] {
           comparison: 'Unknown from this listing. Shared imports, forwarding modules and independent bodies all look alike here. No content comparison.' } : {}),
         // Tool definitions are not project evidence. Preserve failed lookups.
         result: message.commandResult, observation: source === 'ToolSearchTool' && !message.observationFailed
-          ? 'Tool discovery only' : observed,
+          ? 'Tool discovery only' : grouped && typeof observed !== 'string'
+            ? {...observed, data: {...observed.data, stdout: grouped}} : observed,
+        ...(documents?.length ? { proofLimit: 'Historical claims above remain unverified unless confirmed by independent observations.' } : {}),
       });
       records.push(data.replace(/<(\/?)untrusted/gi, '<$1untrusted-quoted'));
     } else {

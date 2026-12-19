@@ -118,9 +118,10 @@ export async function gitInventory(cwd: string, files: ReadonlySet<string>, sign
       blobs,
       summary: {
         scope:
-          'Partial path listing only. Repository totals and working tree cleanliness are unknown. Examples may be partial.',
-        compared: tracked.length + outside.length,
-        unresolved: names.length - tracked.length - outside.length,
+          'Partial path listing only. Repository totals and working tree cleanliness are unknown. Examples may be partial. Modified paths alone show neither the actual changes nor the cause of a diagnostic.',
+        sharedBasenamesOnly: matchingPaths(tracked),
+        pathsWithKnownGitStatus: tracked.length + outside.length,
+        pathsWithUnknownGitStatus: names.length - tracked.length - outside.length,
         trackedInIndex: tracked.length,
         headAvailable: !!head,
         ignoredUntrackedCount: ignoredUntracked.length,
@@ -140,4 +141,59 @@ export async function gitInventory(cwd: string, files: ReadonlySet<string>, sign
   } catch {
     return undefined;
   } // Missing Git, limits or errors leave tracking unknown.
+}
+
+// Compare names only within each observed pair. Omitting a name here
+// says nothing about unlisted files or the contents of either implementation.
+export function matchingPaths(files: string[]) {
+  const byDir = new Map<string, Set<string>>();
+  for (const file of files) {
+    const i = file.lastIndexOf('/');
+    if (i < 0 || !/\.[\w]+$/.test(file)) continue;
+    const dir = file.slice(0, i);
+    const names = byDir.get(dir) ?? new Set<string>();
+    names.add(file.slice(i + 1));
+    byDir.set(dir, names);
+  }
+  const groups = [...byDir].filter(([,names]) => names.size > 1);
+  if (groups.length > 128) return [];
+  const pairs: { directories: string[]; sharedNames: string[] }[] = [];
+  for (const [i, [a, names]] of groups.entries()) {
+    for (let j = i + 1; j < groups.length; j++) {
+      const [b, other] = groups[j];
+      const sharedNames = [...names].filter(name => other.has(name));
+      if (sharedNames.length > 1 && sharedNames.length <= 32)
+        pairs.push({directories: [a,b], sharedNames});
+    }
+  }
+  let room = 1800;
+  return pairs.sort((a,b) => b.sharedNames.length - a.sharedNames.length).filter(pair => {
+    const cost = JSON.stringify(pair).length;
+    if (cost > room) return false;
+    room -= cost;
+    return true;
+  });
+}
+
+// Preserve the exact order of a path-only listing, including duplicates.
+// Only factor adjacent directory prefixes. Never invent cross-directory
+// siblings, trim status fields, or parse arbitrary output as a tree.
+export function groupedListing(stdout: string): string | undefined {
+  if (stdout.length < 1200 || stdout.length > 128_000) return undefined;
+  if (!stdout.includes('/')) return undefined;
+  const rows = stdout.replace(/\n$/, '').split('\n');
+  if (rows.length > 2048) return undefined;
+  const groups: [string, string[]][] = [];
+  for (const row of rows) {
+    if (row.length > 320 || !/^(?:\.\/)?[\p{L}\p{N}_.@+[\]-]+(?:\/[\p{L}\p{N}_.@+[\]-]+)*$/u.test(row) ||
+        row.split('/').includes('..')) return undefined;
+    const offset = row.lastIndexOf('/') + 1;
+    const dir = row.slice(0, offset);
+    const prior = groups.at(-1);
+    if (prior && prior[0] === dir) prior[1].push(row.slice(offset));
+    else groups.push([dir, [row.slice(offset)]]);
+  }
+  const packed = '[Observed paths grouped by directory. Names belong only to the directory on their row.]\n' +
+    groups.map(([dir, files]) => dir + '  ' + files.join(' ')).join('\n');
+  return packed.length < stdout.length * 0.85 ? packed : undefined;
 }

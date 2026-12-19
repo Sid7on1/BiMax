@@ -63,3 +63,23 @@ posix('receipt support does not authorize extra commands or change the permissio
   for (const unsafe of ['npm run check:ui && npm run deploy', 'npm run check:ui >&3', 'node arbitrary.js', 'node qa/test.js $(id)'])
     expect(traceExecutedChecks(unsafe)).toBeUndefined();
 });
+
+posix('a multiline diagnostic following a check preserves the exact producer exit after approval', async () => {
+  for (const exit of [0, 2]) {
+    writeFileSync(join(root, 'regression.cjs'), 'process.exit(' + exit + ')');
+    const cmd = 'node regression.cjs && node -e "\nconsole.log(\'a\\nb\');\nprocess.exit(7)\n"';
+    expect(offlineProjectCheck(cmd)).toBe(false);
+    expect(traceShellChecks(cmd, true)).toBeUndefined();
+    const trace = traceExecutedChecks(cmd)!;
+    expect(trace).toBeDefined();
+    const child = spawn('/bin/sh', ['-c', trace.script], {
+      cwd: root, stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
+    });
+    trace.attach(child);
+    expect((await once(child, 'close'))[0]).toBe(exit || 7);
+    trace.collect();
+    expect(trace.receipts).toEqual([{command: 'node regression.cjs', exitCode: exit}]);
+  }
+  for (const suffix of ['node -e "hello"\ntrue', 'node -e "\n$HOME\n"', 'node -e "\n1" >&3', 'node -e "\n1\n" && echo skipped'])
+    expect(traceExecutedChecks('node regression.cjs && ' + suffix)).toBeUndefined();
+});

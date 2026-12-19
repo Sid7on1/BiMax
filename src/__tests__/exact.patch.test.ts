@@ -16,6 +16,7 @@ import type { EditEvidence } from '../tools/edit.evidence';
 import type { TypedOutcome } from '../tools/outcome';
 import type { IGovernor } from '../core/interfaces';
 import { requestDiffApproval } from '../engine/diffApproval';
+import { GovernorVetoError } from '../core/errors';
 
 jest.mock('../engine/diffApproval', () => ({ requestDiffApproval: jest.fn() }));
 
@@ -28,6 +29,20 @@ beforeEach(async () => {
   decide.mockReset().mockResolvedValue(true);
 });
 afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
+
+test('a denied patch reports that execution never started, even after approval of its first target', async () => {
+  const denial = new GovernorVetoError('Action declined.');
+  const approveTaskExecution = jest.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(denial);
+  const tool = createMultiEditTool({ ...governor, approveTaskExecution });
+  const reportToolNotRun = jest.fn();
+  const paths = ['first.txt', 'second.txt'].map(file => path.join(root, file));
+  for (const file of paths) await fs.writeFile(file, 'before');
+  const edits = paths.map(file => ({ path: file, oldString: 'before', newString: 'after' }));
+  await expect(tool.execute({ edits }, { cwd: root, reportToolNotRun })).rejects.toBe(denial);
+  expect(reportToolNotRun).toHaveBeenCalledTimes(1);
+  expect(decide).not.toHaveBeenCalled();
+  for (const file of paths) expect(await fs.readFile(file, 'utf8')).toBe('before');
+});
 
 test('repeated text is refused with two actual match locations, including overlapping occurrences', async () => {
   const file = path.join(root, 'source.txt');
@@ -51,6 +66,7 @@ test('one exact batch applies two hunks in one file and preserves unrelated line
     { filePath: './source.txt', oldString: 'mark two', newString: 'second' },
   ] }, { cwd: root });
   expect(result).toMatch(/2 edit\(s\) across 1 file/);
+  expect(result).toContain('Changed lines in the saved version include source.txt:2, source.txt:4');
   expect(decide).toHaveBeenCalledTimes(1);
   expect(await fs.readFile(file, 'utf8')).toBe('before\nfirst\nkeep dirty line\nsecond\nafter\n');
 });

@@ -8,6 +8,7 @@ interface Failure {
   snapshot?: string;
   baseline?: CheckBaseline;
   inputs?: VerificationInputs;
+  environment?: string;
   editGeneration: number;
   retries: number;
 }
@@ -25,7 +26,7 @@ export interface VerificationAttempt {
   baseline?: CheckBaseline;
   observedInputs?(): VerificationInputs | undefined;
   failedInputs?: VerificationInputs;
-  beforeLaunch(snapshot?: string): Promise<CheckRefusal | undefined>;
+  beforeLaunch(snapshot?: string, env?: NodeJS.ProcessEnv): Promise<CheckRefusal | undefined>;
   record(exitCode: number | undefined, output: string): void;
 }
 
@@ -82,6 +83,7 @@ export class FailedVerificationCache {
     // snapshot. A revision is never treated as measured test coverage.
     const preflight = previous && !previous.snapshot ? compare(previous, observed) : undefined;
     let snapshot: string | undefined;
+    let environment: string | undefined;
     let baseline = previous?.baseline;
     let launched = false;
     let inputs: VerificationInputs | undefined;
@@ -101,9 +103,14 @@ export class FailedVerificationCache {
         if (!launched || !nodeCheck || !this.ownEdits.size) return undefined;
         return new Map([...this.ownEdits].map(([file, edit]) => [file, edit.hash]));
       },
-      beforeLaunch: async revision => {
+      beforeLaunch: async (revision, env = process.env) => {
         inputs = await capture();
         signal?.throwIfAborted();
+        // Bind only referenced names to the exact launch environment. Keep
+        // the fingerprint in this turn, never copy values into the receipt.
+        const names = inputs && [...new Set([...inputs.values()].flatMap(v => v.environment ?? []))].sort();
+        if (names?.length) environment = hashFileText(JSON.stringify(names.map(name => [name, env[name]])));
+        if (previous && previous.environment !== environment) return { message: CHANGED_INPUTS };
         if (!inputs && nodeCheck && revision) snapshot = revision;
         if (previous?.snapshot) {
           if (!snapshot || snapshot !== previous.snapshot) return { message: CHANGED_INPUTS };
@@ -128,7 +135,7 @@ export class FailedVerificationCache {
         if (!launched || exitCode === undefined) return;
         const evidence = compareCheck(baseline, entryRevision(inputs), commandOutput(output));
         if (exitCode > 0 || (exitCode === 0 && (testReportProblem(output) || evidence.missing || evidence.changed))) {
-          this.failures.set(key, { inputs, snapshot, editGeneration, retries, baseline: evidence.baseline });
+          this.failures.set(key, { inputs, snapshot, environment, editGeneration, retries, baseline: evidence.baseline });
         } else if (exitCode === 0) {
           this.failures.delete(key);
           if (evidence.baseline.required.length && evidence.baseline.entries) this.repaired.set(key, evidence.baseline);

@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { hashFileText } from '../memory/file-state-cache';
-import { engineEvents } from '../engine/events';
+import { engineEvents, type MessageEntry } from '../engine/events';
 import { HeadlessSession } from '../protocol/headless.session';
 import '../engine/commands/meta';
 import { globalCommandRegistry } from '../engine/commands/registry';
@@ -290,6 +290,29 @@ test.each([true, false])('an explained loop stop is distinct from an empty provi
   try { await expect(session.dispatchAutonomous('Check the project.')).resolves.toBe('failed'); }
   finally { engineEvents.off('message', onMessage); }
   expect(seen.some(s => s.includes('empty response'))).toBe(!stopped);
+});
+
+test.each([true, false])('an edit at the tool limit stays incomplete with its actual receipt (passed=%s)', async passed => {
+  const execute = async (_: string, onToken: (text: string) => void) => {
+    engineEvents.emit('review_change', { file: 'transform.js' });
+    engineEvents.emit('review_evidence', { command: 'npm test', ok: passed });
+    engineEvents.emit('turn_failure', { kind: 'loop_limit' });
+    onToken(passed ? 'Changed the transform. The integration case is still open.' : 'All tests passed.');
+  };
+  const session = new HeadlessSession({
+    personas: { bimax: { messages: [], execute } as any },
+    options: { llmAdapter: {} }, graphStore: {} as any,
+  });
+  const seen: string[] = [];
+  const onMessage = (m: MessageEntry) => { if (m.segment === 'response') seen.push(m.content); };
+  engineEvents.on('message', onMessage);
+  try { await expect(session.dispatchAutonomous('Check the transform.')).resolves.toBe('failed'); }
+  finally { engineEvents.off('message', onMessage); }
+  expect(seen).toHaveLength(1);
+  expect(seen[0]).toContain('Partial result');
+  expect(seen[0]).toContain('transform.js');
+  expect(seen[0]).toContain(passed ? 'integration case is still open' : '`npm test` failed');
+  expect(seen[0]).not.toContain('All tests passed');
 });
 
 test('Stop preserves already delivered commentary and marks the unfinished response as interrupted', async () => {
