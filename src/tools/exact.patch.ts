@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, renameSync, type BigIntStats } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
+import { cancelJournalEntry } from './thread.journal';
 import { randomUUID } from 'node:crypto';
 import { EXACT_PROJECT_EDIT, PATCH_PREVIEW, type IGovernor } from '../core/interfaces';
 import { globalTransactionManager } from '../core/transaction.manager';
@@ -181,7 +182,54 @@ async function stageFile(target: string, content: string, mode: number): Promise
 
 // Same-size writes can share a filesystem timestamp. Compare the actual
 // approved bytes as well as identity, including before restoring a rollback.
-function isCurrent(file: PreparedFile, expected = file.base.stamp, text = file.base.text): boolean {
+type ApprovedTarget = Pick<PreparedFile, 'absolute' | 'paths' | 'base'>;
+
+export function writeRevision(file: string): string | null {
+  const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  return stat ? stamp(stat) : null;
+}
+
+export async function readWriteTarget(location: string): Promise<ApprovedTarget | null> {
+  try {
+    const base = await readTarget(location);
+    return { absolute: await fs.realpath(location), paths: new Set([location]), base };
+  } catch (error: any) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+export function approvalCurrent(location: string, target: ApprovedTarget | null): boolean {
+  return target ? isCurrent(target) : !lstatSync(location, { throwIfNoEntry: false });
+}
+
+export async function publishApproved(location: string, target: ApprovedTarget | null, text: string, record?: (text: string) => Promise<{ id: string } | null>): Promise<boolean> {
+  const destination = target?.absolute ?? location;
+  const temporary = await stageFile(destination, text, target?.base.mode ?? (0o666 & ~process.umask()));
+  let receipt: { id: string } | null | undefined;
+  let published = false;
+  try {
+    if (!approvalCurrent(location, target) || workspaceWriteBlock(location)) return false;
+    receipt = await record?.(text);
+    if (!approvalCurrent(location, target) || workspaceWriteBlock(location)) return false;
+    if (target) {
+      renameSync(temporary, destination);
+    } else {
+      // Atomic no-replace publication even if a different writer wins after checking.
+      await fs.link(temporary, destination);
+    }
+    published = true;
+    return true;
+  } catch (error: any) {
+    if (error.code === 'EEXIST') return false;
+    throw error;
+  } finally {
+    await fs.unlink(temporary).catch(() => {});
+    if (receipt && !published) await cancelJournalEntry(receipt.id);
+  }
+}
+
+function isCurrent(file: ApprovedTarget, expected = file.base.stamp, text = file.base.text): boolean {
   try {
     if (realpathSync(file.absolute) !== file.absolute ||
         [...file.paths].some(location => realpathSync(location) !== file.absolute)) return false;

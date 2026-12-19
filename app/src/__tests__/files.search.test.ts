@@ -44,6 +44,15 @@ describe('project-wide file search', () => {
     expect((await searchFiles(root, '   ')).hits).toEqual([]);
   });
 
+  test('a depth cutoff flags partial results without hiding accessible siblings', async () => {
+    const deep = path.join(root, 'nested/'.repeat(15));
+    fs.mkdirSync(deep, { recursive: true });
+    fs.writeFileSync(path.join(deep, 'hidden.ts'), '');
+    expect(await searchFiles(root, 'hidden')).toEqual({ hits: [], truncated: true });
+    expect((await searchFiles(root, 'server')).hits.map(h => h.rel)).toContain('src/server.ts');
+    expect((await searchFiles(path.join(root, 'absent'), 'x')).truncated).toBe(true);
+  });
+
   test('hitting the cap is reported, not hidden', async () => {
     for (let i = 0; i < 30; i++) fs.writeFileSync(path.join(root, `match-${i}.txt`), '');
     const capped = await searchFiles(root, 'match-', 5);

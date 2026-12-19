@@ -265,7 +265,7 @@ export function asGitPathspec(root: string, rel: unknown): string {
 }
 
 /** The supervisor's recovery levers. The renderer picks one; it never supplies a command. */
-export const SUPERVISOR_ACTIONS = ['retry', 'restart-safe', 'resume', 'minimal', 'stop'] as const;
+export const SUPERVISOR_ACTIONS = ['retry', 'restartSafe', 'resume', 'startMinimal', 'stop'] as const;
 export type SupervisorActionName = (typeof SUPERVISOR_ACTIONS)[number];
 
 export function asSupervisorAction(value: unknown): { action: SupervisorActionName; sessionId?: string } {

@@ -3,7 +3,7 @@ import type { IpcGate } from './ipc.gate';
 import type { ProjectFiles } from './project.files';
 import { gitBrowse, gitDiff, gitBranches, gitLog, gitRemoteInfo, gitFetch, gitPull, gitPush, stampedGitStatus } from './git';
 import { discoverLocalModels } from './local.models';
-import { listDir, readFilePreview, writeFileContent, readSessionMeta, searchFiles } from './files';
+import { listDir, readFilePreview, readSessionMeta, searchFiles } from './files';
 import { createPty, writePty, resizePty, killPty } from './pty';
 import { asBoundedInt, asFileContent, asPtyInput, resolveWithinRoot } from './security';
 
@@ -70,8 +70,11 @@ export function registerWorkspaceIpc(ipc: IpcGate, host: WorkspaceIpcHost): void
   });
   // Editor pane ⌘S — the user's own edit, so it writes directly like any IDE (agent edits still
   // flow through the engine's tools + Edit Shield).
-  ipc.handle<void>('files:write', undefined, (_e, rel: unknown, content: unknown) =>
-    writeFileContent(host.projectFiles(), rel, asFileContent(content)));
+  ipc.handle<void>('files:write', undefined, async (_e, rel: unknown, content: unknown, expected: unknown, project: unknown) => {
+    if (!project || project !== host.projectDir() || typeof expected !== 'string')
+      throw new Error('The file or project changed. Reopen the document before saving.');
+    await host.projectFiles().writeFileContent(rel, asFileContent(content), asFileContent(expected));
+  });
 
   // The file tabs (fix list item 8). Closing a tab with unsaved edits asks, as a native sheet on the
   // window: a ✕ on every tab made discarding work one stray click away, and the menu's "Unsaved

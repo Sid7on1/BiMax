@@ -194,3 +194,14 @@ describe('end to end: a question flat retrieval cannot answer', () => {
     expect(passages.length).toBeGreaterThan(0);
   });
 });
+
+test('decimal commas and multiword labels preserve meaning, thresholds require consistent units', () => {
+  const store = newFacts();
+  const facts = factsFromSegment({ via: 'cells', locator: {},
+    text: 'Equipment\tWall thickness\tDepth mm\tDepth cm\nE-204\t7,8\t4\t2' }, source);
+  expect(facts[0]).toMatchObject({ property: 'wall thickness', value: 7.8, unit: null });
+  store.add(facts);
+  expect(() => store.query({ property: 'depth', op: 'lt', value: 3, limit: 1 })).toThrow(/unit/);
+  expect(store.query({ property: 'depth', unit: 'mm', op: 'lt', value: 3 })).toEqual([]);
+  expect(store.query({ property: 'depth', unit: 'cm', op: 'lt', value: 3 })).toHaveLength(1);
+});

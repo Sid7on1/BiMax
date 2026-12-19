@@ -259,10 +259,7 @@ export class ThreadManager {
   wakeUp(id: string, wakeId: string, text: string, display: string): boolean {
     const r = this.records.get(id);
     if (!r || !r.summary.wakes?.some((w) => w.id === wakeId)) return false;
-    r.summary.wakes = r.summary.wakes.filter((w) => w.id !== wakeId);
-    if (!r.summary.wakes.length) delete r.summary.wakes;
-    this.submit(id, text, display, true, undefined, false, 'background');
-    this.deps.wakesChanged?.();
+    this.submit(id, text, display, true, undefined, false, 'background', wakeId);
     return true;
   }
   /** One thread's summary as lists show it, with its queue and why it waits (backlog N12). */
@@ -493,7 +490,7 @@ export class ThreadManager {
     return true;
   }
 
-  submit(id: string, text: string, display = text, echo = true, inputId: string = randomUUID(), fromComposer = false, origin: 'user' | 'background' = 'user'): void {
+  submit(id: string, text: string, display = text, echo = true, inputId: string = randomUUID(), fromComposer = false, origin: 'user' | 'background' = 'user', wakeId?: string): void {
     const r = this.records.get(id);
     if (!r) throw new Error('Thread not found');
     if (isRetiredComputerRequest(display) || isRetiredComputerRequest(text)) throw new Error('Computer Use has been removed from Bimax.');
@@ -511,8 +508,12 @@ export class ThreadManager {
     const input: SavedInput = { id: inputId, text: `${recovered}${undone}${text}`, display, state: 'queued', at: Date.now(),
       ...(!r.engine ? { autoStart: true } : {}) };
     const previousWakes = r.summary.wakes;
-    // The user's own message answers an answer wake. A wake's own message leaves it in place.
-    if (!text.startsWith('[Wake]') && previousWakes?.some(wake => wake.kind === 'answer')) {
+    // Remove a due wake only with its admitted input. Queue validation
+    // occurs first, and a failed admission restores the previous snapshot.
+    if (origin === 'background' && wakeId && previousWakes) {
+      const remaining = previousWakes.filter(wake => wake.id !== wakeId);
+      r.summary.wakes = remaining.length ? remaining : undefined;
+    } else if (origin === 'user' && previousWakes?.some(wake => wake.kind === 'answer')) {
       const remaining = previousWakes.filter(wake => wake.kind !== 'answer');
       r.summary.wakes = remaining.length ? remaining : undefined;
     }

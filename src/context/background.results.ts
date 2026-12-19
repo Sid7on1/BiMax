@@ -1,5 +1,5 @@
 import { activeHumanMessages, bindLaunch, launchOf } from './history';
-import { depthPolicy, type ContextDepth } from './depth';
+import { evidenceLimits as policy } from './evidence.limits';
 import { redactLedgerText, TERMINAL_STATES } from '../core/execution.ledger';
 import type { Message } from '../core/llm.provider';
 import { getTaskRegistry } from '../core/task.registry';
@@ -207,13 +207,13 @@ export class BackgroundResults {
     });
   }
 
-  project(messages: Message[], depth?: ContextDepth, fits?: (candidate: Message[]) => boolean, reporting = false): Message[] {
+  project(messages: Message[], fits?: (candidate: Message[]) => boolean, reporting = false): Message[] {
     this.inFlight.clear();
     this.projectedWorkers = { reports: 0, partial: 0 };
     let reports = 0, partial = 0;
     const updates: { index?: number; render: (width: number) => Message }[] = [];
     const positions = new Map<object, number>();
-    const limit = depthPolicy(depth).worker;
+    const limit = policy.worker;
     for (const [index, m] of messages.entries()) {
       const key = launchOf(m);
       if (!key) continue;

@@ -31,12 +31,19 @@ test.each(['timeout','json','network'])('failure class %s is truthful without cl
 test('reopening memory preserves observed vectors and rejects other models and widths', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'bimax-memory-reopen-'));
   const storePath = join(dir, 'memory.json');
-  const open = (model: string, width: number) => {
+  const attempted: string[] = [];
+  const open = (model: string, width: number, allowRepair = true) => {
     const backend = new RemoteEmbeddingBackend({
       resolve: async () => credentials, model, dimensions: 2048,
-      transport: async () => ({
-        ok: true, status: 200, json: async () => ({ data: [{ index: 0, embedding: Array(width).fill(1) }] }),
-      }),
+      transport: async (_url, init) => {
+        // Query vectors still succeed. Fail the automatic passage repair
+        // so a successful re-embedding cannot mask a stale-space match.
+        const inputs: string[] = JSON.parse(init.body).input;
+        attempted.push(...inputs);
+        if (!allowRepair && inputs.includes('apricot'))
+          throw new Error('passage unavailable');
+        return { ok: true, status: 200, json: async () => ({ data: [{ index: 0, embedding: Array(width).fill(1) }] }) };
+      },
     });
     return new VectorStore(backend, null, { storePath, dedup: false });
   };
@@ -44,8 +51,11 @@ test('reopening memory preserves observed vectors and rejects other models and w
     const first = open('test-model', 64);
     await first.storeDocuments([{ id: 'a', text: 'apricot', tags: [] }]);
     expect(first.stats().embedded).toBe(1);
-    for (const other of [open('different-model', 64), open('test-model', 32)]) {
+    for (const other of [open('different-model', 64, false), open('test-model', 32, false)]) {
+      attempted.length = 0;
       await other.semanticSearch('unrelated', 1, 0);
+      expect(attempted).toContain('apricot');
+      expect(attempted.some(text => text.includes('unrelated'))).toBe(true);
       expect(other.stats()).toMatchObject({ embedded: 0, pending: 1, lastMode: { dense: false } });
     }
     const reopened = open('test-model', 64);

@@ -24,7 +24,7 @@ import { answerFromSavedNotes, savedNotesQuestion, SAVED_NOTES_UNAVAILABLE } fro
 import { derivedEvidence } from '../context/evidence';
 import { overflowMessage, planRequest } from '../context/request.budget';
 import { checklistView, discoveryFocus, DiscoveryLoad, moduleEvidence, reportEvidence, reportExcerpts } from '../context/report.evidence';
-import { depthPolicy, type ContextDepth } from '../context/depth';
+import { evidenceLimits as policy } from '../context/evidence.limits';
 import { fenceUntrusted, markToolTaint } from '../mind/taint';
 import { workingSet } from '../context/working.set';
 import { activeHumanMessages, activeRequestText, latestHumanRequest, retainRecentHistory, shareClosedReadOutput, shareCommandOutput } from '../context/history';
@@ -78,7 +78,6 @@ export interface AgentLoopOptions {
   /** The longest this run may take, in minutes (backlog F5). Unset or 0: no limit. */
   maxMinutes?: number;
   contextMode?: 'smart' | 'full';
-  contextDepth?: ContextDepth;
   useLite?: boolean;
   signal?: AbortSignal;
   /** Stable Bimax task/thread id used to isolate stateful tools. */
@@ -174,9 +173,9 @@ const REPORT_INSTRUCTION = 'Answer the original request directly from the observ
 // The reporting request is a projection only. Keep tool results in their
 // original roles, with their call IDs and provenance. Never change the saved
 // conversation, edit evidence, or the original request to fit a summary.
-export function reportingView(history: Message[], compact = false, continuing = false, depth?: ContextDepth, planTerms = ''): Message[] {
+export function reportingView(history: Message[], compact = false, continuing = false, planTerms = ''): Message[] {
   const request = activeRequestText(history);
-  const view = reportExcerpts(history, request, compact, depth, planTerms);
+  const view = reportExcerpts(history, request, compact, planTerms);
   // The engine already ends a continuation on the cut-off answer and its
   // resume instruction. Repeating the task after it invites a fresh investigation.
   if (!continuing) view.push({ role: 'user', origin: 'engine', content: request || REPORT_INSTRUCTION });
@@ -309,7 +308,7 @@ export class AgentLoop {
     if (this.recalled.size > 256) this.recalled.delete(this.recalled.values().next().value!);
 
     const recalled = await withRequestDeadline(30_000, signal, () => new Error('Memory recall deadline exceeded.'),
-      (innerSignal) => recallForTurn(this.memoryStore!, query, { signal: innerSignal, maxChars })).catch(() => {
+      (innerSignal) => recallForTurn(this.memoryStore!, query, { signal: innerSignal, maxChars, onLookupError: () => this.recalled.delete(key) })).catch(() => {
       this.recalled.delete(key);
       signal?.throwIfAborted();
       reportCapability({ id: 'memory-recall', label: 'Memory recall', state: 'degraded',
@@ -342,13 +341,13 @@ export class AgentLoop {
    * question still being worked on recalls its evidence again on the next round instead of losing it for
    * the rest of the session (record 47, A04).
    */
-  private async prepareContext(st: RunState, contextMode: ContextMode, messageBudget: number, omitOutline: (history: Message[]) => boolean, signal?: AbortSignal, preserve = false, recallChars?: number,
-    projection?: { target: number; depth?: AgentLoopOptions['contextDepth'] }): Promise<void> {
+  private async prepareContext(st: RunState, contextMode: ContextMode, messageBudget: number, omitOutline: (history: Message[]) => boolean, signal?: AbortSignal, recallChars?: number,
+    projection?: { target: number }): Promise<void> {
     await this.injectRecall(signal, recallChars);
     const beforeCompaction = this.messages;
-    const closed = projection && this.contextManager.closedHistoryView(this.messages, projection.target, projection.depth);
+    const closed = projection && this.contextManager.closedHistoryView(this.messages, projection.target);
     this.messages = await this.contextManager.checkAndCompact(this.messages, contextMode, signal, messageBudget,
-      omitOutline, st.editEvidence, preserve || !!closed, closed);
+      omitOutline, st.editEvidence, !!closed, closed);
     if (droppedRecall(beforeCompaction, this.messages)) {
       this.recalled.clear();
       // The request about to be sent needs that evidence too: recall it again now, after compaction, rather than a
@@ -966,25 +965,15 @@ export class AgentLoop {
     // full advertised window. The adapter still checks the final wire payload.
     const historyTarget = Math.min(plan.messageBudget - st.promptOverhead,
       Math.floor(st.rejectedInput * 0.9) - plan.system - plan.tools);
-    // Keep original evidence when it fits. Provider overflow recovery and the
-    // hard wire budget still take precedence over the user's depth preference.
-    const depth = isReplayActive() ? undefined : options?.contextDepth;
-    const policy = depthPolicy(depth);
-    const spare = policy.preserve && !st.contextRecoveries
-      ? historyTarget - this.contextManager.requestTokens(this.messages) : -1;
-    const preserve = spare >= 0;
     const projectClosed = contextMode === 'smart' && !isReplayActive() && !st.reporting && !st.contextRecoveries
       && !focusCorrection && !st.gapReviewUsed;
-    // Increase the excerpt allowance only with ample room. This deliberately
-    // conservative estimate is followed by the normal token-level fit.
-    const recallChars = spare >= policy.recall ? policy.recall : depthPolicy().recall;
     if (plan.messageBudget > 0) {
       if (contextMode === 'smart' && !isReplayActive()) {
         if (historyTarget < plan.messageBudget && this.contextManager.requestTokens(this.messages) > historyTarget &&
-            !(projectClosed && this.contextManager.closedHistoryView(this.messages, historyTarget, depth))) {
+            !(projectClosed && this.contextManager.closedHistoryView(this.messages, historyTarget))) {
           this.messages = this.contextManager.reactiveDrain(this.messages, st.editEvidence, true).messages;
         }
-        if (!preserve) this.messages = this.contextManager.releaseDiscovery(this.messages, st.editEvidence, st.revisitedFiles, st.discovery === 'edited');
+        this.messages = this.contextManager.releaseDiscovery(this.messages, st.editEvidence, st.revisitedFiles, st.discovery === 'edited');
         if (st.discovery === 'edited') {
           st.discovery = 'settled';
           st.revisitedFiles.clear();
@@ -1002,7 +991,7 @@ export class AgentLoop {
           const read = st.editEvidence.get(message.tool_call_id)?.find(e => e.text && !e.visibleDiff);
           return read?.resultHash && read.resultHash === st.resultHash(message);
         });
-      }, signal, preserve, recallChars, projectClosed ? { target: historyTarget, depth } : undefined);
+      }, signal, policy.recall, projectClosed ? { target: historyTarget } : undefined);
     }
     // Recall and the repository outline can change size during preparation.
     // Recheck the actual projection, keeping the raw observations for later
@@ -1010,8 +999,8 @@ export class AgentLoop {
     // Send the fitting view even in the warning band. Reverting to the
     // raw input here can trip the adapter's more precise size check and
     // cause overflow recovery to discard the observations we just saved.
-    const closed = projectClosed && !preserve
-      ? this.contextManager.closedHistoryView(this.messages, historyTarget, depth) : undefined;
+    const closed = projectClosed
+      ? this.contextManager.closedHistoryView(this.messages, historyTarget) : undefined;
     const fitted = closed
       ? { messages: this.messages, tokens: this.contextManager.requestTokens(closed), steps: ['fit earlier turns by excerpt'] }
       : plan.messageBudget > 0
@@ -1062,14 +1051,13 @@ export class AgentLoop {
       }
     }
     // Age older worker observations sooner. The final report still uses the original reads.
-    // The durable transcript, edit evidence and higher-depth policy stay intact.
-    const scopedWorker = !!options?.onWorkerProgress && !depthPolicy(depth).preserve &&
+    const scopedWorker = !!options?.onWorkerProgress &&
       st.discovery === 'reading' && !options.requireTool && !options.focusedRepair;
     const project = contextMode === 'smart' && !isReplayActive() && !st.reporting && !reconcile;
     const scope = closed ? 'active' : 'all';
-    const ordinary = project ? workingSet(messages, scopedWorker ? 'instant' : depth, scope) : messages;
-    const working = project && focusedDiscovery && !policy.preserve
-      ? workingSet(messages, depth, scope, Infinity, true) : ordinary;
+    const ordinary = project ? workingSet(messages, scope, Infinity, false, scopedWorker) : messages;
+    const working = project && focusedDiscovery
+      ? workingSet(messages, scope, Infinity, true) : ordinary;
     // Only carry lengths for projected objects. If another transform
     // replaces an observation, its new size wins. Never retain source here.
     let beforeFocus: Map<Message, number> | undefined;
@@ -1101,7 +1089,7 @@ export class AgentLoop {
     }
     // Fit completed work after reclaiming space from duplicate reads.
     if (!isReplayActive()) {
-      const updated = st.backgroundResults.project(messages, depth, candidate => {
+      const updated = st.backgroundResults.project(messages, candidate => {
         const tokens = this.contextManager.requestTokens(candidate);
         if (tokens > Math.min(projectionBudget, plan.messageBudget)) return false;
         messageTokens = tokens;
@@ -1139,15 +1127,15 @@ export class AgentLoop {
       // actual evidence before dropping sources from a retry.
       for (const reduced of st.contextRecoveries ? [true] : [false, true]) {
         let source = reconcile
-          ? reportExcerpts(messages, activeRequestText(messages), reduced, depth)
-          : reportingView(messages, reduced, continuing, depth, planTerms);
+          ? reportExcerpts(messages, activeRequestText(messages), reduced)
+          : reportingView(messages, reduced, continuing, planTerms);
         let view = reconcile ? source : reportEvidence(source);
         let tokens = this.contextManager.requestTokens(view);
         if (tokens > plan.messageBudget) continue;
         // Reinvest spare room once, after preserving every check and reserving
         // space for the answer. The smaller report remains the overflow fallback.
         if (reportRoot && !reconcile && !reduced && !continuing && !isReplayActive() &&
-            !policy.preserve && !focusCorrection && !st.gapReviewUsed) {
+            !focusCorrection && !st.gapReviewUsed) {
           const spare = plan.messageBudget - tokens - st.promptOverhead;
           const restored = await this.contextManager.reportRestore.project(source, reportRoot,
             policy.reportTotal, Math.min(spare, policy.chunk * 0.75), signal);
@@ -1205,15 +1193,13 @@ export class AgentLoop {
         messageTokens = this.contextManager.requestTokens(messages);
         fitted.steps.push('recalled earlier user history');
       }
-      if (!policy.preserve) {
-        const sharedReads = shareClosedReadOutput(messages, this.messages);
-        if (sharedReads !== messages) {
-          const tokens = this.contextManager.requestTokens(sharedReads);
-          if (tokens < messageTokens) {
-            messages = sharedReads;
-            messageTokens = tokens;
-            fitted.steps.push('shared identical reads across earlier turns');
-          }
+      const sharedReads = shareClosedReadOutput(messages, this.messages);
+      if (sharedReads !== messages) {
+        const tokens = this.contextManager.requestTokens(sharedReads);
+        if (tokens < messageTokens) {
+          messages = sharedReads;
+          messageTokens = tokens;
+          fitted.steps.push('shared identical reads across earlier turns');
         }
       }
     }
@@ -1958,7 +1944,7 @@ export class AgentLoop {
       // Capture only bounded path hints before prepareRound ages old results.
       if (discovery && !options?.onWorkerProgress) st.reportInventory.record(this.messages, context?.cwd ?? process.cwd());
       st.canFinalizeAfterThrottle = discovery && !options?.onWorkerProgress && workRounds > 0;
-      const pressure = discovery ? load.pressure(options?.contextDepth, repeated >= 2, !!options?.onWorkerProgress, st.throttled) : 'normal';
+      const pressure = discovery ? load.pressure(repeated >= 2, !!options?.onWorkerProgress, st.throttled) : 'normal';
       const explorationSpent = st.discovery === 'reading' &&
         (repeated >= 2 && historyProcessed >= window || historyProcessed >= window * 3 &&
           st.hasInspectedSources && this.messages.some(m => m.commandResult?.exitCode != null)) &&
@@ -2205,7 +2191,7 @@ export class AgentLoop {
       // parent for the same quota. Return explicitly partial evidence.
       if (pureReasoningOverflow && discovery && st.reporting && options?.onWorkerProgress &&
           !reportPrefix && !st.truncationContinues && !openGoal && !todosTouchedThisTurn() &&
-          !depthPolicy(options.contextDepth).preserve && !signal?.aborted) {
+          !signal?.aborted) {
         const partial = options.workerEvidence?.();
         if (partial) {
           yield partial;

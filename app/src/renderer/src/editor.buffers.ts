@@ -2,16 +2,24 @@ import type { EditorState } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 
 // Per-file EditorStates live OUTSIDE React so tab switches and pane close/reopen keep each
-// file's undo history and cursor. Cleared when the project changes.
-interface FileBuffer { state: EditorState; savedDoc: string }
+// file's undo history and cursor. Only unsaved drafts survive project changes.
+interface FileBuffer { pane?: symbol; state: EditorState; savedDoc: string; truncated?: boolean; saving?: boolean }
 export const buffers = new Map<string, FileBuffer>();
 let buffersProject = '';
 
-export function resetEditorBuffers(project: string): void {
+const parked = new Map<string, Map<string, FileBuffer>>();
+
+export function resetEditorBuffers(project: string): string[] {
   if (project !== buffersProject) {
+    const drafts = new Map([...buffers].filter(([, b]) => b.saving || b.state.sliceDoc() !== b.savedDoc));
+    if (drafts.size) parked.set(buffersProject, drafts);
     buffers.clear();
+    for (const [key, value] of parked.get(project) ?? []) buffers.set(key, value);
+    parked.delete(project);
     buffersProject = project;
+    currentPath = null;
   }
+  return [...buffers].filter(([, b]) => b.state.sliceDoc() !== b.savedDoc).map(([name]) => name);
 }
 
 /**
@@ -49,15 +57,17 @@ export function dropEditorBuffer(path: string): void {
  */
 export async function saveEditorBuffer(path: string): Promise<boolean> {
   const buffer = buffers.get(path);
-  const doc = currentView && currentPath === path ? currentView.state.doc.toString() : buffer?.state.doc.toString();
-  if (doc === undefined) return false;
+  if (!buffer || buffer.truncated || buffer.saving) return false;
+  const project = buffersProject;
+  const doc = (currentPath === path && currentView ? currentView.state : buffer.state).sliceDoc();
+  buffer.saving = true;
   try {
-    await window.bimax.files.write(path, doc);
-    if (buffer) buffer.savedDoc = doc;
-    return true;
+    await window.bimax.files.write(path, doc, buffer.savedDoc, project);
+    buffer.savedDoc = doc;
+    return project === buffersProject && buffers.get(path) === buffer && buffer.state.sliceDoc() === doc;
   } catch {
     return false;
-  }
+  } finally { buffer.saving = false; }
 }
 
 /** Row 2's search control. Returns false when there is no editor to search. */

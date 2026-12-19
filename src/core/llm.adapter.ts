@@ -865,7 +865,7 @@ export class LlmAdapter implements LLMProvider {
     }
     const admission = this.admitRequest(kr, request.model, 'conversation', inputTokens, outputTokens, options.requestObserver);
     let perfRound: ReturnType<typeof recordProviderRound> | undefined;
-    let receipt: ReturnType<LlmAdapter['streamReceipt']> | undefined;
+    let usageFrame: unknown;
     let reportedTokens: ReturnType<typeof readTokenUsage>;
     let completed = false;
     let closeUnfinishedStream: (() => void) | undefined;
@@ -931,7 +931,11 @@ export class LlmAdapter implements LLMProvider {
         if (['stop', 'tool_calls'].includes(chunk.choices?.[0]?.finish_reason)) completed = true;
         // Retain the latest complete receipt, including when the consumer stops at the next yield.
         if (chunk.usage) {
-          reportedTokens = readTokenUsage(chunk.usage) ?? reportedTokens;
+          const counts = readTokenUsage(chunk.usage);
+          if (counts) {
+            reportedTokens = counts;
+            usageFrame = chunk.usage;
+          }
           if (reportedTokens?.reasoning) this.reasoningUsage.add(JSON.stringify([kr.provider, kr.baseURL, model]));
         }
         // Many OpenAI-compatible streams open with an empty role-only delta. It proves the socket is alive, but says
@@ -943,7 +947,6 @@ export class LlmAdapter implements LLMProvider {
           // Per-round record. markFirstRawChunk above is first-wins for the turn, so on a tool-using turn it only ever
           // describes round 1; this one lands for every round, which makes a slow later round attributable.
           perfRound = recordProviderRound({ waitMs: waitedMs, model, requestId: admission.id, steps: options.projectionSteps });
-          if (receipt) attachRoundUsage(perfRound, receipt.usage, receipt.event.uncachedInputTokens);
           // Latency feedback: teach the key picker which keys answer fast (NIM queues per-key).
           this.apiKeyManager.reportKeyLatency(kr.idx!, waitedMs);
           // Slow-but-successful first token: gather attribution evidence too, so /perf can say whether that long wait
@@ -961,18 +964,23 @@ export class LlmAdapter implements LLMProvider {
           yield event;
         }
         options.signal?.throwIfAborted();
-
-        // Usage, if the stream reports it (requires stream_options on some models). Recorded once: a provider sending
-        // more than one usage chunk would otherwise release the reservation repeatedly.
-        if (chunk.usage && !receipt && reportedTokens) {
-          admission.finish(reportedTokens);
-          receipt = this.streamReceipt(admission.id, reportedTokens, chunk.usage);
-          if (perfRound) attachRoundUsage(perfRound, receipt.usage, receipt.event.uncachedInputTokens);
-          yield receipt.event;
-        }
       }
 
       options.signal?.throwIfAborted();
+      // Some streams send cumulative counters repeatedly. Settle the
+      // last complete frame once, including its own cache details.
+      if (reportedTokens) {
+        admission.finish(reportedTokens);
+        const receipt = this.streamReceipt(admission.id, reportedTokens, usageFrame);
+        if (perfRound) attachRoundUsage(perfRound, receipt.usage, receipt.event.uncachedInputTokens);
+        yield receipt.event;
+        options.signal?.throwIfAborted();
+      }
+      // A socket EOF is not an end-of-turn signal. Do not release any
+      // accumulated tool call until the provider has closed the choice.
+      if (!reader.finishReason) {
+        throw Object.assign(new Error('Provider stream ended before the completion signal.'), { status: 502 });
+      }
       const ids: string[] = [];
       for (const event of reader.finish()) {
         options.signal?.throwIfAborted();

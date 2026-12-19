@@ -56,6 +56,7 @@ export interface Fact {
 export interface FactQuery {
   subject?: string;
   property?: string;
+  unit?: string;
   /** Numeric comparison — the thing retrieval fundamentally cannot do. */
   op?: 'lt' | 'lte' | 'gt' | 'gte' | 'eq';
   value?: number;
@@ -70,7 +71,8 @@ export function unitFromHeader(header: string): string | null {
   const parenthesised = /\(([^)]{1,12})\)\s*$/.exec(header);
   if (parenthesised) return parenthesised[1].trim();
   const trailing = /[\s,]([A-Za-zµ°%/]{1,8})\s*$/.exec(header.trim());
-  if (trailing && !/^(no|id|name|type|date|ref)$/i.test(trailing[1])) return trailing[1];
+  // Bare words are normally part of the label. Only accept conventional unit symbols.
+  if (trailing && /^(?:(?:[kMGTmµuncd]?)(?:m|g|s|L|l|Pa|Hz|V|W|A|N|J|K|F|mol)|bar|psi|rpm|in|ft|lb|°[CF]|%)(?:\/(?:s|min|h|yr|year))?$/.test(trailing[1])) return trailing[1];
   return null;
 }
 
@@ -83,7 +85,10 @@ export function propertyFromHeader(header: string): string {
 }
 
 function parseNumber(raw: string): number | null {
-  const cleaned = raw.replace(/,/g, '').trim();
+  const text = raw.trim();
+  const cleaned = /^-?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(text) ? text.replace(/,/g, '')
+    : /^-?\d{1,3}(?:\.\d{3})+,\d+$/.test(text) ? text.replace(/\./g, '').replace(',', '.')
+    : /^-?\d+,\d+$/.test(text) ? text.replace(',', '.') : text;
   if (!/^-?\d+(\.\d+)?$/.test(cleaned)) return null;
   const value = Number(cleaned);
   return Number.isFinite(value) ? value : null;
@@ -149,7 +154,7 @@ export function factsFromSegment(
   for (const line of lines) {
     const subjectMatch = /\b([A-Z]{1,4}-\d{2,5}[A-Z]?)\b/.exec(line.toUpperCase());
     if (!subjectMatch) continue;
-    const measurement = /([A-Za-z][A-Za-z -]{2,40}?)\s+(-?\d+(?:\.\d+)?)\s*([A-Za-zµ°%/]{1,8})\b/.exec(line);
+    const measurement = /([A-Za-z][A-Za-z -]{2,40}?)\s+(-?\d+(?:[.,]\d+)*)\s*([A-Za-zµ°%/]{1,8})\b/.exec(line);
     if (!measurement) continue;
     const value = parseNumber(measurement[2]);
     if (value === null) continue;
@@ -242,7 +247,12 @@ export class FactStore {
     const params: (string | number)[] = [];
     if (request.subject) { clauses.push('subject = ?'); params.push(request.subject.toUpperCase()); }
     if (request.property) { clauses.push('property LIKE ?'); params.push(`%${request.property.toLowerCase()}%`); }
+    if (request.unit) { clauses.push('unit = ?'); params.push(request.unit.trim()); }
     if (request.op && typeof request.value === 'number') {
+      const filter = clauses.length ? ' WHERE ' + clauses.join(' AND ') : '';
+      if (this.db.prepare('SELECT DISTINCT unit FROM facts' + filter + ' LIMIT 2').all(...params).length > 1) {
+        throw new Error('Mixed or unstated units. Specify one unit before comparing measurements.');
+      }
       const operator = { lt: '<', lte: '<=', gt: '>', gte: '>=', eq: '=' }[request.op];
       clauses.push(`value ${operator} ?`);
       params.push(request.value);

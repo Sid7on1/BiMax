@@ -36,6 +36,20 @@ describe('LspClient against a fake server (C1)', () => {
     expect(diags[0].message).toMatch(/fixture diagnostic/);
   }, 15000);
 
+  it('does not reuse earlier diagnostics after a silent change', async () => {
+    const file = path.join(dir, 'a.ts');
+    await client.diagnose(file);
+    await expect(client.diagnose(file, 50)).rejects.toThrow('No current diagnostic response');
+  });
+
+  it('reports a missing executable without an unhandled spawn error or an empty result', async () => {
+    const unavailable = new LspClient({ command: path.join(dir, 'missing'), args: [] }, dir);
+    try {
+      await expect(unavailable.diagnose(path.join(dir, 'a.ts'))).rejects.toThrow('unavailable');
+      await expect(unavailable.references(path.join(dir, 'a.ts'), 0, 1)).rejects.toThrow('unavailable');
+    } finally { unavailable.dispose(); }
+  });
+
   it('returns reference locations', async () => {
     const refs = await client.references(path.join(dir, 'a.ts'), 0, 6, 6000);
     expect(refs.length).toBe(2);

@@ -458,7 +458,6 @@ async function executeToolCall(
       reportOutcome: (o: TypedOutcome) => { typed = o; },
       reportToolNotRun: () => { toolDidNotRun = true; },
       compactReads: (options?.contextMode ?? 'smart') === 'smart',
-      contextDepth: options?.contextDepth,
       editEvidence,
       reportEditEvidence: (excerpt: EditEvidence) => {
         if (excerptChars + excerpt.text.length <= 128 * 1024 && excerpts.length < 64) {

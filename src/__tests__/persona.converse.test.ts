@@ -70,7 +70,10 @@ describe('AgentPersona.converse — the lite conversation lane', () => {
       { type: 'token', text: 'Partial answer' },
       { type: 'error', message: 'stream cut', recoverable: true } as ChatEvent,
     ]);
-    await expect(p.converse('hi')).resolves.toBe('Partial answer');
+    const seen: string[] = [];
+    await expect(p.converse('hi', t => seen.push(t))).rejects.toThrow('stream cut');
+    expect(seen.join('')).toBe('Partial answer');
+    expect(p.messages.some(m => m.role === 'assistant')).toBe(false);
   });
 
   it('throws when the stream yields nothing at all rather than reporting an empty success', async () => {

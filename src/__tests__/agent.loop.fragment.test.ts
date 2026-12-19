@@ -192,31 +192,27 @@ test('peer output is quoted once outside the system prompt, without changing the
   expect(JSON.stringify(loop.messages)).not.toContain('peer finding');
 });
 
-test('deeper requests can carry longer matching memories with one retrieval and no extra model turn', async () => {
+test('requests carry matching memories with one retrieval and no extra model turn', async () => {
   const content = 'Archive rotation procedure. '.repeat(200) + 'Final evidence.';
   const lengths: number[] = [];
-  for (const contextDepth of ['medium', 'high', 'xhigh'] as const) {
-    const semanticSearch = jest.fn(async () => [{id: 'note', metadata: {content, tags: ['note']}}]);
-    const llm: LLMProvider = {
-      async *chat(messages) {
-        const notes = messages.filter(m => String(m.content).startsWith('[Recalled memory]'));
-        lengths.push(String(notes[0]?.content).length);
-        yield {type: 'token', text: 'Done.'};
-        yield {type: 'done'};
-      },
-    };
-    const loop = new AgentLoop(llm, new ToolRegistry(), undefined, 128000, undefined,
-      {semanticSearch} as unknown as import('../memory/vector.store').VectorStore);
-    let answer = '';
-    for await (const text of loop.execute([{role: 'user', content: 'Describe our archive rotation procedure.'}], 'sys',
-      {contextDepth, maxIterations: 2, skipRepoMap: true})) answer += text;
-    expect(answer).toBe('Done.');
-    expect(semanticSearch).toHaveBeenCalledTimes(1);
-  }
-  expect(lengths).toHaveLength(3);
+  const semanticSearch = jest.fn(async () => [{id: 'note', metadata: {content, tags: ['note']}}]);
+  const llm: LLMProvider = {
+    async *chat(messages) {
+      const notes = messages.filter(m => String(m.content).startsWith('[Recalled memory]'));
+      lengths.push(String(notes[0]?.content).length);
+      yield {type: 'token', text: 'Done.'};
+      yield {type: 'done'};
+    },
+  };
+  const loop = new AgentLoop(llm, new ToolRegistry(), undefined, 128000, undefined,
+    {semanticSearch} as unknown as import('../memory/vector.store').VectorStore);
+  let answer = '';
+  for await (const text of loop.execute([{role: 'user', content: 'Describe our archive rotation procedure.'}], 'sys',
+    {maxIterations: 2, skipRepoMap: true})) answer += text;
+  expect(answer).toBe('Done.');
+  expect(semanticSearch).toHaveBeenCalledTimes(1);
+  expect(lengths).toHaveLength(1);
   expect(lengths[0]).toBeGreaterThan(1000);
-  expect(lengths[1]).toBeGreaterThan(lengths[0]);
-  expect(lengths[2]).toBeGreaterThan(lengths[1]);
 });
 
 test('a split trailing wire delimiter after progress discards the draft and retries without re-executing calls', async () => {

@@ -193,7 +193,8 @@ export class SpendLedger {
       let file = fresh(date);
       try {
         const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
-        if (parsed?.version === 1 && typeof parsed.total === 'number' && typeof parsed.date === 'string') {
+        if (parsed?.version === 1 && Number.isFinite(parsed.total) && parsed.total >= 0 &&
+            typeof parsed.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsed.date)) {
           const map = (v: unknown): Record<string, number> => (v && typeof v === 'object' ? v as Record<string, number> : {});
           file = {
             version: 1, importedLegacy: parsed.importedLegacy === true, date: parsed.date, total: parsed.total, scopes: map(parsed.scopes), models: map(parsed.models),
@@ -203,8 +204,13 @@ export class SpendLedger {
             uncertain: parsed.uncertain && typeof parsed.uncertain.total === 'number'
               ? { total: parsed.uncertain.total, scopes: map(parsed.uncertain.scopes) } : undefined,
           };
-        }
-      } catch { /* absent or corrupt → start today at zero */ }
+        } else throw new SpendLedgerError('Invalid spend ledger.');
+      } catch (error) {
+        // Only a genuinely absent ledger is a new day at zero. Never
+        // replace an unreadable ledger with an empty preflight snapshot.
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+          throw new SpendLedgerError('Could not read spend history. Check disk space and file permissions.');
+      }
 
       // Midnight rollover happens here, inside the lock, so a process that outlives the day resets
       // exactly once no matter how many engines are running. The day that ended goes to the history (N6).

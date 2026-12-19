@@ -50,3 +50,22 @@ describe('event ledger — corrupt db degrades gracefully', () => {
     expect(() => led!.countByType()).not.toThrow();
   });
 });
+
+test('the live summary counts claim outcomes independently of calibration weight', () => {
+  const root = mkRoot();
+  const ledger = new EpistemicLedger(root);
+  try {
+    ledger.openClaim('ts', 0.9, 'src/one.ts');
+    ledger.resolve(false, {command:'npm test', output:'lib/one.ts:12: error'});
+    expect(ledger.turnCounts()).toEqual({correct:0,resolved:0,open:0});
+    ledger.openClaim('ts', 0.9, 'src/one.ts');
+    ledger.resolve(false, {command:'npm test', output:'src/one.ts:12: error'});
+    expect(ledger.turnCounts()).toEqual({correct:0,resolved:1,open:0});
+    ledger.openClaim('ts', 0.9, 'src/one.ts');
+    ledger.resolve(true, {command:'npm test'});
+    expect(ledger.turnCounts()).toEqual({correct:1,resolved:2,open:0});
+  } finally {
+    ledger.saveNow();
+    fs.rmSync(root,{recursive:true,force:true});
+  }
+});

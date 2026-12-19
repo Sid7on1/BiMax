@@ -108,7 +108,6 @@ test('many small earlier turns do not re-send every file on the next turn', () =
   expect(JSON.stringify(view).length).toBeLessThan(JSON.stringify(full).length / 2);
   expect(view.filter(x => x.role === 'tool').every(x => String(x.content).includes('midpointNeedle'))).toBe(true);
   expect(view.slice(-current.length)).toEqual(current);
-  expect(workingSet(full, 'xhigh')).toBe(full);
   expect(full[2].content).not.toContain('abridged');
 });
 
@@ -119,15 +118,13 @@ test('investigation pressure charges repeated active evidence, ignoring other ta
   }];
   load.record(sample);
   load.record(sample);
-  expect(load.pressure('medium', true, false)).toBe('normal');
+  expect(load.pressure(true, false)).toBe('normal');
   load.record(sample);
-  expect(load.pressure('medium', false, false)).toBe('focus');
+  expect(load.pressure(false, false)).toBe('focus');
   load.record(sample);
   load.record(sample);
-  expect(load.pressure('medium', false, false)).toBe('focus');
-  expect(load.pressure('medium', true, false)).toBe('report');
-  expect(load.pressure('high', true, false)).toBe('normal');
-  expect(load.pressure('xhigh', true, false)).toBe('normal');
+  expect(load.pressure(false, false)).toBe('focus');
+  expect(load.pressure(true, false)).toBe('report');
 });
 
 test('the report keeps masked failures and source lines without double escaping stdout', () => {
@@ -151,12 +148,10 @@ test('a scoped worker stops resending older observations sooner without cutting 
   const load = new DiscoveryLoad();
   const view: Message[] = [{role:'user',content:'Inspect one package'}, {role:'tool',tool_call_id:'s',content:'x'.repeat(32000)}];
   load.record(view);
-  expect(load.pressure('medium',false,true)).toBe('normal');
+  expect(load.pressure(false,true)).toBe('normal');
   for (let i=0;i<3;i++) load.record(view);
-  expect(load.pressure('medium',false,true)).toBe('report');
-  expect(load.pressure('medium',false,false)).toBe('normal');
-  expect(load.pressure('high',false,true)).toBe('normal');
-  expect(load.pressure('xhigh',false,true)).toBe('normal');
+  expect(load.pressure(false,true)).toBe('report');
+  expect(load.pressure(false,false)).toBe('normal');
 });
 
 test('compact reporting preserves section evidence away from the top match and isolates listing claims', () => {
@@ -181,7 +176,6 @@ test('a large inventory yields space to grouped source observations without chan
   expect(String(view[2].content).length).toBeLessThan(2000);
   expect(view[4]).toBe(original[4]);
   expect(reportEvidence(view)[1].content).toContain('"requested":["one.ts","two.ts"]');
-  expect(reportExcerpts(original,'main entry',false,'high')[2]).toBe(list);
   expect(String(list.content).length).toBeGreaterThan(15000);
 });
 
@@ -307,11 +301,10 @@ test('sustained discovery ages cold batches without losing current reads or chan
   const messages = [history[0], ...batch('first', ['one']), ...batch('second', ['two']), ...batch('third', ['three'])];
   const raw = structuredClone(messages);
   expect(workingSet(messages)).toBe(messages);
-  const view = workingSet(messages, 'medium', 'all', Infinity, true);
+  const view = workingSet(messages, 'all', Infinity, true);
   expect(view[2].content!.length).toBeLessThan(messages[2].content!.length / 2);
   expect(view[2].content).toContain('midpointNeedle');
   expect(view.slice(-4)).toEqual(raw.slice(-4));
-  expect(workingSet(messages, 'high', 'all', Infinity, true)).toBe(messages);
   expect(reportExcerpts(messages, 'trace', false)).toEqual(raw);
   expect(messages).toEqual(raw);
 });
@@ -323,7 +316,7 @@ test('aging is bounded by the active request and protects failed and revisited r
   const turn: Message[] = [{role:'user', content:'next'}, ...failed, ...batch('cold', ['target']),
     ...batch('new', ['other']), ...batch('again', ['target'])];
   const messages = [...old, ...turn];
-  const view = workingSet(messages, 'medium', 'all', Infinity, true);
+  const view = workingSet(messages, 'all', Infinity, true);
   expect(view).toEqual(messages);
 });
 
@@ -332,7 +325,7 @@ test('a long series of small follow-ups can retire a cold read even below a work
   for (let i = 0; i < 4; i++) messages.push(
     {role:'assistant',tool_calls:[{id:'c'+i,type:'function',function:{name:'BashTool',arguments:'{}'}}]},
     {role:'tool',tool_call_id:'c'+i,commandResult:{exitCode:1},content:'failed check'});
-  const view = workingSet(messages, 'medium', 'all', Infinity, true);
+  const view = workingSet(messages, 'all', Infinity, true);
   expect(view[2].content!.length).toBeLessThan(messages[2].content!.length / 2);
   expect(view.slice(3)).toEqual(messages.slice(3));
 });
@@ -343,15 +336,15 @@ test('smaller follow-ups do not extend repeated discovery or charge an unseen ob
   const ordinary = new Map([[view[1], 64000]]);
   load.record(view, ordinary);
   load.record(view, ordinary);
-  expect(load.pressure('medium', true, false)).toBe('normal');
+  expect(load.pressure(true, false)).toBe('normal');
   load.record(view, ordinary);
-  expect(load.pressure('medium', true, false)).toBe('focus');
+  expect(load.pressure(true, false)).toBe('focus');
   load.record(view, ordinary);
   load.record(structuredClone(view), ordinary);
-  expect(load.pressure('medium', true, false)).toBe('focus');
+  expect(load.pressure(true, false)).toBe('focus');
   load.record(view, ordinary);
-  expect(load.pressure('medium', true, false)).toBe('report');
-  expect(load.pressure('medium', false, false)).toBe('focus');
+  expect(load.pressure(true, false)).toBe('report');
+  expect(load.pressure(false, false)).toBe('focus');
 });
 
 test('focused discovery keeps a stable prefix across small appends and retires cold reads together', () => {
@@ -361,7 +354,7 @@ test('focused discovery keeps a stable prefix across small appends and retires c
     return pair;
   };
   const turn = [history[0], ...small('b'), ...small('c'), ...small('d')];
-  const project = (input:Message[]) => workingSet(input,'medium','all',Infinity,true);
+  const project = (input:Message[]) => workingSet(input,'all',Infinity,true);
   const first = project(turn);
   expect(first[2]).not.toBe(turn[2]);
   const next = [...turn, ...small('e')];
@@ -387,10 +380,10 @@ test('when the original request has no match, current plan terms recover buried 
   const rows = [history[0], ...batch('g', ['alpha.ts'])];
   const stored = String(rows[2].content);
   rows[2].content = stored.replace('midpointNeedle()', 'midpointNeedle()\ncriticalInvariant()');
-  const answer = reportExcerpts(rows, 'assess overall quality', true, 'medium','criticalInvariant');
+  const answer = reportExcerpts(rows, 'assess overall quality', true, 'criticalInvariant');
   expect(answer[2].content).toContain('criticalInvariant()');
   expect(answer[2].content!.length).toBeLessThan(rows[2].content.length);
-  expect(reportExcerpts(rows, 'midpointNeedle', true, 'medium','otherTerm')[2].content)
+  expect(reportExcerpts(rows, 'midpointNeedle', true, 'otherTerm')[2].content)
     .toEqual(reportExcerpts(rows, 'midpointNeedle', true)[2].content);
 });
 
@@ -489,7 +482,7 @@ test('a short opening read survives the focus transition without pinning oversiz
   const input = [history[0], ...opening, ...batch('b',['two']), ...batch('c',['three']),
     ...batch('d',['four']), ...batch('e',['five'])];
   const ordinary = workingSet(input);
-  const focused = workingSet(input, 'medium', 'all', Infinity, true);
+  const focused = workingSet(input, 'all', Infinity, true);
   expect(ordinary[2]).toBe(opening[1]);
   expect(focused[2]).toBe(opening[1]);
   expect(focused[4].content!.length).toBeLessThan(input[4].content!.length);

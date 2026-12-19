@@ -31,7 +31,7 @@ type JournalOp =
   | { op: 'trash'; path: string; trashPath: string | null }
   | { op: 'unprotected'; path: string; reason: string };
 
-interface Change { type: 'change'; id: string; at: number; title: string; tool: string; ops: JournalOp[]; completed?: Set<number> }
+interface Change { writtenHash?: string; threadId?: string; type: 'change'; id: string; at: number; title: string; tool: string; ops: JournalOp[]; completed?: Set<number> }
 
 function validOp(value: unknown): value is JournalOp {
   if (!value || typeof value !== 'object') return false;
@@ -57,7 +57,7 @@ export function journalFile(stateRoot: string): string {
 }
 
 /** Changes not yet undone, oldest first. The engine writes `change` lines; this module appends `undo` lines. */
-function pendingChanges(stateRoot: string): Change[] {
+function pendingChanges(stateRoot: string, owner?: string): Change[] {
   let text: string;
   try { text = fsSync.readFileSync(journalFile(stateRoot), 'utf8'); } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
@@ -76,6 +76,15 @@ function pendingChanges(stateRoot: string): Change[] {
       }
       const change: Change = { ...record, completed: new Set<number>() };
       changes.push(change); byId.set(change.id, change);
+    } else if (record?.type === 'partial') {
+      const original = byId.get(record.id);
+      if (!original || original.tool !== 'OrganizePlan' || !Number.isInteger(record.count)
+          || record.count < 0 || record.count > original.ops.length || typeof record.title !== 'string') {
+        throw new Error('Invalid partial move receipt.');
+      }
+      original.ops.length = record.count;
+      original.title = record.title;
+      if (!record.count) undone.add(original.id);
     } else if (record?.type === 'undo-step' && typeof record.id === 'string') {
       const change = byId.get(record.id);
       if (change && Number.isSafeInteger(record.index) && record.index >= 0 && record.index < change.ops.length) change.completed!.add(record.index);
@@ -83,7 +92,7 @@ function pendingChanges(stateRoot: string): Change[] {
     }
     else if (record?.type === 'undo' && typeof record.id === 'string') undone.add(record.id);
   }
-  return changes.filter((change) => !undone.has(change.id));
+  return changes.filter((change) => !undone.has(change.id) && (owner === undefined || change.threadId === owner));
 }
 
 /** A change a thread made and has not undone, and whether its effect is on disk now (backlog F6). */
@@ -115,8 +124,8 @@ function stepInPlace(op: JournalOp): boolean | null {
  * journal is written just BEFORE a change runs, so an entry alone does not prove it happened — a command that failed
  * still left one; the check says whether its effect is there now.
  */
-export function changesSince(stateRoot: string, since: number): MadeChange[] {
-  return pendingChanges(stateRoot).filter((change) => change.at >= since).map((change) => {
+export function changesSince(stateRoot: string, since: number, owner?: string): MadeChange[] {
+  return pendingChanges(stateRoot, owner).filter((change) => change.at >= since).map((change) => {
     const steps = change.ops.map(stepInPlace);
     const inPlace = steps.every((s) => s === true) ? true : steps.some((s) => s === false) ? false : null;
     return { title: change.title, at: change.at, inPlace };
@@ -124,9 +133,9 @@ export function changesSince(stateRoot: string, since: number): MadeChange[] {
 }
 
 /** The newest change that can still be undone, for the "↶ Undo" button. */
-export function lastUndoable(stateRoot: string): { id: string; title: string; at: number } | null {
+export function lastUndoable(stateRoot: string, owner?: string): { id: string; title: string; at: number } | null {
   const pending = pendingChanges(stateRoot);
-  const last = pending[pending.length - 1];
+  const last = pending.filter(c => owner === undefined || c.threadId === owner).at(-1);
   return last ? { id: last.id, title: last.title, at: last.at } : null;
 }
 
@@ -244,21 +253,25 @@ async function assertTarget(root: string, stateRoot: string, p: string, allowLea
  * verified step receipts so a retry can resume. A replaced file's current version goes to the Bin only after its
  * replacement has been staged and checked.
  */
-export async function undoLast(stateRoot: string, threadRoot: string, bin: BinOps): Promise<{ title: string }> {
-  return undoChange(stateRoot, threadRoot, bin);
+export async function undoLast(stateRoot: string, threadRoot: string, bin: BinOps, owner?: string, expectedId?: string): Promise<{ title: string }> {
+  return withUndoLock(stateRoot, canonical => {
+    if (expectedId && lastUndoable(canonical, owner)?.id !== expectedId) throw new Error('The latest change has changed. Review it before undoing.');
+    return undoChangeUnlocked(canonical, threadRoot, bin, expectedId, owner);
+  });
 }
 
 /**
  * Reverse one change (the newest when no id is given). An older change is undone on its own only when no later change
  * touched the same files (FL4); otherwise "Undo back to here" reverses the later ones first.
  */
-export async function undoChange(stateRoot: string, threadRoot: string, bin: BinOps, id?: string): Promise<{ title: string }> {
-  return withUndoLock(stateRoot, canonicalState => undoChangeUnlocked(canonicalState, threadRoot, bin, id));
+export async function undoChange(stateRoot: string, threadRoot: string, bin: BinOps, id?: string, owner?: string): Promise<{ title: string }> {
+  return withUndoLock(stateRoot, canonicalState => undoChangeUnlocked(canonicalState, threadRoot, bin, id, owner));
 }
 
-async function undoChangeUnlocked(stateRoot: string, threadRoot: string, bin: BinOps, id?: string): Promise<{ title: string }> {
+async function undoChangeUnlocked(stateRoot: string, threadRoot: string, bin: BinOps, id?: string, owner?: string): Promise<{ title: string }> {
   const pending = pendingChanges(stateRoot);
-  const change = id ? pending.find((c) => c.id === id) : pending[pending.length - 1];
+  const owned = pending.filter(c => owner === undefined || c.threadId === owner);
+  const change = id ? owned.find((c) => c.id === id) : owned.at(-1);
   if (!change) throw new Error(id ? 'That change was already undone.' : 'There is nothing to undo in this thread.');
   const later = laterDependents(pending, change.id);
   if (later.length) throw new Error(`“${change.title}” can’t be undone on its own: ${later.length} later change${later.length === 1 ? '' : 's'} used the same files. Choose “Undo back to here” to reverse ${later.length === 1 ? 'it' : 'them'} too.`);
@@ -316,6 +329,10 @@ async function undoChangeUnlocked(stateRoot: string, threadRoot: string, bin: Bi
     for (const { op, index } of ops) {
       // Repeat containment checks just before the step; preflight alone cannot detect a changed parent.
       for (const p of op.op === 'move' ? [op.from, op.to] : [op.path]) await assertTarget(root, stateRoot, p, op.op === 'move');
+      if (change.writtenHash && (op.op === 'create' || op.op === 'restore') &&
+          (await fileProof(op.path)).sha256 !== change.writtenHash) {
+        throw new Error('Undo refused: the file changed since this edit. Review the newer contents first.');
+      }
       if (op.op === 'move') {
         if (await exists(op.to)) {
           if (await exists(op.from)) throw new Error(`Undo refused: ${op.from} already exists.`);
@@ -388,7 +405,7 @@ export function laterDependents(pending: readonly Change[], id: string): string[
   const out: string[] = [];
   for (const later of pending.slice(index + 1)) {
     const paths = touched(later);
-    if ([...paths].some((p) => reach.has(p))) { out.push(later.id); for (const p of paths) reach.add(p); }
+    if ([...paths].some((p) => [...reach].some(q => p === q || inside(p, q) || inside(q, p)))) { out.push(later.id); for (const p of paths) reach.add(p); }
   }
   return out;
 }
@@ -417,10 +434,10 @@ export interface HistoryEntry {
 }
 
 /** The thread's change history, newest first, each with how honestly it can be undone (FL4). */
-export function changeHistory(stateRoot: string): HistoryEntry[] {
+export function changeHistory(stateRoot: string, owner?: string): HistoryEntry[] {
   const pending = pendingChanges(stateRoot);
   const laterByBimax = new Set<string>();
-  return [...pending].reverse().map((change) => {
+  return pending.filter(c => owner === undefined || c.threadId === owner).reverse().map((change) => {
     const steps = change.ops.map(stepInPlace);
     // Bimax's own later changes to a file are its dependents, not someone else's edits.
     // A moved file carries later edits back with it; a created or replaced file's current version goes to the Bin.
@@ -444,19 +461,19 @@ export function changeHistory(stateRoot: string): HistoryEntry[] {
 }
 
 /** "Undo back to here": reverse every change from the newest down to this one, stopping at the first that refuses. */
-export async function undoBackTo(stateRoot: string, threadRoot: string, bin: BinOps, id: string): Promise<{ undone: string[]; stoppedAt?: string }> {
-  return withUndoLock(stateRoot, canonicalState => undoBackToUnlocked(canonicalState, threadRoot, bin, id));
+export async function undoBackTo(stateRoot: string, threadRoot: string, bin: BinOps, id: string, owner?: string): Promise<{ undone: string[]; stoppedAt?: string }> {
+  return withUndoLock(stateRoot, canonicalState => undoBackToUnlocked(canonicalState, threadRoot, bin, id, owner));
 }
 
-async function undoBackToUnlocked(stateRoot: string, threadRoot: string, bin: BinOps, id: string): Promise<{ undone: string[]; stoppedAt?: string }> {
+async function undoBackToUnlocked(stateRoot: string, threadRoot: string, bin: BinOps, id: string, owner?: string): Promise<{ undone: string[]; stoppedAt?: string }> {
   const undone: string[] = [];
-  if (!pendingChanges(stateRoot).some((c) => c.id === id)) throw new Error('That change was already undone.');
+  if (!pendingChanges(stateRoot, owner).some((c) => c.id === id)) throw new Error('That change was already undone.');
   for (;;) {
-    const pending = pendingChanges(stateRoot);
+    const pending = pendingChanges(stateRoot, owner);
     const newest = pending[pending.length - 1];
     if (!newest) break;
     try {
-      undone.push((await undoChangeUnlocked(stateRoot, threadRoot, bin, newest.id)).title);
+      undone.push((await undoChangeUnlocked(stateRoot, threadRoot, bin, newest.id, owner)).title);
     } catch (error) {
       return { undone, stoppedAt: (error as Error).message };
     }
@@ -466,9 +483,9 @@ async function undoBackToUnlocked(stateRoot: string, threadRoot: string, bin: Bi
 }
 
 /** The files a thread's changes from `since` on produced or moved (FL6: a skill's sample files and input kinds). */
-export function touchedSince(stateRoot: string, since: number): string[] {
+export function touchedSince(stateRoot: string, since: number, owner?: string): string[] {
   const out = new Set<string>();
-  for (const change of pendingChanges(stateRoot)) {
+  for (const change of pendingChanges(stateRoot, owner)) {
     if (change.at < since) continue;
     for (const op of change.ops) {
       const file = op.op === 'move' ? op.to : op.op === 'trash' ? null : op.path;

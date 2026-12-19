@@ -1,5 +1,4 @@
 import { createConfigWire } from '../protocol/config.wire';
-import { CONTEXT_DEPTHS } from '../context/depth';
 import { workingSet } from '../context/working.set';
 import { reportExcerpts } from '../context/report.evidence';
 import { groupProblem, type ActivityResult } from '../protocol/tool.activity';
@@ -32,17 +31,17 @@ test('silent rounds count new files only and prefer a real check result over fil
   expect(progress.afterRound()).toContain('npm test reported exit 1');
 });
 
-test('depth selection persists independently of model, permissions and provider effort', async () => {
+test('obsolete context settings are ignored without altering model, permissions or provider effort', async () => {
   const config = { model: 'fixture', reasoningEffort: 'high', sandboxBash: true, contextDepth: 'medium' };
   const wire = createConfigWire({ getConfig: () => config, saveConfig: async patch => Object.assign(config, patch) });
-  for (const depth of CONTEXT_DEPTHS) {
-    expect(await wire.write({ contextDepth: depth })).toMatchObject({ ...config, contextDepth: depth });
+  for (const depth of ['instant', 'medium', 'high', 'xhigh']) {
+    expect(await wire.write({ contextDepth: depth })).not.toHaveProperty('contextDepth');
   }
-  await expect(wire.write({ contextDepth: 'infinite' })).rejects.toThrow();
-  expect(wire.read()).toEqual({ model: 'fixture', reasoningEffort: 'high', sandboxBash: true, contextDepth: 'xhigh' });
+  expect(config.contextDepth).toBe('medium');
+  expect(wire.read()).toEqual({ model: 'fixture', reasoningEffort: 'high', sandboxBash: true });
 });
 
-test('depth preserves progressively more history and final evidence without mutating the transcript', () => {
+test('bounded projections preserve evidence without mutating the transcript', () => {
   const messages: Message[] = [{ role: 'user', content: 'Investigate these files' }];
   for (let i = 0; i < 10; i++) {
     const path = i + '.ts';
@@ -52,27 +51,23 @@ test('depth preserves progressively more history and final evidence without muta
       'const value = true;\n'.repeat(1100) + '\n</untrusted>' });
   }
   const before = structuredClone(messages);
-  for (const views of [CONTEXT_DEPTHS.map(d => workingSet(messages, d)),
-    CONTEXT_DEPTHS.map(d => reportExcerpts(messages, 'value', false, d))]) {
-    const sizes = views.map(v => JSON.stringify(v).length);
-    expect(sizes.slice(1).every((n, i) => n > sizes[i])).toBe(true);
-    expect(views[3]).toEqual(before);
+  for (const view of [workingSet(messages), reportExcerpts(messages, 'value', false)]) {
+    expect(JSON.stringify(view).length).toBeLessThan(JSON.stringify(before).length);
+    expect(view.at(-1)?.content).toContain('const value');
   }
-  expect(workingSet(messages)).toEqual(workingSet(messages, 'medium'));
-  expect(reportExcerpts(messages, 'value', true, 'xhigh')).toEqual(reportExcerpts(messages, 'value', true));
   expect(messages).toEqual(before);
 });
 
-test('deeper file views use the same per-file approval path and expose more of a long source', async () => {
+test('legacy file views cannot change previews or skip approval', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'bimax-depth-'));
   try {
     const content = 'hello world\n'.repeat(2500) + 'bottom';
     writeFileSync(join(cwd, 'long.ts'), content);
     const approveTaskExecution = jest.fn(async () => {});
     const reader = createReadFileTool({ approveTaskExecution } as unknown as IGovernor);
-    for (const contextDepth of CONTEXT_DEPTHS) {
+    for (const contextDepth of ['instant', 'medium', 'high', 'xhigh']) {
       const result = await reader.execute({ path: 'long.ts' }, { cwd, compactReads: true, contextDepth });
-      expect(result.includes('bottom')).toBe(contextDepth === 'high' || contextDepth === 'xhigh');
+      expect(result.includes('bottom')).toBe(false);
     }
     expect(approveTaskExecution).toHaveBeenCalledTimes(4);
   } finally { rmSync(cwd, { recursive: true, force: true }); }

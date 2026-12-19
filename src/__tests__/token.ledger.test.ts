@@ -57,6 +57,7 @@ it('retains a run reservation across reopen and midnight, and releases a rejecte
 
 it('leaves partial provider usage estimated and treats cached and reasoning counts as subsets', () => {
   expect(readTokenUsage({ prompt_tokens: 12 })).toBeUndefined();
+  expect(readTokenUsage({ prompt_tokens: 12, completion_tokens: 1, prompt_cache_hit_tokens: 7 })).toMatchObject({cached:7});
   expect(readTokenUsage({ total_tokens: 17 }, true)).toEqual({ input: 17, output: 0 });
   expect(readTokenUsage({ prompt_tokens: 12, completion_tokens: 3, prompt_tokens_details: { cached_tokens: 5 },
     completion_tokens_details: { reasoning_tokens: 1 } })).toEqual({ input: 12, output: 3, cached: 5, reasoning: 1 });

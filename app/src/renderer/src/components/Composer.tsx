@@ -1,5 +1,3 @@
-import { CONTEXT_DEPTHS, type ContextDepth } from '../protocol';
-import { depthOptions } from '../context.options';
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowUp, AudioLines, Square, FunctionSquare, FileText, Shield, Zap, LoaderCircle,
@@ -48,7 +46,7 @@ type RulesDraft = { mode: WorkStyle; autonomy: ApprovalChoice };
 
 export function Composer({
   busy, firstMessage, mode, snapshot, streamedChars, completions, project, draftKey = project, branch, threadId,
-  contextDepth, onDepthChange, onSubmit, onInterrupt, onControls, onCommand, onQuery, onIngest, onClearCompletions, onOpenModels, runtime,
+  onSubmit, onInterrupt, onControls, onCommand, onQuery, onIngest, onClearCompletions, onOpenModels, runtime,
 }: {
   busy: boolean;
   firstMessage?: boolean;
@@ -71,12 +69,8 @@ export function Composer({
   onClearCompletions: () => void;
   /** Opens the model window. Configuration never goes through the transcript. */
   onOpenModels: () => void;
-  contextDepth?: ContextDepth;
-  onDepthChange?: (next: ContextDepth) => Promise<void>;
   runtime: SupervisorStatus | null;
 }): React.ReactElement {
-  const [savingDepth, setSavingDepth] = useState(false);
-  const [depthError, setDepthError] = useState(false);
   const [draft, setDraft] = useState<ComposerDraft>(() => readDraft(draftKey));
   const [queued, setQueued] = useState<{ draft: ComposerDraft; attachments: Attachment[] } | null>(null);
   const text = draft.text;
@@ -615,7 +609,6 @@ export function Composer({
 
         {dictation.error ? <p role="status" className="px-4 pb-1 text-[11px] text-amber">{dictation.error}</p> : null}
         {talk.error ? <p role="status" className="px-4 pb-1 text-[11px] text-amber">{talk.error}</p> : null}
-        {depthError && <p role="alert" className="px-4 pb-1 text-[11px] text-amber">Couldn’t save the context mode. Try again.</p>}
         <div className="composer-toolbar">
           <button
             type="button"
@@ -678,24 +671,6 @@ export function Composer({
             className="composer-model focus-visible:outline-2 focus-visible:outline-ember" onClick={onOpenModels}>
             <span>{modelLabel}</span><ChevronDown size={12} aria-hidden />
           </button>
-          {contextDepth && onDepthChange && (
-            <SeedMenu label={`Context mode, ${depthOptions[contextDepth][0]}`} width={284}
-              triggerClassName="composer-model composer-depth"
-              trigger={() => <><span>{depthOptions[contextDepth][0]}</span>
-                {savingDepth ? <LoaderCircle size={12} className="animate-spin" /> : <ChevronDown size={12} />}</>}>
-              {close => <>{CONTEXT_DEPTHS.map(value => (
-                <SeedMenuItem key={value} label={depthOptions[value][0]} desc={depthOptions[value][1]}
-                  checked={value === contextDepth} disabled={savingDepth}
-                  onClick={() => {
-                    close();
-                    setDepthError(false);
-                    if (value === contextDepth) return;
-                    setSavingDepth(true);
-                    void onDepthChange(value).catch(() => setDepthError(true)).finally(() => setSavingDepth(false));
-                  }} />
-              ))}</>}
-            </SeedMenu>
-          )}
           <div className="composer-voice">
             <MicButton dictation={dictation} disabled={!!queued || sending || talk.active} className="composer-icon" />
             {dictation.available && <button type="button" className="composer-icon composer-talk" aria-pressed={talk.active}

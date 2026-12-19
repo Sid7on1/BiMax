@@ -45,7 +45,6 @@ export interface EngineConfig {
   timeout?: number;
   reasoningEffort?: string;
   contextMode?: 'smart' | 'full';
-  contextDepth?: import('../../../../src/protocol/protocol').ContextDepth;
   contextWindowTokens?: number;
   parallelToolCalls?: boolean;
   maxToolIterations?: number;

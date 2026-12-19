@@ -25,10 +25,9 @@ function editedPaths(args: any): string[] {
 }
 
 /** PostToolUse handler: commit the just-made edit when auto-commit is enabled. */
-export async function gitAutoCommitHook(toolName: string, args: any, result: any, context: any): Promise<void> {
+export async function gitAutoCommitHook(toolName: string, args: any, _result: any, context: any, status?: import('./outcome').TypedOutcome['status']): Promise<void> {
   if (!isGitAutoCommitEnabled()) return;
-  // Skip when the edit didn't actually apply (rejected/cancelled/error result strings).
-  if (typeof result === 'string' && /\b(rejected|cancelled|Error|blocked)\b/i.test(result)) return;
+  if (status !== 'ok') return;
 
   const cwd = context?.cwd || process.cwd();
   if (!isGitRepo(cwd)) return; // not a git repo
@@ -39,8 +38,8 @@ export async function gitAutoCommitHook(toolName: string, args: any, result: any
   const paths = editedPaths(args);
   if (paths.length === 0) return;
   try {
-    execFileSync('git', ['add', '--', ...paths], { cwd });
-    execFileSync('git', ['commit', '-m', `bimax auto: ${toolName} ${paths.join(', ')}`, '--', ...paths], { cwd, stdio: 'ignore' });
+    execFileSync('git', ['--literal-pathspecs', 'add', '--', ...paths], { cwd });
+    execFileSync('git', ['--literal-pathspecs', 'commit', '--only', '-m', `bimax auto: ${toolName} ${paths.join(', ')}`, '--', ...paths], { cwd, stdio: 'ignore' });
     Logger.info(`[GitAutoCommit] committed after ${toolName}`);
   } catch {
     // Nothing staged / empty diff / hook conflict — non-fatal.

@@ -35,6 +35,7 @@ const TOOL_OUTPUT_CAP = 20_000;
 export class SessionRecorder {
   private id: string | null = null;
   private msgCount = 0;
+  private storageWarning?: MessageEntry;
 
   /** The active session id, or null before the first message of a fresh thread. */
   currentId(): string | null {
@@ -46,7 +47,7 @@ export class SessionRecorder {
     // Before the thread exists, system chatter (boot notices, onboarding menus, status lines) is
     // not a task — only a user or assistant message starts one.
     if (!this.id && msg.role !== 'user' && msg.role !== 'assistant') return;
-    this.append(msg);
+    if (msg === this.storageWarning || !this.append(msg)) return;
     if (msg.role === 'user' && typeof msg.content === 'string') {
       if (recordFirstUserMessage(msg.content)) engineEvents.emit('session_changed');
     }
@@ -103,27 +104,44 @@ export class SessionRecorder {
     endSessionMeta();
   }
 
-  private append(line: object): void {
+  private append(line: object): boolean {
     try {
-      const id = this.ensureSession();
-      // Scrubbed of keys and passwords on the way to disk; the live turn already had the real text.
-      fs.appendFileSync(path.join(sessionDir(), `${id}.jsonl`), JSON.stringify(redactSecretsDeep(line)) + '\n', 'utf8');
-    } catch { /* persistence is best-effort — never break the live turn */ }
+      const data = JSON.stringify(redactSecretsDeep(line)) + '\n';
+      if (this.id) {
+        fs.appendFileSync(path.join(sessionDir(), `${this.id}.jsonl`), data, 'utf8');
+      } else {
+        fs.mkdirSync(sessionDir(), { recursive: true });
+        const base = newSessionId();
+        for (let n = 1; ; n++) {
+          const id = n === 1 ? base : `${base}-${n}`;
+          try {
+            fs.appendFileSync(path.join(sessionDir(), `${id}.jsonl`), data, {flag: 'wx', mode: 0o600});
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
+            throw error;
+          }
+          // Publish an id only after its first entry has been written.
+          this.id = id;
+          this.msgCount = 0;
+          startSessionMeta(id, process.cwd());
+          engineEvents.emit('session_changed');
+          break;
+        }
+      }
+      this.storageWarning = undefined;
+      return true;
+    } catch {
+      // Do not recursively record this notice or claim that the missing
+      // entry is recoverable. Retry storage on the next real event.
+      if (!this.storageWarning) {
+        this.storageWarning = { id: randomUUID(), role: 'system', level: 'error', timestamp: new Date(),
+          content: 'Chat history could not be saved. Check free space and folder permissions. Copy important output before closing.' };
+        engineEvents.emit('message', this.storageWarning);
+      }
+      return false;
+    }
   }
 
-  private ensureSession(): string {
-    if (this.id) return this.id;
-    fs.mkdirSync(sessionDir(), { recursive: true });
-    // Ids are second-resolution timestamps, so rotating threads quickly ("New task" twice within a
-    // second) would collide and silently append the new thread onto the old file — suffix until free.
-    let id = newSessionId();
-    for (let n = 2; fs.existsSync(path.join(sessionDir(), `${id}.jsonl`)); n++) id = `${newSessionId()}-${n}`;
-    this.id = id;
-    this.msgCount = 0;
-    startSessionMeta(this.id, process.cwd());
-    engineEvents.emit('session_changed');
-    return this.id;
-  }
 }
 
 let recorder: SessionRecorder | null = null;

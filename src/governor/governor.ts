@@ -2,7 +2,7 @@ import { BudgetVeto } from './budget.veto';
 import { FileSystemVeto } from './fs.veto';
 import { Logger } from '../utils';
 import { GovernorVetoError } from '../core/errors';
-import { EXACT_PROJECT_EDIT, PATCH_PREVIEW, OFFLINE_CHECK, IGovernor, IEventBus } from '../core/interfaces';
+import { EXACT_PROJECT_EDIT, PATCH_PREVIEW, DEFER_UNDO, OFFLINE_CHECK, IGovernor, IEventBus } from '../core/interfaces';
 import { GlobalPrompter } from '../engine/prompter';
 import { YoloClassifier } from '../security/yolo.classifier';
 import { engineEvents } from '../engine/events';
@@ -213,7 +213,10 @@ export class Governor implements IGovernor {
         }
       }
       // Recorded once the change is allowed (or routine) and before it runs, so "↶ Undo" can reverse it.
-      if (change) {
+      if (change && typeof payload[DEFER_UNDO] === 'function') {
+        payload[DEFER_UNDO]((text: string) => recordBeforeChange(
+          change.creates.length ? { ...change, creates: [payload.targetPath] } : change, payload.tool, text));
+      } else if (change) {
         await recordBeforeChange(change, String(payload.tool || taskType)).catch((error: any) => {
           Logger.warn(`[Governor] Could not record undo for "${change.title}": ${error?.message ?? error}`);
         });

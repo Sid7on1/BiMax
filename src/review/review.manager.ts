@@ -46,6 +46,8 @@ export class ReviewManager {
   private facts: ReviewFacts = emptyFacts('');
   // Wire request-id → approval index guard: ids restart at 1 in every process, so only ids issued
   // by THIS process may resolve entries recorded by this process.
+  // A failed disk write must not discard the previous session's only copy.
+  private unsaved = new Map<string, ReviewFacts>();
   private liveRequestIds = new Set<number>();
   private runningMutations = new Set<string>(); // tool_call ids of in-flight mutating tools
   private emitTimer: ReturnType<typeof setTimeout> | null = null;
@@ -61,7 +63,9 @@ export class ReviewManager {
     if (this.facts.sessionId) this.close(); // rotate/switch away: seal the old thread's facts
     this.persistence = undefined;
     if (id) {
-      const loaded = this.loadFacts(id);
+      const pending = this.unsaved.get(reviewPath(id));
+      if (pending) this.persistence = 'unsaved';
+      const loaded = pending ?? this.loadFacts(id);
       if (loaded) {
         this.facts = loaded;
         for (const fact of [...loaded.changes, ...loaded.verifications]) restoreReviewGeneration(fact.generation ?? 0);
@@ -80,6 +84,9 @@ export class ReviewManager {
   private close(): void {
     this.markDanglingInterrupted('rotated');
     this.saveNow();
+    if (this.persistence === 'unsaved') this.unsaved.set(reviewPath(this.facts.sessionId), this.facts);
+    this.runningMutations.clear();
+    this.liveRequestIds.clear();
     this.facts = emptyFacts('');
   }
 
@@ -273,6 +280,7 @@ export class ReviewManager {
       } finally {
         fs.rmSync(temporary, { force: true });
       }
+      this.unsaved.delete(file);
       if (this.persistence) this.scheduleEmit();
       this.persistence = undefined;
     } catch {

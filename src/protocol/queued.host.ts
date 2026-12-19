@@ -96,6 +96,36 @@ export function createQueuedHost(sink: QueuedHostSink, opts: QueuedHostOptions, 
 
   const enqueue = (msg: Outbound): void => {
     if (transportBroken) return;
+    if (msg.t === 'event' && msg.name === 'session_restore') {
+      const payload = msg.args[0];
+      if (payload && typeof payload === 'object' && !Array.isArray(payload) && Array.isArray(payload.entries)) {
+        // Keep the acknowledgement and newest whole records together, even
+        // when the display queue is paused. The on-disk transcript is intact.
+        const entries = payload.entries;
+        const frame = (rows: typeof entries) => serialize({ ...msg, args: [{ ...payload, entries: rows }] });
+        const budget = queue.restoreBudget();
+        const note = { role: 'system', level: 'info', content: 'Only the latest messages fit in this view. The full history remains on disk.' };
+        let bytes = Buffer.byteLength(frame([]));
+        let start = entries.length;
+        const sizes: number[] = [];
+        while (start > 0) {
+          const size = Buffer.byteLength(JSON.stringify(entries[start - 1])) + 1;
+          if (bytes + size > budget) break;
+          sizes.push(size);
+          bytes += size;
+          start--;
+        }
+        if (start > 0) {
+          bytes += Buffer.byteLength(JSON.stringify(note)) + 1;
+          while (start < entries.length && bytes > budget) {
+            bytes -= sizes.pop()!;
+            start++;
+          }
+          queue.enqueue(frame([note, ...entries.slice(start)]), 'critical');
+          return;
+        }
+      }
+    }
     queue.enqueue(serialize(msg), outboundClass(msg));
   };
 

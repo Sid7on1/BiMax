@@ -76,6 +76,7 @@ export class CodebaseIndexer {
 
     // 1. Physical Indexing — never let an unreadable/invalid tsconfig kill the boot. The TS
     // pass and the tree-sitter pass are independent: a failure in one must not skip the other.
+    const inputStates = this.fullInputStates();
     try {
       this.analyzer.analyzeProject();
     } catch (e: any) {
@@ -83,7 +84,7 @@ export class CodebaseIndexer {
     }
     await this.runTreeSitterPass();
     await this.graphStore.saveToDisk();
-    if (this.graphStore instanceof SqliteGraphStore) this.graphStore.recordFileHashes(this.projectRoot);
+    if (this.graphStore instanceof SqliteGraphStore) this.graphStore.recordFileHashes(this.projectRoot, undefined, inputStates);
 
     const nodeCount = this.graphStore.getGraph().nodes.size;
     if (nodeCount === 0) {
@@ -136,6 +137,7 @@ export class CodebaseIndexer {
       return { supported: false, changed: 0, deleted: 0, full: false };
     }
     const store = this.graphStore;
+    if (store.externallyChanged()) await store.loadFromDisk();
     const { changed, deleted } = store.staleFiles(this.projectRoot);
     // Hash rows only know old paths. Config discovery also finds new/renamed TS/JS
     // files without constructing a Program or reparsing the unchanged majority.
@@ -201,9 +203,29 @@ export class CodebaseIndexer {
     return { supported: true, changed: changed.length, deleted: deleted.length, full: false };
   }
 
+  private fullInputStates() {
+    const store = this.graphStore;
+    if (!(store instanceof SqliteGraphStore) || !store.isAvailable()) return undefined;
+    const states = new Map<string, NonNullable<ReturnType<typeof store.captureFileState>>>();
+    for (const discover of [
+      () => this.analyzer.getProjectFiles(),
+      () => new TreeSitterAnalyzer(this.projectRoot, store, this.excludePatterns).getProjectFiles(),
+    ]) {
+      try {
+        for (const absolute of discover()) {
+          const rel = path.relative(this.projectRoot, absolute).split(path.sep).join('/');
+          const state = store.captureFileState(this.projectRoot, rel);
+          if (state) states.set(rel, state);
+        }
+      } catch { /* Undiscovered inputs remain stale until verified. */ }
+    }
+    return states;
+  }
+
   public async buildAstIndex(): Promise<number> {
     Logger.info(`[CodebaseIndexer] Manually triggering AST indexing for ${this.projectRoot}`);
     this.graphStore.clear();
+    const inputStates = this.fullInputStates();
     try {
       this.analyzer.analyzeProject();
     } catch (e: any) {
@@ -211,7 +233,7 @@ export class CodebaseIndexer {
     }
     await this.runTreeSitterPass();
     await this.graphStore.saveToDisk();
-    if (this.graphStore instanceof SqliteGraphStore) this.graphStore.recordFileHashes(this.projectRoot);
+    if (this.graphStore instanceof SqliteGraphStore) this.graphStore.recordFileHashes(this.projectRoot, undefined, inputStates);
     return this.graphStore.getGraph().nodes.size;
   }
 

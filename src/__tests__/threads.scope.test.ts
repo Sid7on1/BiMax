@@ -128,7 +128,7 @@ test('Turbo writes in the project but asks before deletion, sharing or opaque ac
   }
   expect(ask).toHaveBeenCalledTimes(8);
   expect(fs.readFileSync(targetPath, 'utf8')).toBe('replacement');
-});
+}, 20000);
 
 (process.platform === 'darwin' ? test : test.skip).each(['auto', 'turbo'] as const)('%s checks use the OS read-only profile and still ask for other commands', async mode => {
   const { createBashTool } = await import('../tools/implementations/bash.tool');

@@ -55,6 +55,7 @@ ComposerSearchTool finds passages; this finds values. A question like "which exc
         },
         subject: { type: 'string', description: 'Equipment or instrument tag, e.g. "E-204".' },
         property: { type: 'string', description: 'Measured property, e.g. "measured" or "thickness". Matched loosely.' },
+        unit: { type: 'string', description: 'Exact measurement unit from the schema, required for mixed units.' },
         op: {
           type: 'string',
           enum: ['lt', 'lte', 'gt', 'gte', 'eq'],
@@ -68,7 +69,7 @@ ComposerSearchTool finds passages; this finds values. A question like "which exc
     isDestructive: false,
     isConcurrencySafe: true,
     execute: async (args: {
-      action?: string; subject?: string; property?: string;
+      action?: string; subject?: string; property?: string; unit?: string;
       op?: 'lt' | 'lte' | 'gt' | 'gte' | 'eq'; value?: number; limit?: number;
     }) => {
       if (!facts.available()) {
@@ -94,7 +95,7 @@ ComposerSearchTool finds passages; this finds values. A question like "which exc
         return 'A comparison needs `value`: e.g. { property: "measured", op: "lt", value: 8 }.';
       }
       return renderFacts(facts.query({
-        subject: args.subject, property: args.property,
+        subject: args.subject, property: args.property, unit: args.unit,
         op: args.op, value: args.value, limit: args.limit,
       }));
     },

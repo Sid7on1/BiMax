@@ -1,7 +1,6 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
-import { isContextDepth } from '../context/depth';
 
 // ─── Configuration scopes and precedence ────────────────────────────────────────────────────────
 // Effective config is composed from explicit scopes, lowest to highest precedence:
@@ -128,7 +127,6 @@ export interface EngineConfig {
   //   'full'            — send every tool description, every turn (no deferral). Heavier, but the
   //                       model always sees the entire toolbox.
   contextMode: 'smart' | 'full';
-  contextDepth?: import('../context/depth').ContextDepth;
   // The active model's context window in tokens. Drives when proactive compaction fires. 0 = use
   // the safe built-in default (128k). Set this to YOUR model's real window — bimax talks to any
   // OpenAI-compatible provider, so we can't reliably auto-detect it (no Claude-style per-variant map).
@@ -211,7 +209,6 @@ export const DEFAULTS: EngineConfig = {
   showMapPanel: true,
   showTokenMeter: true,
   contextMode: 'smart',
-  contextDepth: 'medium',
   contextWindowTokens: 0,
   parallelToolCalls: true,
   memoryEmbeddingModel: '',
@@ -315,7 +312,8 @@ export async function loadConfig(): Promise<EngineConfig> {
   // Compose the scopes in precedence order, recording where each effective value came from.
   const merged: EngineConfig = { ...DEFAULTS, ...globalCfg, ...projectCfg };
   merged.subAgentsEnabled = globalCfg.subAgentsEnabled === true;
-  if (!isContextDepth(merged.contextDepth)) merged.contextDepth = 'medium';
+  // A saved legacy preference must never affect a new request.
+  Reflect.deleteProperty(merged, 'contextDepth');
   sources = {};
   for (const key of Object.keys(DEFAULTS) as (keyof EngineConfig)[]) {
     if (key in projectCfg) sources[key] = 'project';

@@ -61,7 +61,7 @@ for(const {file,symbol,input} of JSON.parse(process.argv[1])){
     const control=await sample(value);
     if(!control)return;
     let remaining=32;
-    const accepted=[],rejected=[];
+    const accepted=[],rejected=[],returnedTrue=[],returnedFalse=[];
     function* variants(obj,keys=[]){
       if(!obj||typeof obj!=="object"||keys.length>5||remaining<=0)return;
       for(const key of Object.keys(obj).slice(0,12)){
@@ -85,10 +85,17 @@ for(const {file,symbol,input} of JSON.parse(process.argv[1])){
       const key=route.at(-1),parent=route.slice(0,-1).reduce((v,k)=>v[k],copy);
       if(replacement===undefined)Reflect.deleteProperty(parent,key);
       else parent[key]=replacement;
-      (await sample(copy)?accepted:rejected).push(description);
+      const observation=await sample(copy);
+      // A boolean is an observation, not an inferred validation contract.
+      if(typeof observation?.result==="boolean")
+        (observation.result?returnedTrue:returnedFalse).push(description);
+      else (observation?accepted:rejected).push(description);
       tested++;
     }
-    console.log("Boundary observation",symbol,label,JSON.stringify({accepted,rejected,controlInputMutated:control.changed}));
+    console.log("Boundary observation",symbol,label,JSON.stringify({accepted,rejected,
+      ...(typeof control.result==="boolean"?{controlResult:control.result}:{}),
+      ...(returnedTrue.length||returnedFalse.length?{returnedTrue,returnedFalse}:{}),
+      controlInputMutated:control.changed}));
     return control.result;
   }
   const next=await inspect(input,"test input");

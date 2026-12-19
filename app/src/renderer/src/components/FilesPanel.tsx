@@ -196,7 +196,7 @@ export function FilesPanel({
           !hits ? (
             null
           ) : hits.list.length === 0 ? (
-            <div className="px-1.5 py-2 text-[11.5px] text-faint">No file matches “{filter}”.</div>
+            <div className="px-1.5 py-2 text-[11.5px] text-faint">{hits.truncated ? 'Search incomplete. No matches in the folders searched.' : `No file matches “${filter}”.`}</div>
           ) : (
             <>
               {hits.list.map((hit) => (
@@ -213,7 +213,7 @@ export function FilesPanel({
               ))}
               {hits.truncated && (
                 <div className="px-1.5 py-1.5 text-[10px] text-faint">
-                  Showing the first {hits.list.length}. Narrow the filter to see the rest.
+                  Showing {hits.list.length} matches. Search incomplete.
                 </div>
               )}
             </>

@@ -4,6 +4,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { resolvePath } from '../path.util';
 import { IGovernor } from '../../core/interfaces';
+import { outcomeError } from '../outcome';
 import { buildTool } from '../tool.factory';
 
 const execFileAsync = promisify(execFile);
@@ -46,6 +47,20 @@ function tail(s: string, maxLines = 40): string {
   return lines.length <= maxLines ? s.trim() : `… (${lines.length - maxLines} lines omitted)\n` + lines.slice(-maxLines).join('\n');
 }
 
+// A zero exit is also possible when no test was selected or every test
+// was skipped. Only a positive runner summary supports a pass.
+export function relatedTestStatus(ok: boolean, output: string, kind: 'jest' | 'vitest' | 'go') {
+  if (!ok) return 'failed';
+  // eslint-disable-next-line no-control-regex -- Strip literal ANSI color escapes from runner summaries.
+  const plain = output.replace(/\x1b\[[0-9;]*m/g, '');
+  if (kind === 'go') {
+    return /^ok\s+\S+\s+(?:[\d.]+s|\(cached\))\s*$/m.test(plain) ? 'passed' : 'unconfirmed';
+  }
+  const summary = plain.split(/\r?\n/).reverse().find(line => /^\s*Tests(?:\s*:|\s+\d)/.test(line));
+  if (!summary || /\b[1-9]\d* failed\b/.test(summary)) return 'unconfirmed';
+  return /\b[1-9]\d* passed\b/.test(summary) ? 'passed' : 'unconfirmed';
+}
+
 /**
  * The verification half of surgical editing: after changing a file, run ONLY the tests that cover
  * it — seconds of signal instead of a full-suite run. Jest's dependency graph (--findRelatedTests),
@@ -63,7 +78,7 @@ export const createRelatedTestsTool = (governor: IGovernor) => buildTool({
 # When to use
 - Immediately after EditFileTool / SymbolEditTool / WriteFileTool on source code, to catch regressions while the change is still fresh.
 - Prefer this over BashTool test commands: it picks the right runner and the minimal test set for you.
-- "No tests found" is a real answer — it means the file has no covering tests (worth telling the user).`,
+- "No tests found" is a real answer — this runner found no related tests.`,
   isDestructive: false,
   schema: {
     type: 'object',
@@ -109,8 +124,11 @@ export const createRelatedTestsTool = (governor: IGovernor) => buildTool({
     }
 
     const body = tail(res.out);
-    return res.ok
+    const status = relatedTestStatus(res.ok, res.out, runner.kind);
+    if (status === 'unconfirmed') return outcomeError('external',
+      `Related tests unconfirmed for ${rawArgs.path} via ${what}. No passing test summary.\n${body}`);
+    return status === 'passed'
       ? `✓ Related tests PASSED for ${rawArgs.path} via ${what}.\n${body}`
-      : `✗ Related tests FAILED for ${rawArgs.path} via ${what} — fix these before moving on:\n${body}`;
+      : outcomeError('external', `Related test command failed for ${rawArgs.path} via ${what}.\n${body}`);
   },
 }, governor);

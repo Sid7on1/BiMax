@@ -11,8 +11,15 @@ import { TaskGuard, TaskGuardOptions, installTaskGuard } from '../evidence/task.
 import { RULE_IDS, emptyBoundary, noEffects, validate } from '../evidence/schema';
 import { hostTokens, mapToolCall, pathTokens, processTokens } from '../evidence/operation.map';
 
-const HOME = '/Users/dev';
-const PROJECT = '/Users/dev/work/app';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+const HOME = realpathSync(mkdtempSync(join(homedir(), '.bimax-guard-home-')));
+const PROJECT = join(HOME, 'work', 'app');
+mkdirSync(join(PROJECT, 'src'), { recursive: true });
+mkdirSync(join(HOME, 'Documents'));
+afterAll(() => rmSync(HOME, { recursive: true, force: true }));
 
 const permissive: IGovernor = { approveTaskExecution: async () => {} } as IGovernor;
 

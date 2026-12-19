@@ -37,7 +37,7 @@ function fixture(ci: CiState[] = []) {
     now: time.now, timer: time.timer,
     watch: (root, changed) => { watchers.set(root, changed); return () => { closed.push(root); watchers.delete(root); }; },
     ci: async () => ci.shift() ?? { state: 'waiting' },
-    fire: (threadId, wake, text) => fired.push({ threadId, wake, text }),
+    fire: (threadId, wake, text) => { fired.push({ threadId, wake, text }); },
   });
   return { time, fired, watchers, closed, wakes };
 }
@@ -179,14 +179,35 @@ describe('the thread manager keeps the wakes', () => {
     expect(m.summary(id).wakes).toBeUndefined();
   });
 
+  test('a full message queue keeps a due wake available', () => {
+    const { m, id, request } = manager();
+    request({ id: 'due', kind: 'at', at: Date.now() + 60_000, reason: 'r', createdAt: 1 });
+    for (let n = 0; n < 21; n++) m.submit(id, 'queued ' + n);
+    expect(() => m.wakeUp(id, 'due', 'resume', 'resume')).toThrow(/queued messages/);
+    expect(m.summary(id).wakes?.map(w => w.id)).toEqual(['due']);
+  });
+
   test("the user's own message answers an answer wake; a wake's message does not", () => {
     const { m, id, request } = manager();
     request({ id: 'q', kind: 'answer', question: 'Which logo?', reason: 'use it', createdAt: 1 });
     request({ id: 't', kind: 'at', at: Date.now() + 60_000, reason: 'r', createdAt: 1 });
     expect(threadActivity(m.summary(id)).label).toMatch(/^Waiting · wakes at /);
-    m.submit(id, '[Wake] It is time.');
+    m.submit(id, 'Peer status', 'Peer status', true, undefined, false, 'background');
     expect(m.summary(id).wakes?.map((w) => w.id)).toEqual(['q', 't']);
     m.submit(id, 'The blue one.');
     expect(m.summary(id).wakes?.map((w) => w.id)).toEqual(['t']);
   });
+});
+
+test('a refused wake retries the same event once capacity returns', async () => {
+  const time = fakeTime();
+  const fire = jest.fn().mockReturnValueOnce('retry').mockReturnValue(undefined);
+  const scheduler = new Wakes({now:time.now, timer:time.timer, fire, watch:jest.fn(), ci:jest.fn()});
+  scheduler.sync([{threadId:'test', wakes:[wake({id:'due', kind:'at', at:time.now()+1000})]}]);
+  await time.advance(1000);
+  expect(scheduler.size()).toBe(1);
+  await time.advance(60000);
+  expect(fire).toHaveBeenCalledTimes(2);
+  expect(fire.mock.calls[1]).toEqual(fire.mock.calls[0]);
+  expect(scheduler.size()).toBe(0);
 });

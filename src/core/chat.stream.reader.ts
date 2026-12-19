@@ -144,7 +144,8 @@ export class ChatStreamReader {
     // call it was still writing is cut mid-JSON — observed live as `{"action": "click", "elementIndex": 14, "frameId":
     // "f20-65050-67`, which the loop reported as the model's fault. Only the LAST call can be the partial one, so it is
     // marked and the loop gives advice that matches the real cause. (Slots opened with no name are skipped.)
-    for (const slot of finalizeToolCalls(this.toolAcc, this.finishReason)) {
+    const calls = finalizeToolCalls(this.toolAcc, this.finishReason);
+    for (const slot of calls) {
       yield {
         type: 'tool_call',
         id: slot.id,
@@ -157,7 +158,7 @@ export class ChatStreamReader {
 
     // Output-limit truncation with no tool call at all: the answer itself is cut off. Signalled separately because the
     // loop's recovery differs — it auto-continues the reply rather than reporting a tool failure.
-    if (this.finishReason === 'length' && this.toolAcc.size === 0) yield { type: 'truncated' };
+    if (this.finishReason === 'length' && calls.length === 0) yield { type: 'truncated' };
   }
 
   /**

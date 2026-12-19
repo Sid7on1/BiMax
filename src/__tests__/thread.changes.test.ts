@@ -79,3 +79,10 @@ test('file tools: a new file is a creation, an existing one a replacement, a del
   expect(write.overwrites).toEqual([path.join(root, 'notes.txt')]);
   expect(planFileChange('FILE_DELETE', { tool: 'DeleteTool', targetPath: path.join(root, 'DEV') }, root, root)!.title).toBe('Move folder “DEV” to the Bin');
 });
+
+test('non-recursive removals never become recursive Bin moves, and overwrites carry no undo promise', () => {
+  fs.writeFileSync(path.join(root, 'DEV', 'draft'), 'mine');
+  for (const cmd of ['rmdir DEV', 'rm DEV', 'rm -d DEV']) expect(deletesOutsideBin(cmd, root)).toBe(true);
+  expect(planShellChange('rm -r DEV', root, root)?.kind).toBe('trash');
+  expect(planShellChange('mv a.png b.png', root, root)?.undoable).toBe(false);
+});

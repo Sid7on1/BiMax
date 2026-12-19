@@ -22,7 +22,8 @@ export function OrganizePreview(): React.ReactElement {
   }, []);
 
   const drop = async (from: string, folder: string): Promise<void> => {
-    const result = await window.bimax.organize.move(from, folder);
+    if (!view) return;
+    const result = await window.bimax.organize.move(view.id, from, folder);
     if (!result) { setError('That folder name cannot be used.'); return; }
     setView(result.view);
     setOffer(result.offer);
@@ -38,7 +39,7 @@ export function OrganizePreview(): React.ReactElement {
     <div className="aux-panel" data-glass={glass}>
       <header className="aux-panel-header quick-drag">
         <span>{view.title} · {view.total} file{view.total === 1 ? '' : 's'}{view.byYou ? ` · ${view.byYou} placed by you` : ''}</span>
-        <button type="button" aria-label="Dismiss the plan" title="Dismiss — nothing moves" className="quick-circle" onClick={() => void window.bimax.organize.cancel()}><X size={14} /></button>
+        <button type="button" aria-label="Dismiss the plan" title="Dismiss — nothing moves" className="quick-circle" onClick={() => void window.bimax.organize.cancel(view.id)}><X size={14} /></button>
       </header>
       <div className="aux-panel-body" style={{ overflowY: 'auto' }}>
         <p className="aux-panel-note">Nothing has moved. Drag a file onto another folder to change where it goes; Apply makes every move at once, and ↶ Undo reverses them together.</p>
@@ -47,7 +48,7 @@ export function OrganizePreview(): React.ReactElement {
           <div className="quick-request" role="status">
             <p className="quick-request-question">Put all {offer.count} other {offer.group} in {offer.folder || 'the top folder'} too?</p>
             <div className="quick-request-options">
-              <button type="button" className="quick-choice quick-choice-primary" onClick={() => { void window.bimax.organize.moveGroup(offer.group, offer.folder).then((v) => { if (v) setView(v); setOffer(null); }); }}>Put them all there</button>
+              <button type="button" className="quick-choice quick-choice-primary" onClick={() => { void window.bimax.organize.moveGroup(view.id, offer.group, offer.folder).then((v) => { if (v) setView(v); setOffer(null); }); }}>Put them all there</button>
               <button type="button" className="quick-choice" onClick={() => setOffer(null)}>Just this one</button>
             </div>
           </div>
@@ -61,7 +62,7 @@ export function OrganizePreview(): React.ReactElement {
                   className="flex cursor-grab items-center gap-2 text-[12px]" title={`From ${file.from}`}>
                   <span className="min-w-0 flex-1 truncate">{file.name}</span>
                   <span className="aux-panel-note">{file.group}{file.byYou ? ' · you' : ''}</span>
-                  <button type="button" className="quick-link" title="Leave this file where it is" onClick={() => { void window.bimax.organize.keep(file.from).then(setView); }}>Leave it</button>
+                  <button type="button" className="quick-link" title="Leave this file where it is" onClick={() => { void window.bimax.organize.keep(view.id, file.from).then(setView); }}>Leave it</button>
                 </li>
               ))}
             </ul>
@@ -75,7 +76,7 @@ export function OrganizePreview(): React.ReactElement {
               {view.kept.map((file) => (
                 <li key={file.from} className="flex items-center gap-2 text-[12px]">
                   <span className="min-w-0 flex-1 truncate" title={`The task would move it to ${file.to}`}>{file.from}</span>
-                  <button type="button" className="quick-link" onClick={() => { void window.bimax.organize.include(file.from).then((v) => { if (v) setView(v); }); }}>Include anyway</button>
+                  <button type="button" className="quick-link" onClick={() => { void window.bimax.organize.include(view.id, file.from).then((v) => { if (v) setView(v); }); }}>Include anyway</button>
                 </li>
               ))}
             </ul>
@@ -96,10 +97,10 @@ export function OrganizePreview(): React.ReactElement {
         {error ? <p role="alert" className="quick-error">{error}</p> : null}
         <div className="quick-request-options">
           <button type="button" className="quick-choice quick-choice-primary" disabled={busy || view.conflicts.length > 0}
-            onClick={() => { setBusy(true); void window.bimax.organize.apply().then((r) => { setBusy(false); if (!r.ok) setError(r.error || 'Could not apply the plan.'); }); }}>
+            onClick={() => { setBusy(true); void window.bimax.organize.apply(view.id).then((r) => { setBusy(false); if (!r.ok) setError(r.error || 'Could not apply the plan.'); }); }}>
             Apply {view.total} move{view.total === 1 ? '' : 's'}
           </button>
-          <button type="button" className="quick-choice" onClick={() => void window.bimax.organize.cancel()}>Dismiss</button>
+          <button type="button" className="quick-choice" onClick={() => void window.bimax.organize.cancel(view.id)}>Dismiss</button>
         </div>
       </div>
     </div>

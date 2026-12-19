@@ -3,7 +3,7 @@ import { ToolDef, buildTool, BuiltTool } from '../tool.factory';
 import { IGovernor } from '../../core/interfaces';
 import { ToolRegistry } from '../tool.registry';
 import { LlmAdapter } from '../../core/llm.adapter';
-import { depthPolicy } from '../../context/depth';
+import { evidenceLimits } from '../../context/evidence.limits';
 import { WorkerReads } from '../../context/background.results';
 import { getConfig } from '../../engine/config';
 import { PersonaConfigLoader } from '../../engine/persona.config.loader';
@@ -247,7 +247,7 @@ Use it when work can genuinely run in parallel (independent sub-tasks across dis
         const text = formatSubAgentResult(result);
         observation.status = 'done';
         observation.partial = result.report.trimStart().startsWith(SOURCE_HANDOFF);
-        const limit = depthPolicy(context?.contextDepth).worker;
+        const limit = evidenceLimits.worker;
         observation.result = text.length <= limit ? text : text.slice(0, limit / 2 - 20)
           + '\n[… report excerpt …]\n' + text.slice(-limit / 2 + 20);
         if (outcomeManager && outcomeTask) {

@@ -1,7 +1,8 @@
+import { writeRevision, approvalCurrent, publishApproved, readWriteTarget } from '../exact.patch';
 import { focusedPreview } from '../read.preview';
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { depthPolicy } from '../../context/depth';
+import { evidenceLimits } from '../../context/evidence.limits';
 import { createReadStream } from 'node:fs';
 import { resolvePath, workspaceWriteBlock } from '../path.util';
 import * as crypto from 'crypto';
@@ -250,7 +251,7 @@ const singleFileReader = (governor: IGovernor) => buildTool({
       // Cache keys reserve offset 0 for an unnumbered full read.
       const startLine = ranged ? Math.max(1, Math.floor(args.startLine || 1)) : undefined;
       const endLine = args.endLine ? Math.floor(args.endLine) : undefined;
-      const preview = depthPolicy(context?.contextDepth).preview;
+      const preview = evidenceLimits.preview;
       if (fileStat.size > MAX_FILE_BYTES || (context?.compactReads && !ranged && fileStat.size > preview)) {
         return await readLargeExcerpt(fullPath, startLine ?? 1, ranged ? endLine ?? Infinity : PREVIEW_LINES, ranged, context);
       }
@@ -325,8 +326,7 @@ export function createReadFileTool(governor: IGovernor) {
           new Set(files.map(f => resolvePath(f, context?.cwd || process.cwd()))).size !== files.length)
         return reject('Supply distinct file paths.');
       // Share the selected preview ceiling across all files, including line numbers.
-      const groupBudget = depthPolicy(context?.contextDepth).group ||
-        (ranged ? 24_000 : Math.min(4, files.length) * 6_000);
+      const groupBudget = (ranged ? 24_000 : Math.min(4, files.length) * 6_000);
       const limit = Math.floor(groupBudget / files.length);
       let blocked = false;
       const stopped = () => blocked || context?.signal?.aborted || context?.stopReads?.();
@@ -422,6 +422,7 @@ export function createReadFileTool(governor: IGovernor) {
 
 export const createWriteFileTool = (governor: IGovernor) => buildTool({
   name: 'WriteFileTool',
+  writeRevision,
   description: `Creates a new file, or fully replaces an existing one. To CHANGE part of an existing file, use EditFileTool instead — this tool always writes the complete content.
 
 Use this tool to write new code, config files, or artifacts. It is significantly faster, safer, and more reliable than attempting to use \`echo\` or \`cat <<EOF\` via the BashTool.
@@ -490,7 +491,10 @@ Use this tool to write new code, config files, or artifacts. It is significantly
         );
       }
     }
-    const exists = await fs.access(fullPath).then(() => true).catch(() => false);
+    const target = await readWriteTarget(fullPath);
+    if (context?.writeRevision !== (target?.base.stamp ?? null))
+      return outcomeError('io', 'File changed during approval. Read the current file before retrying.');
+    const exists = target !== null;
     // Write creates OR overwrites (standard agent behavior — models emit Write expecting it to
     // replace an existing file, and erroring "file already exists" just wedged them into a retry
     // loop). Accidental clobbering is already guarded against by the corrupt-write check (refuses a
@@ -501,7 +505,7 @@ Use this tool to write new code, config files, or artifacts. It is significantly
       return outcomeRejected(`Write to ${args.path} cancelled — declined at the blast-radius gate. No changes were made.`);
     }
     // Inline diff approval (no-op unless enabled and an interactive approver is registered).
-    const prior = exists ? await fs.readFile(fullPath, 'utf-8').catch(() => '') : '';
+    const prior = target?.base.text ?? '';
     const exportsChanged = compareModuleExports(fullPath, prior, args.content);
     const moduleExports = exportsChanged ? [exportsChanged] : [];
     const approved = await requestDiffApproval(
@@ -527,12 +531,13 @@ Use this tool to write new code, config files, or artifacts. It is significantly
     // Track the pre-write state for atomic rollback when a /tx transaction is open, and declare the
     // content about to land so rollback can tell this write apart from a later external change.
     // Must run before the write so the snapshot is the pre-write state.
+    if (workspaceWriteBlock(fullPath) || !approvalCurrent(fullPath, target)) return outcomeError('io', 'File changed since the preview. Read the current file before retrying.');
     await globalTransactionManager.trackEdit(fullPath, args.content);
     // Snapshot overwrites so /undo and /diff-file can restore the prior version.
     if (exists) await backupFile(fullPath);
     await fs.mkdir(path.dirname(fullPath), { recursive: true });
     try {
-      await fs.writeFile(fullPath, args.content, 'utf-8');
+      if (workspaceWriteBlock(fullPath) || !await publishApproved(fullPath, target, args.content, context?.recordUndo)) return outcomeError('io', 'File changed since the preview. Read the current file before retrying.');
     } catch (e: any) {
       if (globalTransactionManager.isOpen()) {
         const rb = await globalTransactionManager.autoRollback(args.path, `write failed: ${e.message}`);

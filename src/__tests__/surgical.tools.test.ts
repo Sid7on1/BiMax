@@ -1,6 +1,8 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { createWriteFileTool } from '../tools/implementations/file.tool';
+import { registerDiffApprover, setDiffApprovalEnabled, isDiffApprovalEnabled } from '../engine/diffApproval';
 import { collectSymbols, createSymbolEditTool } from '../tools/implementations/symboledit.tool';
 import { detectRunner } from '../tools/implementations/relatedtests.tool';
 import { createEditFileTool } from '../tools/implementations/edit.tool';
@@ -144,4 +146,33 @@ describe('detectRunner', () => {
       fs.rmSync(lone, { recursive: true, force: true });
     }
   });
+});
+
+test('same-line symbols survive deletion and shared variable statements stay intact', async () => {
+  const tool = createSymbolEditTool(governor);
+  fs.writeFileSync(file, 'const a = 1, b = 2; function f() {} function g() {}');
+  await tool.execute({ path: file, symbol: 'a', action: 'delete' }, { cwd: dir });
+  await tool.execute({ path: file, symbol: 'f', action: 'delete' }, { cwd: dir });
+  expect(fs.readFileSync(file, 'utf8')).toBe('const a = 1, b = 2;  function g() {}');
+});
+
+test('a file created during initial permission cannot become an overwrite', async () => {
+  fs.unlinkSync(file);
+  const tool = createWriteFileTool({ approveTaskExecution: async () => fs.writeFileSync(file, 'theirs') } as IGovernor);
+  const response = await tool.execute({ path: file, content: 'mine' }, { cwd: dir });
+  expect(response).toMatch(/changed/i);
+  expect(fs.readFileSync(file, 'utf8')).toBe('theirs');
+});
+
+test('a symbol replacement cannot overwrite changes during diff approval', async () => {
+  const enabled = isDiffApprovalEnabled();
+  setDiffApprovalEnabled(true);
+  registerDiffApprover(async () => { fs.writeFileSync(file, SAMPLE.replace('10', '11')); return true; });
+  try {
+    await createSymbolEditTool(governor).execute({ path: file, symbol: 'LIMIT', action: 'replace', newCode: 'const LIMIT = 1;' }, { cwd: dir });
+    expect(fs.readFileSync(file, 'utf8')).toBe(SAMPLE.replace('10', '11'));
+  } finally {
+    registerDiffApprover(null);
+    setDiffApprovalEnabled(enabled);
+  }
 });

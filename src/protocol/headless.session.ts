@@ -43,17 +43,19 @@ const notifyCheckpointSaved = (id: string): void => { engineEvents.emit('run_che
 
 /**
  * Confidence-in-margin (turn-end form): from the epistemic-ledger delta across a turn, decide what
- * to say about its verification posture. `verified` = claims resolved by a build/test run that named
+ * to say about its verification posture. `verified` = claims confirmed by a build/test run that named
  * the touched files; `opened` = new claims (edits) still unchecked. Returns null when the turn
  * changed nothing that the ledger tracks — it speaks only to confirm verified work or nudge an
  * unverified change. Pure, so it's unit-testable without driving a whole turn.
  */
 export function ledgerTurnSummary(
-  before: { resolved: number; open: number } | null,
-  after: { resolved: number; open: number },
+  before: { correct: number; resolved: number; open: number } | null,
+  after: { correct: number; resolved: number; open: number },
 ): { text: string; level: 'success' | 'info' } | null {
   if (!before) return null;
-  const verified = after.resolved - before.resolved;
+  const verified = after.correct - before.correct;
+  const refuted = after.resolved - before.resolved - verified;
+  if (refuted > 0) return { text: `◇ ledger · ${refuted} claim${refuted === 1 ? '' : 's'} refuted this turn`, level: 'info' };
   const opened = after.open - before.open;
   if (verified > 0) {
     return { text: `◇ ledger · verified ${verified} change${verified > 1 ? 's' : ''} this turn`, level: 'success' };
@@ -299,7 +301,7 @@ export class HeadlessSession {
     const model = this.deps.options.llmAdapter?.userModel || this.deps.options.llmAdapter?.defaultModel;
     beginTurnTimeline(useQuickReplyModel ? 'lite' : 'full', model);
     // Desktop has a per-run summary based on actual checks. A session-wide delta can contradict it.
-    const beforeLedger = opts.projectCheckpoint || opts.recoveredFiles ? null : (() => { try { return getEpistemicLedger().stats(); } catch { return null; } })();
+    const beforeLedger = opts.projectCheckpoint || opts.recoveredFiles ? null : (() => { try { return getEpistemicLedger().turnCounts(); } catch { return null; } })();
     if (!opts.autonomous && !opts.recoveredFiles) {
       const message = this.msg('user', opts.displayText ?? query);
       if (opts.inputId) message.id = `input-${opts.inputId}`;
@@ -378,7 +380,7 @@ export class HeadlessSession {
         try {
           await active.converse(query, onToken, { useLite: useQuickReplyModel, inlineCode, actionStatus, signal: this.turnAbort.signal });
         } catch (error) {
-          if (!useQuickReplyModel || this.turnAbort.signal.aborted || error instanceof GovernorVetoError
+          if (streamed.trim() || !useQuickReplyModel || this.turnAbort.signal.aborted || error instanceof GovernorVetoError
             || process.env.BIMAX_DESKTOP_ONE_MODEL === '1') throw error;
           onTextBoundary('discard'); // the full harness re-runs the turn cleanly
           // forceHeavy: the lite lane just failed, and the router would send this same trivial query
@@ -526,14 +528,18 @@ export class HeadlessSession {
       if (incomplete && !evidence.failed && !this.turnAbort.signal.aborted) {
         engineEvents.emit('turn_failure', { kind: 'incomplete' });
       }
-      result = this.turnAbort.signal.aborted || evidence.limited ? 'interrupted'
+      result = this.turnAbort.signal.aborted || evidence.limited || (evidence.providerInterrupted && !!finalText) ? 'interrupted'
         : evidence.failed || incomplete ? 'failed' : 'completed';
     } catch (e: any) {
+      const partialReply = !!streamed.trim();
       if (streamed) settleText('interrupted', this.cleanTurnText(streamed));
       const detail = String(e?.message ?? e).replace(/^GOVERNOR_VETO:\s*/, '');
       if (this.turnAbort.signal.aborted || e?.name === 'AbortError' || /^Request cancel(?:l)?ed[.!]?$/i.test(detail)) {
         result = 'interrupted';
         engineEvents.emit('message', this.msg('system', 'Turn interrupted.'));
+      } else if (partialReply && conversational) {
+        result = 'interrupted';
+        engineEvents.emit('message', this.msg('system', 'Reply interrupted. The partial response was kept.', 'warn'));
       } else {
         // A governor veto (budget cap, denied permission, plan mode) otherwise looked like a silent
         // "no response" — only a dim log line. Surface it as a visible system message with the fix.
@@ -599,12 +605,12 @@ export class HeadlessSession {
       endTurnTimeline(); // close the phase timeline (persists the secret-free record for /perf)
       engineEvents.emit('thinking_clear');
       // Confidence-in-margin (turn-end form): report whether this turn's edits were checked. The
-      // ledger delta tells us how many claims opened (edits) vs resolved (a build/test run named the
+      // ledger delta tells us how many claims opened (edits) vs confirmed (a successful check named the
       // touched files) during the turn. Silent when the turn changed nothing — it only speaks to
       // confirm verified work or nudge that a change went unchecked.
       if (beforeLedger) {
         try {
-          const sum = ledgerTurnSummary(beforeLedger, getEpistemicLedger().stats());
+          const sum = ledgerTurnSummary(beforeLedger, getEpistemicLedger().turnCounts());
           if (sum) engineEvents.emit('message', this.msg('system', sum.text, sum.level));
         } catch { /* ledger best-effort */ }
       }

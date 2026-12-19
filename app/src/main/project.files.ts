@@ -49,19 +49,20 @@ export class ProjectFiles {
       done();
     }
   }
-  private async call(operation: 'list' | 'read' | 'tail' | 'write', rel: unknown, input = ''): Promise<Buffer> {
+  private async call(operation: 'list' | 'read' | 'tail' | 'write', rel: unknown, input = '', expected?: string): Promise<Buffer> {
     if (this.closing) throw new Error('This project file authority was retired.');
     if (fileProcesses >= MAX_FILE_PROCESSES)
       throw new Error('Project file I/O is busy. Retry after pending operations finish.');
     const absolute = resolveWithinRoot(this.root, rel);
     const relative = path.relative(this.root, absolute) || '.';
+    if (expected !== undefined && (typeof expected !== 'string' || Buffer.byteLength(expected) > MAX_FILE_WRITE_BYTES)) throw new InvalidPayloadError('Invalid saved revision.');
     if (typeof input !== 'string' || Buffer.byteLength(input) > MAX_FILE_WRITE_BYTES)
       throw new InvalidPayloadError('File content exceeds the write byte budget.');
     this.active++;
     fileProcesses++;
     try {
       return await new Promise<Buffer>((resolve, reject) => {
-        const child = spawn(this.helper, [operation, relative], {
+        const child = spawn(this.helper, [operation, relative, ...(expected === undefined ? [] : [String(Buffer.byteLength(expected))]), ...(operation === 'write' ? [String(Buffer.byteLength(input))] : [])], {
           stdio: [operation === 'write' ? 'pipe' : 'ignore', 'pipe', 'pipe', this.fd],
           env: { PATH: '/usr/bin:/bin' },
         });
@@ -92,6 +93,7 @@ export class ProjectFiles {
           if (failure || code !== 0) reject(failure || new Error(stderr || 'Project file operation refused.'));
           else resolve(Buffer.concat(chunks, length));
         });
+        if (expected !== undefined) child.stdin?.write(expected, 'utf8');
         child.stdin?.end(input, 'utf8');
       });
     } finally {
@@ -110,11 +112,11 @@ export class ProjectFiles {
     if (n > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('File size exceeds the supported range.');
     const size = Number(n),
       bytes = data.subarray(8),
-      binary = bytes.includes(0);
+      binary = bytes.includes(0) || (size === bytes.length && !Buffer.from(bytes.toString('utf8')).equals(bytes));
     return { content: binary ? '' : bytes.toString('utf8'), binary, size, truncated: size > bytes.length };
   }
-  async writeFileContent(rel: unknown, content: string): Promise<void> {
-    await this.call('write', rel, content);
+  async writeFileContent(rel: unknown, content: string, expected?: string): Promise<void> {
+    await this.call('write', rel, content, expected);
   }
   async listDir(rel: unknown): Promise<Array<{ name: string; dir: boolean }>> {
     const data = await this.call('list', rel),

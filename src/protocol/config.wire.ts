@@ -1,5 +1,4 @@
 import { MAX_CONCURRENT_SUBAGENTS, runtimeConcurrentSubagentLimit } from '../core/subagent.capacity';
-import { isContextDepth } from '../context/depth';
 
 /**
  * The settings surface behind protocol v3's `configGet` / `configSet`.
@@ -36,7 +35,7 @@ export const CONFIG_WIRE_KEYS = [
   // `maxThinkingTokens` is off the wire: nothing sends it (engine/config.ts), so a front-end that can
   // write it can only offer a control that does nothing.
   'reasoningEffort',
-  'contextMode', 'contextDepth', 'contextWindowTokens', 'parallelToolCalls',
+  'contextMode', 'contextWindowTokens', 'parallelToolCalls',
   'maxToolIterations', 'subAgentsEnabled', 'maxSubAgents', 'taskCheckRetries', 'taskMaxMinutes', 'spendDailyCapUsd', 'spendTaskShareUsd',
   'autoResumeAgents',
   'notificationBell', 'verbose', 'reducedMotion', 'theme',
@@ -107,7 +106,6 @@ export function createConfigWire(deps: ConfigWireDeps): ConfigWire {
       throw new Error('A launch override controls this setting.');
     }
 
-    if ('contextDepth' in safe && !isContextDepth(safe.contextDepth)) throw new Error('Unknown context depth.');
     if ('subAgentsEnabled' in safe && typeof safe.subAgentsEnabled !== 'boolean') throw new Error('Invalid sub-agent setting.');
     if ('maxSubAgents' in safe && (!Number.isInteger(safe.maxSubAgents) || safe.maxSubAgents < 1 || safe.maxSubAgents > MAX_CONCURRENT_SUBAGENTS))
       throw new Error('Invalid worker limit.');

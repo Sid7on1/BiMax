@@ -250,14 +250,14 @@ function groupExited() {
   try { process.kill(-child.pid, 0); return false; }
   catch (error) { return error.code === 'ESRCH'; }
 }
-function complete(code, reason) {
+function complete(code, reason, launchError) {
   if (done) return;
   done = true;
   clearTimeout(timer);
   clearTimeout(killTimer);
   clearInterval(watcher);
   const stopReason = cancelled || (fs.existsSync(stop) ? 'stopped' : undefined);
-  const payload = JSON.stringify({id,code:stopReason ? null : code,reason:stopReason || reason,at:Date.now(),stdout:stdout(),stderr:stderr()});
+  const payload = JSON.stringify({id,code:stopReason ? null : code,reason:stopReason || reason,at:Date.now(),stdout:stdout(),stderr:launchError || stderr()});
   const temporary = result + '.tmp';
   const fd = fs.openSync(temporary,'wx',0o600);
   try { fs.writeFileSync(fd,payload); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
@@ -265,7 +265,7 @@ function complete(code, reason) {
   const dir = fs.openSync(path.dirname(result), fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
   try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
 }
-child.on('error', error => { stderr = error.message; complete(null, 'spawn-error'); });
+child.on('error', error => complete(null, 'spawn-error', error.message));
 child.on('close', (code, signal) => {
   if (!signal || cancelled) return complete(code, 'exit');
   // A killed command may leave its children briefly visible while the OS reaps them.

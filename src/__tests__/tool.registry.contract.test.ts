@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MessageChannel } from 'node:worker_threads';
-import { loadConfig } from '../engine/config';
+import { DEFAULTS, loadConfig } from '../engine/config';
 import { createContainer } from '../core/container';
 import { registerEmbeddedHostTools } from '../tools/embedded.host';
 import type { BuiltTool } from '../tools/tool.factory';
@@ -35,6 +35,8 @@ process.env.BIMAX_DRIVES_BOOT = '0';
 interface Finding { tool: string; detail: string }
 
 let tools: BuiltTool[] = [];
+let registered: string[] = [];
+let restoreWorkerSetting: (() => void) | undefined;
 const project = mkdtempSync(join(tmpdir(), 'bimax-tool-catalog-'));
 const ports = new MessageChannel();
 
@@ -45,16 +47,23 @@ beforeAll(async () => {
   process.env.BIMAX_COMPUTER_PRESS = '1';
   process.env.BIMAX_THREAD_ID = 'tool-contract';
   process.env.BIMAX_THREAD_ROOT = project;
-  const { toolRegistry, governor } = await createContainer(await loadConfig());
+  const config = await loadConfig();
+  const previous = config.subAgentsEnabled;
+  restoreWorkerSetting = () => { config.subAgentsEnabled = previous; };
+  config.subAgentsEnabled = DEFAULTS.subAgentsEnabled;
+  const { toolRegistry, governor } = await createContainer(config);
   const outputs = outputBinding(new OutputsStore(join(project, 'outputs')), 'tool-contract', () => 'fixture', () => {});
   registerEmbeddedHostTools(toolRegistry, governor, {
     bimaxEngineRoot: project, bimaxEnginePort: ports.port1,
     bimaxEmbeddedTools: outputs.tools, bimaxEmbeddedToolsPort: ports.port2,
   });
+  registered = toolRegistry.getToolNames({ includeDisabled: true });
+  expect(toolRegistry.getTool('SpawnSubagentTool')).toBeUndefined();
   tools = toolRegistry.getToolNames().map(name => toolRegistry.getTool(name)!);
 });
 
 afterAll(() => {
+  restoreWorkerSetting?.();
   ports.port1.close();
   ports.port2.close();
   rmSync(project, { recursive: true });
@@ -79,9 +88,12 @@ test('the real model registry has coding tools and no Computer Use, even with ol
   }
 });
 
-test('the default Desktop registry has 54 built-in tools including its Artifacts host tool', () => {
-  expect(tools).toHaveLength(54);
-  expect(tools.map(tool => tool.name)).toContain('OutputTool');
+test('Desktop registers 54 tools and exposes all except worker spawning by default', () => {
+  expect(registered).toHaveLength(54);
+  expect(registered).toContain('SpawnSubagentTool');
+  const visible = tools.map(tool => tool.name);
+  expect(visible).toEqual(registered.filter(name => name !== 'SpawnSubagentTool'));
+  expect(visible).toContain('OutputTool');
 });
 
 test('every tool has a usable name and description', () => {

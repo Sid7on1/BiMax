@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { app, BrowserWindow } from 'electron';
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -35,6 +36,7 @@ export function organizeWebContentsId(): number | null {
 }
 
 let organizeWindow: BrowserWindow | null = null;
+let applying = false;
 let organizing: OrganizePlan | null = null;
 
 export function hideOrganizePreview(): void {
@@ -103,12 +105,13 @@ export function receiveOrganizePlan(threadId: string, raw: unknown): void {
     if (!plan.moves.length && !plan.kept?.length) return;
   }
   if (organizing && organizing.threadId !== threadId) host.addNote(organizing.threadId, 'Its organize plan was replaced by a newer one from another task, and nothing was moved.');
-  organizing = plan;
+  organizing = { ...plan, id: randomUUID() };
   host.addNote(threadId, `A plan to move ${plan.moves.length} files is waiting in the Organize preview. Nothing moves until you apply it.`);
   showOrganize();
 }
-export async function applyOrganizePlan(): Promise<{ ok: boolean; error?: string }> {
+export async function applyOrganizePlan(revision: unknown): Promise<{ ok: boolean; error?: string }> {
   const plan = organizing;
+  if (applying || revision !== plan?.id) return { ok: false, error: 'The preview changed or is already being applied. Review the current plan.' };
   if (!plan) return { ok: false, error: 'There is no plan to apply.' };
   const summary = host.summary(plan.threadId);
   // Protected items (folder rules) never move, whoever planned it.
@@ -116,6 +119,7 @@ export async function applyOrganizePlan(): Promise<{ ok: boolean; error?: string
   const guarded = plan.moves.find((m) => protect.some((p) => insideFolder(p, m.from) || insideFolder(p, m.to)));
   if (guarded) return { ok: false, error: `${path.relative(plan.root, guarded.from)} is protected by this folder's rules.` };
   const stateRoot = threadStateRoot(app.getPath('userData'), summary.root, summary.origin);
+  applying = true;
   try {
     const result = await applyPlan(plan, {
       exists: (file) => existsSync(file),
@@ -126,49 +130,49 @@ export async function applyOrganizePlan(): Promise<{ ok: boolean; error?: string
         await fsp.appendFile(journalFile(stateRoot), `${JSON.stringify(line)}\n`, 'utf8');
       },
     }, Date.now());
-    organizing = null;
-    organizeWindow?.hide();
-    rememberApplied(plan);
+    if (organizing === plan) { organizing = null; organizeWindow?.hide(); }
+    if (!result.failed.length) rememberApplied(plan);
     const yours = plan.moves.filter((m) => m.byYou).length;
     host.addNote(plan.threadId, result.failed.length
       ? `Moved ${result.moved} of ${plan.moves.length} files, then stopped: ${path.basename(result.failed[0]!.from)} — ${result.failed[0]!.error}. ↶ Undo reverses the ones that moved.`
       : `Applied “${plan.title}”: moved ${result.moved} files${yours ? `, ${yours} where you put them` : ''}. ↶ Undo reverses the whole plan in one step.`);
-    return { ok: true };
+    return result.failed.length ? { ok: false, error: result.failed[0].error } : { ok: true };
   } catch (error) {
     return { ok: false, error: (error as Error).message };
-  }
+  } finally { applying = false; }
 }
 
 export function registerOrganizeIpc(ipc: IpcGate): void {
   // FL2: the Organize preview. Every change comes back as the whole view, so the window never holds its own copy.
   ipc.handle('organize:current', null as unknown, () => organizeView());
-  ipc.handle('organize:move', null as unknown, (_e, from: unknown, rawFolder: unknown) => {
+  ipc.handle('organize:move', null as unknown, (_e, revision: unknown, from: unknown, rawFolder: unknown) => {
     const folder = cleanFolder(rawFolder);
-    if (!organizing || typeof from !== 'string' || folder === null) return null;
+    if (!organizing || applying || revision !== organizing.id || typeof from !== 'string' || folder === null) return null;
     const moved = moveFile(organizing, path.resolve(organizing.root, from), folder);
     if (!moved) return null;
-    organizing = moved.plan;
+    organizing = { ...moved.plan, id: randomUUID() };
     return { view: organizeView(), offer: moved.others ? { group: moved.group, count: moved.others, folder } : null };
   });
-  ipc.handle('organize:move-group', null as unknown, (_e, group: unknown, rawFolder: unknown) => {
+  ipc.handle('organize:move-group', null as unknown, (_e, revision: unknown, group: unknown, rawFolder: unknown) => {
     const folder = cleanFolder(rawFolder);
-    if (!organizing || typeof group !== 'string' || folder === null) return null;
-    organizing = moveGroup(organizing, group, folder);
+    if (!organizing || applying || revision !== organizing.id || typeof group !== 'string' || folder === null) return null;
+    organizing = { ...moveGroup(organizing, group, folder), id: randomUUID() };
     return organizeView();
   });
-  ipc.handle('organize:keep', null as unknown, (_e, from: unknown) => {
-    if (!organizing || typeof from !== 'string') return null;
-    organizing = keepFile(organizing, path.resolve(organizing.root, from));
+  ipc.handle('organize:keep', null as unknown, (_e, revision: unknown, from: unknown) => {
+    if (!organizing || applying || revision !== organizing.id || typeof from !== 'string') return null;
+    organizing = { ...keepFile(organizing, path.resolve(organizing.root, from)), id: randomUUID() };
     if (!organizing.moves.length) { host.addNote(organizing.threadId, 'Every file was left where it is; nothing moved.'); organizing = null; organizeWindow?.hide(); }
     return organizeView();
   });
-  ipc.handle('organize:include', null as unknown, (_e, from: unknown) => {
-    if (!organizing || typeof from !== 'string') return null;
-    organizing = includeKept(organizing, path.resolve(organizing.root, from));
+  ipc.handle('organize:include', null as unknown, (_e, revision: unknown, from: unknown) => {
+    if (!organizing || applying || revision !== organizing.id || typeof from !== 'string') return null;
+    organizing = { ...includeKept(organizing, path.resolve(organizing.root, from)), id: randomUUID() };
     return organizeView();
   });
-  ipc.handle('organize:apply', { ok: false } as { ok: boolean; error?: string }, () => applyOrganizePlan());
-  ipc.handle('organize:cancel', false, () => {
+  ipc.handle('organize:apply', { ok: false } as { ok: boolean; error?: string }, (_e, revision: unknown) => applyOrganizePlan(revision));
+  ipc.handle('organize:cancel', false, (_e, revision: unknown) => {
+    if (!organizing || applying || revision !== organizing.id) return false;
     if (organizing) host.addNote(organizing.threadId, 'The organize plan was dismissed; nothing moved.');
     organizing = null;
     organizeWindow?.hide();

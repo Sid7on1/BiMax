@@ -47,7 +47,7 @@ export function discoverNodes(store: IGraphStore, query: string, limit = 25): Gr
 /** Resolve a query token to a node id: exact id, then unique keyword match. */
 export function resolveNodeId(store: IGraphStore, token: string): { id?: string; ambiguous?: GraphNode[] } {
   if (store.getNode(token)) return { id: token };
-  const matches = searchNodes(store, token, 6);
+  const matches = searchNodes(store, token, store.getGraph().nodes.size);
   if (matches.length === 1) return { id: matches[0].id };
   if (matches.length === 0) return {};
   // Exact NAME match wins over substring matches: a bare "IncrementalAnalyzer" matches the class AND
@@ -55,6 +55,7 @@ export function resolveNodeId(store: IGraphStore, token: string): { id?: string;
   // named exactly that is unambiguously what was meant. Same for a unique method short name.
   const exactName = matches.filter(n => (n.name || '').toLowerCase() === token.toLowerCase());
   if (exactName.length === 1) return { id: exactName[0].id };
+  if (exactName.length > 1) return { ambiguous: exactName.slice(0, 6) };
   // A file-path-looking target (e.g. "src/index.ts") matches the FILE node AND every symbol inside
   // it → "ambiguous". But the model almost always means the FILE itself (its dependents / blast
   // radius), so if there's exactly one FILE among the matches, pick it instead of asking to clarify.
@@ -62,5 +63,5 @@ export function resolveNodeId(store: IGraphStore, token: string): { id?: string;
     const files = matches.filter(n => n.type === 'FILE');
     if (files.length === 1) return { id: files[0].id };
   }
-  return { ambiguous: matches };
+  return { ambiguous: matches.slice(0, 6) };
 }

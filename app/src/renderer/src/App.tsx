@@ -1,4 +1,3 @@
-import { isContextDepth, type ContextDepth } from './protocol';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Group, Panel, Separator, type GroupImperativeHandle } from 'react-resizable-panels';
 import { panelTrackWidth, useDockedPane } from './pane.flight';
@@ -22,7 +21,7 @@ import { ArtifactSelection } from './components/ArtifactSelection';
 import { Composer } from './components/Composer';
 import { ApprovalPrompt, quickApproval, RequestModal } from './components/RequestModal';
 import type { WorkspaceSheetTab } from './components/WorkspaceSheet';
-import { dropEditorBuffer, saveEditorBuffer, openEditorSearch } from './editor.buffers';
+import { resetEditorBuffers, dropEditorBuffer, saveEditorBuffer, openEditorSearch } from './editor.buffers';
 import { closeTabs, cycleTab, neighbourAfterClose } from './workbench.tabs';
 import { HomeView } from './components/HomeView';
 import { ProjectWelcome } from './components/ProjectWelcome';
@@ -293,7 +292,6 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
    * answers `data-reduce-motion`) and the sound when a turn finishes. Both were saved and never read
    * (fix list items 5 and 17). Refreshed when the Settings window closes, where either may change.
    */
-  const [contextDepth, setContextDepth] = useState<ContextDepth>();
   const [turnSound, setTurnSound] = useState(false);
   const engineReady = supervisorStatus?.phase === 'ready' || supervisorStatus?.phase === 'degraded';
   useEffect(() => {
@@ -302,7 +300,6 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
     void configGet().then((config) => {
       if (!live) return;
       if (typeof config.reducedMotion === 'boolean') applyMotionPreference(config.reducedMotion);
-      setContextDepth(isContextDepth(config.contextDepth) ? config.contextDepth : 'medium');
       setTurnSound(config.notificationBell === true);
     }).catch(() => undefined);
     return () => { live = false; };
@@ -435,14 +432,16 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
    * stops the whole command, as in any Mac app's Close All. `closeFile` stays the no-questions close
    * for a file the editor cannot show at all.
    */
+  const closeProject = useRef(state.project);
+  closeProject.current = state.project;
   const closeFiles = useCallback((paths: string[]) => closeTabs(paths, {
     isDirty: (path) => dirtyRef.current.has(path),
     show: (path) => selectTab({ kind: 'file', path }),
     // No sheet to ask with (an older preload) is no answer, and no answer is Cancel: never discard work silently.
     ask: (path) => window.bimax.files.confirmClose?.(path) ?? Promise.resolve('cancel' as const),
-    save: saveEditorBuffer,
-    close: closeFile,
-  }), [closeFile, selectTab]);
+    save: (path) => state.project === closeProject.current ? saveEditorBuffer(path) : Promise.resolve(false),
+    close: (path) => { if (state.project === closeProject.current) closeFile(path); },
+  }), [closeFile, selectTab, state.project]);
 
   /**
    * ⌘W and ⌃Tab read the workbench as it is NOW, through a ref, so `runCommand` — which the menu bar
@@ -558,9 +557,10 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
     // The pane and file buffers belong to the folder. A preview belongs to the old conversation.
     setOutputSelection(null);
     if (previous.project !== state.project) {
-      setOpenFiles([]);
-      setActiveFile(null);
-      setDirtyFiles(new Set());
+      const drafts = resetEditorBuffers(state.project);
+      setOpenFiles(drafts);
+      setActiveFile(drafts[0] ?? null);
+      setDirtyFiles(new Set(drafts));
       setRequestedTab(null);
       setInspectorOpen(false);
     }
@@ -935,12 +935,6 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
                         onQuery={query}
                         onIngest={ingestAttachment}
                         onClearCompletions={clearCompletions}
-                        contextDepth={engineReady ? contextDepth : undefined}
-                        onDepthChange={async next => {
-                          const saved = await configSet({ contextDepth: next });
-                          if (saved.contextDepth !== next) throw new Error('Context depth was not saved');
-                          setContextDepth(next);
-                        }}
                         onOpenModels={() => setModelsOpen(true)}
                         runtime={supervisorStatus}
                       />

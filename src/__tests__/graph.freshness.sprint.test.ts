@@ -306,3 +306,38 @@ test('failed deletion commit preserves its hash baseline so restart can prune th
     finally { persisted.close(); }
   } finally { reopened.close(); }
 });
+
+test('a full parse cannot certify bytes saved after analysis', async () => {
+  config();
+  const file = source();
+  const analyzer = new StaticAnalyzer(dir, store);
+  const parse = analyzer.analyzeProject.bind(analyzer);
+  jest.spyOn(analyzer, 'analyzeProject').mockImplementationOnce(() => {
+    const result = parse();
+    fs.writeFileSync(file, 'export function newName() { return 2; }');
+    return result;
+  });
+  await new CodebaseIndexer(dir, store, analyzer, {} as SemanticAugmenter).buildAstIndex();
+  expect(store.staleFiles(dir).changed).toContain('a.ts');
+});
+
+test('a stale connection cannot erase a competing graph or certify it as its own', async () => {
+  const peer = new SqliteGraphStore(path.join(dir, 'graph.db'));
+  try {
+    await peer.loadFromDisk();
+    store.addNode(node('winner'));
+    await store.saveToDisk();
+    peer.addNode(node('loser'));
+    await expect(peer.saveToDisk()).rejects.toThrow(/another session/);
+    await peer.loadFromDisk();
+    expect([...peer.getGraph().nodes.keys()]).toEqual(['winner']);
+  } finally { peer.close(); }
+});
+
+test('same-named symbols beyond the displayed results are still ambiguous', () => {
+  const { resolveNodeId } = require('../graph/node.search') as typeof import('../graph/node.search');
+  store.addNode({ ...node('first'), name: 'Lookup' });
+  for (let n = 0; n < 24; n++) store.addNode(node('Lookup' + n));
+  store.addNode({ ...node('last'), name: 'Lookup' });
+  expect(resolveNodeId(store, 'Lookup').ambiguous?.map(n => n.id)).toEqual(['first', 'last']);
+});

@@ -232,7 +232,6 @@ type OfferedTool = { name: string; description: string };
 async function run(
   tools: ToolRegistry,
   respond: (round: number, messages: Message[], schemas: OfferedTool[]) => [string, object][],
-  contextDepth?: import('../context/depth').ContextDepth,
   subAgentTeam?: { id: string; request: string },
 ) {
   let round = 0;
@@ -251,7 +250,7 @@ async function run(
   for await (const token of new AgentLoop(llm, tools).execute(
     [{ role: 'user', content: 'Check the project.' }],
     'sys',
-    { maxIterations: 6, contextDepth, subAgentTeam },
+    { maxIterations: 6, subAgentTeam },
     { cwd },
   ))
     void token;
@@ -273,7 +272,7 @@ test('same-turn siblings can reach the queue when the first assignment takes the
   });
   tools.register(spawn);
   await run(tools, i => i ? [] : ['a', 'b', 'c'].map(prompt => [spawn.name, { prompt }]),
-    undefined, { id: 'parent', request: 'inspect' });
+    { id: 'parent', request: 'inspect' });
   expect(admissions).toHaveLength(3);
   expect(new Set(admissions).size).toBe(1);
   expect(admissions[0]).toMatchObject({ hasSpace: false });
@@ -570,24 +569,22 @@ test('the selected worker count can only narrow CPU capacity', () => {
   } finally { process.env = env; }
 });
 
-test('the real loop passes the chosen depth to grouped reads and keeps their tails in later requests', async () => {
+test('the real loop keeps grouped read previews bounded in later requests', async () => {
   const tools = new ToolRegistry();
   tools.register(createReadFileTool(governor));
   for (const pathName of ['first.ts', 'second.ts']) {
     writeFileSync(path.join(cwd, pathName), 'const value = 1;\n'.repeat(1900) + 'last-line-' + pathName);
   }
   writeFileSync(path.join(cwd, 'next.ts'), 'next file');
-  for (const mode of ['medium', 'xhigh'] as const) {
-    const seen: boolean[] = [];
-    await run(tools, (i, history) => {
-      if (!i) return [['ReadFileTool', { path: 'first.ts', relatedPaths: ['second.ts'] }]];
-      seen.push(['first.ts', 'second.ts'].every(name => history.some(m =>
-        m.role === 'tool' && String(m.content).includes('last-line-' + name))));
-      if (i === 1) return [['ReadFileTool', { path: 'next.ts' }]];
-      return [];
-    }, mode);
-    expect(seen).toEqual(mode === 'xhigh' ? [true, true] : [false, false]);
-  }
+  const seen: boolean[] = [];
+  await run(tools, (i, history) => {
+    if (!i) return [['ReadFileTool', { path: 'first.ts', relatedPaths: ['second.ts'] }]];
+    seen.push(['first.ts', 'second.ts'].every(name => history.some(m =>
+      m.role === 'tool' && String(m.content).includes('last-line-' + name))));
+    if (i === 1) return [['ReadFileTool', { path: 'next.ts' }]];
+    return [];
+  });
+  expect(seen).toEqual([false, false]);
 });
 
 test('a warm request keeps the original prefix after compaction and tolerates modest latency noise', async () => {

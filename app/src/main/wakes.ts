@@ -34,7 +34,7 @@ export interface WakeDeps {
   /** The CI runs for a commit, via the GitHub CLI in `root`. */
   ci(root: string, sha: string): Promise<CiState>;
   /** Deliver the wake: the thread manager drops it from the thread and sends `text` to the task. */
-  fire(threadId: string, wake: ThreadWake, text: string): void;
+  fire(threadId: string, wake: ThreadWake, text: string): void | 'retry';
 }
 
 export interface WakeEntry { threadId: string; wakes: readonly ThreadWake[] }
@@ -141,9 +141,14 @@ export class Wakes {
       this.armed.set(key, { stop });
       return;
     }
-    this.fired.set(threadId, [...recent, now]);
     this.armed.get(key)?.stop();
+    if (this.deps.fire(threadId, wake, wakeMessage(wake, happened)) === 'retry' && this.armed.has(key)) {
+      // A full queue did not consume this wake or its hourly allowance.
+      const stop = this.deps.timer(() => this.deliver(threadId, wake, happened), 30_000);
+      this.armed.set(key, { stop });
+      return;
+    }
     this.armed.delete(key);
-    this.deps.fire(threadId, wake, wakeMessage(wake, happened));
+    this.fired.set(threadId, [...recent, now]);
   }
 }

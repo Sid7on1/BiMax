@@ -49,6 +49,7 @@ const MIN_QUERY_CHARS = 24;
 export interface RecallOptions {
   limit?: number;
   signal?: AbortSignal;
+  onLookupError?: () => void;
   /** How much recalled text may be injected. A recall bigger than the turn is not help. */
   maxChars?: number;
 }
@@ -120,6 +121,7 @@ export async function recallForTurn(
     // not help. Recall is for durable knowledge; code has its own door.
     documents = await store.semanticSearch(query, limit, 0, { excludeTags: RECALL_EXCLUDED_TAGS, passages: true, requireRelevantEvidence: true });
   } catch {
+    options.onLookupError?.();
     options.signal?.throwIfAborted();
     reportCapability({ id: 'memory-recall', label: 'Memory recall', state: 'degraded',
       reason: 'Memory lookup failed.', impact: 'This turn continues without recalled context.',

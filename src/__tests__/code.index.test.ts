@@ -743,3 +743,17 @@ test('report declarations resolve observed names against current exported litera
     expect(await moduleEvidence(history,tmp)).toBeUndefined();
   } finally { setActiveCodeIndex(null); index.close(); }
 });
+
+test('separate SQLite clients share the cap and see each other’s writes and deletions', async () => {
+  const options = { storePath: path.join(tmp, 'shared.db'), maxVectors: 1 };
+  const writer = new SqliteCodeVectorStore(null, null, options);
+  const peer = new SqliteCodeVectorStore(null, null, options);
+  const target = { id: 'one', text: 'quartz', tags: ['source'] };
+  try {
+    expect(await writer.storeDocuments([target])).toBe(true);
+    expect(await peer.storeDocuments([{ ...target, id: 'other' }])).toBe(false);
+    expect((await peer.semanticSearch('quartz', 3, 0, { mode: 'lexical' })).map(d => d.id)).toEqual(['one']);
+    expect(await peer.deleteWhere(d => d.id === 'one')).toBe(1);
+    expect(await writer.semanticSearch('quartz')).toHaveLength(0);
+  } finally { writer.close(); peer.close(); }
+});

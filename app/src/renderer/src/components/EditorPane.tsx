@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection } from '@codemirror/view';
 import { EditorState } from '@codemirror/state';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
@@ -15,7 +15,7 @@ import { css } from '@codemirror/lang-css';
 import { html } from '@codemirror/lang-html';
 import { markdown } from '@codemirror/lang-markdown';
 import { yaml } from '@codemirror/lang-yaml';
-import { buffers, resetEditorBuffers, setEditorPath, setEditorView } from '../editor.buffers';
+import { buffers, resetEditorBuffers, saveEditorBuffer, setEditorPath, setEditorView } from '../editor.buffers';
 import { cn } from '../lib/cn';
 import { Markdown } from '../markdown';
 import type { EditorArtifactSelection } from './ArtifactSelection';
@@ -146,39 +146,43 @@ export function EditorPane({
 }): React.ReactElement {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const pane = useRef(Symbol('editor'));
   const activeRef = useRef<string | null>(null);
   const [savedFlash, setSavedFlash] = useState('');
   const [loadError, setLoadError] = useState('');
   const [previewText, setPreviewText] = useState('');
 
-  resetEditorBuffers(project);
+  const [partial, setPartial] = useState(false);
 
   const markDirty = useCallback((path: string, isDirty: boolean) => { onDirty(path, isDirty); }, [onDirty]);
 
   const save = useCallback(async (): Promise<boolean> => {
     const path = activeRef.current;
     const view = viewRef.current;
-    if (!path || !view) return false;
-    const doc = view.state.doc.toString();
-    try {
-      await window.bimax.files.write(path, doc);
-      const buf = buffers.get(path);
-      if (buf) buf.savedDoc = doc;
-      markDirty(path, false);
-      setSavedFlash(path.split('/').pop() ?? path);
-      setTimeout(() => setSavedFlash(''), 1800);
-      return true;
-    } catch {
-      setLoadError(`Could not save ${path}`);
-      setTimeout(() => setLoadError(''), 3000);
-      return false;
+    const buffer = path && buffers.get(path);
+    if (!path || !view || !buffer || view.state.doc !== buffer.state.doc || buffer.truncated) return false;
+    const clean = await saveEditorBuffer(path);
+    if (viewRef.current !== view || buffers.get(path) !== buffer) return false;
+    markDirty(path, !clean);
+    if (activeRef.current === path) {
+      if (clean) {
+        setSavedFlash(path.split('/').pop() ?? path);
+        setTimeout(() => setSavedFlash(''), 1800);
+      } else {
+        setLoadError('Unsaved edits remain. Check for newer changes before saving again.');
+        setTimeout(() => setLoadError(''), 3500);
+      }
     }
+    return clean;
   }, [markDirty]);
 
-  const stateFor = useCallback((path: string, doc: string): EditorState => {
+  const stateFor = useCallback((path: string, doc: string, truncated = false): EditorState => {
     return EditorState.create({
       doc,
       extensions: [
+        EditorState.readOnly.of(truncated),
+        EditorView.editable.of(!truncated),
+        ...(doc.includes('\r\n') ? [EditorState.lineSeparator.of('\r\n')] : []),
         lineNumbers(),
         foldGutter(),
         history(),
@@ -199,11 +203,11 @@ export function EditorPane({
           ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, indentWithTab,
         ]),
         EditorView.updateListener.of((u) => {
-          const active = activeRef.current;
-          if ((u.selectionSet || u.docChanged) && active) {
+          const active = activeRef.current === path ? path : null;
+          if (active && u.view === viewRef.current) {
             const buf = buffers.get(active);
             if (buf) buf.state = u.state;
-            if (u.docChanged) markDirty(active, !!buf && u.state.doc.toString() !== buf.savedDoc);
+            if (u.docChanged) markDirty(active, !!buf && u.state.sliceDoc() !== buf.savedDoc);
           }
           if (u.selectionSet || u.docChanged) {
             u.view.requestMeasure({
@@ -228,7 +232,7 @@ export function EditorPane({
   }, [save, markDirty]);
 
   // One EditorView for the pane; tab switches swap EditorStates in and out of the buffer cache.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     const view = new EditorView({ parent: host });
@@ -237,41 +241,54 @@ export function EditorPane({
     return () => { view.destroy(); viewRef.current = null; setEditorView(null); };
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view) return;
-    // Park the outgoing file's state so its undo history survives the switch.
-    if (activeRef.current && buffers.has(activeRef.current)) {
-      buffers.get(activeRef.current)!.state = view.state;
-    }
-    activeRef.current = active;
-    setEditorPath(active);
+    resetEditorBuffers(project);
+    activeRef.current = null;
+    setEditorPath(null);
+    setLoadError('');
+    setSavedFlash('');
+    setPartial(false);
+    setPreviewText('');
+    view.setState(EditorState.create({extensions:[EditorState.readOnly.of(true), EditorView.editable.of(false)]}));
     if (!active) return;
 
+    const display = (state: EditorState, truncated: boolean) => {
+      view.setState(state);
+      activeRef.current = active;
+      setEditorPath(active);
+      setPartial(truncated);
+      setPreviewText(state.doc.toString());
+      view.focus();
+    };
     const buf = buffers.get(active);
     if (buf) {
-      view.setState(buf.state);
-      view.focus();
+      // Recreate callbacks when a parked draft returns in a different pane.
+      if (buf.pane !== pane.current) {
+        buf.state = stateFor(active, buf.state.sliceDoc(), buf.truncated);
+        buf.pane = pane.current;
+      }
+      display(buf.state, !!buf.truncated);
       return;
     }
     let cancelled = false;
     void window.bimax.files.read(active).then((preview) => {
-      if (cancelled || activeRef.current !== active) return;
+      if (cancelled || viewRef.current !== view) return;
       if (preview.binary) {
         setLoadError(`${active} is a binary file`);
         setTimeout(() => setLoadError(''), 3000);
         onClose(active);
         return;
       }
-      const state = stateFor(active, preview.content);
-      buffers.set(active, { state, savedDoc: preview.content });
-      view.setState(state);
-      view.focus();
+      const state = stateFor(active, preview.content, preview.truncated);
+      buffers.set(active, { pane: pane.current, state, savedDoc: preview.content, truncated: preview.truncated });
+      display(state, preview.truncated);
     }).catch(() => {
       if (!cancelled) { setLoadError(`Could not read ${active}`); setTimeout(() => setLoadError(''), 3000); onClose(active); }
     });
     return () => { cancelled = true; };
-  }, [active, stateFor, onClose]);
+  }, [project, active, stateFor, onClose]);
 
   // Preview reads the LIVE document, not the file on disk: previewing an edit you have not saved
   // yet is the whole reason the toggle sits next to the editor rather than opening a viewer.
@@ -285,6 +302,7 @@ export function EditorPane({
   // with it. The workbench's own `.evidence-studio` is the one place this side is painted.
   return (
     <div className="relative flex h-full min-w-0 flex-col">
+      {partial && <div role="status" className="px-3 py-1 text-xs text-dim">Read-only preview. This file is too large to edit here.</div>}
       {/* The editor host stays mounted under the preview: unmounting it would destroy the
           EditorView, and with it the cursor and the undo history the buffer cache exists to keep. */}
       <div className={cn('relative min-h-0 flex-1', preview && 'invisible absolute inset-0')}>

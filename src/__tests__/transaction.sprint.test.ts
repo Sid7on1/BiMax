@@ -145,6 +145,7 @@ describe('transaction sprint — lifecycle and filesystem end states', () => {
   it('reports a mode-only external change as a conflict; force restores bytes AND mode', async () => {
     const file = path.join(dir, 'mode');
     await fs.writeFile(file, 'original', { mode: 0o640 });
+    await fs.chmod(file, 0o640); // establish the fixture even under a private umask
     const tx = manager();
     tx.begin('MODE');
     await tx.trackEdit(file, 'agent');
@@ -340,6 +341,7 @@ describe('transaction sprint — lifecycle and filesystem end states', () => {
   it('fails restoration when read-back finds wrong permissions even if bytes match', async () => {
     const file = path.join(dir, 'verify-mode');
     await fs.writeFile(file, 'old', { mode: 0o640 });
+    await fs.chmod(file, 0o640); // establish the fixture even under a private umask
     const tx = manager();
     tx.begin('VERIFY-MODE');
     await tx.trackEdit(file, 'agent');

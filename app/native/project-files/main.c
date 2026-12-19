@@ -39,8 +39,24 @@ static ssize_t retryread(int fd, void *buffer, size_t length) {
     return result;
 }
 
+static int parent_fd = -1;
+static char staging[64];
+static void cleanup(void) {
+    if (parent_fd >= 0) unlinkat(parent_fd, staging, 0);
+}
+
+static int same_revision(struct stat a, struct stat b) {
+#ifdef __APPLE__
+    #define CTIME st_ctimespec
+#else
+    #define CTIME st_ctim
+#endif
+    return a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_size == b.st_size &&
+        a.CTIME.tv_sec == b.CTIME.tv_sec && a.CTIME.tv_nsec == b.CTIME.tv_nsec && b.st_nlink == 1;
+}
+
 int main(int argc, char **argv) {
-    if (argc != 3 || strlen(argv[2]) > 4096 || argv[2][0] == '/') refuse();
+    if ((argc != 3 && argc != 4 && argc != 5) || strlen(argv[2]) > 4096 || argv[2][0] == '/') refuse();
     struct stat root;
     if (fstat(3, &root) < 0) fail();
     if (!S_ISDIR(root.st_mode)) refuse();
@@ -68,14 +84,58 @@ int main(int argc, char **argv) {
     int writing = !strcmp(argv[1], "write");
     if (!listing && !reading && !writing) refuse();
     if (!strcmp(part, ".") && !listing) refuse();
-    int flags = listing ? O_RDONLY | O_DIRECTORY : reading ? O_RDONLY : O_WRONLY | O_CREAT;
+    int flags = listing ? O_RDONLY | O_DIRECTORY : reading ? O_RDONLY : O_RDWR;
     // O_NONBLOCK ensures a FIFO/device cannot hold the app waiting for a peer.
     int fd = openat(parent, part, flags | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
-    if (fd < 0) fail();
+    int creating = fd < 0 && errno == ENOENT && writing && argc != 5;
+    if (fd < 0 && !creating) fail();
+    struct stat st = {0};
+    if (!creating && fstat(fd, &st) < 0) fail();
+    if (writing) {
+        if (argc < 4) refuse();
+        if (!creating && (!S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_size < 0)) refuse();
+        // IPC supplies the exact UTF-8 bytes originally loaded, then the proposed bytes.
+        if (argc == 5) {
+            char *end;
+            long expected = strtol(argv[3], &end, 10);
+            if (*end || expected < 0 || expected > WRITE_LIMIT || st.st_size != expected) refuse();
+            unsigned char prior[16384], actual[16384];
+            while (expected) {
+                ssize_t n = retryread(0, prior, expected < 16384 ? (size_t)expected : sizeof prior);
+                if (!n || retryread(fd, actual, n) != n || memcmp(prior, actual, n)) refuse();
+                expected -= n;
+            }
+        }
+        if (atexit(cleanup)) fail();
+        snprintf(staging, sizeof staging, ".bimax-save-%ld-%u", (long)getpid(), arc4random());
+        int temp = openat(parent, staging, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (temp < 0) fail();
+        parent_fd = parent;
+        unsigned char buffer[16384];
+        size_t length = 0;
+        for (;;) {
+            ssize_t count = retryread(0, buffer, sizeof buffer);
+            if (!count) break;
+            length += (size_t)count;
+            if (length > WRITE_LIMIT) refuse();
+            allwrite(temp, buffer, count);
+        }
+        if (argc >= 4 && length != strtoul(argv[argc - 1], NULL, 10)) refuse();
+        if (!creating && fchmod(temp, st.st_mode & 0777) < 0) fail();
+        if (fsync(temp) < 0 || close(temp) < 0) fail();
+        if (creating) {
+            if (linkat(parent, staging, parent, part, 0) < 0) fail();
+            cleanup();
+        } else {
+            struct stat current;
+            if (fstatat(parent, part, &current, AT_SYMLINK_NOFOLLOW) < 0 ||
+                !same_revision(st, current)) refuse();
+            if (renameat(parent, staging, parent, part) < 0) fail();
+        }
+        parent_fd = -1;
+        return 0;
+    }
     close(parent);
-    struct stat st;
-    if (fstat(fd, &st) < 0) fail();
-
     if (listing) {
         DIR *directory = fdopendir(fd);
         if (!directory) fail();
@@ -113,20 +173,6 @@ int main(int argc, char **argv) {
                 allwrite(1, buffer, (size_t)length);
                 left -= (size_t)length;
             }
-        } else {
-            unsigned char *buffer = malloc(WRITE_LIMIT + 1);
-            if (!buffer) fail();
-            size_t length = 0;
-            while (length <= WRITE_LIMIT) {
-                ssize_t count = retryread(0, buffer + length, WRITE_LIMIT + 1 - length);
-                if (!count) break;
-                length += (size_t)count;
-            }
-            if (length > WRITE_LIMIT) refuse();
-            if (ftruncate(fd, 0) < 0) fail();
-            allwrite(fd, buffer, length);
-            if (fsync(fd) < 0) fail();
-            free(buffer);
         }
         if (close(fd) < 0) fail();
     }

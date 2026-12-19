@@ -166,7 +166,7 @@ function matchWeight(claimFile: string | undefined, evidencePaths: string[]): nu
   let best = 0;
   for (const p of evidencePaths) {
     const pNorm = p.replace(/\\/g, '/');
-    if (pNorm.endsWith(cNorm) || cNorm.endsWith(pNorm)) return W_EXACT;
+    if (pNorm === cNorm || pNorm.endsWith('/' + cNorm) || cNorm.endsWith('/' + pNorm)) return W_EXACT;
     if (path.basename(pNorm) === cBase) best = Math.max(best, W_BASENAME);
   }
   return best;
@@ -282,6 +282,16 @@ export class EpistemicLedger {
     return this.data.open.map(claim => ({ ...claim }));
   }
 
+  // Calibration weights can be fractional. For the live presenter count
+  // individual outcomes since process start, independently of saved calibration.
+  private confirmedCount = 0;
+  private refutedCount = 0;
+
+  turnCounts() {
+    this.load();
+    return { correct: this.confirmedCount, resolved: this.confirmedCount + this.refutedCount, open: this.data.open.length };
+  }
+
   /** Weighted settlement — a claim resolved by weaker evidence moves the stats less. */
   private settle(claims: { claim: OpenClaim; w: number }[], evidenceOk: boolean): void {
     for (const { claim: c, w } of claims) {
@@ -347,6 +357,11 @@ export class EpistemicLedger {
       const coveredSet = new Set(covered.map(x => x.claim));
       this.data.open = this.data.open.filter(c => !coveredSet.has(c));
       this.settle(covered, evidenceOk);
+      // Basename-only and inferred matches inform calibration, but
+      // cannot substantiate a definitive user-visible verdict.
+      const direct = covered.filter(row => row.w === W_EXACT).length;
+      if (evidenceOk) this.confirmedCount += direct;
+      else this.refutedCount += direct;
     }
     this.scheduleSave();
     return {

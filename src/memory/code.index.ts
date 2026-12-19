@@ -204,6 +204,43 @@ function declarationName(line: string): string | null {
   return null;
 }
 
+// A direct call in a selected excerpt is a useful navigation hint, never
+// proof that a particular implementation runs. Resolve only named local
+// imports against the full index before filtering to the observed files.
+function calledSibling(file: string, text: string, lo: number, hi: number,
+  known: ReadonlySet<string>, candidates: ReadonlySet<string>) {
+  if (!/\.[cm]?[jt]sx?$/.test(file)) return undefined;
+  try {
+    const ts = loadCompiler();
+    const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
+    if ((source as typeof source & {parseDiagnostics?: unknown[]}).parseDiagnostics?.length) return undefined;
+    const imports = new Map<string, {file: string; name: string}>();
+    for (const stmt of source.statements) {
+      if (!ts.isImportDeclaration(stmt) || stmt.importClause?.isTypeOnly) continue;
+      const bindings = stmt.importClause?.namedBindings;
+      if (!bindings || !ts.isNamedImports(bindings)) continue;
+      const [target] = importedFiles(file, stmt.getText(source), known);
+      if (!target || !candidates.has(target) || path.posix.dirname(file) !== path.posix.dirname(target)) continue;
+      for (const e of bindings.elements) {
+        if (!e.isTypeOnly) imports.set(e.name.text, {file: target, name: (e.propertyName ?? e.name).text});
+      }
+    }
+    if (!imports.size) return undefined;
+    const offsets = source.getLineStarts();
+    const start = offsets[lo], end = offsets[hi] ?? text.length;
+    function visit(node: import('typescript').Node): {file: string; name: string} | undefined {
+      if (node.end <= start || node.pos >= end) return undefined;
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+        const at = node.expression.getStart(source);
+        const hit = imports.get(node.expression.text);
+        if (hit && at >= start && at < end) return hit;
+      }
+      return ts.forEachChild(node, visit);
+    }
+    return visit(source);
+  } catch { return undefined; } // Unparseable source still gets normal directory sampling.
+}
+
 export class CodeIndex {
   private readonly root: string;
   private readonly store: SqliteCodeVectorStore;
@@ -673,7 +710,7 @@ export class CodeIndex {
   // candidates, never evidence of behavior. Only admit indexed bytes that
   // still match this checkout. Do not refresh the index or run a reranker.
   async reportSources(cwd: string, listed: ReadonlySet<string>, query: string,
-    locations: ReadonlyMap<string, number>, signal?: AbortSignal) {
+    locations: ReadonlyMap<string, number>, signal?: AbortSignal, read?: ReadonlySet<string>) {
     const inventory = this.inventory;
     const manifest = this.manifest;
     if (!inventory || !manifest || signal?.aborted || path.resolve(cwd) !== this.root ||
@@ -691,24 +728,38 @@ export class CodeIndex {
     const ranked = candidates.map(file => {
       const named = tokenize(file).filter(t => terms.has(t)).length;
       const links = (inbound.get(file) ?? 0) + (manifest[file].i?.length ?? 0);
-      return { file, score: (locations.has(file) ? 100 : 0) + 4 * named +
+      // Spend the bounded sample on a complementary implementation
+      // when relevance is comparable. A diagnostic or named target wins.
+      const novelty = read?.size && !read.has(file) ? 2 : 0;
+      return { file, score: (locations.has(file) ? 100 : 0) + 4 * named + novelty +
         Math.log2(1 + links) + Math.log2(1 + manifest[file].s / 1024) / 2 };
     }).sort((a, b) => b.score - a.score);
     const samples: { path: string; startLine: number; endLine: number; diagnosticLine?: number; excerpt: string }[] = [];
     const dirs = new Set<string>();
+    const pending = new Set(ranked.map(r => r.file));
+    // Keep explicit diagnostics first. At most one additional slot can go
+    // to a same-directory callee, and it must fit the original read limits.
+    let sibling: {file: string; name: string} | undefined;
     let bytesLeft = 512_000;
-    for (const {file} of ranked.slice(0, 24)) {
+    for (let i = 0; i < 24 && pending.size; i++) {
       if (signal?.aborted || inventory !== this.inventory || samples.length >= 4) break;
+      const next = pending.values().next().value!;
+      const file = sibling && pending.has(sibling.file) && !locations.has(next) ? sibling.file : next;
+      pending.delete(file);
       const dir = path.posix.dirname(file);
-      if (dirs.has(dir) || manifest[file].s > bytesLeft) continue;
+      const target = sibling?.file === file ? sibling.name : undefined;
+      if ((dirs.has(dir) && !locations.has(file) && !target) || manifest[file].s > bytesLeft) continue;
       const hash = manifest[file].h;
       bytesLeft -= manifest[file].s;
       const bytes = await readSource(inventory.root, file).catch(() => undefined);
       if (!bytes || hashSource(bytes) !== hash || bytes.includes(0)) continue;
-      const lines = bytes.toString('utf8').split(/\r?\n/);
+      const text = bytes.toString('utf8');
+      const lines = text.split(/\r?\n/);
       const location = locations.get(file);
       let anchor = -1;
-      if (location && location <= lines.length) anchor = location - 1;
+      if (location && location > 0 && location <= lines.length) anchor = location - 1;
+      else if (target) anchor = lines.findIndex(line => /^\s*export\s/.test(line) && declarationName(line) === target);
+      else if (dirs.has(dir)) continue;
       else {
         // Score a neighborhood, not the first declaration (often just
         // types). Prefer a decision together with the action it controls.
@@ -737,6 +788,10 @@ export class CodeIndex {
       samples.push({path:file, startLine:lo + 1, endLine:hi,
         diagnosticLine: location === anchor + 1 ? location : undefined, excerpt:lines.slice(lo,hi).join('\n')});
       dirs.add(dir);
+      if (!sibling && samples.length < 4 && manifest[file].i?.some(dep =>
+        pending.has(dep) && path.posix.dirname(dep) === dir)) {
+        sibling = calledSibling(file, text, lo, hi, inventory.paths, pending);
+      }
     }
     if (signal?.aborted || inventory !== this.inventory || manifest !== this.manifest) return undefined;
     return { indexedCandidates: candidates.length, samples };

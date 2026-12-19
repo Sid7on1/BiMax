@@ -4,7 +4,7 @@ import * as path from 'path';
 import { SessionRecorder } from '../engine/session.recorder';
 import { messageEntriesToLLM, SessionStore } from '../engine/session';
 import { endSessionMeta, flushSessionMeta, listSessionMeta, getCurrentSessionId } from '../db/session.meta';
-import { MessageEntry, ToolCallEntry } from '../engine/events';
+import { engineEvents, MessageEntry, ToolCallEntry } from '../engine/events';
 
 /**
  * The session recorder is the single producer behind every session surface (/sessions, /resume,
@@ -238,4 +238,27 @@ describe('messageEntriesToLLM with persisted tool lines', () => {
     expect(note).not.toContain('x'.repeat(201));
     expect(note).not.toContain('y'.repeat(801));
   });
+});
+
+test('a failed first append warns once without publishing an empty session and the next write can recover', () => {
+  const recorder = new SessionRecorder();
+  const notices: MessageEntry[] = [];
+  const receive = (m: MessageEntry) => { notices.push(m); recorder.onMessage(m); };
+  engineEvents.on('message', receive);
+  const append = jest.spyOn(require('fs'), 'appendFileSync').mockImplementation(() => {
+    throw Object.assign(new Error('disk full'), {code: 'ENOSPC'});
+  });
+  try {
+    recorder.onMessage(msg('user', 'first'));
+    recorder.onMessage(msg('assistant', 'second'));
+    expect(recorder.currentId()).toBeNull();
+    expect(notices).toHaveLength(1);
+    expect(notices[0].content).toMatch(/could not be saved/);
+  } finally {
+    append.mockRestore();
+    engineEvents.off('message', receive);
+  }
+  recorder.onMessage(msg('user', 'saved'));
+  expect(recorder.currentId()).toBeTruthy();
+  expect(sessionFiles()).toHaveLength(1);
 });

@@ -36,12 +36,25 @@ const MAX_CONTENT_CHARS = 16_000;
 // A direct path to a history folder or a glob naming it is still available for inspection.
 const HISTORY_DIRS = new Set(['episodes', 'traces', 'undo', 'worktrees']);
 
-async function* searchFiles(root: string, pattern?: string, signal?: AbortSignal, evidence?: WorkflowEvidence) {
+// Keep incomplete scans visible even outside a formal verification workflow.
+function searchCoverage(evidence?: WorkflowEvidence) {
+  const reasons = new Set<string>();
+  return {
+    incomplete(reason: string) {
+      reasons.add(reason);
+      evidence?.incomplete(reason);
+    },
+    get partial() { return reasons.size > 0; },
+    get note() { return reasons.size ? '\n[Partial search. ' + [...reasons].join('. ') + '.]' : ''; },
+  };
+}
+
+async function* searchFiles(root: string, coverage: ReturnType<typeof searchCoverage>, pattern?: string, signal?: AbortSignal, evidence?: WorkflowEvidence) {
   const matcher = pattern === undefined ? undefined : new Minimatch(pattern, { dot: true });
   for await (const file of walkFiles(root, {
     signal,
     onDirectory: evidence && ((dir, entries) => evidence.directory(dir, entries)),
-    onIncomplete: reason => evidence?.incomplete(reason),
+    onIncomplete: reason => coverage.incomplete(reason),
     shouldDescend: dir => {
       if (HISTORY_DIRS.has(path.basename(dir)) && path.basename(path.dirname(dir)) === '.bimax'
         && !pattern?.includes('.bimax/') && path.basename(root) !== '.bimax') return false;
@@ -98,6 +111,7 @@ export const createGrepTool = (governor: IGovernor) => buildTool({
   execute: async (args: GrepArgs, context?: any) => {
     const evidence: WorkflowEvidence | undefined = context?.workflowEvidence;
     const signal: AbortSignal | undefined = context?.signal;
+    const coverage = searchCoverage(evidence);
     signal?.throwIfAborted();
     const cwd = context?.cwd || process.cwd();
     const root = resolvePath(args.path || '.', cwd);
@@ -116,7 +130,7 @@ export const createGrepTool = (governor: IGovernor) => buildTool({
     const rootStat = await fs.stat(root).catch(() => null);
     if (!rootStat) return outcomeError('not_found', `Error: path not found: ${args.path || '.'}`);
 
-    const files = rootStat.isFile() ? [root] : searchFiles(root, args.glob || undefined, signal, evidence);
+    const files = rootStat.isFile() ? [root] : searchFiles(root, coverage, args.glob || undefined, signal, evidence);
 
     const contentLines: string[] = [];
     const matchedFiles: string[] = [];
@@ -164,16 +178,16 @@ export const createGrepTool = (governor: IGovernor) => buildTool({
     outer: for await (const file of files) {
       signal?.throwIfAborted();
       const stat = await fs.stat(file).catch(() => null);
-      if (!stat || stat.size > MAX_FILE_BYTES) { evidence?.incomplete('Unreadable or oversized file skipped'); continue; }
+      if (!stat || stat.size > MAX_FILE_BYTES) { coverage.incomplete('Unreadable or oversized file skipped'); continue; }
       let text: string;
       try {
         text = evidence ? await evidence.readFile(file) : await fs.readFile(file, { encoding: 'utf8', signal });
       } catch {
         signal?.throwIfAborted();
-        evidence?.incomplete('File could not be read');
+        coverage.incomplete('File could not be read');
         continue;
       }
-      if (looksBinary(text.slice(0, 1024))) { evidence?.incomplete('Binary file skipped'); continue; }
+      if (looksBinary(text.slice(0, 1024))) { coverage.incomplete('Binary file skipped'); continue; }
 
       const lines = text.split('\n');
       let fileMatches = 0;
@@ -219,8 +233,8 @@ export const createGrepTool = (governor: IGovernor) => buildTool({
           if (addExcerpt(rel, lines, i, match.index, from, to) && hash && excerpts.length < 64) {
             excerpts.push({ file, hash, text: lines.slice(from, to + 1).join('\n') });
           }
-          if (contentChars === previousChars) { evidence?.incomplete('Content size limit reached'); break outer; }
-          if (contentLines.length >= maxResults) { evidence?.incomplete('Result limit reached'); break outer; }
+          if (contentChars === previousChars) { coverage.incomplete('Content size limit reached'); break outer; }
+          if (contentLines.length >= maxResults) { coverage.incomplete('Result limit reached'); break outer; }
         } else if (outputMode === 'files') {
           break; // one match is enough to include the file
         }
@@ -229,7 +243,7 @@ export const createGrepTool = (governor: IGovernor) => buildTool({
       if (fileMatches > 0) {
         if (outputMode === 'files') {
           matchedFiles.push(path.relative(cwd, file) || file);
-          if (matchedFiles.length >= maxResults) { evidence?.incomplete('Result limit reached'); break; }
+          if (matchedFiles.length >= maxResults) { coverage.incomplete('Result limit reached'); break; }
         } else if (outputMode === 'count') {
           counts.push({ file: path.relative(cwd, file) || file, n: fileMatches });
         }
@@ -238,15 +252,15 @@ export const createGrepTool = (governor: IGovernor) => buildTool({
 
     const where = rootStat.isFile() ? (path.relative(cwd, root) || path.basename(root)) : describeRoot(root, cwd);
     if (outputMode === 'files') {
-      if (matchedFiles.length === 0) return `No files matched /${args.pattern}/ in ${where}.`;
-      return `${matchedFiles.length} file(s) matched in ${where}:\n${matchedFiles.sort().join('\n')}`;
+      if (matchedFiles.length === 0) return `No files matched /${args.pattern}/ in ${where}.` + coverage.note;
+      return `${coverage.partial ? 'At least ' : ''}${matchedFiles.length} file(s) matched in ${where}:\n${matchedFiles.sort().join('\n')}` + coverage.note;
     }
     if (outputMode === 'count') {
-      if (counts.length === 0) return `No matches for /${args.pattern}/ in ${where}.`;
+      if (counts.length === 0) return `No matches for /${args.pattern}/ in ${where}.` + coverage.note;
       counts.sort((a, b) => b.n - a.n);
-      return counts.map(c => `${c.n}\t${c.file}`).join('\n');
+      return counts.map(c => `${c.n}\t${c.file}`).join('\n') + coverage.note;
     }
-    if (contentLines.length === 0) return `No matches for /${args.pattern}/ in ${where}.` +
+    if (contentLines.length === 0) return `No matches for /${args.pattern}/ in ${where}.` + coverage.note +
       (related.size ? '\nRelated subpath references outside this pattern (not exact matches):\n' + [...related.values()].join('\n') : '');
 
     // Grep→Read fusion: ≤5 matches and user didn't specify contextLines → auto-expand to ±20
@@ -260,7 +274,7 @@ export const createGrepTool = (governor: IGovernor) => buildTool({
         const file = /["']\.{1,2}\/(?:[\w.-]+\/)*(?:generated|dist|build)\/([\w./-]+\.(?:json|m?js|css|html))["']/.exec(lines[i])?.[1];
         return file && (args.pattern === path.basename(file) || args.pattern === path.parse(file).name);
       }));
-    if (windows.length && !artifactOnly) {
+    if (windows.length && !artifactOnly && !coverage.partial) {
       const rows: string[] = [];
       const expanded: typeof excerpts = [];
       for (const { rel, file, hash, lines, from, to, hits } of windows) {
@@ -283,9 +297,9 @@ export const createGrepTool = (governor: IGovernor) => buildTool({
       clipped = true;
     }
 
-    const header = `Found ${total} match(es) in ${where}${total > maxResults ? ` (showing first ${maxResults})` : ''}:`;
+    const header = `Found ${coverage.partial ? 'at least ' : ''}${total} match(es) in ${where}${total > maxResults ? ` (showing first ${maxResults})` : ''}:`;
     await Promise.all(excerpts.map(excerpt => reportEditExcerpt(context, excerpt.file, excerpt.hash, excerpt.text)));
-    return `${header}\n${contentLines.join('\n')}${suffix()}`;
+    return `${header}\n${contentLines.join('\n')}${suffix()}${coverage.note}`;
   },
 }, governor);
 
@@ -317,25 +331,26 @@ export const createGlobTool = (governor: IGovernor) => buildTool({
   execute: async (args: GlobArgs, context?: any) => {
     const evidence: WorkflowEvidence | undefined = context?.workflowEvidence;
     const signal: AbortSignal | undefined = context?.signal;
+    const coverage = searchCoverage(evidence);
     signal?.throwIfAborted();
     const cwd = context?.cwd || process.cwd();
     const root = resolvePath(args.path || '.', cwd);
     const maxResults = args.maxResults ?? 500;
 
     const matches: { file: string; mtime: number }[] = [];
-    for await (const f of searchFiles(root, args.pattern, signal, evidence)) {
+    for await (const f of searchFiles(root, coverage, args.pattern, signal, evidence)) {
       const stat = await fs.stat(f).catch(() => null);
       if (stat) evidence?.stat(f, stat);
-      else evidence?.incomplete('File metadata unavailable');
+      else coverage.incomplete('File metadata unavailable');
       matches.push({ file: path.relative(cwd, f) || f, mtime: stat ? stat.mtimeMs : 0 });
     }
 
     const where = describeRoot(root, cwd);
-    if (matches.length === 0) return `No files matched ${args.pattern} under ${where}.`;
+    if (matches.length === 0) return `No files matched ${args.pattern} under ${where}.` + coverage.note;
     matches.sort((a, b) => b.mtime - a.mtime);
     const shown = matches.slice(0, maxResults);
-    if (shown.length < matches.length) evidence?.incomplete('Result limit reached');
+    if (shown.length < matches.length) coverage.incomplete('Result limit reached');
     const suffix = matches.length > maxResults ? `\n...and ${matches.length - maxResults} more` : '';
-    return `${matches.length} file(s) matched ${args.pattern} under ${where}:\n${shown.map(m => m.file).join('\n')}${suffix}`;
+    return `${matches.length} file(s) matched ${args.pattern} under ${where}:\n${shown.map(m => m.file).join('\n')}${suffix}${coverage.note}`;
   },
 }, governor);

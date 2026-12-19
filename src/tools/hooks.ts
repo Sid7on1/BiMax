@@ -17,7 +17,7 @@ export type PreHook = (toolName: string, args: any, context: any) => Promise<Pre
 export interface PostHookResult {
   appendToResult?: string; // appended to the tool's result string (e.g. verify diagnostics)
 }
-export type PostHook = (toolName: string, args: any, result: any, context: any) => Promise<PostHookResult | void> | PostHookResult | void;
+export type PostHook = (toolName: string, args: any, result: any, context: any, status?: import('./outcome').TypedOutcome['status']) => Promise<PostHookResult | void> | PostHookResult | void;
 
 interface PreReg { match: (name: string) => boolean; handler: PreHook; }
 interface PostReg { match: (name: string) => boolean; handler: PostHook; }
@@ -76,12 +76,12 @@ export async function runPreHooks(toolName: string, args: any, context: any): Pr
  * Run matching PostToolUse hooks. Returns any text the hooks asked to append to the tool
  * result (joined), or '' if none. Errors are logged and swallowed (never break the turn).
  */
-export async function runPostHooks(toolName: string, args: any, result: any, context: any): Promise<string> {
+export async function runPostHooks(toolName: string, args: any, result: any, context: any, status?: import('./outcome').TypedOutcome['status']): Promise<string> {
   const appended: string[] = [];
   for (const h of postHooks) {
     if (!h.match(toolName)) continue;
     try {
-      const r = await h.handler(toolName, args, result, context);
+      const r = await h.handler(toolName, args, result, context, status);
       if (r && r.appendToResult) appended.push(r.appendToResult);
     } catch (e: any) {
       Logger.warn(`[Hooks] PostToolUse hook for ${toolName} errored (ignored): ${e.message}`);

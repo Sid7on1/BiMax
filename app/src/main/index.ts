@@ -839,7 +839,7 @@ function draftSkill(id: string): SkillDraft {
   const { summary, state } = threads.get(id);
   const first = state.items.find((item) => item.kind === 'msg' && item.msg.role === 'user');
   const since = first && first.kind === 'msg' ? Date.parse(String(first.msg.timestamp)) || 0 : 0;
-  const touched = touchedSince(threadStateRoot(app.getPath('userData'), summary.root, summary.origin), since);
+  const touched = touchedSince(threadStateRoot(app.getPath('userData'), summary.root, summary.origin), since, summary.id);
   return skillDraft({ title: summary.title, request: firstPrompt(id) ?? summary.title, items: state.items, touched });
 }
 function openSkillCard(id: string): void {
@@ -1897,7 +1897,7 @@ app.whenReady().then(async () => {
     engine: id => createSupervisor(id), changed: threadChanged,
     wakesChanged: () => wakes?.sync(threads.wakeEntries()),
     // F6: what a turn cut off by a crash or quit had already done, from the thread's undo journal, checked on disk.
-    madeSince: (summary, since) => changesSince(threadStateRoot(app.getPath('userData'), summary.root, summary.origin), since),
+    madeSince: (summary, since) => changesSince(threadStateRoot(app.getPath('userData'), summary.root, summary.origin), since, summary.id),
     // The live-engine budget reads the same corrected availability the capability ladder does, so
     // the two memory decisions in this app cannot disagree about how much room the machine has.
     memory: () => ({ freeBytes: availableMemoryBytes() }),
@@ -2031,7 +2031,11 @@ app.whenReady().then(async () => {
     },
     ci: ciRunsFor,
     fire: (threadId, wake, text) => {
-      try { threads.wakeUp(threadId, wake.id, text, text); } catch (error) { console.warn(`[wakes] could not wake ${threadId}: ${(error as Error).message}`); }
+      try { threads.wakeUp(threadId, wake.id, text, text); }
+      catch (error) {
+        console.warn(`[wakes] could not wake ${threadId}: ${(error as Error).message}`);
+        return 'retry';
+      }
     },
   });
   wakes.sync(threads.wakeEntries());
@@ -2511,7 +2515,7 @@ app.whenReady().then(async () => {
       const born = await Promise.all(entries.slice(0, 2000).map(async (entry) => ({
         name: entry.name, isFile: entry.isFile(), born: await fsp.stat(path.join(summary.root, entry.name)).then((st) => st.birthtimeMs, () => 0),
       })));
-      const changes = changesSince(threadStateRoot(app.getPath('userData'), summary.root, summary.origin), summary.bookmark.at);
+      const changes = changesSince(threadStateRoot(app.getPath('userData'), summary.root, summary.origin), summary.bookmark.at, summary.id);
       return whereWasI({ bookmark: summary.bookmark, items: state.items, changes, arrivals: arrivalsSince(born, summary.bookmark.at) });
     } catch { return null; }
   });
@@ -2605,17 +2609,17 @@ app.whenReady().then(async () => {
   };
   secureHandle('threads:undo-info', null as { id: string; title: string; at: number } | null, (_e, id: unknown) => {
     if (typeof id !== 'string') return null;
-    try { return lastUndoable(threadUndoPaths(id).state); } catch { return null; }
+    try { return lastUndoable(threadUndoPaths(id).state, id); } catch { return null; }
   });
-  secureHandle('threads:undo', { ok: false } as { ok: boolean; title?: string; error?: string }, async (_e, id: unknown) => {
-    if (typeof id !== 'string') return { ok: false, error: 'No thread was given.' };
+  secureHandle('threads:undo', { ok: false } as { ok: boolean; title?: string; error?: string }, async (_e, id: unknown, expected: unknown) => {
+    if (typeof id !== 'string' || typeof expected !== 'string' || !expected) return { ok: false, error: 'No thread was given.' };
     try {
       const { status } = threads.get(id).summary;
       if (status === 'working' || status === 'needs-you' || status === 'starting') {
         return { ok: false, error: 'Wait for this thread to finish before undoing a change.' };
       }
       const { state, root } = threadUndoPaths(id);
-      const { title } = await undoLast(state, root, macBin);
+      const { title } = await undoLast(state, root, macBin, id, expected);
       threads.noteUndo(id, title);
       return { ok: true, title };
     } catch (error) {
@@ -2638,7 +2642,7 @@ app.whenReady().then(async () => {
         .slice(-30)
         .map((item) => (item.kind === 'tool' ? { title: commandLine(item.call.input), at: Date.parse(String(item.call.startTime)) || 0 } : null))
         .filter((c): c is { title: string; at: number } => !!c && !!c.title);
-      return { entries: changeHistory(state), commands };
+      return { entries: changeHistory(state, id), commands };
     } catch { return null; }
   });
   const guardedUndo = async (id: unknown, run: (state: string, root: string) => Promise<string>): Promise<{ ok: boolean; message?: string; error?: string }> => {
@@ -2655,14 +2659,14 @@ app.whenReady().then(async () => {
   secureHandle('threads:undo-change', { ok: false } as { ok: boolean; message?: string; error?: string }, (_e, id: unknown, changeId: unknown) =>
     guardedUndo(id, async (state, root) => {
       if (typeof changeId !== 'string') throw new Error('No change was given.');
-      const { title } = await undoChange(state, root, macBin, changeId);
+      const { title } = await undoChange(state, root, macBin, changeId, id as string);
       threads.noteUndo(id as string, title);
       return `Undid “${title}”.`;
     }));
   secureHandle('threads:undo-back-to', { ok: false } as { ok: boolean; message?: string; error?: string }, (_e, id: unknown, changeId: unknown) =>
     guardedUndo(id, async (state, root) => {
       if (typeof changeId !== 'string') throw new Error('No change was given.');
-      const result = await undoBackTo(state, root, macBin, changeId);
+      const result = await undoBackTo(state, root, macBin, changeId, id as string);
       for (const title of result.undone) threads.noteUndo(id as string, title);
       if (result.stoppedAt) throw new Error(`Undid ${result.undone.length} change${result.undone.length === 1 ? '' : 's'}, then stopped: ${result.stoppedAt}`);
       return `Undid ${result.undone.length} change${result.undone.length === 1 ? '' : 's'}.`;

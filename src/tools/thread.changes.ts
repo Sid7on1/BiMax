@@ -198,6 +198,7 @@ function planSimple(ws: Word[], cwd: string, root: string): ChangePlan | null {
       const destIsDir = isDir(dest);
       if (sources.length > 1 && !destIsDir) return null;
       const moves = sources.map((from) => ({ from, to: destIsDir ? path.join(dest, path.basename(from)) : dest }));
+      if (moves.some(m => exists(m.to)) || new Set(moves.map(m => m.to)).size !== moves.length) return null;
       return { ...blank(), kind: 'move', title: moveTitle(moves), preview: moves.map((m) => `${display(root, m.from)}${slash(m.from)} → ${display(root, m.to)}`), undoable: true, moves };
     }
     case 'rm':
@@ -205,6 +206,13 @@ function planSimple(ws: Word[], cwd: string, root: string): ChangePlan | null {
       const ops = operands(rest, head.text === 'rm' ? /^(-[rRfvd]+|--(recursive|force|verbose|dir))$/ : /^-v$/);
       if (!ops || ops.length === 0) return null;
       const trash = [...new Set(ops.flatMap((w) => expand(w, cwd)))];
+      const separator = rest.findIndex(w => w.text === '--');
+      const flags = separator < 0 ? rest : rest.slice(0, separator);
+      const recursive = head.text === 'rm' && flags.some(w => /^-[fvdRr]*[Rr]/.test(w.text) || w.text === '--recursive');
+      if (!recursive && trash.some(p => {
+        const directory = fs.lstatSync(p, { throwIfNoEntry: false })?.isDirectory();
+        return head.text === 'rmdir' ? !directory || fs.readdirSync(p).length > 0 : directory;
+      })) return null;
       return { ...blank(), kind: 'trash', title: trashTitle(trash), preview: trash.map((p) => `${display(root, p)}${slash(p)}`), undoable: true, trash };
     }
     case 'cp': {

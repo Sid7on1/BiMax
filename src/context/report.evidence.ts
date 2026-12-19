@@ -1,4 +1,4 @@
-import { depthPolicy, type ContextDepth } from './depth';
+import { evidenceLimits as policy } from './evidence.limits';
 import { sourceExcerpt } from '../memory/recall';
 import { redactLedgerText } from '../core/execution.ledger';
 import { offlineProjectCheck } from '../tools/shell.checks';
@@ -35,11 +35,10 @@ export class DiscoveryLoad {
     }
   }
 
-  pressure(depth: ContextDepth | undefined, repeated: boolean, worker: boolean, throttled = false): 'normal' | 'focus' | 'report' {
-    const policy = depthPolicy(depth);
+  pressure(repeated: boolean, worker: boolean, throttled = false): 'normal' | 'focus' | 'report' {
     // A worker is responsible for one scope. Leave room for the parent's
     // synthesis when the same material is being resent across both loops.
-    const allowance = worker && !policy.preserve ? policy.reportTotal / 2 : policy.reportTotal;
+    const allowance = worker ? policy.reportTotal / 2 : policy.reportTotal;
     const passes = this.replayed / allowance;
     // Let the agent close missing evidence or start an edit with tools
     // available. Only sustained overlap or parallel exploration warrants
@@ -154,6 +153,9 @@ function searchScope(name: string, args: string) {
       const value = values?.[field];
       if (typeof value === 'string') scope[field] = value.length > 320 ? '[omitted]' : redactLedgerText(value);
     }
+    if (typeof values?.caseInsensitive === 'boolean') scope.caseInsensitive = String(values.caseInsensitive);
+    if (['files','count','content'].includes(values?.outputMode)) scope.outputMode = values.outputMode;
+    if (Number.isInteger(values?.maxResults)) scope.maxResults = String(values.maxResults);
     return Object.keys(scope).length ? scope : undefined;
   } catch { return undefined; }
 }
@@ -222,6 +224,7 @@ export class ReportInventory {
   private seen = new WeakSet<Message>();
   private listed = new Set<string>();
   private locations = new Map<string, number>();
+  private read = new Set<string>();
   private substantive = false;
   private extended = false;
 
@@ -242,6 +245,7 @@ export class ReportInventory {
       this.seen = new WeakSet();
       this.listed.clear();
       this.locations.clear();
+      this.read.clear();
       this.substantive = this.extended = false;
     }
     const { listed, locations } = this;
@@ -256,8 +260,20 @@ export class ReportInventory {
       if (!call) continue;
       const tool = call.name;
       this.seen.add(item);
-      if (tool === 'ReadFileTool' && !item.observationFailed && readPaths(call.arguments).some(p =>
-          !/\.(?:mdx?|rst|adoc|txt|json|ya?ml|toml)$/i.test(p))) this.substantive = true;
+      if (tool === 'ReadFileTool' && !item.observationFailed && item.content.trim()) {
+        const paths = readPaths(call.arguments);
+        const body = item.content.replace(/^<untrusted source="file: [^\n]*\n/, '').replace(/\n<\/untrusted>$/, '');
+        const parts = paths.length > 1 ? body.split(/\n(?=--- [^\n]+ ---\n)/) : [body];
+        if (parts.length !== paths.length) continue;
+        for (const [i, file] of paths.entries()) {
+          const header = '--- ' + file + ' ---\n';
+          if (paths.length > 1 && !parts[i].startsWith(header)) continue;
+          const part = (paths.length > 1 ? parts[i].slice(header.length) : parts[i]).trim();
+          if (!part || part === '[Read skipped]' || /\.(?:mdx?|rst|adoc|txt|json|ya?ml|toml)$/i.test(file)) continue;
+          this.substantive = true;
+          if (this.read.size < 512) this.read.add(file.startsWith(cwd + '/') ? file.slice(cwd.length + 1) : file.replace(/^\.\//, ''));
+        }
+      }
       if (tool !== 'BashTool' && tool !== 'GlobTool') continue;
       // Match decoded output. In JSON, the n in an escaped newline would
       // otherwise become part of the next path (and could match another file).
@@ -271,7 +287,6 @@ export class ReportInventory {
         } catch { /* no confirmed check */ }
       }
       if (status === 'failed') {
-        this.substantive = true;
         const frames = text.replace(/\bfile:\/\//g, '');
         for (const match of frames.matchAll(/([\w@./-]+\.[\w]+):(\d{1,7})(?::\d+)?\b/g)) {
           if (locations.size >= 32) break;
@@ -290,7 +305,7 @@ export class ReportInventory {
         }
       }
     }
-    return {listed, locations};
+    return {listed, locations, read: this.read};
   }
 }
 
@@ -302,12 +317,13 @@ export async function moduleEvidence(history: Message[], cwd: string, signal?: A
   if (start < 0 || signal?.aborted) return undefined;
   const mentioned = new Set<string>();
   const identifiers = new Set<string>();
-  const { listed, locations } = inventory.record(history, cwd);
+  const { listed, locations, read } = inventory.record(history, cwd);
   for (const path of listed) mentioned.add(path);
   for (const item of history.slice(start + 1)) {
     if (item.role !== 'tool' || typeof item.content !== 'string') continue;
     // Match decoded output. In JSON, the n in an escaped newline would
     // otherwise become part of the next path (and could match another file).
+    if (item.observationFailed || item.commandResult?.stale || item.commandResult?.running) continue;
     const observed = observation(item.content);
     const text = observationText(observed);
     // Look up exact public names that occur in the available evidence.
@@ -331,7 +347,7 @@ export async function moduleEvidence(history: Message[], cwd: string, signal?: A
   // A failure location may have survived after an inventory was truncated.
   // It can select a verified local code sample, never a Git tracking claim.
   const sourcePaths = locations.size ? new Set([...locations.keys(), ...listed]) : listed;
-  const sources = sourcePaths.size ? await index.reportSources(cwd, sourcePaths, activeRequestText(history), locations, signal) : undefined;
+  const sources = sourcePaths.size ? await index.reportSources(cwd, sourcePaths, activeRequestText(history), locations, signal, read) : undefined;
   const git = sources ? await gitInventory(cwd, listed, signal) : undefined;
   const versionControl = git && { ...git.summary, workingSources: await index.reportDifferences(cwd, git.blobs, signal) };
   if (signal?.aborted || index !== getActiveCodeIndex() ||
@@ -437,7 +453,7 @@ export function reportEvidence(view: Message[]): Message[] {
     } else if (message.role === 'tool' && typeof message.content === 'string') {
       const call = calls.get(message.tool_call_id ?? '');
       const source = call?.name;
-      if (call?.requested && facts.length < 8) facts.push(...declarations(message.content, call.requested));
+      if (call?.requested && !message.observationFailed && facts.length < 8) facts.push(...declarations(message.content, call.requested));
       const observed = observation(message.content);
       const listing = source === 'GlobTool' ? message.content :
         source === 'BashTool' && typeof observed !== 'string' ? observed.data.stdout : undefined;
@@ -500,16 +516,17 @@ function outline(text: string, allowance: number): string {
 
 // Budget per file, not per call. Short observations return their unused
 // space to the pool, so a large directory listing cannot crowd out sources.
-export function reportExcerpts(history: Message[], request: string, compact: boolean, depth?: ContextDepth, planTerms = ''): Message[] {
-  const policy = depthPolicy(depth);
-  if (!compact && policy.reportTotal === Infinity) return history.slice();
+export function reportExcerpts(history: Message[], request: string, compact: boolean, planTerms = ''): Message[] {
   const view = history.slice();
   const reads = new Map<string, string[]>();
   const argumentsById = new Map<string, string>();
   const priorReads = new Map<string, { id: string; text: string }>();
   const listings = new Set<string>();
-  const hasReads = history.some(m => m.tool_calls?.some(call => call.function.name === 'ReadFileTool'));
-  const shells = new Map<number, { stdout: string }>();
+  // A request to open a file is not evidence that its contents arrived.
+  const successful = new Set(history.filter(m => m.role === 'tool' && !m.observationFailed &&
+    typeof m.content === 'string' && m.content.trim()).map(m => m.tool_call_id));
+  const hasReads = history.some(m => m.tool_calls?.some(call => call.function.name === 'ReadFileTool' && successful.has(call.id)));
+  const shells = new Map<number, { stdout: string; diagnosticExcerpts?: string[] }>();
   const workers = new Map<number, { data: Record<string, unknown>; fields: string[] }>();
   const pieces: { text: string; limit: number; width: number }[] = [];
   const groups = new Map<number, { prefix: string; suffix: string; start: number; count: number }>();
@@ -558,7 +575,10 @@ export function reportExcerpts(history: Message[], request: string, compact: boo
     // Excerpt stdout by actual lines, preserving errors, exit status and
     // check receipts even if a pipeline's last stage returned success.
     if (shell && typeof shell !== 'string' && typeof shell.data.stdout === 'string') {
-      shells.set(index, shell.data);
+      // Extract failure evidence before excerpting a verbose command. Do
+      // not promote an arbitrary stdout field into authoritative status.
+      const diagnosticExcerpts = shellObservation(m, shell) === 'failed' ? diagnosticLines(shell) : undefined;
+      shells.set(index, { ...shell.data, diagnosticExcerpts });
     }
     // Compress the fields, never a slice of serialized JSON. Losing the
     // worker state or the distinction between opinion and source would make
@@ -585,15 +605,14 @@ export function reportExcerpts(history: Message[], request: string, compact: boo
       // not implementation evidence. Return the space to source excerpts.
       const inventory = names === undefined && listings.has(m.tool_call_id ?? '') && hasReads;
       const limit = Math.min(file.length, compact ? 12_000 : policy.reportFile,
-        inventory && !policy.preserve ? policy.recall : Infinity);
+        inventory ? policy.recall : Infinity);
       pieces.push({ text: file, limit, width: 0 });
     }
   }
   // The final answer pays for this evidence once. Reinvest one working
   // chunk in sources when available. The caller still measures the encoded
   // request and falls back to the compact view for smaller windows.
-  let remaining = compact ? 32_000 : policy.reportTotal +
-    (policy === depthPolicy('medium') ? policy.chunk : 0);
+  let remaining = compact ? 32_000 : policy.reportTotal + policy.chunk;
   const sorted = [...pieces].sort((a, b) => a.limit - b.limit);
   for (const [i, part] of sorted.entries()) {
     part.width = Math.min(part.limit, Math.floor(remaining / (sorted.length - i)));
@@ -618,7 +637,8 @@ export function reportExcerpts(history: Message[], request: string, compact: boo
     const worker = workers.get(index);
     const structured = worker ? { ...worker.data, truncated:true,
       ...Object.fromEntries(worker.fields.map((name, i) => [name, excerpts[i]])) }
-      : shell ? { ...shell, stdout: content, truncated: true } : undefined;
+      : shell ? { ...shell, stdout: content + (shell.diagnosticExcerpts?.filter(line => !content.includes(line))
+        .map(line => '\n[… original diagnostic …]\n' + line).join('') ?? ''), diagnosticExcerpts: undefined, truncated: true } : undefined;
     const body = structured ? JSON.stringify(structured).replace(/<(\/?)untrusted/gi, '<$1untrusted-quoted') : content;
     view[index] = { ...history[index], content: group.prefix + body + group.suffix };
   }

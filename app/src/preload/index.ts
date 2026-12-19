@@ -102,12 +102,12 @@ const api = {
   organize: {
     current: (): Promise<OrganizeView | null> => ipcRenderer.invoke('organize:current'),
     onPlan: (cb: (view: OrganizeView | null) => void) => subscribe('organize:plan', cb),
-    move: (from: string, folder: string): Promise<{ view: OrganizeView; offer: { group: string; count: number; folder: string } | null } | null> => ipcRenderer.invoke('organize:move', from, folder),
-    moveGroup: (group: string, folder: string): Promise<OrganizeView | null> => ipcRenderer.invoke('organize:move-group', group, folder),
-    keep: (from: string): Promise<OrganizeView | null> => ipcRenderer.invoke('organize:keep', from),
-    include: (from: string): Promise<OrganizeView | null> => ipcRenderer.invoke('organize:include', from),
-    apply: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('organize:apply'),
-    cancel: (): Promise<boolean> => ipcRenderer.invoke('organize:cancel'),
+    move: (revision: string, from: string, folder: string): Promise<{ view: OrganizeView; offer: { group: string; count: number; folder: string } | null } | null> => ipcRenderer.invoke('organize:move', revision, from, folder),
+    moveGroup: (revision: string, group: string, folder: string): Promise<OrganizeView | null> => ipcRenderer.invoke('organize:move-group', revision, group, folder),
+    keep: (revision: string, from: string): Promise<OrganizeView | null> => ipcRenderer.invoke('organize:keep', revision, from),
+    include: (revision: string, from: string): Promise<OrganizeView | null> => ipcRenderer.invoke('organize:include', revision, from),
+    apply: (revision: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('organize:apply', revision),
+    cancel: (revision: string): Promise<boolean> => ipcRenderer.invoke('organize:cancel', revision),
   },
   // Talk mode (main/talk.session.ts): a spoken conversation with the ⌘2 bar's task.
   talk: {
@@ -177,7 +177,7 @@ const api = {
     exportMenu: (id: string) => ipcRenderer.send('threads:export-menu', id),
     // Undo the newest change a thread made to files (main/thread.undo.ts).
     undoInfo: (id: string) => ipcRenderer.invoke('threads:undo-info', id),
-    undo: (id: string) => ipcRenderer.invoke('threads:undo', id),
+    undo: (id: string, expected: string) => ipcRenderer.invoke('threads:undo', id, expected),
     // FL4: the change history, with how each change can be undone, and selective undo.
     // FL7: a bookmark on a task, and "where was I?" when coming back to it.
     bookmark: (id: string, note: string | null): Promise<boolean> => ipcRenderer.invoke('threads:bookmark-set', id, note),
@@ -365,7 +365,7 @@ const api = {
     reveal: (rel: string): Promise<void> => ipcRenderer.invoke('files:reveal', rel),
     search: (query: string): Promise<{ hits: { rel: string; name: string; dir: boolean }[]; truncated: boolean }> =>
       ipcRenderer.invoke('files:search', query),
-    write: (rel: string, content: string): Promise<void> => ipcRenderer.invoke('files:write', rel, content),
+    write: (rel: string, content: string, expected: string, project: string): Promise<void> => ipcRenderer.invoke('files:write', rel, content, expected, project),
     /** Closing a tab with unsaved edits: the native Save / Don't Save / Cancel sheet. */
     confirmClose: (rel: string): Promise<'save' | 'discard' | 'cancel'> => ipcRenderer.invoke('files:confirm-close', rel),
     /** A file tab's native right-click menu; resolves with the command chosen, or null. */

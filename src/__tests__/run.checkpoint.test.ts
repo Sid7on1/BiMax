@@ -790,3 +790,11 @@ test.each(['SymbolEditTool', 'DocumentTool', 'NotebookEditTool'])('%s has durabl
   expect(readRunCheckpoint(file, dir)).toMatchObject({ repair: true, verify: true,
     steps: [expect.objectContaining({ kind: 'edit', hash: expect.any(String) })] });
 });
+
+test('a missing check binary saves a launch failure instead of losing its receipt', async () => {
+  const { run, job, step } = pendingVerification();
+  run.publishVerificationLaunch(step);
+  const result = await runCheckpointVerification(file, job, path.join(root, 'missing-command'), [],
+    { cwd: root, env: process.env, timeout: 3000 });
+  expect(result).toMatchObject({code: null, reason: 'spawn-error', stderr: expect.stringContaining('ENOENT')});
+});

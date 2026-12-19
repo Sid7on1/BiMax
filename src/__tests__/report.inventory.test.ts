@@ -243,3 +243,30 @@ test('a failed check can select a verified source line when a truncated listing 
   expect(report).toContain('fee(cents) + 19');
   expect(report).not.toContain('trackedInIndex');
 });
+
+test('a caller and the named implementation it uses survive same-directory sampling', async () => {
+  const source = 'import { fee as apply } from "./rules.js";\n' +
+    'import { unrelated } from "./other";\n' +
+    'export function pricing(n:number) { /* unrelated() */ return apply(n); }';
+  fs.writeFileSync(path.join(root, 'src/pricing.ts'), source);
+  fs.writeFileSync(path.join(root, 'src/rules.ts'), 'export function fee(n:number) { return n * 2; }\n' +
+    '\n'.repeat(24) + 'export function other() {\n' + '  if (true) return 5;\n'.repeat(12) + '}');
+  await index.sync();
+  const paths = new Set(['src/pricing.ts', 'src/other.ts', 'src/rules.ts']);
+  const read = () => index.reportSources(root, paths, 'pricing', new Map());
+  const result = await read();
+  expect(result?.samples.map(s => s.path)).toEqual(['src/pricing.ts', 'src/rules.ts']);
+  expect(result?.samples[1].excerpt).toContain('return n * 2');
+  paths.delete('src/rules.ts');
+  expect((await read())?.samples.map(s => s.path)).toEqual(['src/pricing.ts']);
+  paths.add('src/rules.ts');
+  fs.appendFileSync(path.join(root, 'src/rules.ts'), '\n// changed on disk');
+  expect((await read())?.samples.map(s => s.path)).toEqual(['src/pricing.ts']);
+});
+
+test('exact diagnostic lines from sibling files outrank directory diversity within the same cap', async () => {
+  const files = ['src/other.ts', 'src/rules.ts', 'src/pricing.ts', 'src/new.ts', 'src/draft.ts'];
+  const result = await index.reportSources(root, new Set(files), 'pricing', new Map(files.map(f => [f, 1])));
+  expect(result?.samples).toHaveLength(4);
+  expect(result?.samples.every(s => s.diagnosticLine === 1 && s.excerpt.length <= 900)).toBe(true);
+});

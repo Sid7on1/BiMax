@@ -5,6 +5,7 @@ import { buildTool } from '../tool.factory';
 import { GraphStore } from '../../graph/graph.store';
 import { resolveNodeId } from '../../graph/node.search';
 import { lspSpecFor, isServerAvailable } from '../../lsp/registry';
+import { outcomeError } from '../outcome';
 import { LspClient } from '../../lsp/client';
 
 // C1 — expose Language-Server enrichments to the agent: compiler-grade DIAGNOSTICS and
@@ -54,7 +55,8 @@ Requires the language server installed (typescript-language-server for TS/JS, py
       if (!isServerAvailable(spec)) {
         return `Language server '${spec.command}' is not installed — install it to enable LSP diagnostics (e.g. \`npm i -g ${spec.command}\`).`;
       }
-      const diags = await getClient(spec, cwd).diagnose(file);
+      const diags = await getClient(spec, cwd).diagnose(file).catch(() => undefined);
+      if (!diags) return outcomeError('external', `Language server could not confirm diagnostics for ${target}.`);
       if (diags.length === 0) return `No diagnostics for ${target}. ✅`;
       return `${diags.length} diagnostic(s) for ${target}:\n` +
         diags.map(d => `- [${d.severity}] ${d.line + 1}:${d.character + 1} ${d.message}`).join('\n');
@@ -75,7 +77,8 @@ Requires the language server installed (typescript-language-server for TS/JS, py
       const simpleName = node.name.split('.').pop() || node.name;
       const lineText = (fs.readFileSync(file, 'utf8').split('\n')[node.startLine - 1]) || '';
       const col = Math.max(0, lineText.indexOf(simpleName));
-      const refs = await getClient(spec, cwd).references(file, node.startLine - 1, col);
+      const refs = await getClient(spec, cwd).references(file, node.startLine - 1, col).catch(() => undefined);
+      if (!refs) return outcomeError('external', `Language server could not confirm references for ${target}.`);
       if (refs.length === 0) return `No references found for ${node.name}.`;
       return `${refs.length} reference(s) to ${node.name}:\n` +
         refs.map(r => `- ${decodeURIComponent(r.uri.replace(/^file:\/\//, ''))}:${r.line + 1}:${r.character + 1}`).join('\n');

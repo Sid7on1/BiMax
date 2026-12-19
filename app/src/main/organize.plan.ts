@@ -115,7 +115,7 @@ export async function applyPlan(plan: OrganizePlan, fs: PlanFs, now: number): Pr
   const steps = orderMoves(plan.moves.filter((m) => m.from !== m.to));
   const title = `${plan.title} (${plan.moves.length} file${plan.moves.length === 1 ? '' : 's'})`;
   const id = randomUUID();
-  await fs.journal({ type: 'change', id, at: now, title, tool: 'OrganizePlan', ops: steps.map((s) => ({ op: 'move', from: s.from, to: s.to })) });
+  await fs.journal({ type: 'change', threadId: plan.threadId, id, at: now, title, tool: 'OrganizePlan', ops: steps.map((s) => ({ op: 'move', from: s.from, to: s.to })) });
   const done: Array<{ from: string; to: string }> = [];
   const failed: Array<{ from: string; error: string }> = [];
   for (const step of steps) {
@@ -130,8 +130,8 @@ export async function applyPlan(plan: OrganizePlan, fs: PlanFs, now: number): Pr
     }
   }
   if (failed.length) {
-    await fs.journal({ type: 'undo', id, at: now });
-    if (done.length) await fs.journal({ type: 'change', id: randomUUID(), at: now, title: `${plan.title} (partly: ${done.length} moved)`, tool: 'OrganizePlan', ops: done.map((s) => ({ op: 'move', from: s.from, to: s.to })) });
+    // One append narrows the original entry. Never retire it before a replacement is durable.
+    await fs.journal({ type: 'partial', id, at: now, count: done.length, title: plan.title + ' (partly: ' + done.length + ' moved)' });
   }
   return { moved: done.filter((s) => !s.to.includes('.bimax-swap-')).length, failed };
 }

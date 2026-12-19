@@ -6,7 +6,6 @@ import { Logger } from '../utils/logger';
 import { fileStateCache, hashFileText } from './file-state-cache';
 import { archivedView, fitLatestResults, latestBatch, resultArchive } from '../context/result.fit';
 import { excerpt, workingSet } from '../context/working.set';
-import type { ContextDepth } from '../context/depth';
 import { RECALL_PREFIX, sourceExcerpt } from './recall';
 import { redactSecrets } from '../security/secret.scan';
 import { archiveOutput } from '../context/output.archive';
@@ -297,8 +296,8 @@ export class ContextManager {
   // Try reversible excerpts of closed turns before clearing prior evidence
   // or requesting a summary. Never retain unbounded history in exchange for
   // a small wire view. Rejected requests use the normal recovery ladder.
-  closedHistoryView(messages: Message[], budget: number, depth?: ContextDepth): Message[] | undefined {
-    if (budget <= 0 || messages.length > this.SNIP_HARD_MESSAGES || depth === 'xhigh') return undefined;
+  closedHistoryView(messages: Message[], budget: number): Message[] | undefined {
+    if (budget <= 0 || messages.length > this.SNIP_HARD_MESSAGES) return undefined;
     const raw = this.requestTokens(messages);
     if (raw < Math.min(budget, this.MAX_TOKENS * this.WARN_THRESHOLD) - this.overheadTokens) return undefined;
     // Small model windows should not force early eviction from local memory.
@@ -307,7 +306,7 @@ export class ContextManager {
     if (raw > localLimit) return undefined;
     // Reserve half the budget for the active turn and framing at a
     // conservative three characters per token. Check the actual estimate below.
-    const view = workingSet(messages, depth, 'closed', Math.floor(budget * 1.5));
+    const view = workingSet(messages, 'closed', Math.floor(budget * 1.5));
     if (view === messages) return undefined;
     const tokens = this.requestTokens(view);
     if (tokens < raw && tokens <= budget &&

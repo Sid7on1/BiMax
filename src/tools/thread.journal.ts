@@ -1,6 +1,6 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { stateDir } from '../utils/state.dir';
 import type { ChangePlan } from './thread.changes';
 
@@ -19,7 +19,7 @@ export type JournalOp =
   | { op: 'trash'; path: string; trashPath: string | null }
   | { op: 'unprotected'; path: string; reason: string };
 
-export interface JournalEntry { type: 'change'; id: string; at: number; title: string; tool: string; ops: JournalOp[] }
+export interface JournalEntry { writtenHash?: string; type: 'change'; id: string; at: number; title: string; tool: string; ops: JournalOp[] }
 
 /** Files larger than this are not copied before being replaced; that part of the change cannot be undone. */
 const MAX_BACKUP_BYTES = 512 * 1024 * 1024;
@@ -31,11 +31,11 @@ export function journalDir(root = process.env.BIMAX_THREAD_ROOT): string {
 async function append(entry: JournalEntry): Promise<void> {
   const dir = journalDir();
   await fs.mkdir(dir, { recursive: true });
-  await fs.appendFile(path.join(dir, 'journal.jsonl'), JSON.stringify(entry) + '\n', 'utf8');
+  await fs.appendFile(path.join(dir, 'journal.jsonl'), JSON.stringify({ ...entry, threadId: process.env.BIMAX_THREAD_ID }) + '\n', 'utf8');
 }
 
 /** Record a move, copy, creation or replacement before it runs. Bin moves are recorded once they have happened. */
-export async function recordBeforeChange(plan: ChangePlan, tool: string): Promise<JournalEntry | null> {
+export async function recordBeforeChange(plan: ChangePlan, tool: string, written?: string): Promise<JournalEntry | null> {
   if (!process.env.BIMAX_THREAD_ROOT || !plan.undoable || plan.kind === 'trash') return null;
   const id = randomUUID();
   const ops: JournalOp[] = [];
@@ -61,6 +61,7 @@ export async function recordBeforeChange(plan: ChangePlan, tool: string): Promis
   }
   if (!ops.length) return null;
   const entry: JournalEntry = { type: 'change', id, at: Date.now(), title: plan.title, tool, ops };
+  if (written !== undefined) entry.writtenHash = createHash('sha256').update(written).digest('hex');
   await append(entry);
   return entry;
 }
@@ -69,4 +70,9 @@ export async function recordBeforeChange(plan: ChangePlan, tool: string): Promis
 export async function recordTrash(title: string, tool: string, moved: Array<{ path: string; trashPath: string | null }>): Promise<void> {
   if (!process.env.BIMAX_THREAD_ROOT || !moved.length) return;
   await append({ type: 'change', id: randomUUID(), at: Date.now(), title, tool, ops: moved.map((m) => ({ op: 'trash', path: m.path, trashPath: m.trashPath })) });
+}
+
+/** A staged publication lost its revision check after journaling. No write took place. */
+export async function cancelJournalEntry(id: string): Promise<void> {
+  await fs.appendFile(path.join(journalDir(), 'journal.jsonl'), JSON.stringify({ type: 'undo', id, at: Date.now() }) + '\n', 'utf8');
 }

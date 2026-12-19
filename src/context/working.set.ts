@@ -1,5 +1,5 @@
 import type { Message } from '../core/llm.provider';
-import { depthPolicy, type ContextDepth } from './depth';
+import { evidenceLimits as policy } from './evidence.limits';
 import { sourceExcerpt } from '../memory/recall';
 import { activeRequestText, isHumanRequest } from './history';
 import { isOfflineInspection, scopedInspection } from '../tools/shell.readonly';
@@ -66,10 +66,8 @@ function inspectionText(m: Message, args: string) {
 
 // Only the outgoing view changes. A fresh read or a reference to an earlier
 // identical read must always have a full source in the current working set.
-export function workingSet(messages: Message[], depth?: ContextDepth, scope: 'all' | 'closed' | 'active' = 'all',
-  closedChars = Infinity, focused = false): Message[] {
-  const policy = depthPolicy(depth);
-  if (policy.chunk === Infinity) return messages;
+export function workingSet(messages: Message[], scope: 'all' | 'closed' | 'active' = 'all',
+  closedChars = Infinity, focused = false, worker = false): Message[] {
   // A series of small turns can exceed the budget even though no single
   // turn did. Age only older inspections and leave a live turn intact.
   let current = messages.length - 1;
@@ -100,8 +98,8 @@ export function workingSet(messages: Message[], depth?: ContextDepth, scope: 'al
     if (i !== messages.length && (!isHumanRequest(messages[i]) || messages[i].origin === 'steering')) continue;
     if (scope === 'closed' && i > current) break;
     const turn = start === 0 && i === messages.length ? messages : messages.slice(start, i);
-    const projected = projectTurn(turn, policy, archive && i <= current ? followup : undefined, width,
-      focused && i === messages.length && !policy.preserve);
+    const projected = projectTurn(turn, worker, archive && i <= current ? followup : undefined, width,
+      focused && i === messages.length);
     if (projected !== turn) {
       if (view === messages) view = messages.slice();
       projected.forEach((m, j) => { view[start + j] = m; });
@@ -111,8 +109,10 @@ export function workingSet(messages: Message[], depth?: ContextDepth, scope: 'al
   return view;
 }
 
-function projectTurn(messages: Message[], { chunk, recent: keep, preserve }: ReturnType<typeof depthPolicy>,
+function projectTurn(messages: Message[], worker: boolean,
   followup: string | undefined, width: number, focused: boolean): Message[] {
+  const chunk = worker ? policy.chunk / 2 : policy.chunk;
+  let keep = worker ? 1 : policy.recent;
   const batches: { index: number; files: string[]; size: number; batch: number; shell?: (query: string) => string }[] = [];
   let batch = 0;
   let total = 0;
@@ -134,7 +134,7 @@ function projectTurn(messages: Message[], { chunk, recent: keep, preserve }: Ret
         continue;
       }
       if (result.commandResult) continue;
-      if (!call || (call.name !== 'ReadFileTool' && call.name !== 'GlobTool' && (preserve || call.name !== 'GrepTool'))) continue;
+      if (!call || (call.name !== 'ReadFileTool' && call.name !== 'GlobTool' && call.name !== 'GrepTool')) continue;
       const files = call.name === 'ReadFileTool' ? readPaths(call.arguments) : [];
       if (call.name === 'ReadFileTool' && !files.length) continue;
       batches.push({ index: j, files, size: result.content.length, batch });
@@ -149,7 +149,7 @@ function projectTurn(messages: Message[], { chunk, recent: keep, preserve }: Ret
   const query = followup || activeRequestText(messages);
   // Quantize the middle tier at the same boundaries as the normal view.
   // Keep at least the recent tool batches intact even for very large results.
-  const tier = followup === undefined && !preserve;
+  const tier = followup === undefined;
   const allowance = tier ? Math.min(MIN_RESULT, Math.floor(chunk / 6)) : Math.min(4200, width);
   const recent = new Set(batches.filter(b => b.batch <= keep).flatMap(b => b.files));
   // A repeated member of two broad reads need not expand every unrelated

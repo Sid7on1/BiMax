@@ -71,7 +71,6 @@ test('long follow-up fits by projection before clearing evidence or asking for a
   expect(original).toEqual(before);
   expect(score(reportExcerpts(original, question, false))).toBe(96);
   expect(manager.closedHistoryView(original, 1000)).toBeUndefined();
-  expect(manager.closedHistoryView(original, 65536, 'xhigh')).toBeUndefined();
 });
 
 test('incremental turns on a smaller provider keep original observations available for a new question', async () => {
@@ -81,12 +80,12 @@ test('incremental turns on a smaller provider keep original observations availab
   let live: Message[] = [];
   for (let i = 0; i < input.length; i += 4) {
     live.push(...input.slice(i, i + 4));
-    const view = manager.closedHistoryView(live, budget, 'medium');
+    const view = manager.closedHistoryView(live, budget);
     live = await manager.checkAndCompact(live, 'smart', undefined, budget, () => true, undefined, !!view, view);
     expect(manager.requestTokens(view ?? live)).toBeLessThanOrEqual(budget);
     expect(score(live)).toBe(2 * Math.min(48, i / 4 + 1));
   }
-  const final = manager.closedHistoryView(live, budget, 'medium');
+  const final = manager.closedHistoryView(live, budget);
   expect(score(final!)).toBe(96);
 });
 
@@ -289,7 +288,7 @@ describe('prior read sharing', () => {
     expect(shareClosedReadOutput(synthetic, history)).toBe(synthetic);
   });
 
-  test.each(['instant', 'medium', 'high', 'xhigh', 'full'] as const)('honours the %s policy on the prepared request', async depth => {
+  test.each(['smart', 'full'] as const)('honours the %s policy on the prepared request', async depth => {
     const calls: Message[][] = [];
     const llm: LLMProvider = {async *chat(messages) {
       calls.push(messages);
@@ -298,11 +297,10 @@ describe('prior read sharing', () => {
     const loop = new AgentLoop(llm, new ToolRegistry(), undefined, 128000);
     for await (const _ of loop.execute([...read('a'), ...read('b'), followUp], 'local', {
       maxIterations: 1, skipRepoMap: true, contextMode: depth === 'full' ? 'full' : 'smart',
-      contextDepth: depth === 'full' ? undefined : depth,
     })) { /* drain */ }
     expect(calls).toHaveLength(1);
     const result = calls[0].find(m => m.tool_call_id === 'b');
-    expect(result?.content).toContain(['instant', 'medium'].includes(depth) ? 'sameDisplayedReadAs' : body);
+    expect(result?.content).toContain(depth === 'smart' ? 'sameDisplayedReadAs' : body);
   });
 });
 

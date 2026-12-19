@@ -1,4 +1,4 @@
-import * as fs from 'fs/promises';
+import { writeRevision, approvalCurrent, publishApproved, readWriteTarget } from '../exact.patch';
 import * as path from 'path';
 import type * as ts from 'typescript';
 import { loadCompiler } from '../../utils/compiler';
@@ -54,8 +54,8 @@ export function collectSymbols(fileName: string, content: string): FoundSymbol[]
     else if (ts.isTypeAliasDeclaration(stmt)) push(out, stmt.name.text, 'type', stmt, sf);
     else if (ts.isEnumDeclaration(stmt)) push(out, stmt.name.text, 'enum', stmt, sf);
     else if (ts.isVariableStatement(stmt)) {
-      // One symbol per declared name; the span is the WHOLE statement (splicing a single
-      // declarator out of `const a = 1, b = 2;` would corrupt the list).
+      // A shared statement cannot safely be replaced by naming one declarator.
+      if (stmt.declarationList.declarations.length !== 1) continue;
       for (const d of stmt.declarationList.declarations) {
         if (ts.isIdentifier(d.name)) push(out, d.name.text, 'variable', stmt, sf);
       }
@@ -92,6 +92,7 @@ function lineIndent(content: string, offset: number): string {
  */
 export const createSymbolEditTool = (governor: IGovernor) => buildTool({
   name: 'SymbolEditTool',
+  writeRevision,
   description: `Surgically edit a TypeScript/JavaScript file BY SYMBOL NAME — no string matching. The file's AST locates the exact span of a function/class/method/interface/type/enum/variable, so the edit cannot miss or hit the wrong occurrence.
 
 # Actions
@@ -137,13 +138,11 @@ export const createSymbolEditTool = (governor: IGovernor) => buildTool({
       return outcomeError('invalid_args', `Error: action "${args.action}" requires newCode.`);
     }
 
-    let content: string;
-    try {
-      content = await fs.readFile(fullPath, 'utf8');
-    } catch (e: any) {
-      if (e.code === 'ENOENT') return outcomeError('not_found', `Error: File not found: ${args.path}.`);
-      throw e;
-    }
+    const target = await readWriteTarget(fullPath);
+    if (context?.writeRevision !== (target?.base.stamp ?? null))
+      return outcomeError('io', 'File changed during approval. Read the current file before retrying.');
+    if (!target) return outcomeError('not_found', 'File not found: ' + args.path);
+    const content = target.base.text;
 
     const symbols = collectSymbols(fullPath, content);
     const matches = symbols.filter(s => s.name === args.symbol);
@@ -171,7 +170,9 @@ export const createSymbolEditTool = (governor: IGovernor) => buildTool({
         const from = content.lastIndexOf('\n', sym.start - 1) + 1;
         let to = content.indexOf('\n', sym.end);
         to = to === -1 ? content.length : to + 1;
-        updated = content.slice(0, from) + content.slice(to);
+        const sharedLine = content.slice(from, sym.start).trim() || content.slice(sym.end, to).trim();
+        updated = sharedLine ? content.slice(0, sym.start) + content.slice(sym.end)
+          : content.slice(0, from) + content.slice(to);
         break;
       }
       case 'insert_before':
@@ -198,9 +199,10 @@ export const createSymbolEditTool = (governor: IGovernor) => buildTool({
     );
     if (!approved) return outcomeRejected(`SymbolEdit to ${args.path} rejected by user. No changes were made.`);
 
+    if (workspaceWriteBlock(fullPath) || !approvalCurrent(fullPath, target)) return outcomeError('io', 'File changed since the preview. Read the current file before retrying.');
     await globalTransactionManager.trackEdit(fullPath, updated);
     await backupFile(fullPath);
-    await fs.writeFile(fullPath, updated, 'utf8');
+    if (workspaceWriteBlock(fullPath) || !await publishApproved(fullPath, target, updated, context?.recordUndo)) return outcomeError('io', 'File changed since the preview. Read the current file before retrying.');
     fileStateCache.invalidate(fullPath);
 
     return outcomeOk(`SymbolEdit applied: ${args.action} ${sym.kind} '${sym.name}' in ${args.path} (was line ${sym.line}):\n` +

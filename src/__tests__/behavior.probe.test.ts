@@ -104,3 +104,10 @@ test('only a matching test entry from the same session can supply inputs after a
   inputs.get(file)!.hash = 'changed';
   expect(restored(session)).toHaveLength(0);
 });
+
+test('false predicate results are observed without describing invalid variants as accepted', () => {
+  const [observed] = run('return Number(data.quantity) > 0');
+  expect(observed.controlResult).toBe(true);
+  expect(observed.returnedFalse).toEqual(expect.arrayContaining(['omit quantity','quantity="0"','quantity="-2.5"']));
+  expect(observed.accepted).toEqual([]);
+});

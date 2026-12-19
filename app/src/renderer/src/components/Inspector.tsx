@@ -431,7 +431,7 @@ export function Inspector({
             )}
           >
             {activeFile !== null ? (
-              <EditorPane
+              <EditorPane key={project}
                 active={activeFile}
                 project={project}
                 onClose={onCloseFile}

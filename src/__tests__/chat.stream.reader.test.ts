@@ -208,3 +208,9 @@ test('a stop during next releases the listener and handles a late rejection', as
   expect(abort).toHaveBeenCalledTimes(1);
   expect(remove).toHaveBeenCalledWith('abort', expect.any(Function));
 });
+
+test('an unnamed tool fragment cannot hide a length cutoff', () => {
+  const events = all(reader(), [chunk({tool_calls:[{index:0,function:{arguments:'{'}}]}, 'length')]);
+  expect(events).toContainEqual({type:'truncated'});
+  expect(events.some(event => event.type === 'tool_call')).toBe(false);
+});

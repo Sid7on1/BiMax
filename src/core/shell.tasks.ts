@@ -81,7 +81,7 @@ export function startShellTask(command: string, opts: {
     if (blocked) throw new Error(blocked);
     scratch = commandScratch(opts.offline);
     const floor = floorArgv(command, scratch?.dir);
-    if (!floor && (opts.onChecks || opts.offline)) trace = traceExecutedChecks(command, true);
+    if (!floor && (opts.onChecks || opts.offline)) trace = traceExecutedChecks(command, true, opts.offline);
     const launch = trace?.script ?? command;
     const argv = opts.offline ? offlineCheckArgv(launch, undefined, opts.workspace?.dir, opts.workspace?.ipc) : floor ?? sandboxArgv(launch, cwd, undefined, scratch?.dir);
     const bin = opts.offline ? '/usr/bin/sandbox-exec' : argv ? sandboxBin() : '/bin/bash';
@@ -162,14 +162,15 @@ export function startShellTask(command: string, opts: {
 
   // Optional wall-clock bound — a background task is not licence for a zombie.
   let timer: ReturnType<typeof setTimeout> | undefined;
-  if (opts.timeoutMs && opts.timeoutMs > 0) {
+  const timeoutMs = Math.min(opts.timeoutMs || Infinity, trace?.deadlineMs ?? Infinity);
+  if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
     timer = setTimeout(() => {
       const t = registry.get(task.id);
       if (t && (t.state === 'running' || t.state === 'streaming' || t.state === 'paused')) {
-        registry.appendOutput(task.id, `\n[bimax] timeout after ${Math.round(opts.timeoutMs! / 1000)}s — sending SIGTERM`);
+        registry.appendOutput(task.id, `\n[bimax] timeout after ${Math.round(timeoutMs / 1000)}s — sending SIGTERM`);
         registry.cancel(task.id);
       }
-    }, opts.timeoutMs);
+    }, timeoutMs);
     timer.unref?.();
   }
 

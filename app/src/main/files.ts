@@ -143,7 +143,7 @@ export async function searchFiles(
   limit = 200,
 ): Promise<FileSearchResult> {
   const needle = String(query ?? '').trim().toLowerCase();
-  if (!needle) return { hits: [], truncated: false };
+  if (!needle || !root) return { hits: [], truncated: false };
   // Guard the walk itself, not just the result: a deep tree costs the same to walk whether or not
   // anything matches.
   const NODE_BUDGET = 20_000;
@@ -153,14 +153,17 @@ export async function searchFiles(
   const hits: FileSearchHit[] = [];
   let visited = 0;
   let truncated = false;
+  let skipped = false;
 
   const walk = async (rel: string, depth: number): Promise<void> => {
     if (Date.now() > deadline) { truncated = true; return; }
-    if (truncated || depth > MAX_DEPTH || hits.length >= limit) return;
+    if (truncated || hits.length >= limit) return;
+    if (depth > MAX_DEPTH) { skipped = true; return; }
     let entries: FileEntry[];
     try {
       entries = await listDir(root, rel);
     } catch {
+      skipped = true;
       return;
     }
     for (const entry of entries) {
@@ -177,12 +180,12 @@ export async function searchFiles(
   };
 
   // One descriptor for the entire search, so every directory shares the same project authority.
-  await withProjectFiles(root, async files => { root = files; await walk('', 0); }).catch(() => {});
+  await withProjectFiles(root, async files => { root = files; await walk('', 0); }).catch(() => { skipped = true; });
   // Files before directories, then shortest path first: a filter is usually looking for a file,
   // and a shallower match is more often the one meant.
   hits.sort((a, b) =>
     Number(a.dir) - Number(b.dir)
     || a.rel.split('/').length - b.rel.split('/').length
     || a.rel.localeCompare(b.rel));
-  return { hits, truncated };
+  return { hits, truncated: truncated || skipped };
 }

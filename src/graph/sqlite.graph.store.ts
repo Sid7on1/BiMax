@@ -33,6 +33,16 @@ export class SqliteGraphStore extends GraphStore implements IGraphStore {
   private db: any | null = null;
   private available = false;
   private dbPath: string;
+  // data_version changes on commits from other connections only.
+  private loadedVersion = 0;
+
+  private version(): number {
+    return Number(this.db?.prepare('PRAGMA data_version').get()?.data_version);
+  }
+
+  externallyChanged(): boolean {
+    return this.available && this.loadedVersion !== this.version();
+  }
 
   constructor(dbPath: string) {
     super(':memory:'); // the JSON path is never used; SQLite owns persistence
@@ -68,6 +78,7 @@ export class SqliteGraphStore extends GraphStore implements IGraphStore {
         this.db.exec('ROLLBACK');
         throw error;
       }
+      this.loadedVersion = this.version();
       this.available = true;
     } catch (e: any) {
       Logger.warn(`[SqliteGraphStore] no compatible SQLite backend (${e?.message}); persistence disabled.`);
@@ -81,6 +92,7 @@ export class SqliteGraphStore extends GraphStore implements IGraphStore {
   public async loadFromDisk(): Promise<void> {
     if (!this.available || !this.db) return;
     try {
+      const version = this.version();
       const nodeRows = this.db.prepare('SELECT json FROM nodes').all();
       if (nodeRows.length === 0 && this.importLegacyJson()) return; // migration already populated + saved
       const nodes = new Map<string, GraphNode>();
@@ -89,6 +101,8 @@ export class SqliteGraphStore extends GraphStore implements IGraphStore {
         nodes.set(n.id, n);
       }
       const edges = this.db.prepare('SELECT json FROM edges').all().map((r: any) => JSON.parse(String(r.json)) as GraphEdge);
+      if (version !== this.version()) throw new Error('Graph changed during load. Retry the refresh.');
+      this.loadedVersion = version;
       this.setGraph({ nodes, edges });
       Logger.info(`[SqliteGraphStore] Graph loaded from ${this.dbPath}. Nodes: ${nodes.size}, Edges: ${edges.length}`);
     } catch (e: any) {
@@ -102,6 +116,7 @@ export class SqliteGraphStore extends GraphStore implements IGraphStore {
       const g = this.getGraph();
       this.db.exec('BEGIN IMMEDIATE');
       try {
+        if (this.externallyChanged()) throw new Error('Graph changed in another session. Reload before saving.');
         this.db.exec('DELETE FROM nodes');
         this.db.exec('DELETE FROM edges');
         const insN = this.db.prepare('INSERT OR REPLACE INTO nodes (id, json) VALUES (?, ?)');
@@ -174,13 +189,18 @@ export class SqliteGraphStore extends GraphStore implements IGraphStore {
       const ins = this.db.prepare('INSERT OR REPLACE INTO file_hashes (path, hash, mtime, size, ctime) VALUES (?, ?, ?, ?, ?)');
       this.db.exec('BEGIN IMMEDIATE');
       try {
+        if (this.externallyChanged()) throw new Error('Stale graph baseline');
         if (!onlyPaths) this.db.exec('DELETE FROM file_hashes');
         for (const rel of deleted) this.db.prepare('DELETE FROM file_hashes WHERE path = ?').run(rel);
         for (const rel of paths) {
           const st = this.hashFile(path.isAbsolute(rel) ? rel : path.join(projectRoot, rel));
           if (expected) {
             const parsed = expected.get(rel);
-            if (!st || !parsed || st.hash !== parsed.hash || st.mtimeMs !== parsed.mtimeMs || st.ctimeMs !== parsed.ctimeMs || st.size !== parsed.size) continue;
+            if (!st || !parsed || st.hash !== parsed.hash || st.mtimeMs !== parsed.mtimeMs || st.ctimeMs !== parsed.ctimeMs || st.size !== parsed.size) {
+              // Keep a dirty sentinel even for a deleted or previously unknown file.
+              ins.run(rel, '', -1, -1, null);
+              continue;
+            }
           }
           if (st) { ins.run(rel, st.hash, st.mtimeMs, st.size, st.ctimeMs); recorded++; }
         }
@@ -251,8 +271,8 @@ export class SqliteGraphStore extends GraphStore implements IGraphStore {
  * The factory every boot path uses: SQLite store when node:sqlite or bun:sqlite exists, legacy
  * JSON store otherwise. Same directory family, same IGraphStore, zero caller changes.
  */
-export function createGraphStore(projectRoot: string): GraphStore {
-  const dir = path.join(stateDir('.breakglass', projectRoot), 'graph');
+export function createGraphStore(projectRoot: string, state = stateDir('.breakglass', projectRoot)): GraphStore {
+  const dir = path.join(state, 'graph');
   const sq = new SqliteGraphStore(path.join(dir, 'graph.db'));
   if (sq.isAvailable()) return sq;
   return new GraphStore(path.join(dir, 'playground.json'));

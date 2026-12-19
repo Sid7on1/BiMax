@@ -1,6 +1,6 @@
 import { privateArguments, PRIVATE_REFUSAL } from '../security/outbound.arguments';
 import { leaseToolWrite } from './write.lease';
-import { IGovernor, OFFLINE_CHECK } from '../core/interfaces';
+import { IGovernor, DEFER_UNDO, OFFLINE_CHECK } from '../core/interfaces';
 import { Logger } from '../utils/logger';
 import { engineEvents } from '../engine/events';
 import { runPreHooks, runPostHooks } from './hooks';
@@ -15,6 +15,7 @@ import { noEffects } from '../evidence/schema';
 import { normalizePatchArguments } from './edit.arguments';
 
 export interface ToolDef<TArgs = any> {
+  writeRevision?: (file: string) => string | null;
   scopeOnly?: boolean;
   name: string;
   description: string;
@@ -157,6 +158,12 @@ export function buildTool(def: ToolDef, governor: IGovernor): BuiltTool {
           : { ...args, tool: def.name, ...(process.env.BIMAX_THREAD_ROOT && { context: { cwd: context?.cwd || process.cwd() } }),
               targetPath: typeof args.path === 'string' ? resolvePath(args.path, context?.cwd || process.cwd()) : args.path, isDestructive: isDestructive && !readingNotebook };
 
+        if (def.writeRevision && 'targetPath' in payload && typeof payload.targetPath === 'string') {
+          const revision = def.writeRevision(payload.targetPath);
+          context = { ...context, writeRevision: revision };
+          Object.assign(payload, { [DEFER_UNDO]: (record: (text: string) => Promise<unknown>) => { context.recordUndo = record; } });
+        }
+
         // WS5 step 3: time each guard phase so a slow guard is visible before it's blamed (see /perf).
         if (!def.approvalHandledInternally) {
           const tApprove = Date.now();
@@ -238,7 +245,7 @@ export function buildTool(def: ToolDef, governor: IGovernor): BuiltTool {
           // PostToolUse hooks (A2): react to the result and optionally append to it (e.g. the
           // B2 verify loop feeds typecheck errors back so the model self-corrects). Non-fatal.
           const tPost = Date.now();
-          const appended = await runPostHooks(def.name, args, result, context);
+          const appended = await runPostHooks(def.name, args, result, context, isTypedOutcome(raw) ? raw.status : undefined);
           if (appended) context?.workflowEvidence?.incomplete('Post-hook output has no input evidence');
           recordGuard('hooks:post', Date.now() - tPost);
           // The receipt half of tier S28-0. What a Terminal tool can honestly report is what it

@@ -1,4 +1,3 @@
-import { stateDir } from '../utils/state.dir';
 import * as fs from 'fs';
 import * as path from 'path';
 import { IGraphStore } from './models';
@@ -43,7 +42,7 @@ export function resetCrossRepoCache(): void { _secondaryCache.clear(); _warming.
  *  read-only reference repo (the store constructor would otherwise mkdir+create the db file). */
 function indexExists(root: string): boolean {
   try {
-    const dir = path.join(stateDir('.breakglass', root), 'graph');
+    const dir = path.join(root, '.breakglass', 'graph');
     return fs.existsSync(path.join(dir, 'graph.db')) || fs.existsSync(path.join(dir, 'playground.json'));
   } catch { return false; }
 }
@@ -54,7 +53,7 @@ async function loadSecondary(root: string): Promise<IGraphStore | null> {
   let store: IGraphStore | null = null;
   try {
     if (indexExists(root)) {
-      const s = createGraphStore(root);
+      const s = createGraphStore(root, path.join(root, '.breakglass'));
       await s.loadFromDisk();
       if (s.getGraph().nodes.size > 0) store = s;
     }

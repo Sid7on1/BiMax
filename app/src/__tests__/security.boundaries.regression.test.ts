@@ -46,6 +46,19 @@ describe('F02 descriptor-bound project files', () => {
     await files.close();
     await fs.rm(dir, { recursive: true, force: true });
   });
+  test('a stale same-size save preserves newer bytes and refuses to recreate a removed file', async () => {
+    const file = path.join(root, 'notes');
+    await files.writeFileContent('notes', 'old');
+    await fs.writeFile(file, 'new');
+    await expect(files.writeFileContent('notes', 'proposal', 'old')).rejects.toThrow();
+    expect(await fs.readFile(file, 'utf8')).toBe('new');
+    await files.writeFileContent('notes', 'Δ', 'new');
+    expect(await fs.readFile(file, 'utf8')).toBe('Δ');
+    await fs.unlink(file);
+    await expect(files.writeFileContent('notes', 'proposal', 'Δ')).rejects.toThrow();
+    expect(await fs.readdir(root)).toEqual([]);
+  });
+
   test('reads/writes/list remain usable; linked outside reads/writes/list are refused without changing bystanders', async () => {
     await writeFileContent(files, 'inside', 'α👋');
     expect(await readFilePreview(files, 'inside')).toMatchObject({ content: 'α👋', binary: false, truncated: false });

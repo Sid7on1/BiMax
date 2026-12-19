@@ -119,3 +119,30 @@ test('a journal naming a path outside the thread folder is refused before anythi
   journal({ type: 'change', id: 'e', at: 1, title: 'Rename', tool: 'BashTool', ops: [{ op: 'move', from: '/etc/hosts', to: path.join(root, 'hosts') }] });
   await expect(undoLast(state, root, fakeBin())).rejects.toThrow('outside');
 });
+
+test('undo selects just the current thread and protects child work across threads', async () => {
+  const parent = path.join(root, 'folder');
+  fs.mkdirSync(parent);
+  const child = path.join(parent, 'child');
+  fs.writeFileSync(child, 'belongs to B');
+  const entry = (threadId: string, target: string) => ({
+    type: 'change', id: threadId, threadId, title: threadId, at: 1, tool: 'create', ops: [{ op: 'create', path: target }],
+  });
+  journal(entry('A', parent), entry('B', child));
+  expect(lastUndoable(state, 'A')?.id).toBe('A');
+  expect(lastUndoable(state, 'C')).toBeNull();
+  const bin = fakeBin();
+  await expect(undoLast(state, root, bin, 'A', 'B')).rejects.toThrow();
+  await expect(undoLast(state, root, bin, 'A', 'A')).rejects.toThrow(/later change/);
+  expect(bin.trashed).toEqual([]);
+  expect(fs.readFileSync(child, 'utf8')).toBe('belongs to B');
+});
+
+test('undo refuses a creation with newer unjournaled bytes', async () => {
+  const target = path.join(root, 'new-file');
+  fs.writeFileSync(target, 'newer');
+  journal({ type: 'change', id: 'saved', threadId: 'A', title: 'file', at: 1, tool: 'WriteFileTool',
+    writtenHash: '0'.repeat(64), ops: [{ op: 'create', path: target }] });
+  await expect(undoLast(state, root, fakeBin(), 'A', 'saved')).rejects.toThrow(/changed/);
+  expect(fs.readFileSync(target, 'utf8')).toBe('newer');
+});

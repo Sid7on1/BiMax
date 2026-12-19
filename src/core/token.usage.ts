@@ -82,7 +82,7 @@ export function readTokenUsage(usage: any, inputOnly = false): TokenCounts | und
   const output: unknown = inputOnly ? 0 : usage?.completion_tokens ?? usage?.output_tokens;
   const valid = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
   if (!valid(input) || !valid(output)) return undefined;
-  const cached = usage?.prompt_tokens_details?.cached_tokens ?? usage?.cache_read_input_tokens;
+  const cached = usage?.prompt_tokens_details?.cached_tokens ?? usage?.cache_read_input_tokens ?? usage?.prompt_cache_hit_tokens;
   const reasoning = usage?.completion_tokens_details?.reasoning_tokens;
   return { input, output, ...(valid(cached) ? { cached } : {}), ...(valid(reasoning) ? { reasoning } : {}) };
 }
@@ -94,7 +94,8 @@ type RetrievalResponse = { ok: boolean; status: number; payload: unknown };
 
 export async function meterRetrieval(activity: 'embeddings' | 'rerank', provider: string, model: string, body: string,
   request: () => Promise<RetrievalResponse>): Promise<RetrievalResponse> {
-  const receipt = reserveTokens(provider, model, activity, Buffer.byteLength(body, 'utf8') + 64, 0);
+  const receipt = reserveTokens(provider, model, activity, Buffer.byteLength(body, 'utf8') + 64, 0, randomUUID());
+  receipt?.dispatch();
   try {
     const response = await request();
     if (!response.ok && rejectedBeforeInference(response.status)) receipt?.cancel();

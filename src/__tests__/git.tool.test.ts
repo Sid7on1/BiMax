@@ -38,6 +38,18 @@ describe('GitTool (B1)', () => {
     expect(lastLog(dir)).toContain('feat: add a.txt');
   });
 
+  it('scoped commits leave the previous index entry staged and unchanged', async () => {
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+    fs.writeFileSync(path.join(dir, 'mine'), 'staged bytes');
+    git('add', 'mine');
+    fs.writeFileSync(path.join(dir, 'mine'), 'unstaged bytes');
+    fs.writeFileSync(path.join(dir, 'wanted'), 'only me');
+    await createGitTool(governor).execute({ action: 'commit', paths: 'wanted', message: 'one' }, { cwd: dir });
+    expect(git('ls-tree', '--name-only', 'HEAD')).toBe('wanted');
+    expect(git('show', ':mine')).toBe('staged bytes');
+    expect(fs.readFileSync(path.join(dir, 'mine'), 'utf8')).toBe('unstaged bytes');
+  });
+
   it('rejects commit without a message', async () => {
     const tool = createGitTool(governor);
     const res = await tool.execute({ action: 'commit', message: '  ' }, { cwd: dir });
@@ -74,19 +86,29 @@ describe('GitTool (B1)', () => {
 describe('gitAutoCommitHook (B1)', () => {
   let dir: string;
   beforeEach(() => { dir = initRepo(); });
+  it('uses the typed outcome even when a diff contains misleading status words', async () => {
+    setGitAutoCommitEnabled(true);
+    fs.writeFileSync(path.join(dir, 'f.txt'), 'Error handling');
+    const original = lastLog(dir);
+    await gitAutoCommitHook('EditFileTool', { path: 'f.txt' }, 'No match', { cwd: dir }, 'error');
+    expect(lastLog(dir)).toBe(original);
+    await gitAutoCommitHook('EditFileTool', { path: 'f.txt' }, 'Added Error handling', { cwd: dir }, 'ok');
+    expect(lastLog(dir)).not.toBe(original);
+  });
+
   afterEach(() => { setGitAutoCommitEnabled(false); fs.rmSync(dir, { recursive: true, force: true }); });
 
   it('commits after an edit when enabled', async () => {
     fs.writeFileSync(path.join(dir, 'f.txt'), 'x\n');
     setGitAutoCommitEnabled(true);
-    await gitAutoCommitHook('EditFileTool', { path: 'f.txt' }, 'Edited f.txt (1 replacement)', { cwd: dir });
+    await gitAutoCommitHook('EditFileTool', { path: 'f.txt' }, 'Edited f.txt (1 replacement)', { cwd: dir }, 'ok');
     expect(lastLog(dir)).toContain('bimax auto: EditFileTool');
   });
 
   it('does nothing when disabled', async () => {
     fs.writeFileSync(path.join(dir, 'f.txt'), 'x\n');
     setGitAutoCommitEnabled(false);
-    await gitAutoCommitHook('EditFileTool', { path: 'f.txt' }, 'Edited f.txt', { cwd: dir });
+    await gitAutoCommitHook('EditFileTool', { path: 'f.txt' }, 'Edited f.txt', { cwd: dir }, 'ok');
     expect(lastLog(dir)).not.toContain('bimax auto');
   });
 
@@ -95,7 +117,7 @@ describe('gitAutoCommitHook (B1)', () => {
     fs.writeFileSync(path.join(dir, 'f.txt'), 'x\n');
     fs.writeFileSync(path.join(dir, 'mine.txt'), 'my own work in progress\n');
     setGitAutoCommitEnabled(true);
-    await gitAutoCommitHook('EditFileTool', { path: 'f.txt' }, 'Edited f.txt (1 replacement)', { cwd: dir });
+    await gitAutoCommitHook('EditFileTool', { path: 'f.txt' }, 'Edited f.txt (1 replacement)', { cwd: dir }, 'ok');
     expect(lastLog(dir)).toContain('bimax auto: EditFileTool f.txt');
     const committed = execSync('git show --name-only --format= HEAD', { cwd: dir }).toString().split('\n').filter(Boolean);
     expect(committed).toEqual(['f.txt']);
@@ -108,7 +130,7 @@ describe('gitAutoCommitHook (B1)', () => {
     execSync('git add staged.txt', { cwd: dir });
     fs.writeFileSync(path.join(dir, 'f.txt'), 'x\n');
     setGitAutoCommitEnabled(true);
-    await gitAutoCommitHook('EditFileTool', { path: 'f.txt' }, 'Edited f.txt', { cwd: dir });
+    await gitAutoCommitHook('EditFileTool', { path: 'f.txt' }, 'Edited f.txt', { cwd: dir }, 'ok');
     const committed = execSync('git show --name-only --format= HEAD', { cwd: dir }).toString().split('\n').filter(Boolean);
     expect(committed).toEqual(['f.txt']);
     expect(execSync('git status --porcelain', { cwd: dir }).toString()).toContain('A  staged.txt');
@@ -118,7 +140,7 @@ describe('gitAutoCommitHook (B1)', () => {
     fs.writeFileSync(path.join(dir, 'a.txt'), 'a\n');
     fs.writeFileSync(path.join(dir, 'b.txt'), 'b\n');
     setGitAutoCommitEnabled(true);
-    await gitAutoCommitHook('MultiEditTool', { edits: [{ path: 'a.txt' }, { path: 'b.txt' }, { path: 'a.txt' }] }, 'Applied 3 edits', { cwd: dir });
+    await gitAutoCommitHook('MultiEditTool', { edits: [{ path: 'a.txt' }, { path: 'b.txt' }, { path: 'a.txt' }] }, 'Applied 3 edits', { cwd: dir }, 'ok');
     const committed = execSync('git show --name-only --format= HEAD', { cwd: dir }).toString().split('\n').filter(Boolean).sort();
     expect(committed).toEqual(['a.txt', 'b.txt']);
   });
@@ -126,7 +148,7 @@ describe('gitAutoCommitHook (B1)', () => {
   it('skips when the edit result indicates failure', async () => {
     fs.writeFileSync(path.join(dir, 'f.txt'), 'x\n');
     setGitAutoCommitEnabled(true);
-    await gitAutoCommitHook('EditFileTool', { path: 'f.txt' }, 'Edit to f.txt rejected by user. No changes were made.', { cwd: dir });
+    await gitAutoCommitHook('EditFileTool', { path: 'f.txt' }, 'Edit to f.txt rejected by user. No changes were made.', { cwd: dir }, 'rejected');
     expect(lastLog(dir)).not.toContain('bimax auto');
   });
 });

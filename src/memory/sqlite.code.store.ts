@@ -179,7 +179,15 @@ export class SqliteCodeVectorStore {
 
   available(): boolean { return this.db !== null; }
 
+  private tagsVersion = -1;
+
+  private refreshTags(): void {
+    if (this.db && this.tagsVersion !== Number(this.db.prepare('PRAGMA data_version').get()?.data_version)) this.loadTagMap();
+  }
+
   private loadTagMap(): void {
+    this.completeSpace = undefined;
+    this.tagsVersion = Number(this.db?.prepare('PRAGMA data_version').get()?.data_version);
     this.rowIndex = undefined;
     this.tagsById.clear();
     if (!this.db) return;
@@ -193,6 +201,7 @@ export class SqliteCodeVectorStore {
   }
 
   stats() {
+    this.refreshTags();
     const docs = this.tagsById.size;
     let embedded = 0;
     let indexBytes = 0;
@@ -209,7 +218,7 @@ export class SqliteCodeVectorStore {
       documents: docs,
       chunks: docs,
       embedded,
-      pending: docs - embedded,
+      pending: Math.max(0, docs - embedded),
       maxVectors: this.maxVectors,
       indexBytes,
       denseConfigured: Boolean(this.embeddings),
@@ -269,8 +278,9 @@ export class SqliteCodeVectorStore {
     if (!this.db) return false;
     if (!inputs.length) return true;
 
-    const newDocuments = inputs.reduce((n, input) => n + (this.tagsById.has(input.id) ? 0 : 1), 0);
-    if (this.tagsById.size + newDocuments > this.maxVectors) {
+    this.refreshTags();
+    const exceedsLimit = () => this.tagsById.size + new Set(inputs.filter(i => !this.tagsById.has(i.id)).map(i => i.id)).size > this.maxVectors;
+    if (exceedsLimit()) {
       Logger.warn(`[SqliteCodeVectorStore] ${this.maxVectors}-chunk ceiling would be exceeded; storing nothing new.`);
       return false;
     }
@@ -289,8 +299,14 @@ export class SqliteCodeVectorStore {
     }
 
     const space = this.embeddings?.id;
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     try {
+      // Embedding yielded control. Recheck both limits under the writer lock.
+      this.refreshTags();
+      if (exceedsLimit() || this.stats().indexBytes + estimatedBytes > this.maxIndexBytes) {
+        this.db.exec('ROLLBACK');
+        return false;
+      }
       // UNINDEXED ids on FTS5 make a speculative DELETE a table scan.
       // Check the primary key first, including earlier inserts in this batch.
       const exists = this.db.prepare('SELECT 1 FROM docs WHERE id = ?');
@@ -337,6 +353,7 @@ export class SqliteCodeVectorStore {
 
   async deleteWhere(predicate: (doc: { id: string; tags: string[] }) => boolean): Promise<number> {
     if (!this.db) return 0;
+    this.refreshTags();
     const victims: string[] = [];
     for (const [id, tags] of this.tagsById) {
       if (predicate({ id, tags })) victims.push(id);
@@ -377,6 +394,7 @@ export class SqliteCodeVectorStore {
   ): Promise<VectorDocument[]> {
     void _minScore; // retained for VectorStore API compatibility; FTS/dense each own confidence.
     if (!this.db || !query.trim()) return [];
+    this.refreshTags();
     const mode = options.mode ?? 'hybrid';
 
     const tagSet = options.tags?.length ? new Set(options.tags) : null;
@@ -397,6 +415,7 @@ export class SqliteCodeVectorStore {
       ? (await this.embeddings.embed([query], 'query').catch(() => null))?.[0] ?? null
       : null;
 
+    this.refreshTags();
     if (queryVector && this.recovery && this.completeSpace !== this.embeddings?.id) {
       await this.recovery.run(batch => this.backfillPending(batch, allowed));
     }

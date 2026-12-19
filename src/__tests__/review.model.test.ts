@@ -270,3 +270,34 @@ describe('ReviewManager fact folding', () => {
     expect(snapshot.checkpoints.at(-1)).toMatchObject({ label: 'verified task', ok: false });
   });
 });
+
+test('unsaved facts survive switching while in-flight edits stay with their original session', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bimax-review-rotate-'));
+  const location = jest.spyOn(session, 'sessionDir').mockReturnValue(dir);
+  let id = 'one';
+  const current = jest.spyOn(recorder, 'getSessionRecorder')
+    .mockReturnValue({ currentId: () => id } as NonNullable<ReturnType<typeof recorder.getSessionRecorder>>);
+  const manager = new ReviewManager();
+  const failure = jest.spyOn(require('fs'), 'renameSync').mockImplementationOnce(() => { throw new Error('ENOSPC'); });
+  try {
+    manager.syncSession();
+    manager.onChange({tool: 'EditFileTool', file: 'one.ts'});
+    manager.onToolCall({id:'edit', toolName:'EditFileTool', status:'running'} as any);
+    expect(manager.snapshot().state).toBe('applying');
+    id = 'two';
+    manager.syncSession();
+    expect(manager.snapshot().state).not.toBe('applying');
+    expect(manager.snapshot().changes).toHaveLength(0);
+    id = 'one';
+    manager.syncSession();
+    expect(manager.snapshot().changes.map(row => row.file)).toEqual(['one.ts']);
+    manager.saveNow();
+    expect(manager.snapshot().persistence).toBeUndefined();
+  } finally {
+    failure.mockRestore();
+    manager.shutdown();
+    location.mockRestore();
+    current.mockRestore();
+    fs.rmSync(dir, {recursive:true,force:true});
+  }
+});

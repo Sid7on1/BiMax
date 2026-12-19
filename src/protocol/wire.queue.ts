@@ -51,8 +51,13 @@ export type MessageClass = 'critical' | 'bulk';
  */
 export function outboundClass(msg: Outbound): MessageClass {
   switch (msg.t) {
-    case 'event':
+    case 'event': {
+      // Streaming deltas are disposable. The settled answer and restore
+      // acknowledgement must survive a pause in display traffic.
+      if (msg.name === 'session_restore' || msg.name === 'session_restore_failed') return 'critical';
+      if (msg.name === 'message' && ['response', 'interrupted'].includes((msg.args[0] as any)?.segment)) return 'critical';
       return msg.name === 'message' && (msg.args?.[0] as any)?.payload?.capabilityStatus ? 'critical' : 'bulk';
+    }
     default:
       return 'critical';
   }
@@ -286,6 +291,11 @@ export class WireQueue {
 
   /** True once the sink threw. No drain is coming; the queue only reports from here. */
   isSinkFailed(): boolean { return this.sinkFailed; }
+
+  /** Fit a restore in the actual remaining space, retaining room for later control messages. */
+  restoreBudget(): number {
+    return Math.floor((this.maxQueuedBytes - this.queuedBytes) * 0.75);
+  }
 
   snapshot(): WireQueueStats { return { ...this.stats }; }
 

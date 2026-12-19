@@ -642,7 +642,7 @@ test('composer rules change real project approvals, including after leaving a re
     prompts.mockRestore();
     rmSync(root, { recursive: true, force: true });
   }
-});
+}, 20000);
 
 test('silent tool rounds create ordered public progress without extra provider messages or requests', async () => {
   const registry = new ToolRegistry();

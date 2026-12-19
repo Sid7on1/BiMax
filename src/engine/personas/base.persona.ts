@@ -601,7 +601,6 @@ export abstract class AgentPersona {
       skipRepoMap: focusedRepair || compactRepair,
       maxIterations,
       contextMode,
-      contextDepth: cfg.contextDepth,
       useLite: options?.useLite,
       signal: options?.signal,
       sessionId: options?.sessionId,
@@ -710,12 +709,8 @@ export abstract class AgentPersona {
       : this.messages.filter(m => isHumanRequest(m) ||
           (m.role === 'assistant' && !m.tool_calls?.length)).slice(-count);
     let out = '';
-    // A RECOVERABLE error still ends this stream — chat() yields it and returns. Ignoring it used to
-    // leave `out` empty and return normally, so the caller saw "the model had nothing to say" and
-    // showed the user nothing at all. (Live case: an unserved quick model answers 410-no-body, which
-    // classifies as transient, so every "hi" died silently.) Remember it and throw if nothing
-    // streamed, so the caller falls back to the full harness instead of reporting a blank turn.
-    let softError: string | undefined;
+    // An error is terminal for this iterator. Keep streamed text in the UI,
+    // but do not promote a partial response into completed assistant history.
     try {
       const system = options?.actionStatus ? AgentPersona.ACTION_STATUS_SYSTEM
         : options?.inlineCode ? AgentPersona.INLINE_CODE_SYSTEM : AgentPersona.CONVERSATION_SYSTEM;
@@ -726,11 +721,11 @@ export abstract class AgentPersona {
         // No tools: the model can only answer, never act — that IS the lane's contract.
       }), options?.signal)) {
         if (ev.type === 'token' && ev.text) { out += ev.text; if (onToken) onToken(ev.text); }
-        else if (ev.type === 'error' && (!ev.recoverable || ev.stallPhase)) throw new Error(ev.message);
-        else if (ev.type === 'error') softError = ev.message;
+        else if (ev.type === 'error') throw new Error(ev.message);
+        else if (ev.type === 'truncated') throw new Error('The provider cut the reply short.');
         // 'thinking' is dropped (privacy); tool events can't occur (no tools sent).
       }
-      if (!out.trim() && softError) throw new Error(softError);
+      if (!out.trim()) throw new Error('The provider returned no reply.');
     } catch (e) {
       // On any failure, remove the dangling user turn we appended so history isn't left half-open,
       // and rethrow so the caller can fall back to the full harness.

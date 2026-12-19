@@ -93,12 +93,27 @@ describe('the ledger cannot be made to under-report', () => {
     expect(l.read('a').total).toBe(0);
   });
 
-  test('a corrupt file restarts the day rather than refusing every task', () => {
+  test('a corrupt file cannot reset a spend limit', () => {
     const file = tmpLedger();
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, 'not json at all');
     const l = new SpendLedger(file);
-    expect(l.charge(1, MACHINE, 'a').ok).toBe(true);
+    expect(() => l.charge(1, MACHINE, 'a')).toThrow(/spend history/);
+    expect(fs.readFileSync(file, 'utf8')).toBe('not json at all');
+  });
+
+  test('an IO error during preflight leaves existing charges intact', () => {
+    const file = tmpLedger();
+    const l = new SpendLedger(file);
+    l.charge(4, MACHINE);
+    const original = fs.readFileSync(file, 'utf8');
+    const read = jest.spyOn(require('fs'), 'readFileSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('disk unavailable'), {code:'EIO'});
+    });
+    try { expect(() => l.wouldAllow(2, MACHINE)).toThrow(/spend history/); }
+    finally { read.mockRestore(); }
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+    expect(l.wouldAllow(2, MACHINE).ok).toBe(false);
   });
 });
 

@@ -152,8 +152,10 @@ export function traceShellChecks(command: string, background = false) {
 
 // Extra producers for already authorized programs only. These names are
 // never used to grant offline execution, strip a cd or satisfy a checkpoint.
-export function traceExecutedChecks(command: string, background = false) {
-  return instrument(command, background, true);
+export function traceExecutedChecks(command: string, background = false, offline = false) {
+  // macOS does not consistently ship timeout. The existing detached
+  // process group timer enforces the shortest deadline for the whole job.
+  return instrument(command, background, true, offline && process.platform === 'darwin');
 }
 
 function checkInvocation(text: string): boolean {
@@ -162,7 +164,7 @@ function checkInvocation(text: string): boolean {
     /^node (?:[\w.-]+\/)*(?:[\w.]+-)*(?:tests?|regressions?|checks?)(?:[-.][\w-]+)*\.[cm]?js$/.test(text);
 }
 
-function instrument(command: string, background: boolean, authorized: boolean) {
+function instrument(command: string, background: boolean, authorized: boolean, parentTimer = false) {
   if (process.platform === 'win32' || (!background && checkpointVerificationCommand(command))) return undefined;
   // A literal diagnostic can mask the producer's status. Trace the producer
   // on fd 3, never trust the printed value. Keep this outside permission parsing.
@@ -174,6 +176,7 @@ function instrument(command: string, background: boolean, authorized: boolean) {
   }
   if (!parsed || parsed.parts.length > 127) return undefined;
   const { parts, grouped, ranges } = parsed;
+  let deadlineMs: number | undefined;
   const checks: string[] = [];
   for (let i = 0; i < parts.length; i += 2) {
     const part = parts[i];
@@ -182,7 +185,13 @@ function instrument(command: string, background: boolean, authorized: boolean) {
     if (part.endsWith('>')) return undefined;
     if ((isShellCheck(invocation) || (authorized && checkInvocation(invocation))) && !invocation.startsWith('cd ') && parts[i - 1] !== '|') {
       const index = checks.push(invocation) - 1;
-      parts[i] = "( " + part + " 3>&-; rc=$?; printf '" + index + ":%s\\n' \"$rc\" >&3; exit \"$rc\" )";
+      const timed = parentTimer && deadline.exec(part);
+      if (timed) {
+        const duration = timed[0].trim().split(/ +/)[1];
+        const unit = duration.endsWith('h') ? 3600 : duration.endsWith('m') ? 60 : 1;
+        deadlineMs = Math.min(deadlineMs ?? 2_147_483_647, parseInt(duration, 10) * unit * 1000);
+      }
+      parts[i] = "( " + (timed ? directProducer(part) : part) + " 3>&-; rc=$?; printf '" + index + ":%s\\n' \"$rc\" >&3; exit \"$rc\" )";
     } else if (/^(?:echo|printf|grep|rg|head|tail|wc|cat|ls|true|false)(?: |$)/.test(part) ||
         /^(?:node|npm|yarn|pnpm|bun) +(?:--version|-v)$/.test(part) ||
         // A trailing diagnostic script still requires approval. Its exit
@@ -198,9 +207,13 @@ function instrument(command: string, background: boolean, authorized: boolean) {
   }
   const receipts: ShellCheck[] = [];
   let data = '';
+  const script = grouped ? '( ' + parts.join(' ') + ' )' : parts.join(' ');
+  // PIPESTATUS is a Bash array. Dash aborts on the expansion, even
+  // after an otherwise successful pipeline. Preserve the independent fd 3 result.
   return {
     commands: checks,
-    script: grouped ? '( ' + parts.join(' ') + ' )' : parts.join(' '),
+    deadlineMs,
+    script: diagnostic ? "/bin/bash --noprofile --norc -c '" + script.replaceAll("'", "'\\''") + "'" : script,
     receipts,
     attach(child: import('node:child_process').ChildProcess) {
       child.stdio[3]?.on('data', chunk => { if (data.length < 4096) data += String(chunk); });

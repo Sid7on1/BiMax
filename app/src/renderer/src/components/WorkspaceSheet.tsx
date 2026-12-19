@@ -161,14 +161,14 @@ export function WorkspaceSheet({
               )}
               {mind.ledger && (
                 <section className="mt-4">
-                  <h3 className="mb-1.5 text-[10px] font-medium tracking-[0.08em] text-faint uppercase">Verified knowledge</h3>
+                  <h3 className="mb-1.5 text-[10px] font-medium tracking-[0.08em] text-faint uppercase">Evidence coverage</h3>
                   <div className="grid grid-cols-4 gap-2">
-                    <Stat label="Verified" value={String(mind.ledger.resolved)} />
+                    <Stat label="Resolved" value={String(mind.ledger.resolved)} />
                     <Stat label="Open" value={String(mind.ledger.open)} tint={mind.ledger.open > 0 ? 'amber' : undefined} />
                     <Stat label="Expired" value={String(mind.ledger.expired)} tint={mind.ledger.expired > 0 ? 'rust' : undefined} />
                     <Stat
                       label="Coverage"
-                      value={`${Math.round(mind.ledger.coveragePct <= 1 ? mind.ledger.coveragePct * 100 : mind.ledger.coveragePct)}%`}
+                      value={`${Math.round(mind.ledger.coveragePct)}%`}
                     />
                   </div>
                 </section>

@@ -140,6 +140,9 @@ describe('what recall injects', () => {
     const broken = {
       semanticSearch: async () => { throw new Error('store exploded'); },
     } as unknown as VectorStore;
-    await expect(recallForTurn(broken, 'a perfectly reasonable question about things')).resolves.toBeNull();
+    const query = 'a perfectly reasonable question about things';
+    const asked = new Set([recallKey(query)]);
+    await expect(recallForTurn(broken, query, { onLookupError: () => asked.delete(recallKey(query)) })).resolves.toBeNull();
+    expect(recallQuery('user', query, asked)).toBe(query);
   });
 });

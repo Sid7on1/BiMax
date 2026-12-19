@@ -363,14 +363,14 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       const durable = recorder?.tracksVerification && step && timeoutMs > 0 && (general || checkpointVerificationCommand(command))
         && currentCwd === process.env.BIMAX_THREAD_ROOT;
       if (!durable && !general && !check && !flArgv && !recorder?.staged)
-        trace = traceExecutedChecks(cmd);
+        trace = traceExecutedChecks(cmd, false, offline);
       const launchCommand = trace?.script ?? cmd;
       let sbArgv = offline ? null : flArgv ?? sandboxArgv(launchCommand, checkCwd, loopback, scratch?.dir);
       const sbBin = offline ? '/usr/bin/sandbox-exec' : sbArgv ? sandboxBin() : null;
       // signal: when the user hits esc mid-turn, the agent loop aborts it and Node kills this child
       // process immediately instead of waiting out the command / its timeout.
       const execOpts = {
-        cwd: checkCwd, timeout: timeoutMs, maxBuffer: 10 * 1024 * 1024,
+        cwd: checkCwd, timeout: Math.min(timeoutMs, trace?.deadlineMs ?? Infinity), maxBuffer: 10 * 1024 * 1024,
         signal: context?.signal as AbortSignal | undefined,
         // Floored episodes (even soft-bypassed ones) never expose the parent env to children.
         env: colourlessEnv((floorRoot() || process.env.BIMAX_THREAD_ROOT) ? floorChildEnv() : process.env),
@@ -489,7 +489,7 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
         throw classifiedError(`Command interrupted: ${args.command}`, 'interrupted');
       }
       if (e.killed) {
-        throw classifiedError(`Command timed out after ${timeoutMs}ms: ${args.command}${binNote ? `\n${binNote}` : ''}`, 'timeout');
+        throw classifiedError(`Command timed out after ${Math.min(timeoutMs, trace?.deadlineMs ?? Infinity)}ms: ${args.command}${binNote ? `\n${binNote}` : ''}`, 'timeout');
       }
       // A NON-ZERO exit is normal and useful for many commands — `tsc` with type errors, a failing
       // `npm test`, `grep` with no match. The runner rejects in that case but attaches the captured

@@ -10,8 +10,12 @@ function loadAnalyzer(root = process.cwd()) {
     return exports;
   }
   const logger = { Logger: { info() {}, warn() {}, error() {} } };
+  // The archived baseline predates the lazy compiler. Resolve the real
+  // helper relative to the source tree, not relative to this fixture.
+  const compiler = fs.existsSync(path.join(root, 'src/utils/compiler.ts'))
+    ? { '../utils/compiler': load('src/utils/compiler.ts') } : {};
   const graph = load('src/graph/graph.store.ts', { '../utils': logger });
-  return { ...graph, ...load('src/graph/static.analyzer.ts', { '../utils': logger, './graph.store': graph, './file.graph': load('src/graph/file.graph.ts') }) };
+  return { ...graph, ...load('src/graph/static.analyzer.ts', { ...compiler, '../utils': logger, './graph.store': graph, './file.graph': load('src/graph/file.graph.ts') }) };
 }
 async function gc() { for (let i = 0; i < 4; i++) { await new Promise(resolve => setImmediate(resolve)); global.gc(); } }
 async function main(mode) {

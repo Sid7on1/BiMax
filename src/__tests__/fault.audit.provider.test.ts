@@ -221,3 +221,19 @@ it.each([
   if (estimated) expect(settled).toBeLessThan(reserved);
   else expect(settled).toBe(reserved);
 });
+
+test('the final complete usage frame wins and settles once even with a partial trailer', async () => {
+  const { adapter, create, receipt } = fixture();
+  const chunks = [
+    {choices:[{delta:{content:'ok'}}],usage:{prompt_tokens:1000,completion_tokens:1}},
+    {choices:[{delta:{},finish_reason:'stop'}],usage:{prompt_tokens:1000,completion_tokens:200,prompt_cache_hit_tokens:500}},
+    {choices:[],usage:{prompt_tokens:1000}},
+  ];
+  create.mockImplementationOnce(async () => new Response(
+    chunks.map(chunk => 'data: ' + JSON.stringify(chunk) + '\n\n').join('') + 'data: [DONE]\n\n',
+    {headers:{'Content-Type':'text/event-stream'}}));
+  const events = [];
+  for await (const e of adapter.chat([{role:'user',content:'hello'}], {})) if (e.type === 'usage') events.push(e);
+  expect(events).toEqual([expect.objectContaining({prompt:1000, completion:200, cachedInputTokens:500})]);
+  expect(receipt.finish).toHaveBeenCalledTimes(1);
+});

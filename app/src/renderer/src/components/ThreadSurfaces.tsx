@@ -295,7 +295,7 @@ export function ThreadQuickBar(): React.ReactElement {
   async function undoLastChange(): Promise<void> {
     if (!thread || !undo) return;
     setUndo(null);
-    const result = await window.bimax.threads.undo(thread.id);
+    const result = await window.bimax.threads.undo(thread.id, undo.id);
     setError(result?.ok ? '' : result?.error || 'That change could not be undone.');
     setUndo(await window.bimax.threads.undoInfo(thread.id));
   }

@@ -70,3 +70,21 @@ describe('lite conversation lane (HeadlessSession)', () => {
     expect(s.liteOverheadP95).toBeLessThanOrEqual(250);
   });
 });
+
+test('a partial conversation reply stays interrupted without starting a second tool-enabled turn', async () => {
+  const { engineEvents } = await import('../engine/events');
+  const persona = makePersona();
+  persona.converse = async (_prompt, onToken) => {
+    onToken?.('Partial draft');
+    throw new Error('stream stopped');
+  };
+  const messages: any[] = [];
+  const record = (m: any) => messages.push(m);
+  engineEvents.on('message', record);
+  try { await makeSession(persona).dispatch('hi'); }
+  finally { engineEvents.off('message', record); }
+  expect(persona.calls.execute).toBe(0);
+  expect(messages.filter(m => m.role === 'assistant')).toEqual([
+    expect.objectContaining({segment:'interrupted', content:'Partial draft'}),
+  ]);
+});

@@ -7,7 +7,7 @@ import { FailedVerificationCache } from '../core/failed.verification';
 import { hashFileText } from '../memory/file-state-cache';
 import { engineEvents } from '../engine/events';
 import { requestedVerificationCommands, trackTurnEvidence } from '../protocol/turn.evidence';
-import { offlineProjectCheck, traceShellChecks } from '../tools/shell.checks';
+import { offlineProjectCheck, traceExecutedChecks, traceShellChecks } from '../tools/shell.checks';
 
 describe('bounded CommonJS verification', () => {
   let cwd: string;
@@ -145,4 +145,15 @@ test.each([0, 1])('a background typecheck and lint chain preserves the lint exit
       { command: 'npm run lint', exitCode: lintExit },
     ]);
   } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+
+test('only an authorized offline macOS job substitutes a process deadline for timeout', () => {
+  const command = 'timeout 2m npm test 2>&1 | tail -80';
+  const trace = traceExecutedChecks(command, true, true)!;
+  expect(traceExecutedChecks(command, true)?.script).toContain('timeout 2m');
+  if (process.platform === 'darwin') {
+    expect(trace.deadlineMs).toBe(120000);
+    expect(trace.script).not.toContain('timeout 2m');
+    expect(trace.script).toContain('npm test 2>&1');
+  } else expect(trace.script).toContain('timeout 2m');
 });

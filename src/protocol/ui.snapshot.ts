@@ -51,7 +51,7 @@ export interface UiSnapshotMindDrive {
 
 // The epistemic ledger's verification posture — the correctness half of the mind HUD's "receipts".
 export interface UiSnapshotMindLedger {
-  resolved: number;      // claims a build/test run confirmed
+  resolved: number;      // claims that met evidence, including refutations
   open: number;          // edits whose correctness nothing has checked yet
   expired: number;       // claims that timed out unverified (a verification-coverage gap)
   coveragePct: number;   // resolved / (resolved + expired) — % of claims that ever met evidence

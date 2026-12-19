@@ -445,6 +445,7 @@ export class EngineSupervisor {
       this.handleDeath(gen, null, null, true, err instanceof Error ? err.message : String(err));
       return;
     }
+    if (this.childGen !== gen) return; // spawn can report failure synchronously
     this.child = handle;
     this.spawnedAt = this.deps.now();
     this.startWatchdog();
@@ -541,6 +542,9 @@ export class EngineSupervisor {
 
   private handleDeath(gen: number, code: number | null, signal: string | null, spawnError: boolean, detail?: string): void {
     if (gen !== this.childGen) return;
+    // Node can report error and exit for the same child. Retire this
+    // generation before notices or timers can re-enter the supervisor.
+    this.childGen = -1;
     const now = this.deps.now();
     const lastPhase = this.phase;
     const child = this.child;

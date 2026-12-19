@@ -332,3 +332,20 @@ describe('queued host — a front-end that stops reading', () => {
     h.dispose();
   });
 });
+
+test('large resume and settled text survive the display watermark without losing the session id', () => {
+  const s = sink();
+  const h = hostOver(s);
+  const entries = Array.from({length: 240}, () => ({role:'assistant', content:'x'.repeat(20000)}));
+  h.emitter.emit('session_restore', {id:'thread', entries});
+  h.emitter.emit('session_restore', {id:'long', entries:[...entries, ...entries, {role:'user', content:'latest'}]});
+  const restored = parsed(s.written).filter(m => m?.name === 'session_restore').map(m => m.args[0]);
+  expect(restored[0].entries).toHaveLength(240);
+  expect(restored[1].id).toBe('long');
+  expect(restored[1].entries[0].content).toMatch(/full history/);
+  expect(restored[1].entries.at(-1).content).toBe('latest');
+  expect(h.overflow).toEqual([]);
+  for (const segment of ['response', 'interrupted'])
+    expect(outboundClass({t:'event',name:'message',args:[{role:'assistant',segment}]})).toBe('critical');
+  h.dispose();
+});

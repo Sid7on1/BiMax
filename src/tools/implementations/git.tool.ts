@@ -69,9 +69,10 @@ Does NOT push. Use commit to checkpoint a logical unit of work.`,
         // working-tree changes (the description promises this — keep them in lockstep).
         const commitPaths = args.paths?.trim() ? args.paths.trim().split(/\s+/) : ['-A'];
         await governor.approveTaskExecution('OS_COMMAND', { command: `git add ${commitPaths.join(' ')} && git commit`, isDestructive: true });
-        git(['add', ...commitPaths], cwd);
+        const scoped = !!args.paths?.trim();
+        git(scoped ? ['--literal-pathspecs', 'add', '--', ...commitPaths] : ['add', '-A'], cwd);
         try {
-          const out = git(['commit', '-m', args.message.trim()], cwd);
+          const out = git(scoped ? ['--literal-pathspecs', 'commit', '--only', '-m', args.message.trim(), '--', ...commitPaths] : ['commit', '-m', args.message.trim()], cwd);
           return out.trim() || 'Committed.';
         } catch (e: any) {
           return `Commit failed: ${(e.stdout || e.stderr || e.message).toString().trim()}`;

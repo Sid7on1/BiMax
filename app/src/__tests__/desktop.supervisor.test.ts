@@ -905,3 +905,21 @@ test('Headroom opt-in reaches the worker and explicit disables and low memory wi
     expect(planCapabilities(full, env).env).toMatchObject({ BIMAX_ENABLE_HEADROOM: '0', BIMAX_DISABLE_HEADROOM: '1' });
   }
 });
+
+test('error followed by exit retires one generation and schedules one restart', () => {
+  const h = makeHarness();
+  h.sup.openProject('/proj');
+  const child = h.lastChild();
+  child.cb.onError(new Error('startup failed'));
+  child.ready();
+  child.exit(1);
+  expect(h.phase()).toBe('restarting');
+  h.clock.advance(2000);
+  expect(h.children).toHaveLength(2);
+});
+
+test('the two safe startup actions survive desktop IPC validation', () => {
+  const { asSupervisorAction } = require('../main/security');
+  for (const action of ['restartSafe','startMinimal'])
+    expect(parseRecoveryAction(asSupervisorAction({action}))).toMatchObject({action});
+});
