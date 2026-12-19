@@ -148,7 +148,7 @@ export class ReviewManager {
     if (c.moduleExports?.length) this.saveNow();
   }
 
-  onEvidence(e: { command: string; ok: boolean; settled: number; passes?: number; coveredFiles?: string[]; checkedFiles?: string[];
+  onEvidence(e: { problem?: ReviewFacts['verifications'][number]['problem']; command: string; ok: boolean; settled: number; passes?: number; coveredFiles?: string[]; checkedFiles?: string[];
     repoWide?: boolean; generation?: number; workspaceRevision?: string }): void {
     if (!e?.command?.trim() || typeof e.ok !== 'boolean' || e.workspaceRevision === null) return;
     let coveredFiles = Array.isArray(e.coveredFiles) ? [...new Set(e.coveredFiles.map(String))] : [];
@@ -161,6 +161,7 @@ export class ReviewManager {
     }
     this.addVerification({
       command: String(e.command),
+      ...(!e.ok && e.problem && { problem: e.problem }),
       ...(e.ok && Number.isSafeInteger(e.passes) && e.passes!>0 ? {testPasses:e.passes} : {}),
       ok: e.ok, settled: Number(e.settled) || 0, at: Date.now(),
       generation: e.generation ?? reviewGeneration(),

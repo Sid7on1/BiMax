@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import type { CheckpointedAgent } from './agent.checkpoint';
-import { snapshotWorktree, type WorktreeSnapshot } from './worktree.manager';
+import { originalParent, snapshotWorktree, type WorktreeSnapshot } from './worktree.manager';
 import { homedir } from 'node:os';
 
 export interface InterruptedEvidence {
@@ -26,12 +26,11 @@ function directory() {
 
 function privateDirectory(create = false) {
   const dir = directory();
-  if (process.env.BIMAX_AGENT_TREE_PATH && create) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const folders = process.env.BIMAX_AGENT_TREE_PATH ? [dir] : [path.dirname(path.dirname(dir)), path.dirname(dir), dir];
   for (const folder of folders) {
     if (create && !fs.existsSync(folder)) {
       try {
-        fs.mkdirSync(folder, { mode: 0o700 });
+        fs.mkdirSync(folder, { recursive: folder === folders[0], mode: 0o700 });
       } catch (e: any) {
         if (e.code !== 'EEXIST') throw e;
       }
@@ -120,6 +119,8 @@ export function reconcileWorker(agent: CheckpointedAgent, stopped = false): Inte
       evidence.manifest = snapshotWorktree(wt);
       if (evidence.manifest.files.length || evidence.manifest.head !== wt.baseCommit)
         evidence.reason = 'Interrupted worktree has changes. Inspect the retained checkout before continuing.';
+      else if (!originalParent(wt))
+        evidence.reason = 'The parent branch or revision changed. Review the assignment before continuing.';
     } catch {
       evidence.reason = 'Cannot verify the original worktree. Inspect it before continuing.';
     }
@@ -134,6 +135,13 @@ export function reconcileWorker(agent: CheckpointedAgent, stopped = false): Inte
   }
   if (stopped) evidence.reason ??= 'Worker stopped. Partial findings are unverified.';
   return evidence;
+}
+
+// Only records observed during discovery can authorize a replay. Keep this
+// identity out of serialized prompts, config and subsequent checkpoints.
+const discovered = new WeakMap<CheckpointedAgent, string>();
+function fingerprint(text: string) {
+  return createHash('sha256').update(text).digest('hex');
 }
 
 export function interruptedWorkers(): CheckpointedAgent[] {
@@ -152,7 +160,8 @@ export function interruptedWorkers(): CheckpointedAgent[] {
       const file = path.join(dir, name);
       const stat = fs.lstatSync(file);
       if (!stat.isFile() || stat.size > 512 * 1024) continue;
-      const { pid, agent }: { pid: number; agent: CheckpointedAgent } = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const raw = fs.readFileSync(file, 'utf8');
+      const { pid, agent }: { pid: number; agent: CheckpointedAgent } = JSON.parse(raw);
       if (recordPath(agent.claim.taskId) !== file || !agent.config.prompt || !Number.isSafeInteger(pid) || pid <= 0)
         continue;
       if (agent.claim.status === 'running') {
@@ -177,6 +186,7 @@ export function interruptedWorkers(): CheckpointedAgent[] {
         agent.interruption.reason = 'The original project boundary could not be verified.';
       if (fs.lstatSync(file + '.taken', { throwIfNoEntry: false }))
         agent.interruption.reason = 'This assignment was already claimed for recovery.';
+      discovered.set(agent, fingerprint(raw));
       result.push(agent);
     } catch {
       /* Leave unreadable evidence untouched. Never dispatch it. */
@@ -190,9 +200,32 @@ export function interruptedWorkers(): CheckpointedAgent[] {
 export function reserveRecovery(agent: CheckpointedAgent) {
   if (!agent.interruption) return undefined;
   const file = recordPath(agent.claim.taskId);
-  if (!fs.existsSync(file) || agent.interruption.reason || reconcileWorker(agent).reason)
-    throw new Error('Interrupted work must be reviewed before retrying.');
-  durable(file + '.taken', String(process.pid));
-  flushDirectory(file);
-  return () => fs.rmSync(file + '.taken', { force: true });
+  const taken = file + '.taken';
+  const token = randomUUID();
+  const invalid = 'Interrupted work must be reviewed before retrying.';
+  if (!discovered.has(agent) || agent.interruption.reason) throw new Error(invalid);
+  privateDirectory();
+  durable(taken, token);
+  const release = () => {
+    if (fs.readFileSync(taken, 'utf8') !== token) throw new Error(invalid);
+    fs.unlinkSync(taken);
+    flushDirectory(taken);
+  };
+  try {
+    flushDirectory(taken);
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.size > 512 * 1024) throw new Error(invalid);
+    const raw = fs.readFileSync(file, 'utf8');
+    if (fingerprint(raw) !== discovered.get(agent)) throw new Error(invalid);
+    const saved = JSON.parse(raw).agent;
+    if (
+      JSON.stringify([saved.claim, saved.config]) !== JSON.stringify([agent.claim, agent.config]) ||
+      reconcileWorker(agent).reason
+    )
+      throw new Error(invalid);
+    return release;
+  } catch (error) {
+    release();
+    throw error;
+  }
 }

@@ -16,13 +16,14 @@ describe('exec.sandbox (B3, pure)', () => {
     expect(p).toContain('(subpath "/work/dir")');
   });
 
-  it('buildBwrapArgv binds the FS read-only, rebinds cwd + temp writable, ends in sh -c', () => {
+  it('buildBwrapArgv gives the shell only its workspace, system tools and private temp', () => {
     const argv = buildBwrapArgv('/work/dir', false);
-    expect(argv.slice(0, 3)).toEqual(['--ro-bind', '/', '/']); // whole FS read-only
+    expect(argv?.join(' ')).not.toMatch(/--(?:ro-)?bind(?:-try)? \/ \/ /);
+    expect(argv).toContain('--tmpfs');
+    expect(argv).toContain('--unshare-pid');
     expect(argv).toContain('--die-with-parent');
-    // cwd is re-bound read-write via --bind-try, so writes there succeed.
     const i = argv.indexOf('/work/dir');
-    expect(argv[i - 1]).toBe('--bind-try');
+    expect(argv[i - 1]).toBe('--bind');
     expect(argv[i + 1]).toBe('/work/dir');
     expect(argv).not.toContain('--unshare-net'); // network allowed in the regular profile
     expect(argv.slice(-2)).toEqual(['/bin/sh', '-c']);
@@ -57,7 +58,8 @@ describe('exec.sandbox (B3, pure)', () => {
         expect(sandboxBin()).toBe('sandbox-exec');
         break;
       case 'bwrap':
-        expect(argv?.slice(0, 3)).toEqual(['--ro-bind', '/', '/']);
+        expect(argv).toContain('--bind');
+        expect(argv?.join(' ')).not.toMatch(/--(?:ro-)?bind(?:-try)? \/ \/ /);
         expect(argv?.[argv.length - 1]).toBe('ls');
         expect(sandboxBin()).toBe('bwrap');
         break;

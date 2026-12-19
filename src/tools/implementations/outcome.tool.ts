@@ -73,7 +73,7 @@ function renderStatus(manager = getOutcomeManager()): string {
  */
 export const createOutcomeTool = (governor: IGovernor) => buildTool({
   name: 'OutcomeTool',
-  description: `Manage the engine-owned outcome contract for substantial work. This is the source of truth for whether the user's requested result is actually complete.
+  description: `Track deliverables that require engine-verifiable checks or scheduled tasks. A prose answer or investigation alone has no verification receipt. Do not define a contract for those. Once defined, its gate controls completion.
 
 # Optional for ordinary work. When using an outcome contract
 1. **define** the exact objective and measurable acceptance criteria before implementation.

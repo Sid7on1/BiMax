@@ -7,6 +7,19 @@ export interface SubAgentTeam {
   request: string;
 }
 
+// Only translate checkout references in the assignment handed to the model.
+// Keep approvals, executable args, peer reports and checkpoint identity intact.
+export function localAssignment(text: string, parent: string, checkout: string): string {
+  if (!parent || parent === checkout || parent === '/') return text;
+  return text.replaceAll(parent, (match, offset: number) => {
+    const tail = text.slice(offset + parent.length);
+    if (offset && !/[\s('"=:\x60[]/.test(text[offset - 1])) return match;
+    if (tail && !/^(?:\/|[\s'"\x60)\],;:]|\.(?:\s|$))/.test(tail)) return match;
+    if (text.startsWith(checkout, offset) || /^\/(?:[^\s]*\/)?\.\.(?:\/|$|\s)/.test(tail)) return match;
+    return checkout;
+  });
+}
+
 export const PEER_CONTEXT_CHARS = 3600;
 
 function excerpt(text: string, limit: number): string {
@@ -27,13 +40,14 @@ export function teamText(value: string, limit: number, keepEnd = false): string 
   return keepEnd ? excerpt(safe, limit) : safe.slice(0, limit);
 }
 
-type Peer = Pick<SubAgentClaim, 'scope' | 'status' | 'phase'> & { savedNote?: string; report?: string; notice?:string };
+type Peer = Pick<SubAgentClaim, 'scope' | 'status' | 'phase' | 'outcomeTaskId'> & { savedNote?: string; report?: string; notice?:string };
 
 // One array per level of delegation. Budget the encoded message, including
 // escapes. Shrink optional fields across peers before dropping any assignment.
 function pack(layers: Peer[][]): string {
   for (const scale of [1, 2, 4, 8, 16, 32]) {
     const text = layers.map(layer => JSON.stringify(layer.map(peer => ({
+      outcomeTaskId: peer.outcomeTaskId && excerpt(peer.outcomeTaskId, Math.floor(80 / scale)),
       scope: excerpt(peer.scope, Math.floor(160 / scale)),
       status: peer.status,
       phase: peer.phase,
@@ -48,11 +62,16 @@ function pack(layers: Peer[][]): string {
 }
 
 export function peerContext(claims: SubAgentClaim[], team: string, task: string, upstream = ''): string {
+  // A completed prerequisite can be older than every visible sibling.
+  const self = claims.find(c => c.teamId === team && c.taskId === task);
+  const needed = new Set(self?.dependencies);
+  const priority = (c: SubAgentClaim) => c.outcomeTaskId && needed.has(c.outcomeTaskId) ? 2 : Number(c.status === 'running');
   const peers = claims.filter(claim => claim.teamId === team && claim.taskId !== task).reverse()
-    .sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running')
+    .sort((a, b) => priority(b) - priority(a)
       || (b.endedAt ?? b.startedAt) - (a.endedAt ?? a.startedAt))
     .slice(0, 6);
   const reports = peers.map(peer => ({
+    outcomeTaskId: peer.outcomeTaskId ? teamText(peer.outcomeTaskId, 80) : undefined,
     scope: teamText(peer.scope, 160),
     status: peer.status,
     phase: peer.phase,
@@ -70,6 +89,7 @@ export function peerContext(claims: SubAgentClaim[], team: string, task: string,
         const peers = JSON.parse(line);
         if (Array.isArray(peers) && peers.length && peers.every(p => typeof p?.scope === 'string' &&
           typeof p.status === 'string' && typeof p.phase === 'string' &&
+          (p.outcomeTaskId === undefined || typeof p.outcomeTaskId === 'string') &&
           (p.notice === undefined || typeof p.notice === 'string') &&
           (p.savedNote === undefined || typeof p.savedNote === 'string') &&
           (p.report === undefined || typeof p.report === 'string'))) layers.push(peers);

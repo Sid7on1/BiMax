@@ -1,3 +1,4 @@
+import { readArchivedOutput } from '../context/output.archive';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -7,7 +8,7 @@ import { ToolRegistry } from '../tools/tool.registry';
 import { buildTool } from '../tools/tool.factory';
 import { CONTINUATION_PREFIX, ContinuationState } from '../context/continuation';
 import { ContextManager } from '../memory/context.manager';
-import { retainRecentHistory } from '../context/history';
+import { bindLaunch, launchOf, retainRecentHistory } from '../context/history';
 import type { Message } from '../core/llm.provider';
 
 /**
@@ -312,4 +313,123 @@ test('a provider rejection constrains later rounds even after a successful tool 
   expect(last.find(m => m.tool_call_id === 'latest')?.content).toContain('Latest evidence');
   const prior = (messages: Message[]) => messages.filter(m => String(m.content).startsWith('Previous ')).length;
   expect(prior(last)).toBeLessThan(prior(seen[1]));
+});
+
+describe('hard budget for the latest results', () => {
+  const request: Message = { role: 'user', origin: 'human', content: 'Find uploadRetryLimit and explain the failed check.' };
+  const steering: Message = { role: 'user', origin: 'steering', content: 'Keep the original API.' };
+  const code = Array.from({ length: 2000 }, (_, i) =>
+    i === 1000 ? 'export const uploadRetryLimit = 73;' : `export const filler${i} = ${i};`).join('\n');
+  const batch = (...contents: string[]): Message[] => [
+    request,
+    { role: 'assistant', content: '', tool_calls: contents.map((_, i) => ({
+      id: 'r' + i, type: 'function', function: { name: 'ReadFileTool', arguments: JSON.stringify({ path: i + '.ts' }) },
+    })) },
+    ...contents.map((content, i) => ({ role: 'tool' as const, tool_call_id: 'r' + i, content })),
+    steering,
+  ];
+
+  test('retains the requested middle line, full recoverable source and original task at the wire boundary', async () => {
+    const chat = jest.fn();
+    const cm = new ContextManager({ chat });
+    const input = batch(code);
+    const fit = await cm.fitWithin(input, 5000);
+    expect(fit.tokens).toBeLessThanOrEqual(5000);
+    expect(encode(JSON.stringify(fit.messages)).length).toBeLessThanOrEqual(5000);
+    expect(sentTokens({ messages: fit.messages, options: {} })).toBeLessThanOrEqual(5000);
+    expect(fit.messages[0]).toBe(request);
+    expect(fit.messages[1]).toBe(input[1]);
+    expect(fit.messages.at(-1)).toBe(steering);
+    const view = String(fit.messages[2].content);
+    expect(view).toContain('uploadRetryLimit = 73');
+    expect(view).toMatch(/excerpt/i);
+    const handle = view.match(/archive:[a-f0-9]{32}/)![0];
+    expect(readArchivedOutput(handle)).toMatchObject({ ok: true, text: code });
+    expect(input[2].content).toBe(code);
+    expect((await cm.fitWithin(fit.messages, 5000)).messages).toBe(fit.messages);
+    const tighter = await cm.fitWithin(fit.messages, 1200);
+    expect(tighter.tokens).toBeLessThanOrEqual(1200);
+    expect(tighter.messages[2].content).toContain(handle);
+    expect(tighter.messages[2].content).toContain('uploadRetryLimit = 73');
+    expect(chat).not.toHaveBeenCalled();
+  });
+
+  test('keeps the whole parallel exchange, grouped file boundaries, trust labels and a small failure receipt', async () => {
+    const source = '<untrusted source="file: one.ts">\n--- one.ts ---\n' + code +
+      '\n--- two.ts ---\n' + code.replace('uploadRetryLimit = 73;', 'uploadRetryLimit = 52;') + '\n</untrusted>';
+    const input = batch(source, code, 'test failed, exit 7');
+    input[1].tool_calls![0].function.arguments = JSON.stringify({ paths: ['one.ts', 'two.ts'] });
+    input[4].commandResult = { exitCode: 7, verificationProblem: 'failed' };
+    const key = bindLaunch(input[2]);
+    const cm = new ContextManager({ chat: jest.fn() });
+    const fit = await cm.fitWithin(input, 1900);
+    expect(fit.tokens).toBeLessThanOrEqual(1900);
+    expect(fit.messages.map(m => m.tool_call_id)).toEqual(input.map(m => m.tool_call_id));
+    expect(launchOf(fit.messages[2])).toBe(key);
+    expect(fit.messages[4]).toBe(input[4]);
+    const view = String(fit.messages[2].content);
+    expect(view).toMatch(/^<untrusted source="file: one.ts">\n/);
+    expect(view).toMatch(/--- one.ts ---[\s\S]+uploadRetryLimit = 73;[\s\S]+--- two.ts ---[\s\S]+uploadRetryLimit = 52;/);
+    expect(view).toMatch(/\n<\/untrusted>$/);
+    expect(fit.messages[3].content).toContain('uploadRetryLimit = 73;');
+  });
+
+  test('retains a small earlier receipt instead of discarding it for an oversized current file', async () => {
+    const cm = new ContextManager({ chat: jest.fn() });
+    const input = batch(code);
+    const previous = exchange(['check'], 10);
+    previous[1].content = '1 assertion failed at network.test.ts:42';
+    previous[1].commandResult = { exitCode: 1 };
+    input.splice(1, 0, ...previous);
+    const fit = await cm.fitWithin(input, 1800);
+    expect(fit.tokens).toBeLessThanOrEqual(1800);
+    expect(fit.messages.slice(1, 3)).toEqual(previous);
+    expect(fit.messages[4].content).toContain('uploadRetryLimit = 73');
+  });
+
+  test('a capped shell log retains its original source, failure and exit across repeated fits', async () => {
+    const cm = new ContextManager({ chat: jest.fn() });
+    const log = Array.from({ length: 1700 }, (_, i) => i === 800 ?
+      'ERROR: service did not start' : 'completed task number ' + i).join('\n');
+    const text = '<untrusted source="shell: check">\n' + log + '\n</untrusted>';
+    const input = batch(text);
+    input[2].commandResult = { exitCode: 7, verificationProblem: 'failed' };
+    const capped = await cm.checkAndCompact(input);
+    const handle = String(capped[2].content).match(/archive:[a-f0-9]{32}/)![0];
+    const first = await cm.fitWithin(capped, 1400);
+    const second = await cm.fitWithin(first.messages, 600);
+    for (const fit of [first, second]) {
+      const view = String(fit.messages[2].content);
+      expect(view).toContain(handle);
+      expect(view).toContain('ERROR: service did not start');
+      expect(view).toContain('"exitCode":7');
+      expect(view).toMatch(/^<untrusted source="shell: check">[\s\S]*<\/untrusted>$/);
+      expect(fit.messages[2].commandResult).toEqual(input[2].commandResult);
+    }
+    expect(second.tokens).toBeLessThanOrEqual(600);
+    expect(readArchivedOutput(handle)).toMatchObject({ ok: true, text });
+  });
+
+  test('an unavailable archive cannot turn a source into an irrecoverable fragment', async () => {
+    const cm = new ContextManager({ chat: jest.fn() });
+    const input = batch(code);
+    const blocked = path.join(temp, 'not-a-directory');
+    fs.writeFileSync(blocked, 'no writes here');
+    const state = process.env.BIMAX_STATE_DIR;
+    try {
+      process.env.BIMAX_STATE_DIR = blocked;
+      const fit = await cm.fitWithin(input, 500);
+      expect(fit.tokens).toBeGreaterThan(500);
+      expect(fit.messages).toEqual(input);
+    } finally { process.env.BIMAX_STATE_DIR = state; }
+  });
+
+  test('leaves fitting code untouched and refuses an impossible fixed cost', async () => {
+    const cm = new ContextManager({ chat: jest.fn() });
+    const input = batch(code);
+    expect((await cm.fitWithin(input, cm.requestTokens(input))).messages).toBe(input);
+    const impossible = await cm.fitWithin(input, 10);
+    expect(impossible.tokens).toBeGreaterThan(10);
+    expect(impossible.messages).toEqual(input);
+  });
 });

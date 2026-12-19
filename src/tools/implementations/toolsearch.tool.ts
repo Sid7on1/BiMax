@@ -78,9 +78,9 @@ IMPORTANT: Do NOT call this tool more than once for the same capability. If a pr
 
       const available = registry.deferredSummary();
       if (available.length === 0) {
-        return `No deferred tools matched "${args.query}", and none are currently deferred — the tools you already have are everything available.${pendingNote}`;
+        return `No deferred tools matched. All available tools are already loaded.${pendingNote}`;
       }
-      return `No deferred tools matched "${args.query}". Deferred tools you can load:\n` +
+      return `No deferred tools matched. Deferred tools you can load:\n` +
         available.map(t => `- ${t.name}: ${t.summary}`).join('\n') +
         pendingNote;
     },

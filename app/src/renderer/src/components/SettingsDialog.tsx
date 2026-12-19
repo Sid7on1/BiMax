@@ -368,7 +368,7 @@ export function SettingsDialog({
         {engineHint}
         <SettingsGroup title="Sub-agents">
           {rows(currentPage.items.slice(0, 1))}
-          <WorkerLimit cfg={cfg ?? {}} disabled={unsupported || !cfg || cfg.subAgentsEnabled === false}
+          <WorkerLimit cfg={cfg ?? {}} disabled={unsupported || cfg?.subAgentsEnabled !== true}
             highlighted={target === 'maxSubAgents'} onChange={limit => apply('maxSubAgents', limit)} />
         </SettingsGroup>
         <details className="settings-disclosure" open={currentPage.items.slice(2, 5).some(item => item.key === target) || undefined}>

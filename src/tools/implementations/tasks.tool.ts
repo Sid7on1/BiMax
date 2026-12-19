@@ -61,7 +61,7 @@ async function waitForUpdate(ready: () => boolean, timeoutMs: number, signal?: A
 
 export const createTasksTool = (governor: IGovernor) => buildTool({
   name: 'TasksTool',
-  description: `Inspect and control sub-agent workers from SpawnSubagentTool and background shell tasks from BashTool.
+  description: `Inspect and control existing background tasks by ID.
 
 # Actions (pass as \`action\`)
 - \`list\` — sub-agent status/scope and background shell task ids/states.

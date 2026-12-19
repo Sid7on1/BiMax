@@ -35,8 +35,11 @@ const READ_ONLY_BINARIES = new Set<string>([
 const CONDITIONAL: Record<string, (args: string[]) => boolean> = {
   // `-i` edits in place; `w`/`W` commands write files from inside the script.
   sed: args => !args.some(a => a === '-i' || a.startsWith('-i') || /(^|;)\s*[wW]\s/.test(a)),
-  // `-delete`, `-exec`, `-fprint` and friends turn a search into an arbitrary mutation.
-  find: args => !args.some(a => /^-(delete|exec|execdir|ok|okdir|fls|fprint|fprintf|fprint0)$/.test(a)),
+  // Allow literal predicates only. Quoting fragments, escapes and expansion
+  // can change a flag after tokenization, including into a mutating action.
+  find: args => args.every(a => a.startsWith('-')
+    ? /^-(?:type|name|iname|path|ipath|prune|o|or|a|and|not|print0?|depth|maxdepth|mindepth)$/.test(a)
+    : a === '\\(' || a === '\\)' || !/['"\\$`]/.test(a)),
   // `tee` writes by definition; it is only in the list so `| tee` reads as a known binary, and it
   // is never read-only.
   tee: () => false,
@@ -127,6 +130,8 @@ export function isReadOnlyShellCommand(command: unknown): boolean {
 
   for (const segment of segments) {
     const tokens = tokenize(segment);
+    // An unquoted glob may expand to an action flag from a project filename.
+    if (tokens[0]?.split('/').pop() === 'find' && /[*?[{]/.test(segment.replace(/'[^']*'|"[^"]*"/g, ''))) return false;
     if (tokens.length === 0) return false;
     // `VAR=x cmd` assigns into the command's environment; the assignment itself is harmless, but
     // it is not worth the parse, so it stays exclusive.

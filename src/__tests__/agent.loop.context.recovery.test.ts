@@ -189,3 +189,29 @@ test('overflow with a few large responses archives one old batch before summariz
   expect(content('big')).toContain('[tool result cleared');
   expect(content('newest')).toBe('new '.repeat(3000));
 });
+
+test('a rejected newest tool exchange retries with the relevant evidence and no repeated tool execution', async () => {
+  const calls: Message[][] = [];
+  const execute = jest.fn(async () => 'const padding = 10;\n'.repeat(400) +
+    'const renewalPeriod = 719;\n' + 'const padding = 11;\n'.repeat(400));
+  const registry = new ToolRegistry();
+  registry.register({ name: 'lookup', description: 'Inspect source', schema: {}, isDestructive: false,
+    isConcurrencySafe: true, execute });
+  const provider: LLMProvider = { async *chat(messages): AsyncGenerator<ChatEvent> {
+    calls.push([...messages]);
+    if (calls.length === 1) yield { type: 'tool_call', id: 'lookup1', name: 'lookup', args: '{}' };
+    else if (calls.length === 2) { yield { ...contextError, excessTokens: 2200 }; return; }
+    else yield { type: 'token', text: 'Finished.' };
+    yield { type: 'done' };
+  } };
+  const loop = new AgentLoop(provider, registry);
+  const answer = await run(loop, [{ role: 'user', content: 'Find renewalPeriod.' }]);
+  expect(answer).toContain('Finished.');
+  expect(execute).toHaveBeenCalledTimes(1);
+  expect(calls).toHaveLength(3);
+  const cm = new ContextManager(provider);
+  expect(cm.requestTokens(calls[1]) - cm.requestTokens(calls[2])).toBeGreaterThanOrEqual(2200);
+  const view = calls[2].find(m => m.tool_call_id === 'lookup1');
+  expect(view?.content).toContain('renewalPeriod = 719');
+  expect(view?.content).toContain('ContextArchiveTool');
+});

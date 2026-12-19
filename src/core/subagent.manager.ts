@@ -13,7 +13,7 @@ import { engineEvents } from '../engine/events';
 import { FLOOR_ENV } from '../sandbox/exec.sandbox';
 import { globalSubAgentBlackboard } from './subagent.blackboard';
 import { getTracer } from '../telemetry/trace';
-import { createWorktree, snapshotWorktree, settleWorktree, validateWorktree, WorktreeInfo, type WorktreeSnapshot } from './worktree.manager';
+import { isolatedGitEnvironment, createWorktree, snapshotWorktree, settleWorktree, validateWorktree, WorktreeInfo, type WorktreeSnapshot } from './worktree.manager';
 
 import { journalSubagent } from './subagent.journal';
 import {
@@ -42,6 +42,7 @@ interface WorkerHandle {
   on(event: 'message' | 'error' | 'exit', listener: (arg: any) => void): void;
   terminate(): void | Promise<number>;
   shareContext?(context: string): void;
+  requestReport?(): void;
   postMessage?(message: unknown): void;
 }
 
@@ -256,6 +257,7 @@ export class SubAgentManager {
     return {
       on: (ev, fn) => { emitter.on(ev, fn); },
       terminate: () => { try { child.kill('SIGKILL'); } catch { /* best-effort */ } },
+      requestReport: () => { child.stdin?.write(JSON.stringify({ type: 'report_request' }) + '\n'); },
       shareContext: context => { child.stdin?.write(JSON.stringify(context) + '\n'); },
     };
   }
@@ -270,6 +272,26 @@ export class SubAgentManager {
     const assigned = new Set(this.preferredKeys.values());
     const inherited = config.preferredKeyId;
     return pool.find(id => id !== inherited && !assigned.has(id));
+  }
+
+  // Derive the outer bound from the manager's own clock, never a model
+  // argument. The claim predates the watchdog so this cannot extend it.
+  public reportDeadline(taskId: string, teamId: string): number | undefined {
+    const claim = globalSubAgentBlackboard.active().find(c => c.taskId === taskId && c.teamId === teamId);
+    return claim && this.activeWorkers.has(taskId) ? claim.startedAt + this.workerTimeoutMs : undefined;
+  }
+
+  // A typed control message, separate from untrusted peer text. Never
+  // interrupt an isolated edit, a scheduled assignment or another team.
+  public requestReport(taskId: string, teamId: string): void {
+    const config = this.spawnConfigs.get(taskId);
+    const worker = this.activeWorkers.get(taskId);
+    if (!worker || !config?.team || config.team.id !== teamId ||
+        config.isolation === 'worktree' || config.outcomeTaskId || config.botRun || config.sandboxFloorRoot) return;
+    try {
+      if (worker.requestReport) worker.requestReport();
+      else worker.postMessage?.({ type: 'report_request' });
+    } catch { /* worker already exited, its settlement still owns the result */ }
   }
 
   public updateUpstreamContext(context: string): void {
@@ -309,11 +331,23 @@ export class SubAgentManager {
     this.shareTeamContext();
   }
 
-  public spawnWorker(taskId: string, config: SubAgentConfig, signal?: AbortSignal): Promise<SubAgentResultEnvelope> {
+  public spawnWorker(
+    taskId: string,
+    config: SubAgentConfig,
+    signal?: AbortSignal,
+    recovery?: { originalPrompt: string; onCheckpointed: () => void },
+  ): Promise<SubAgentResultEnvelope> {
     return new Promise((resolve, reject) => {
       signal?.throwIfAborted();
+      // A queued request may lose its last slot when delegation is switched off.
+      // Reject before creating a worktree or acquiring a CPU lease.
+      if (config.workerLimit !== undefined && (!Number.isInteger(config.workerLimit) || config.workerLimit < 1)) {
+        throw new Error('Worker launch disabled by the current limit.');
+      }
       if (this.spawnConfigs.has(taskId)) throw new Error('Assignment already running.');
-      const assignment = createHash('sha256').update(config.prompt.trim().replace(/\s+/g,' ')).digest('hex');
+      // A recovery prefix belongs to one attempt, not the durable assignment.
+      const prompt = recovery?.originalPrompt ?? config.prompt;
+      const assignment = createHash('sha256').update(prompt.trim().replace(/\s+/g,' ')).digest('hex');
       if (config.team && globalSubAgentBlackboard.overlapping(config.scope || '(unscoped)').some(c =>
           c.taskId !== taskId && c.teamId===config.team?.id && c.assignment===assignment))
         throw new Error('An overlapping worker is already handling this assignment.');
@@ -370,7 +404,7 @@ export class SubAgentManager {
       const capacityContext = resolveCapacityContext(capacityRootCwd, config.capacityPath, config.capacityRunId);
       const hostLimit = runtimeConcurrentSubagentLimit();
       const selected = config.workerLimit ?? hostLimit;
-      const limit = Number.isInteger(selected) ? Math.max(1, Math.min(hostLimit, selected)) : hostLimit;
+      const limit = Math.min(hostLimit, selected);
       const capacity = new SubAgentCapacityCoordinator(capacityContext.path, limit);
       let capacityLease: SubAgentCapacityLease;
       try {
@@ -420,14 +454,23 @@ export class SubAgentManager {
       };
 
       globalSubAgentBlackboard.prune();
-      globalSubAgentBlackboard.register(taskId, config.agentType, config.scope || '', config.prompt, config.outcomeTaskId, config.team?.id);
-      const { preferredKeyId: _inheritedKey, ...checkpointConfig } = config;
+      globalSubAgentBlackboard.register(taskId, config.agentType, config.scope || '', prompt, config.outcomeTaskId, config.team?.id);
+      const { preferredKeyId: _inheritedKey, ...checkpointConfig } = { ...config, prompt };
       const claim=globalSubAgentBlackboard.active().find(c=>c.taskId===taskId)!;
       claim.assignment=assignment;
       claim.dependencies=config.dependencies?.slice(0,12).map(id=>id.slice(0,80));
       try {
         if (!config.botRun) recordWorker({claim,config:checkpointConfig});
-        if (config.recoveryOf) retireWorker(config.recoveryOf);
+        if (config.recoveryOf) {
+          // Transfer ownership only after capacity, checkout and durable
+          // replacement are secured. Nothing can run before this point.
+          try { recovery?.onCheckpointed(); }
+          catch (error) {
+            retireWorker(taskId);
+            throw error;
+          }
+          retireWorker(config.recoveryOf);
+        }
       } catch (error) {
         globalSubAgentBlackboard.markFailed(taskId,'Worker checkpoint unavailable. No worker started.');
         releaseCapacity();
@@ -465,7 +508,7 @@ export class SubAgentManager {
       const workerOpts = {
         workerData: config,
         env: {
-          ...process.env,
+          ...(worktree ? isolatedGitEnvironment() : process.env),
           BIMAX_WORKER_MEMORY_FILE:worktree && !config.botRun && !config.sandboxFloorRoot
             ? process.env.BIMAX_WORKER_MEMORY_FILE || path.join(stateDir('.breakglass', config.projectMemoryRoot),'memory','vectors.json') : '',
           BIMAX_WRITE_OWNER:owner,

@@ -106,7 +106,7 @@ export class ToolRegistry {
 
   public getTool(name: string): BuiltTool | undefined {
     const exact = this.tools.get(name);
-    if (exact) return exact;
+    if (exact) return exact.disabledReason?.() ? undefined : exact;
     // Fallback for mangled/aliased names (MiniMax in particular emits these: snake_case, missing the
     // "Tool" suffix, wrong case, a duplicated word like "ReadFileFile", or a bare "Read"). Match on a
     // normalized form so a near-miss runs the right tool instead of erroring "tool not found".
@@ -121,7 +121,9 @@ export class ToolRegistry {
         if (!best || norm(best.name).length < nk.length) best = t; // prefer the most specific match
       }
     }
-    return best;
+    // Check after resolving the alias. A disabled match must never fall
+    // through to a shorter, unrelated tool with a similar name.
+    return best?.disabledReason?.() ? undefined : best;
   }
 
   /** Remove a tool (e.g. when an MCP server is disconnected). No-op if absent. */
@@ -130,9 +132,11 @@ export class ToolRegistry {
     return this.tools.delete(name);
   }
 
-  /** All registered tool names — used to advertise dynamic (MCP) tools in the prompt. */
-  public getToolNames(): string[] {
-    return Array.from(this.tools.keys());
+  /** Administrative cleanup must also remove tools that could be enabled later. */
+  public getToolNames(opts?: { includeDisabled?: boolean }): string[] {
+    return Array.from(this.tools.values())
+      .filter(t => opts?.includeDisabled || !t.disabledReason?.())
+      .map(t => t.name);
   }
 
   /**
@@ -141,10 +145,11 @@ export class ToolRegistry {
    * they are never in CORE_TOOLS.
    */
   public isDeferred(name: string): boolean {
-    if (this.tools.get(name)?.scopeOnly) return false;
+    const tool = this.tools.get(name);
+    if (!tool || tool.scopeOnly || tool.disabledReason?.()) return false;
     // Index-gated tools are never "deferred" (load-on-demand): they're either fully sent (indexed) or
     // fully hidden (not indexed), never advertised in the LOAD-ON-DEMAND list.
-    return this.tools.has(name) && !CORE_TOOLS.has(name) && name !== TOOL_SEARCH_TOOL && !INDEX_GATED_TOOLS.has(name);
+    return !CORE_TOOLS.has(name) && name !== TOOL_SEARCH_TOOL && !INDEX_GATED_TOOLS.has(name);
   }
 
   /**
@@ -152,7 +157,8 @@ export class ToolRegistry {
    * getSchemas (what goes on the wire) and the persona prompt (what it lists), so they never drift.
    */
   public isSent(name: string, mode: ContextMode): boolean {
-    if (this.tools.get(name)?.scopeOnly) return false;
+    const tool = this.tools.get(name);
+    if (!tool || tool.scopeOnly || tool.disabledReason?.()) return false;
     // Gated tools ride entirely on index readiness, in BOTH modes.
     if (INDEX_GATED_TOOLS.has(name)) return this.isGraphReady();
     if (mode === 'full') return name !== TOOL_SEARCH_TOOL;
@@ -223,12 +229,10 @@ export class ToolRegistry {
     if (!q) return [];
     if (q.toLowerCase().startsWith('select:')) {
       const wanted = new Set(q.slice('select:'.length).split(',').map(s => s.trim()).filter(Boolean));
-      return Array.from(this.tools.keys()).filter(name =>
-        wanted.has(name) && (CORE_TOOLS.has(name) || this.discovered.has(name) || name === TOOL_SEARCH_TOOL)
-      ).slice(0, max);
+      return Array.from(this.tools.keys()).filter(name => wanted.has(name) && this.isSent(name, 'smart')).slice(0, max);
     }
     const callable = Array.from(this.tools.values())
-      .filter(t => CORE_TOOLS.has(t.name) || this.discovered.has(t.name));
+      .filter(t => t.name !== TOOL_SEARCH_TOOL && this.isSent(t.name, 'smart'));
     return this.rank(q, callable, max).map(t => t.name);
   }
 
@@ -279,7 +283,7 @@ export class ToolRegistry {
   /** Back-compat: the full, unfiltered schema list. */
   public getAllSchemas(): any[] {
     // Explicit turn scopes resolve host tools even when hidden from the ordinary working set.
-    return Array.from(this.tools.values()).filter(t => t.scopeOnly || this.isSent(t.name, 'full')).map(toSchema);
+    return Array.from(this.tools.values()).filter(t => t.scopeOnly ? !t.disabledReason?.() : this.isSent(t.name, 'full')).map(toSchema);
   }
 }
 

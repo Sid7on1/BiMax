@@ -409,3 +409,23 @@ describe('rolling request scheduling', () => {
     expect(later.waitTimeSecs).toBeGreaterThan(0);
   });
 });
+
+test('sustained cross-worker rejection paces the pool beyond individual cooldowns and expires', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'pool-pressure-'));
+  const ledger = path.join(dir,'ledger.json');
+  const c = clock();
+  const manager = () => new ApiKeyManager(keys(5,0),{store:new FileKeyUsageStore(ledger),now:c.now});
+  try {
+    const a = manager(), b = manager();
+    for (const i of [0,1,2,3,4]) {
+      a.reportKeyResult(i,429,1);
+      b.reportKeyResult(i,429,1);
+    }
+    c.advance(5000);
+    expect((await a.getNextKey()).waitTimeSecs).toBe(0);
+    expect((await manager().getNextKey()).waitTimeSecs).toBe(12);
+    c.advance(RPM_WINDOW_MS);
+    expect((await a.getNextKey()).waitTimeSecs).toBe(0);
+    expect((await b.getNextKey()).waitTimeSecs).toBe(0);
+  } finally { fs.rmSync(dir,{recursive:true,force:true}); }
+});

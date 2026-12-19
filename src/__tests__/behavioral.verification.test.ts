@@ -5,7 +5,7 @@ import path from 'node:path';
 import { compareCheck } from '../core/check.comparison';
 import { engineEvents } from '../engine/events';
 import { trackTurnEvidence } from '../protocol/turn.evidence';
-import { testReportProblem, testFailureDetails } from '../utils/test.report';
+import { testReportProblem, testFailureDetails, testTotals } from '../utils/test.report';
 
 const unit = '----------------------------------------------------------------------\nRan 3 tests in 0.002s\n\n';
 const pytest = '============ 1 failed, 2 passed, 1 warning in 0.04s ============';
@@ -124,4 +124,25 @@ test('a diagnostic on a newer workspace cannot certify an earlier result', () =>
       input: JSON.stringify({ command: 'node inspect.cjs' }), verificationProblem: 'changed' });
     expect(turn.report()).toMatchObject({ incomplete: true, pendingCheck: command });
   } finally { turn.dispose(); }
+});
+
+describe('Jest terminal reports through a successful wrapper', () => {
+  const report = (suites: string, tests: string) =>
+    `Test Suites: ${suites}\r\nTests:       ${tests}\r\nSnapshots:   0 total\r\nTime:        0.31 s\r\n`;
+  const failed = report('1 failed, 1 total', '1 failed, 2 passed, 3 total');
+  const green = report('1 passed, 1 total', '1 skipped, 2 passed, 3 total');
+  it('retains failures across suites, empty runs and quiet retries', () => {
+    expect(testReportProblem(JSON.stringify({ exitCode: 0, stderr: failed + green }))).toBe('failed');
+    expect(testReportProblem(report('1 failed, 1 total', '0 total'))).toBe('failed');
+    expect(testReportProblem(report('1 skipped, 0 of 1 total', '2 skipped, 1 todo, 3 total'))).toBe('empty');
+    const { baseline } = compareCheck(undefined, 'same', failed);
+    expect(compareCheck(baseline, 'same', '').missing).toBe(true);
+    expect(compareCheck(baseline, 'same', green).missing).toBe(false);
+  });
+  it('counts executed cases only and rejects partial, inconsistent or standalone summaries', () => {
+    expect(testTotals(green)).toEqual({ passes: 2, failures: 0 });
+    expect(testTotals(green.replace('2 passed', '3 passed'))).toBeUndefined();
+    expect(testTotals('Tests: 1 failed, 1 total')).toBeUndefined();
+    expect(testTotals(green.split('Snapshots:')[0])).toBeUndefined();
+  });
 });

@@ -44,9 +44,11 @@ export interface KeyUsage {
   cooldownUntil: number;
   /** Start times inside the window, oldest first — tells the caller when the next slot opens. */
   starts: number[];
+  /** Last two provider throttles inside the current window, even after short cooldowns expire. */
+  throttles?: number[];
 }
 
-interface LedgerEntry { starts: number[]; cooldownUntil: number; seen: number }
+interface LedgerEntry { starts: number[]; throttles?: number[]; cooldownUntil: number; seen: number }
 interface LedgerFile { version: 1; keys: Record<string, LedgerEntry> }
 
 export interface KeyUsageStore {
@@ -57,17 +59,18 @@ export interface KeyUsageStore {
    */
   reserve(ids: string[], now: number, choose: (usage: Map<string, KeyUsage>) => string | null): { picked: string | null; usage: Map<string, KeyUsage> };
   /** Share a provider-imposed cooldown for one key with every engine on the Mac. */
-  cooldown(id: string, untilMs: number, now: number): void;
+  cooldown(id: string, untilMs: number, now: number, throttled?: boolean): void;
 }
 
 /** Usage of one key. Callers prune first, so every start here is inside the window. */
 function usageOf(entry: LedgerEntry | undefined, now: number): KeyUsage {
   const starts = [...(entry?.starts ?? [])].sort((a, b) => a - b);
-  return { recent: starts.length, cooldownUntil: entry && entry.cooldownUntil > now ? entry.cooldownUntil : 0, starts };
+  return { ...(entry?.throttles?.length ? { throttles: [...entry.throttles] } : {}), recent: starts.length, cooldownUntil: entry && entry.cooldownUntil > now ? entry.cooldownUntil : 0, starts };
 }
 
 function prune(file: LedgerFile, now: number): void {
   for (const [id, entry] of Object.entries(file.keys)) {
+    if (entry.throttles) entry.throttles = entry.throttles.filter(t => t <= now && now - t < RPM_WINDOW_MS);
     entry.starts = entry.starts.filter((t) => now - t < RPM_WINDOW_MS);
     if (entry.cooldownUntil <= now) entry.cooldownUntil = 0;
     if (entry.starts.length === 0 && entry.cooldownUntil === 0 && now - entry.seen > FORGET_AFTER_MS) delete file.keys[id];
@@ -86,8 +89,9 @@ function applyReserve(file: LedgerFile, ids: string[], now: number, choose: (usa
   return { picked, usage };
 }
 
-function applyCooldown(file: LedgerFile, id: string, untilMs: number, now: number): void {
+function applyCooldown(file: LedgerFile, id: string, untilMs: number, now: number, throttled?: boolean): void {
   const entry = file.keys[id] ?? (file.keys[id] = { starts: [], cooldownUntil: 0, seen: now });
+  if (throttled) entry.throttles = [...(entry.throttles ?? []), now].slice(-2);
   entry.cooldownUntil = Math.max(entry.cooldownUntil, untilMs);
   entry.seen = now;
 }
@@ -98,8 +102,8 @@ export class MemoryKeyUsageStore implements KeyUsageStore {
   reserve(ids: string[], now: number, choose: (usage: Map<string, KeyUsage>) => string | null) {
     return applyReserve(this.file, ids, now, choose);
   }
-  cooldown(id: string, untilMs: number, now: number): void {
-    applyCooldown(this.file, id, untilMs, now);
+  cooldown(id: string, untilMs: number, now: number, throttled?: boolean): void {
+    applyCooldown(this.file, id, untilMs, now, throttled);
   }
 }
 
@@ -135,6 +139,7 @@ export class FileKeyUsageStore implements KeyUsageStore {
             file.keys[id] = {
               starts: Array.isArray(raw.starts) ? raw.starts.filter((t: unknown) => typeof t === 'number' && Number.isFinite(t)) : [],
               cooldownUntil: typeof raw.cooldownUntil === 'number' ? raw.cooldownUntil : 0,
+              throttles: Array.isArray(raw.throttles) ? raw.throttles.slice(-2).filter(Number.isFinite) : undefined,
               seen: typeof raw.seen === 'number' ? raw.seen : 0,
             };
           }
@@ -155,8 +160,8 @@ export class FileKeyUsageStore implements KeyUsageStore {
     return this.withLock((file) => applyReserve(file, ids, now, choose));
   }
 
-  cooldown(id: string, untilMs: number, now: number): void {
-    this.withLock((file) => applyCooldown(file, id, untilMs, now));
+  cooldown(id: string, untilMs: number, now: number, throttled?: boolean): void {
+    this.withLock((file) => applyCooldown(file, id, untilMs, now, throttled));
   }
 }
 

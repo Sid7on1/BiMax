@@ -2005,8 +2005,8 @@ test('display-only exit labels after a successful pipeline do not need a second 
     expect(directCheck(other, 'Inspect this project')).toBe(other);
 });
 
-test('smart grouped previews preserve requested late identifiers and only visible edit evidence', async () => {
-  const body = 'export const header = 1;\n' + '// some filler text\n'.repeat(480) +
+test.each([480, 2600])('smart grouped previews preserve requested late identifiers and only visible edit evidence after %i rows', async rows => {
+  const body = 'export const header = 1;\n' + '// some filler text\n'.repeat(rows) +
     'privateGap();\nconst queueClock = 47;\n';
   const files = ['alpha.ts', 'beta.ts'];
   files.forEach(file => put(file, body));
@@ -2025,4 +2025,23 @@ test('smart grouped previews preserve requested late identifiers and only visibl
     expect(body.split('\n').slice(piece.firstLine - 1).join('\n').startsWith(piece.text)).toBe(true);
   }
   expect(await read.execute({ ...args, startLine: 1, endLine: 2 }, context)).not.toContain('queueClock');
+});
+
+test('a root import miss exposes in-scope subpaths separately without authorizing edits', async () => {
+  put('src/a.ts', 'export { a } from "@vendor/pkg/api";');
+  put('src/b.ts', "const x = require('@vendor/pkg/node');");
+  put('src/c.ts', 'import z from "@vendor/pkg-other/internal";');
+  put('other/x.ts', 'import z from "@vendor/pkg/private";');
+  const reportEditEvidence = jest.fn();
+  const q = {pattern: `from ["']@vendor/pkg["']|require\\(["']@vendor/pkg["']\\)`, glob:'src/*.ts'};
+  const result = await grep.execute(q,{cwd,reportEditEvidence});
+  expect(result).toContain('No matches');
+  expect(result).toContain('src/a.ts:1:from "@vendor/pkg/api"');
+  expect(result).toContain("src/b.ts:1:require('@vendor/pkg/node'");
+  expect(result).not.toMatch(/pkg-other|private/);
+  expect(reportEditEvidence).not.toHaveBeenCalled();
+  expect(await grep.execute({...q,outputMode:'count'},{cwd})).not.toContain('subpath');
+  expect(await grep.execute(q,{cwd,workflowEvidence:new WorkflowEvidence()})).not.toContain('subpath');
+  put('src/exact.ts', 'import z from "@vendor/pkg";');
+  expect(await grep.execute(q,{cwd})).not.toContain('subpath');
 });

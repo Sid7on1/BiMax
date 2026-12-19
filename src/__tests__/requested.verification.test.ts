@@ -101,8 +101,10 @@ test('a rejected early draft does not consume the verification attempt for later
   } finally { evidence.dispose(); }
 });
 
+// Cold CI workers load the real engine. Scope cwd to Jest and pass it explicitly to children
+// so a timeout cannot leave the next case inside a deleted project.
+const projectCaseTimeout = 30_000;
 test.each(['plain folder', 'empty Git index'])('a project with %s can edit an existing file with ordinary approval and answer the follow-up without tools', async disposition => {
-  const previousCwd = process.cwd();
   const scratch = realpathSync(mkdtempSync(path.join(tmpdir(), 'bimax-folder-edit-')));
   const root = path.join(scratch, 'project');
   mkdirSync(root);
@@ -122,11 +124,11 @@ test.each(['plain folder', 'empty Git index'])('a project with %s can edit an ex
   };
   engineEvents.on('message', onMessage);
   engineEvents.on('tool_call_result', onResult);
+  const cwd = jest.spyOn(process, 'cwd').mockReturnValue(root);
   try {
-    process.chdir(root);
     __setCompletionChecks(new CompletionChecks({ sessionId: () => 'folder-edit', directory: () => scratch }));
     __setOutcomeManager(new OutcomeManager());
-    if (disposition === 'empty Git index') execFileSync('git', ['init', '-q']);
+    if (disposition === 'empty Git index') execFileSync('git', ['init', '-q'], { cwd: root });
     writeFileSync(file, 'print("Hello, World!")\n');
     writeFileSync(other, 'Keep this note.\n');
     const allow = jest.fn(async () => expect(readFileSync(file, 'utf8')).toBe('print("Hello, World!")\n'));
@@ -188,10 +190,10 @@ test.each(['plain folder', 'empty Git index'])('a project with %s can edit an ex
     __setCompletionChecks(null);
     __setOutcomeManager(null);
     env.restore();
-    process.chdir(previousCwd);
+    cwd.mockRestore();
     rmSync(scratch, { recursive: true, force: true });
   }
-});
+}, projectCaseTimeout);
 
 test.each([
   ['wrapped retry', prompt], ['draft', prompt], ['stale draft', prompt],
@@ -211,7 +213,6 @@ test.each([
 ])(
   'verification is grounded on a dirty repository (%s): %s',
   async (profile, request) => {
-    const previousCwd = process.cwd();
     const previousCheckpoint = process.env.BIMAX_DESKTOP_RUN_CHECKPOINT;
     const previousRoot = process.env.BIMAX_THREAD_ROOT;
     const scratch = realpathSync(mkdtempSync(path.join(tmpdir(), 'bimax-required-check-')));
@@ -243,13 +244,13 @@ test.each([
       if (role === 'assistant') messages.push(content);
     };
     engineEvents.on('message', capture);
+    const cwd = jest.spyOn(process, 'cwd').mockReturnValue(root);
     try {
-      process.chdir(root);
       process.env.BIMAX_DESKTOP_RUN_CHECKPOINT = checkpointFile;
       process.env.BIMAX_THREAD_ROOT = root;
       __setCompletionChecks(new CompletionChecks({ sessionId: () => 'repair', directory: () => scratch }));
       __setOutcomeManager(new OutcomeManager());
-      execFileSync('git', ['init', '-q']);
+      execFileSync('git', ['init', '-q'], { cwd: root });
       writeFileSync(fixture('calc.cjs'), prefix + 'module.exports = 1 + 1 + 1;\n');
       writeFileSync(fixture('user.txt'), 'starting work\n');
       writeFileSync(fixture('verification.cjs'), "require('node:test')('sum', () => require('node:assert/strict').equal(require('./calc.cjs'), 2));");
@@ -261,7 +262,7 @@ test.each([
         writeFileSync(fixture('verify.cjs'), `process.exitCode=require('node:child_process').spawnSync(process.execPath,${JSON.stringify(args)},{stdio:'inherit'}).status ?? 1;`);
       }
       writeFileSync(fixture('smoke.cjs'), "require('node:test')('smoke', () => {});");
-      execFileSync('git', ['add', '.']);
+      execFileSync('git', ['add', '.'], { cwd: root });
       writeFileSync(fixture('user.txt'), 'uncommitted user work\n');
       writeFileSync(fixture('scratch.txt'), 'an untracked user file\n');
 
@@ -375,8 +376,8 @@ test.each([
           expect(commands.at(-1)?.executionGaps).toEqual(['calc.cjs']);
         }
         expect(checkpoint.verification).toMatchObject({ command, passes: 1 });
-        expect(execFileSync('git', ['diff', '--name-only'], { encoding: 'utf8' }).trim().split('\n')).toEqual(['calc.cjs', 'user.txt']);
-        expect(execFileSync(process.execPath, ['--test', '--test-reporter=tap', 'verification.cjs'], { encoding: 'utf8' })).toContain('# pass 1');
+        expect(execFileSync('git', ['diff', '--name-only'], { cwd: root, encoding: 'utf8' }).trim().split('\n')).toEqual(['calc.cjs', 'user.txt']);
+        expect(execFileSync(process.execPath, ['--test', '--test-reporter=tap', 'verification.cjs'], { cwd: root, encoding: 'utf8' })).toContain('# pass 1');
       }
     } finally {
       engineEvents.off('message', capture);
@@ -385,7 +386,7 @@ test.each([
       __setCompletionChecks(null);
       __setOutcomeManager(null);
       getMindRoot.mockRestore();
-      process.chdir(previousCwd);
+      cwd.mockRestore();
       if (previousCheckpoint === undefined) delete process.env.BIMAX_DESKTOP_RUN_CHECKPOINT;
       else process.env.BIMAX_DESKTOP_RUN_CHECKPOINT = previousCheckpoint;
       if (previousRoot === undefined) delete process.env.BIMAX_THREAD_ROOT;
@@ -394,6 +395,7 @@ test.each([
       rmSync(scratch, { recursive: true, force: true });
     }
   },
+  projectCaseTimeout,
 );
 
 test.each([1, 0])('an explicit LCOV report with %i hit lines bounds the scope of a green root check', hits => {

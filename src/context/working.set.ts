@@ -23,7 +23,7 @@ export function readPaths(args: string): string[] {
   } catch { return []; }
 }
 
-function excerpt(text: string, query: string, width: number): string {
+export function excerpt(text: string, query: string, width: number): string {
   if (text.length <= width) return text;
   const gap = '\n[… earlier output abridged …]\n';
   // With a small allowance, give matching lines priority over file edges.
@@ -67,7 +67,7 @@ function inspectionText(m: Message, args: string) {
 // Only the outgoing view changes. A fresh read or a reference to an earlier
 // identical read must always have a full source in the current working set.
 export function workingSet(messages: Message[], depth?: ContextDepth, scope: 'all' | 'closed' | 'active' = 'all',
-  closedChars = Infinity): Message[] {
+  closedChars = Infinity, focused = false): Message[] {
   const policy = depthPolicy(depth);
   if (policy.chunk === Infinity) return messages;
   // A series of small turns can exceed the budget even though no single
@@ -100,7 +100,8 @@ export function workingSet(messages: Message[], depth?: ContextDepth, scope: 'al
     if (i !== messages.length && (!isHumanRequest(messages[i]) || messages[i].origin === 'steering')) continue;
     if (scope === 'closed' && i > current) break;
     const turn = start === 0 && i === messages.length ? messages : messages.slice(start, i);
-    const projected = projectTurn(turn, policy, archive && i <= current ? followup : undefined, width);
+    const projected = projectTurn(turn, policy, archive && i <= current ? followup : undefined, width,
+      focused && i === messages.length && !policy.preserve);
     if (projected !== turn) {
       if (view === messages) view = messages.slice();
       projected.forEach((m, j) => { view[start + j] = m; });
@@ -110,7 +111,8 @@ export function workingSet(messages: Message[], depth?: ContextDepth, scope: 'al
   return view;
 }
 
-function projectTurn(messages: Message[], { chunk, recent: keep, preserve }: ReturnType<typeof depthPolicy>, followup: string | undefined, width: number): Message[] {
+function projectTurn(messages: Message[], { chunk, recent: keep, preserve }: ReturnType<typeof depthPolicy>,
+  followup: string | undefined, width: number, focused: boolean): Message[] {
   const batches: { index: number; files: string[]; size: number; batch: number; shell?: (query: string) => string }[] = [];
   let batch = 0;
   let total = 0;
@@ -132,32 +134,75 @@ function projectTurn(messages: Message[], { chunk, recent: keep, preserve }: Ret
         continue;
       }
       if (result.commandResult) continue;
-      if (!call || (call.name !== 'ReadFileTool' && call.name !== 'GlobTool')) continue;
+      if (!call || (call.name !== 'ReadFileTool' && call.name !== 'GlobTool' && (preserve || call.name !== 'GrepTool'))) continue;
       const files = call.name === 'ReadFileTool' ? readPaths(call.arguments) : [];
       if (call.name === 'ReadFileTool' && !files.length) continue;
       batches.push({ index: j, files, size: result.content.length, batch });
       total += result.content.length;
     }
   }
-  if (followup === undefined && total < 2 * chunk) return messages;
+  // Once the active turn has actually replayed its evidence budget, waiting
+  // for two new chunks would keep cold reads in every small follow-up.
+  // This projection is never used to construct the final report.
+  if (!focused && followup === undefined && total < 2 * chunk) return messages;
   if (followup !== undefined) keep = 0;
   const query = followup || activeRequestText(messages);
   // Quantize the middle tier at the same boundaries as the normal view.
   // Keep at least the recent tool batches intact even for very large results.
   const tier = followup === undefined && !preserve;
-  const allowance = tier ? 2048 : Math.min(4200, width);
+  const allowance = tier ? Math.min(MIN_RESULT, Math.floor(chunk / 6)) : Math.min(4200, width);
   const recent = new Set(batches.filter(b => b.batch <= keep).flatMap(b => b.files));
+  // A repeated member of two broad reads need not expand every unrelated
+  // file at the front of the prefix. Only reuse an existing projection if
+  // the recent group still carries the identical member in full.
+  const repeated = new Map<string, string>();
+  function members(text: string, files: string[]) {
+    if (files.length < 2 || !text.startsWith('<untrusted source="file: ') || !text.endsWith('\n</untrusted>')) return undefined;
+    const parts = text.slice(text.indexOf('\n') + 1, -'\n</untrusted>'.length).split(/\n(?=--- [^\n]+ ---\n)/);
+    if (parts.length === files.length && parts.every((part,i) => part.startsWith('--- ' + files[i] + ' ---\n')))
+      return parts.map(part => part.replace(/\n$/, ''));
+    return undefined;
+  }
+  for (const b of batches) {
+    if (b.batch > keep) break;
+    const m = messages[b.index];
+    const parts = !m.observationFailed && members(m.content as string, b.files);
+    b.files.forEach((file,i) => {
+      if (!repeated.has(file)) repeated.set(file, parts ? parts[i] : '');
+    });
+  }
   const reserve = tier ? chunk / 2 : chunk;
   let remaining = followup !== undefined ? total : Math.floor(total / chunk) * chunk - reserve;
+  if (focused) {
+    // Age the first cold result immediately, then move the boundary in
+    // half-chunk steps. Appending a small tool result should not invalidate
+    // the provider's cached prefix all the way back to the last two rounds.
+    const cold = batches.reduce((sum, b) => sum + (b.batch > keep ? b.size : 0), 0);
+    remaining = Math.max(1, Math.floor(cold / reserve) * reserve);
+  }
+  // Leave a short contiguous opening in place. Rewriting even a small
+  // first read invalidates every later message in an otherwise warm prefix.
+  // Once a result exceeds the allowance, spend no more on this prefix.
+  let opening = tier && total >= 2 * chunk ? Math.floor(chunk / 2) : 0;
   let projected = messages;
   for (const {index, files, size, batch, shell} of batches.reverse()) {
     if (remaining <= 0 || batch <= keep) break;
     remaining -= size;
-    if (size < MIN_RESULT || files.some(file => recent.has(file))) continue;
+    if (size <= opening) {
+      opening -= size;
+      continue;
+    }
+    opening = 0;
+    if (size < MIN_RESULT) continue;
     const message = messages[index];
+    if (message.observationFailed) continue;
     const text = message.content as string;
     const names = JSON.stringify(files);
     const hit = excerpts.get(message);
+    if (files.some(file => recent.has(file))) {
+      const parts = hit && members(text, files);
+      if (!parts || files.some((file,i) => recent.has(file) && repeated.get(file) !== parts[i])) continue;
+    }
     if (!shell && hit && hit.source === text && hit.query === query && hit.width === allowance &&
         hit.files === names && hit.view.tool_call_id === message.tool_call_id && hit.view.name === message.name &&
         hit.view.reasoning_content === message.reasoning_content) {

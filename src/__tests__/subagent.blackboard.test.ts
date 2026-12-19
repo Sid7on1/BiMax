@@ -90,3 +90,21 @@ test('busy teams keep live claims and upstream reports without cutting a record 
     else process.env.NVIDIA_API_KEY = previous;
   }
 });
+
+it('keeps the handoff from a direct prerequisite ahead of unrelated newer work', () => {
+  const board = new SubAgentBlackboard();
+  board.register('prior', 'BiMax', 'schema', 'build', 'schema-v2', 'team');
+  board.markDone('prior', 'New column is required');
+  for (let i = 0; i < 7; i++) board.register('other' + i, 'BiMax', 'docs' + i, 'read', 'docs' + i, 'team');
+  board.register('now', 'BiMax', 'consumer', 'update', 'app', 'team');
+  board.active().find(c => c.taskId === 'now')!.dependencies = ['schema-v2'];
+  const peers = JSON.parse(peerContext(board.all(), 'team', 'now'));
+  expect(peers[0]).toMatchObject({ outcomeTaskId: 'schema-v2', report: 'New column is required' });
+  expect(peers.length).toBeLessThanOrEqual(6);
+});
+
+it('detects overlapping directory claims with recursive globs and portable separators', () => {
+  expect(scopesOverlap('./src/lib/**', 'src/lib/nested/a.ts')).toBe(true);
+  expect(scopesOverlap('src\\lib\\**', 'src/lib')).toBe(true);
+  expect(scopesOverlap('src/lib/**', 'src/library/a.ts')).toBe(false);
+});

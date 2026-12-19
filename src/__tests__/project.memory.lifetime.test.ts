@@ -104,6 +104,36 @@ test('a unique exact symbol survives surrounding prose but ambiguous names, pref
   expect(await memory.recallBlock(query)).toBe('');
 });
 
+test('exact project symbols reject prefix collisions and require a qualifier when facts compete', async () => {
+  const memory = open();
+  const search = (query: string) => memory.backingStore.semanticSearch(query, 3, 0,
+    { passages: true, requireRelevantEvidence: true });
+  const query = 'Which staging cacheDriver do we use?';
+  await memory.remember('The staging cacheDriverBackup uses Hazel.');
+  expect(await memory.recallBlock(query)).toBe('');
+  expect(await search(query)).toEqual([]);
+  await memory.remember('The staging cacheDriver uses Cedar.');
+  const other = await memory.remember('The production cacheDriver uses Pine.');
+  expect((await search(query)).map(d => d.metadata.content)).toEqual(['The staging cacheDriver uses Cedar.']);
+  expect(await memory.recallBlock('Which cacheDriver do we use?')).toBe('');
+  await memory.forget(other);
+  expect(await memory.recallBlock('Which cacheDriver do we use?')).toContain('Cedar');
+  await memory.remember('The staging cacheDriverBackup v2 uses Elm.');
+  expect(await memory.recallBlock('Which staging cacheDriver v2 do we use?')).toBe('');
+  await memory.remember('The staging cacheDriver v2 uses Birch.');
+  expect(await memory.recallBlock('Which staging cacheDriver v2 do we use?')).toContain('Birch');
+});
+
+test('dense-only recall cannot revive a different project symbol after lexical rejection', async () => {
+  const memory = new ProjectMemory(new VectorStore({
+    id: 'equal', dimensions: 2, embed: async texts => texts.map(() => [1, 0]),
+  }, null, { storePath: file }));
+  await memory.remember('The primary billing_cache_archive uses Hazel for overnight exports.');
+  expect(await memory.recallBlock('Which billing_cache do we use?')).toBe('');
+  await memory.remember('The primary billing_cache uses Cedar.');
+  expect(await memory.recallBlock('Which billing_cache do we use?')).toContain('Cedar');
+});
+
 test('legacy project notes are usable in their original project-local store, quarantined in shared storage', async () => {
   const legacy = {
     id: 'pmem-note-old',

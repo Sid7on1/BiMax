@@ -555,3 +555,25 @@ test('rejects a mixed Bin request outside the thread before approval or dispatch
     expect(fs.existsSync(path.join(root,'pkg/unauthorized'))).toBe(false);
   } finally {process.env = saved;}
 });
+
+test('manual approval of a supported shared-worker check still requires its offline sandbox', async () => {
+  const { OFFLINE_CHECK } = await import('../core/interfaces');
+  const original = process.env;
+  const governor = new Governor({ emit:jest.fn() } as any);
+  governor.mode='interactive';
+  const ask = jest.spyOn(GlobalPrompter,'ask').mockResolvedValueOnce('Deny').mockResolvedValue('Allow');
+  const restricted = jest.fn();
+  const check = {tool:'BashTool', command:'npm run typecheck', context:{cwd:root}, [OFFLINE_CHECK]:restricted};
+  try {
+    process.env={...original,BIMAX_WRITE_OWNER:'trial',BIMAX_SUBAGENT_DEPTH:'1',BIMAX_WORKER_ISOLATED:''};
+    await expect(governor.approveTaskExecution('OS_COMMAND',check)).rejects.toThrow();
+    expect(restricted).not.toHaveBeenCalled();
+    await governor.approveTaskExecution('OS_COMMAND',check);
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(restricted).toHaveBeenCalledTimes(1);
+    process.env.BIMAX_WORKER_ISOLATED='1';
+    await governor.approveTaskExecution('OS_COMMAND',check);
+    expect(ask).toHaveBeenCalledTimes(3);
+    expect(restricted).toHaveBeenCalledTimes(1);
+  } finally { process.env=original; }
+});

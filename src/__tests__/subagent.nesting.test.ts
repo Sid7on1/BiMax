@@ -1,3 +1,4 @@
+import * as config from '../engine/config';
 import { createSpawnSubagentTool } from '../tools/implementations/spawn.tool';
 import { globalSubAgentManager, MAX_SUBAGENT_DEPTH } from '../core/subagent.manager';
 import { ToolRegistry } from '../tools/tool.registry';
@@ -12,6 +13,7 @@ describe('SpawnSubagentTool — agent-tree depth', () => {
   let spawnSpy: jest.SpyInstance;
 
   beforeEach(() => {
+    jest.spyOn(config, 'getConfig').mockReturnValue({ ...config.DEFAULTS, subAgentsEnabled: true });
     spawnSpy = jest.spyOn(globalSubAgentManager, 'spawnWorker').mockResolvedValue({
       version: 1, taskId: 'mock', agentType: 'BiMax', report: 'done', claimedScope: '',
       observedChangedFiles: [], startedAt: 1, endedAt: 2, toolCalls: 0,
@@ -19,7 +21,7 @@ describe('SpawnSubagentTool — agent-tree depth', () => {
   });
 
   afterEach(() => {
-    spawnSpy.mockRestore();
+    jest.restoreAllMocks();
     delete process.env.BIMAX_SUBAGENT_DEPTH;
   });
 

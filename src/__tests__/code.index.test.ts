@@ -111,6 +111,127 @@ test('natural queries find identifier parts without leaking other scopes or chan
   }
 });
 
+test('compound implementation names need body evidence and leave room for shared dependencies', async () => {
+  const store = new SqliteCodeVectorStore(null, null, { storePath: path.join(tmp, 'imports.db') });
+  const sources: Record<string, { s: number; i: string[] }> = {};
+  const caller = 'dispatch invoice queue retries';
+  const file = (path: string, text: string, ...imports: string[]) => {
+    sources[path] = { s: 128, i: imports };
+    return { id: 'code:' + path + ':L1', text, tags: ['owned'] };
+  };
+  await store.storeDocuments([
+    file('relay.ts', caller, 'store.ts'), file('router.ts', caller, 'store.ts'),
+    file('backup.ts', caller, 'other.ts'), file('sync.ts', caller, 'invoice.queue.ts'),
+    file('socket.ts', caller, 'invoice.queue.ts'), file('invoice.queue.ts', 'invoice queue retries', 'other.ts'),
+    file('store.ts', 'invoice queue retries', 'other.ts'), file('other.ts', 'unrelated'),
+    file('lookup.ts', 'unrelated', 'store.ts'), file('dispatch.invoice.queue.ts', 'unrelated'),
+  ]);
+  // A large shared module may only have one relevant passage. A third,
+  // unrelated caller should not veto the two independent matching ones.
+  sources['store.ts'].s = 48000;
+  const ids = (await store.semanticSearch(caller, 5, 0, { sources })).map(doc => doc.id);
+  expect(ids[0]).toBe('code:invoice.queue.ts:L1');
+  expect(ids).toContain('code:store.ts:L1');
+  expect(ids).not.toContain('code:dispatch.invoice.queue.ts:L1');
+  expect(new Set(ids).size).toBe(5);
+});
+
+test('a named implementation can outrank callers without changing the five retrieved files', async () => {
+  const store = new SqliteCodeVectorStore(null, null, { storePath: path.join(tmp, 'callers.db') });
+  const query = 'renew expired payment session credentials';
+  const contents: Record<string, string> = {
+    'dialog.ts': query,
+    'renew.ts': 'renew expired payment credentials',
+    'account.ts': 'renew payment credentials',
+    'time.ts': 'expired session',
+    'invoice.ts': 'payment session',
+    'logger.ts': 'expired credentials',
+    'report.ts': 'session account',
+    'archive.ts': 'payment report',
+    'unrelated.ts': 'other',
+  };
+  await store.storeDocuments(Object.entries(contents).map(([name, text]) => ({
+    id: 'code:' + name + ':L1', text, tags: ['owned'],
+  })));
+  const rank = async (imports: Record<string, string[]>, limit = 5) => {
+    const sources = Object.fromEntries(Object.keys(contents).map(name => [name, { s: 1000, i: imports[name] }]));
+    return (await store.semanticSearch(query, limit, 0, { sources })).map(doc => doc.id);
+  };
+  const initial = await rank({});
+  expect(initial[0]).toBe('code:dialog.ts:L1');
+  const callers = { 'dialog.ts': ['renew.ts'], 'account.ts': ['renew.ts'] };
+  const ranked = await rank(callers);
+  expect(ranked[0]).toBe('code:renew.ts:L1');
+  expect(await rank(callers, 1)).toEqual([ranked[0]]);
+  expect([...ranked].sort()).toEqual([...initial].sort());
+  // A cycle, a self-reference or an importer outside the results cannot
+  // establish that the leading match is merely a caller.
+  expect((await rank({ ...callers, 'renew.ts': ['dialog.ts'] }))[0]).toBe(initial[0]);
+  expect((await rank({ 'renew.ts': ['renew.ts'], 'unrelated.ts': ['renew.ts'] }))[0]).toBe(initial[0]);
+});
+
+describe('keeping relevant files in a crowded shortlist', () => {
+  test('a close implementation outranks its named caller only with full query coverage', async () => {
+    const store = new SqliteCodeVectorStore(null, null, { storePath: path.join(tmp, 'labels.db') });
+    const sources: Record<string, { s: number; i: string[] }> = {};
+    const file = (name: string, text: string, ...imports: string[]) => {
+      sources[name] = { s: 1400, i: imports };
+      return { id: 'code:' + name + ':L1', text, tags: ['owned'] };
+    };
+    const query = 'render parcel tracking label';
+    await store.storeDocuments([
+      file('parcel.tracking.ts', query + ' from delivery database using helper', 'paint.ts'),
+      file('paint.ts', query),
+      ...['parcel', 'label', 'tracking', 'render', 'parcel'].map((word, i) => file('part' + i + '.ts', word)),
+      ...Array.from({ length: 8 }, (_, i) => file('extra' + i + '.ts', 'other')),
+    ]);
+    const first = async () => (await store.semanticSearch(query, 1, 0, { sources }))[0].id;
+    expect(await first()).toBe('code:paint.ts:L1');
+    await store.storeDocuments([file('paint.ts', 'render parcel tracking')]);
+    expect(await first()).toBe('code:parcel.tracking.ts:L1');
+  });
+
+  async function search(text: string, callers: string[], imports: string[] = []) {
+    const store = new SqliteCodeVectorStore(null, null, { storePath: path.join(tmp, 'delivery.db') });
+    const sources: Record<string, { s: number; i: string[] }> = {};
+    const file = (name: string, content: string | string[], ...deps: string[]) => {
+      if (callers.includes(name)) deps.push('shipment.ts');
+      sources[name] = { s: name === 'shipment.ts' ? 14000 : 1400, i: deps };
+      return [content].flat().map((body, i) => ({ id: 'code:' + name + ':L' + (i + 1), text: body, tags: ['owned'] }));
+    };
+    await store.storeDocuments([
+      file('dispatch.ts', 'shipment routing priority courier', 'clock.ts', 'rule.ts'),
+      file('hub.ts', 'shipment routing deadline courier', 'clock.ts'),
+      file('batch.ts', 'shipment routing priority deadline', 'rule.ts'),
+      file('clock.ts', 'routing deadline'),
+      file('rule.ts', ['routing priority', 'routing priority']),
+      file('shipment.ts', text, ...imports),
+      file('car.ts', 'routing'),
+      file('bike.ts', 'routing priority'),
+      file('records.ts', 'deadline courier'),
+      file('records2.ts', 'deadline'),
+      file('records3.ts', 'courier'),
+      ...Array.from({ length: 15 }, (_, i) => file('other' + i + '.ts', i < 2 ? 'routing deadline priority' : 'other')),
+    ].flat());
+    const hits = await store.semanticSearch('shipment routing priority deadline courier', 5, 0, { sources });
+    return hits.map(hit => hit.id);
+  }
+
+  test('independent matching consumers can recover a helper with sparse text', async () => {
+    expect(await search('shipment', ['dispatch.ts', 'hub.ts'])).toContain('code:shipment.ts:L1');
+  });
+
+  test('matching imports do not promote a filename without supporting code', async () => {
+    expect(await search('unrelated', ['dispatch.ts', 'hub.ts'])).not.toContain('code:shipment.ts:L1');
+  });
+
+  test('a strong caller survives competing shared dependencies', async () => {
+    const hits = await search('shipment deadline courier ' + 'other '.repeat(6), [], ['hub.ts']);
+    expect(hits).toContain('code:shipment.ts:L1');
+    expect(hits).toContain('code:hub.ts:L1');
+  });
+});
+
 test('older indexes gain word search on reopen and discard postings on replace and delete', async () => {
   const storePath = path.join(tmp, 'legacy.db');
   const db = openSqlite(storePath)!;
@@ -529,4 +650,96 @@ test('parent retrieval excludes sibling worktree sources but a worker still inde
   expect(await parent.search('siblingOnly', 3, undefined, 'lexical')).toHaveLength(0);
   await worker.sync();
   expect((await worker.search('siblingOnly', 3, undefined, 'lexical'))[0]?.path).toBe('branch.ts');
+});
+
+test('report retrieval admits only current re-exports in this turn and checkout', async () => {
+  const {setActiveCodeIndex} = await import('../memory/code.index');
+  const {moduleEvidence} = await import('../context/report.evidence');
+  const index = new CodeIndex(null, null, { root:tmp, storePath:path.join(tmp,'.breakglass','index.db') });
+  const facade = '/** Public API */\nexport {\n type A,\n b,\n} from "@example/library";';
+  for (const [name,source] of Object.entries({a:facade, b:'export const b=3;', c:facade+'\nlaunch();',
+    d:'export * from "./other";', e:'// export * from "comment";'})) {
+    fs.mkdirSync(name);
+    fs.writeFileSync(name+'/sample.ts',source);
+  }
+  try {
+    await index.sync();
+    setActiveCodeIndex(index);
+    const history: import('../core/llm.provider').Message[] = [
+      {role:'user',content:'Earlier'}, {role:'tool',content:'d/sample.ts'},
+      {role:'user',content:'Explain'}, {role:'tool',content:'./a/sample.ts\nb/sample.ts\nc/sample.ts\ne/sample.ts'},
+    ];
+    const message = await moduleEvidence(history,tmp);
+    expect(message?.content).toContain('@example/library');
+    expect(message?.content).toContain('a/sample.ts');
+    expect(message?.content).not.toMatch(/[bcde]\/sample|launch\(|comment/);
+    expect(await moduleEvidence(history,path.join(tmp,'a'))).toBeUndefined();
+    fs.writeFileSync('a/sample.ts',facade.replace('library','changed'));
+    expect(await moduleEvidence(history,tmp)).toBeUndefined();
+    if (process.platform!=='win32') {
+      fs.writeFileSync('other.ts',facade);
+      fs.unlinkSync('a/sample.ts');
+      fs.symlinkSync('../other.ts','a/sample.ts');
+      expect(await moduleEvidence(history,tmp)).toBeUndefined();
+    }
+  } finally {setActiveCodeIndex(null);index.close();}
+});
+
+test('report retrieval decodes a shell inventory before matching names and never treats omissions as negative evidence', async () => {
+  const { setActiveCodeIndex } = await import('../memory/code.index');
+  const { moduleEvidence } = await import('../context/report.evidence');
+  const { fenceUntrusted } = await import('../mind/taint');
+  const index = new CodeIndex(null, null, {root:tmp, storePath:path.join(tmp,'.breakglass','index.db')});
+  for (const dir of ['east', 'west', 'nwest', 'real']) {
+    fs.mkdirSync(dir);
+    fs.writeFileSync(dir+'/math.ts', dir==='real' ? 'export const n=8;' : 'export * from "../real/math";');
+  }
+  try {
+    await index.sync();
+    setActiveCodeIndex(index);
+    const content = fenceUntrusted('BashTool','{}',JSON.stringify({
+      stdout:'summary\n./east/math.ts\nwest/math.ts\nreal/math.ts\n', exitCode:0,
+    }));
+    const view = await moduleEvidence([{role:'user',content:'Compare modules'},{role:'tool',content}],tmp);
+    expect(view?.content).toContain('east/math.ts');
+    expect(view?.content).toContain('west/math.ts');
+    expect(view?.content).not.toContain('nwest/math.ts');
+    expect(view?.content).toContain('partial');
+  } finally { setActiveCodeIndex(null); index.close(); }
+});
+
+test('report declarations resolve observed names against current exported literals, never assumptions or stale source', async () => {
+  const { setActiveCodeIndex } = await import('../memory/code.index');
+  const { moduleEvidence } = await import('../context/report.evidence');
+  const index = new CodeIndex(null,null,{root:tmp,storePath:path.join(tmp,'.breakglass','index.db')});
+  fs.mkdirSync('widgets');
+  fs.writeFileSync('widgets/options.ts',[
+    '// export const GHOST_SIZE = 91;',
+    'export const WIDGET_SIZE = (7 as const);',
+    'export const CAN_RESIZE = false;',
+    'export const PRIVATE_KEY = "not-sent";',
+    'const LOCAL_SIZE = 8;',
+    'export let MAY_CHANGE = 92;',
+    'export const HAS_CALL = f();',
+    'export const NEVER_MENTIONED = 11;',
+  ].join('\n'));
+  fs.writeFileSync('widgets/other.ts','export const WIDGET_SIZE = 13;');
+  try {
+    await index.sync();
+    setActiveCodeIndex(index);
+    const history:import('../core/llm.provider').Message[] = [
+      {role:'user',content:'Explore options'},
+      {role:'tool',content:'widgets/options.ts\nWIDGET_SIZE = 4\nCAN_RESIZE PRIVATE_KEY LOCAL_SIZE MAY_CHANGE HAS_CALL GHOST_SIZE'},
+    ];
+    const evidence = String((await moduleEvidence(history,tmp))?.content);
+    expect(evidence).toContain('"line":2,"name":"WIDGET_SIZE","value":7');
+    expect(evidence).toContain('"name":"CAN_RESIZE","value":false');
+    expect(evidence).not.toMatch(/other.ts|GHOST_SIZE|PRIVATE_KEY|not-sent|LOCAL_SIZE|MAY_CHANGE|HAS_CALL|NEVER_MENTIONED/);
+    const controller = new AbortController();
+    controller.abort();
+    expect(await moduleEvidence(history,tmp,controller.signal)).toBeUndefined();
+    expect(await moduleEvidence(history, tmp+'/widgets')).toBeUndefined();
+    fs.appendFileSync('widgets/options.ts','\n// changed');
+    expect(await moduleEvidence(history,tmp)).toBeUndefined();
+  } finally { setActiveCodeIndex(null); index.close(); }
 });

@@ -94,7 +94,7 @@ mac('a Node HTTP test can stream to itself without access to host listeners, wil
       assert.throws(()=>fs.writeFileSync('../outside','no'),{code:'EPERM'});
       console.log('private stream passed');
     `);
-    const args = sandboxArgv(command, cwd, run.dir)!;
+    const args = sandboxArgv(command, cwd, run)!;
     const output = execFileSync('sandbox-exec', args, { cwd, timeout: 10000, encoding: 'utf8',
       env: { ...floorChildEnv(), NODE_OPTIONS: '--require=' + run.preload }, stdio: 'pipe' });
     expect(output).toContain('private stream passed');
@@ -114,13 +114,13 @@ mac('isolated BashTool runs the direct test with disclosure, not a general shell
   expect(result.stderr).toContain('private Unix socket');
   expect(prepareTestLoopback('node serve.cjs', cwd)).toBeUndefined();
   expect(prepareTestLoopback('npm test && node serve.cjs', cwd)).toBeUndefined();
-  expect(sandboxArgv('npm test', cwd, '/tmp/ipc-123456')![1]).not.toContain('network-bind');
+  expect(sandboxArgv('npm test', cwd, { preload: '/private/tmp/bimax-ipc-123456/local.cjs', dir: '/tmp/ipc-123456' })![1]).not.toContain('network-bind');
   process.env.BIMAX_SANDBOX_FLOOR = cwd;
   expect(prepareTestLoopback('npm test', cwd)).toBeUndefined();
   delete process.env.BIMAX_SANDBOX_FLOOR;
   process.env.BIMAX_SOVEREIGN = '1';
   expect(prepareTestLoopback('npm test', cwd)).toBeUndefined();
-  expect(sandboxArgv('npm test', cwd, path.join(owner, 'scratch/ipc-123456'))![1]).not.toContain('network-bind');
+  expect(sandboxArgv('npm test', cwd, { dir: path.join(owner, 'scratch/ipc-123456'), preload: '/private/tmp/bimax-ipc-123456/local.cjs' })![1]).not.toContain('network-bind');
   expect(JSON.parse(await bash.execute({ command: 'node stream-test.cjs' }, { cwd })).exitCode).not.toBe(0);
 });
 

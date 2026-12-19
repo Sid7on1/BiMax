@@ -1,8 +1,9 @@
+import { workspaceRunner } from '../workspace.runner';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { getSessionRecorder } from '../../engine/session.recorder';
 import { prepareCheckWorkspace, type CheckWorkspace } from '../../sandbox/check.workspace';
-import { needsCheckWorkspace, offlineBrowserIssue, offlineProjectCheck, traceShellChecks } from '../shell.checks';
+import { needsCheckWorkspace, offlineBrowserIssue, offlineProjectCheck, traceExecutedChecks } from '../shell.checks';
 import { compareCheck, entryRevision } from '../../core/check.comparison';
 import { hashFileText } from '../../memory/file-state-cache';
 import { startCheckCoverage } from '../../core/check.coverage';
@@ -15,10 +16,10 @@ import { spawn, type ChildProcess } from 'child_process';
 import * as os from 'os';
 import { IGovernor, OFFLINE_CHECK } from '../../core/interfaces';
 import { buildTool } from '../tool.factory';
-import { checkCache, offlineCheckArgv, sandboxBackend, sandboxArgv, sandboxBin, floorRoot, floorArgv, floorChildEnv, floorBlockedReason, sovereignShellBlockedReason } from '../../sandbox/exec.sandbox';
+import { commandScratch, checkCache, offlineCheckArgv, sandboxBackend, sandboxArgv, sandboxBin, floorRoot, floorArgv, floorChildEnv, floorBlockedReason, sovereignShellBlockedReason } from '../../sandbox/exec.sandbox';
 import { outcomeError, outcomeOk, classifiedError } from '../outcome';
 import { guiAutomationRefusal } from '../gui.automation.guard';
-import { hasUncertainPipelineExit, isOfflineInspection, isReadOnlyShellCommand, scopedInspection } from '../shell.readonly';
+import { hasUncertainPipelineExit, isApprovalReadOnlyShellCommand, isOfflineInspection, isReadOnlyShellCommand, scopedInspection } from '../shell.readonly';
 import { planShellChange } from '../thread.changes';
 import { binLookNote, moveToBin, movedToBinText } from '../thread.bin';
 import { recordTrash } from '../thread.journal';
@@ -105,7 +106,7 @@ function watchOutput(child: ChildProcess, publish: (text: string) => void): () =
 async function runForeground(command: string, sandbox: string[] | null,
   options: { cwd: string; env: NodeJS.ProcessEnv; timeout: number; maxBuffer: number; signal?: AbortSignal },
   progress?: (text: string) => void,
-  trace?: ReturnType<typeof traceShellChecks>,
+  trace?: ReturnType<typeof traceExecutedChecks>,
 ): Promise<{ stdout: string; stderr: string }> {
   const { cwd, env, signal, timeout, maxBuffer } = options;
   signal?.throwIfAborted();
@@ -173,9 +174,16 @@ async function runForeground(command: string, sandbox: string[] | null,
   }
 }
 
+const sharedWorker = () => !!process.env.BIMAX_WRITE_OWNER && !process.env.BIMAX_WORKER_ISOLATED;
+const offlineEligible = (command: unknown) => typeof command === 'string' &&
+  !floorRoot() && sandboxBackend() === 'seatbelt' &&
+  (offlineProjectCheck(command) || isOfflineInspection(command) || !!scopedInspection(command));
+
 export const createBashTool = (governor: IGovernor) => buildTool({
   name: 'BashTool',
-  description: `Run a command or direct check. Output and exit status are captured. For inspection prefer grouped ReadFileTool or GrepTool. Complex shell expressions may require approval.
+  description: sharedWorker()
+    ? 'Shared checkout. Only simple read-only commands and supported offline checks can run here. Use GlobTool for paths, GrepTool for search and grouped ReadFileTool for source. Unrestricted commands need an isolated worktree.'
+    : `Run a command or direct check. Output and exit status are captured. For inspection prefer grouped ReadFileTool or GrepTool. Complex shell expressions may require approval.
 
 Runs in the agent's current working directory (changeable via ChangeDirectoryTool).
 Prefer dedicated tools over BashTool: ReadFileTool for reading, WriteFileTool for writing.
@@ -202,9 +210,7 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
    * FOREGROUND command overlaps; `isReadOnlyShellCommand` fails closed on every ambiguity, and the
    * Governor, sandbox and task guard still run for the call either way.
    */
-  canRunOfflineCheck: (args: any) => typeof args.command === 'string' &&
-    !floorRoot() && sandboxBackend() === 'seatbelt' &&
-    (offlineProjectCheck(args.command) || isOfflineInspection(args.command) || !!scopedInspection(args.command)),
+  canRunOfflineCheck: (args: any) => offlineEligible(args.command),
   isConcurrencySafe: (args: any) => args?.background !== true && isReadOnlyShellCommand(args?.command),
   schema: {
     type: 'object',
@@ -219,7 +225,14 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
   // be refused anyway (measured 2026-10-02: the person allowed `osascript … tell application "Music"` on its card).
   refuseBeforeApproval: (args: { command: string }) => {
     const verdict = guiAutomationRefusal(args?.command);
-    return verdict.refused ? `Command blocked: ${verdict.reason}` : undefined;
+    if (verdict.refused) return `Command blocked: ${verdict.reason}`;
+    // An approval cannot grant a shared worker an unrestricted write
+    // lease. Keep both the real approval and lease checks for eligible calls.
+    if (sharedWorker() && !isApprovalReadOnlyShellCommand(args.command) &&
+        !(process.env.BIMAX_THREAD_ROOT && offlineEligible(args.command))) {
+      return 'This command needs an isolated worktree. Inspect the shared checkout with GlobTool, GrepTool or ReadFileTool.';
+    }
+    return undefined;
   },
   execute: async (args: { command: string, timeout?: number, background?: boolean }, context?: any) => {
     // Coerce the model-supplied timeout. LLMs frequently emit it as a string,
@@ -250,14 +263,17 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
     // A command that looks inside the Bin gets a note in every outcome: Bimax cannot read the Bin, and what the
     // command printed must not be taken as its contents (thread.bin.ts).
     const binNote = binLookNote(args.command);
+    const runnerNote = (out: string, err: string) => !floorRoot() && !offline && context?.cwd === process.env.BIMAX_THREAD_ROOT && context?.cwd
+      ? workspaceRunner(context.cwd, trace?.receipts, out + '\n' + err) : undefined;
     const timeoutMs = foregroundTimeout(args.timeout, offline && needsCheckWorkspace(args.command));
+    let scratch: ReturnType<typeof commandScratch>;
     let cache: ReturnType<typeof checkCache>;
     let workspace: CheckWorkspace | undefined;
     let coverage: Awaited<ReturnType<typeof startCheckCoverage>>;
     let loopback: ReturnType<typeof prepareTestLoopback>;
     let verificationGeneration: number | undefined;
     let workspaceRevision: string | null | undefined;
-    let trace: ReturnType<typeof traceShellChecks>;
+    let trace: ReturnType<typeof traceExecutedChecks>;
     let revisionRoot: string | undefined;
     const checkedRevision = async () => {
       if (!revisionRoot || !workspaceRevision) return workspaceRevision;
@@ -307,16 +323,21 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
         }
       }
       if (args.background) {
-        const { startShellTask } = require('../../core/shell.tasks') as typeof import('../../core/shell.tasks');
+        const { startShellTask, waitForSiblingCheck } = require('../../core/shell.tasks') as typeof import('../../core/shell.tasks');
+        if (!offline) await waitForSiblingCheck(cmd, currentCwd, context?.signal);
+        if (context?.signal?.aborted) {
+          context.reportToolNotRun?.();
+          context.signal.throwIfAborted();
+        }
         // A launch is never verification. A wrapped background check can
         // report its own exit only to the originating, unchanged session.
-        const tracked = currentCwd === process.env.BIMAX_THREAD_ROOT && !floorRoot() && traceShellChecks(cmd, true);
+        const tracked = currentCwd === process.env.BIMAX_THREAD_ROOT && !floorRoot() && traceExecutedChecks(cmd, true);
         const generation = reviewGeneration();
         const session = getSessionRecorder()?.currentId();
         const revision = tracked && (workspace?.revision ?? await captureWorkspaceRevision(currentCwd, context?.signal));
         context?.signal?.throwIfAborted();
         const unchanged = workspace?.unchanged;
-        const { task, summary } = startShellTask(cmd, { cwd: currentCwd, offline, workspace, signal: context?.signal,
+        const { task, summary, notStarted } = startShellTask(cmd, { cwd: currentCwd, offline, workspace, signal: context?.signal,
           onChecks: tracked ? async (checks, problem) => {
             if (!revision || !(unchanged ? await unchanged() : revision === await captureWorkspaceRevision(currentCwd)) || reviewGeneration() !== generation ||
               session !== getSessionRecorder()?.currentId() || currentCwd !== process.env.BIMAX_THREAD_ROOT) return;
@@ -329,10 +350,12 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
           } : undefined,
           timeoutMs: args.timeout === undefined ? 0 : timeoutMs, learningOrigin: context?.learningTrace });
         workspace = undefined; // The background task owns cleanup, including spawn failure.
+        if (notStarted) context?.reportToolNotRun?.();
         if (task.state === 'failed-resumable') throw classifiedError(summary, 'external');
         return outcomeOk(JSON.stringify({ taskId: task.id, state: task.state, note: summary }, null, 2), { commandRunning: true });
       }
-      const flArgv = floorArgv(cmd);
+      scratch = commandScratch(offline);
+      const flArgv = floorArgv(cmd, scratch?.dir);
       // When sandboxing is on (B3), run the command under the OS sandbox binary (sandbox-exec on
       // macOS, bwrap on Linux) via spawn so the profile + the command pass as discrete argv (no
       // shell re-quoting). Otherwise run it through the shell exactly as before.
@@ -340,9 +363,9 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       const durable = recorder?.tracksVerification && step && timeoutMs > 0 && (general || checkpointVerificationCommand(command))
         && currentCwd === process.env.BIMAX_THREAD_ROOT;
       if (!durable && !general && !check && !flArgv && !recorder?.staged)
-        trace = traceShellChecks(cmd);
+        trace = traceExecutedChecks(cmd);
       const launchCommand = trace?.script ?? cmd;
-      let sbArgv = offline ? null : flArgv ?? sandboxArgv(launchCommand, checkCwd, loopback?.dir);
+      let sbArgv = offline ? null : flArgv ?? sandboxArgv(launchCommand, checkCwd, loopback, scratch?.dir);
       const sbBin = offline ? '/usr/bin/sandbox-exec' : sbArgv ? sandboxBin() : null;
       // signal: when the user hits esc mid-turn, the agent loop aborts it and Node kills this child
       // process immediately instead of waiting out the command / its timeout.
@@ -352,8 +375,8 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
         // Floored episodes (even soft-bypassed ones) never expose the parent env to children.
         env: colourlessEnv((floorRoot() || process.env.BIMAX_THREAD_ROOT) ? floorChildEnv() : process.env),
       };
-      cache = checkCache(cmd, offline, workspace?.dir);
-      Object.assign(execOpts.env, cache?.env);
+      cache = checkCache(cmd, offline, workspace?.dir ?? scratch?.dir);
+      Object.assign(execOpts.env, scratch?.env, cache?.env);
       if (loopback && sbBin === 'sandbox-exec') execOpts.env.NODE_OPTIONS = '--require=' + loopback.preload;
       if (step?.retryOf && !durable) throw classifiedError('The saved verification no longer meets the conditions for a tracked retry.', 'interrupted');
       if (general && !durable) throw classifiedError('An approved check needs a tracked foreground execution with a positive timeout.', 'invalid_args');
@@ -441,7 +464,7 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       const measured = revision != null ? await coverage?.read() : undefined;
       const payload = {
         exitCode: 0,
-        ...(trace && { checks: trace.receipts }),
+        ...(trace && { checks: trace.receipts, runnerLocation: runnerNote(out, err) }),
         ...(evidence?.comparison && { comparedWithFailure: evidence.comparison }),
         ...(workspace && verificationProblem && { sandboxIssue: offlineBrowserIssue(out + '\n' + err) }),
         ...(verificationProblem && { verificationProblem, testFailures: testFailureDetails(out + '\n' + err) }),
@@ -483,7 +506,7 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
           ...(workspace && { sandboxIssue: offlineBrowserIssue(out + '\n' + err) }),
           ...(revision === null && { revision: 'Unconfirmed. The exit code applies to this run only.' }),
           ...(typeof e.code === 'number' ? { exitCode: e.code } : {}),
-          ...(trace && { checks: trace.receipts }),
+          ...(trace && { checks: trace.receipts, runnerLocation: runnerNote(out, err) }),
           testFailures: testFailureDetails(out + '\n' + err),
           ...(measured?.gaps.length && { executionGaps: measured.gaps }),
           stdout: commandPreview(out),
@@ -499,7 +522,7 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       wrapped.cause = e;
       throw wrapped;
     } finally {
-      cache?.dispose();
+      scratch?.dispose(); cache?.dispose();
       await workspace?.dispose();
       await coverage?.dispose();
       loopback?.dispose();

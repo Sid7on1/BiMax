@@ -4,14 +4,8 @@ import { accessSync, mkdtempSync, rmSync, closeSync, constants, fstatSync, openS
 import { isSovereign } from '../security/sovereign';
 import { isOfflineInspection, scopedInspection } from '../tools/shell.readonly';
 
-// B3 — optional OS isolation for BashTool. We wrap commands in the platform's OS sandbox with a
-// profile that allows reads/exec/network but restricts file WRITES to the workspace + temp dirs —
-// so an agent command can't clobber files outside the project:
-//   • macOS  → `sandbox-exec` (seatbelt) with a deny-file-write* profile.
-//   • Linux  → `bwrap` (bubblewrap): the whole FS is bind-mounted read-only, then cwd + temp are
-//              re-bound read-write. The autonomous FLOOR additionally `--unshare-net`s (no network).
-// Off by default (/governor sandbox on). Degrades gracefully: where no backend exists (or none is
-// installed) commands run unsandboxed, with a one-time warning surfaced by the caller.
+// Sandbox commands see the workspace, runtime dependencies and private scratch.
+// Thread, offline and autonomous policies retain their separate network rules.
 
 let enabled = false;
 export function setSandboxEnabled(v: boolean): void { enabled = v; }
@@ -64,60 +58,93 @@ export function sandboxAvailable(): boolean {
   return sandboxBackend() !== null;
 }
 
-// The writable temp roots re-allowed inside every profile (both platforms).
-const TEMP_WRITE_PATHS = ['/private/tmp', '/private/var/folders', '/tmp'];
-
-/**
- * bwrap argv (Linux): read-only bind the whole filesystem, then re-bind the writable roots
- * (cwd/floor-root + temp) read-write. When `denyNetwork` (the autonomous floor), also unshare the
- * network namespace so the command has no connectivity — the parity of seatbelt's `(deny network*)`.
- * Pure and platform-independent so it can be unit-tested anywhere.
- */
+// Bind only system toolchains and the selected workspace. Mount temporary storage
+// before the workspace so that projects inside /tmp are still visible.
 export function buildBwrapArgv(writableRoot: string, denyNetwork: boolean): string[] {
-  const args = ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--die-with-parent'];
-  for (const p of [writableRoot, ...TEMP_WRITE_PATHS]) {
-    // --bind-try: don't fail the whole run if an optional temp path (e.g. /private/tmp on Linux)
-    // doesn't exist; the workspace root always does.
-    args.push('--bind-try', p, p);
+  const args = ['--die-with-parent', '--unshare-pid', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp'];
+  for (const dir of ['/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc/alternatives', '/etc/ssl/certs',
+    '/etc/ld.so.cache', '/etc/resolv.conf', '/etc/hosts', '/etc/nsswitch.conf', '/etc/passwd', '/etc/group',
+    '/opt/hostedtoolcache/node']) {
+    args.push('--ro-bind-try', dir, dir);
   }
+  args.push('--bind', writableRoot, writableRoot, '--remount-ro', '/', '--chdir', writableRoot);
   if (denyNetwork) args.push('--unshare-net');
   return [...args, '/bin/sh', '-c'];
 }
 
-/** Seatbelt profile: allow everything, then deny writes, then re-allow writes to cwd + temp. */
-export function buildProfile(cwd: string): string {
+// Allow the system runtime and toolchain, never the entire home, /tmp or
+// /private/var/folders. Metadata is needed to traverse parent directories.
+// Seatbelt evaluates the resolved target, including for links from the project.
+function seatbeltPath(dir: string) {
+  // macOS aliases these two roots. Do not follow project-controlled symlinks.
+  return JSON.stringify(dir.replace(/^\/(tmp|var)(?=\/|$)/, '/private/$1'));
+}
+
+type CheckIPC = { dir: string; preload: string };
+function privateSocketRules(scratch: string, ipc?: CheckIPC): string[] {
+  if (!ipc || isSovereign() || floorRoot() || path.dirname(ipc.dir) !== scratch ||
+      !/^ipc-[a-zA-Z0-9]{6}$/.test(path.basename(ipc.dir)) ||
+      !/^\/private\/tmp\/bimax-ipc-[a-zA-Z0-9]{6}\/local\.cjs$/.test(ipc.preload)) return [];
   return [
-    '(version 1)',
-    '(allow default)',
+    '(allow file-read-data (literal ' + JSON.stringify(ipc.preload) + '))',
+    '(allow network-bind network-outbound (subpath ' + JSON.stringify(ipc.dir) + '))',
+  ];
+}
+
+function readPolicy(roots: string[]): string[] {
+  const system = [
+    '/System/Library', '/System/Volumes/Preboot/Cryptexes/OS', '/dev/fd', '/bin', '/sbin', '/usr/bin', '/usr/sbin', '/usr/lib', '/usr/libexec', '/usr/share',
+    '/Library/Developer', '/Applications/Xcode.app', '/private/var/db/timezone',
+    '/opt/homebrew/Cellar', '/opt/homebrew/lib/node_modules', '/usr/local/Cellar',
+    '/usr/local/bin', '/usr/local/lib/node_modules', '/private/etc/ssl/certs',
+  ];
+  // setup-node and version managers install Node outside the system directories.
+  // Only include the binary and its own runtime files, never arbitrary PATH roots.
+  const node = process.execPath;
+  if (/\/(?:hostedtoolcache\/node|\.nvm\/versions\/node)\/v?\d+\.\d+\.\d+(?:\/(?:arm64|x64))?\/bin\/node$/.test(node)) {
+    system.push(path.dirname(path.dirname(node)));
+  }
+  // dyld opens / itself at launch. Grant the literal directory only.
+  const files = ['/', '/dev/null', '/dev/urandom', '/dev/random', '/dev/tty', '/dev/stdin',
+    '/dev/stdout', '/dev/stderr', '/private/etc/hosts', '/private/etc/resolv.conf',
+    '/opt/homebrew/etc/openssl@3/openssl.cnf', '/usr/local/etc/openssl@3/openssl.cnf', '/private/etc/protocols', '/private/etc/services', '/private/etc/localtime', '/private/etc/ssl/cert.pem'];
+  return [
+    '(deny file-read-data)',
+    '(allow file-read-data',
+    ...[...roots, ...system].map(dir => '  (subpath ' + seatbeltPath(dir) + ')'),
+    ...files.map(file => '  (literal ' + JSON.stringify(file) + ')'),
+    ')',
+    // Protect credential directories even when a user selects a parent folder.
+    '(deny file-read-data (regex #"/([.]ssh|[.]aws|[.]gnupg|[.]kube|Library/Keychains|[.]npmrc|[.]netrc|[.]git-credentials)(/|$)"))',
+  ];
+}
+
+// Ordinary and autonomous commands get a private temp directory for their
+// lifetime. Isolated and disposable checks already have dedicated scratch.
+export function commandScratch(offline = false) {
+  if (offline || process.platform !== 'darwin' || (!floorRoot() && (!isSandboxEnabled() || process.env.BIMAX_ISOLATED_PROJECT === '1'))) return undefined;
+  const dir = mkdtempSync('/private/tmp/bimax-shell-');
+  return {
+    dir, env: { TMPDIR: dir, TMP: dir, TEMP: dir, npm_config_cache: path.join(dir, 'npm-cache') },
+    dispose() { try { rmSync(dir, { recursive: true, force: true }); } catch { /* private scratch only */ } },
+  };
+}
+
+function workspaceProfile(root: string, offline: boolean, temp?: string): string {
+  const roots = temp ? [root, temp] : [root];
+  return [
+    '(version 1)', '(allow default)',
+    ...readPolicy(roots),
+    ...(offline ? ['(deny network*)'] : []),
     '(deny file-write*)',
     '(allow file-write*',
-    `  (subpath ${JSON.stringify(cwd)})`,
-    '  (subpath "/private/tmp")',
-    '  (subpath "/private/var/folders")',
-    '  (subpath "/tmp")',
+    ...roots.map(dir => '  (subpath ' + seatbeltPath(dir) + ')'),
     '  (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty"))',
   ].join('\n');
 }
 
-/**
- * Seatbelt profile with the network denied as well — the sovereign-mode form of {@link buildProfile}.
- * Identical to the floor profile's network stance, but scoped to the session's cwd rather than an
- * episode worktree, so an ordinary interactive session keeps its normal write surface.
- */
-export function buildOfflineProfile(cwd: string): string {
-  return [
-    '(version 1)',
-    '(allow default)',
-    '(deny network*)',
-    '(deny file-write*)',
-    '(allow file-write*',
-    `  (subpath ${JSON.stringify(cwd)})`,
-    '  (subpath "/private/tmp")',
-    '  (subpath "/private/var/folders")',
-    '  (subpath "/tmp")',
-    '  (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty"))',
-  ].join('\n');
-}
+export function buildProfile(cwd: string): string { return workspaceProfile(cwd, false); }
+export function buildOfflineProfile(cwd: string): string { return workspaceProfile(cwd, true); }
 
 // /usr/bin/git can be a developer-tools launcher rather than a usable Git.
 // Pin Git alone, without adding package-manager directories to reader PATH.
@@ -134,17 +161,17 @@ function inspectionGit(): string {
 
 /** Routine checks get no project write access and no network. Only the engine's
  * fresh coverage and disposable check directories may be writable. Never fall back to a bare shell. */
-export function offlineCheckArgv(command: string, coverage?: string, scratch?: string, ipc?: string): string[] {
+export function offlineCheckArgv(command: string, coverage?: string, scratch?: string, ipc?: CheckIPC): string[] {
   if (!process.env.BIMAX_THREAD_ROOT || floorRoot() || sandboxBackend() !== 'seatbelt')
     throw new Error('The read-only check sandbox is unavailable.');
   const profile = [
     '(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)',
+    ...readPolicy([scratch ?? process.env.BIMAX_THREAD_ROOT, ...(coverage ? [coverage] : [])]),
     '(deny appleevent-send)',
     '(allow file-write* (literal "/dev/null"))',
-    ...(scratch && ipc && path.dirname(ipc) === path.join(scratch, 'scratch') && /^ipc-[a-zA-Z0-9]{6}$/.test(path.basename(ipc))
-      ? ['(allow network-bind network-outbound (subpath ' + JSON.stringify(ipc) + '))'] : []),
-    ...(scratch ? ['(allow file-write* (subpath ' + JSON.stringify(scratch) + '))'] : []),
-    ...(coverage ? [`(allow file-write* (subpath ${JSON.stringify(coverage)}))`] : []),
+    ...(scratch ? privateSocketRules(path.join(scratch, 'scratch'), ipc) : []),
+    ...(scratch ? ['(allow file-write* (subpath ' + seatbeltPath(scratch) + '))'] : []),
+    ...(coverage ? [`(allow file-write* (subpath ${seatbeltPath(coverage)}))`] : []),
   ].join('\n');
   // Static readers, including children launched by find and xargs, must
   // never resolve a namesake from the repository or a user PATH entry.
@@ -159,18 +186,41 @@ export function offlineCheckArgv(command: string, coverage?: string, scratch?: s
   return ['-p', profile, '/bin/sh', '-c', script];
 }
 
-function isolatedProjectProfile(cwd: string, ipc?: string): string {
+function isolatedProjectProfile(cwd: string, ipc?: CheckIPC): string {
   const scratch = path.join(path.dirname(cwd), 'scratch');
-  const privateIPC = ipc && !isSovereign() && !floorRoot() && path.dirname(ipc) === scratch &&
-    /^ipc-[a-zA-Z0-9]{6}$/.test(path.basename(ipc));
   return [
     '(version 1)',
     '(allow default)',
     '(deny network*)',
     '(deny file-write*)',
-    ...(privateIPC ? [`(allow network-bind network-outbound (subpath ${JSON.stringify(ipc)}))`] : []),
-    `(allow file-write* (subpath ${JSON.stringify(cwd)}) (subpath ${JSON.stringify(scratch)})`,
+    ...readPolicy([cwd, scratch]),
+    ...privateSocketRules(scratch, ipc),
+    `(allow file-write* (subpath ${seatbeltPath(cwd)}) (subpath ${seatbeltPath(scratch)})`,
     '  (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty"))',
+  ].join('\n');
+}
+
+// Apple's diff copies pipes to hard-coded /tmp/diff.* files, ignoring TMPDIR.
+// Materialize only process-substitution operands inside our private scratch
+// instead. The original command still goes through approval and Seatbelt.
+function seatbeltScript(command: string, temp?: string): string {
+  if (!process.env.BIMAX_THREAD_ROOT || !temp || !command.includes('<(') || !/\bdiff\s/.test(command)) return command;
+  return [
+    // macOS Bash 3 releases process substitution descriptors after the
+    // first child. Pass all operands to one child, never as shell source.
+    "diff() { /bin/bash --noprofile --norc -c '",
+    '  i=0; declare -a operands',
+    '  d=$(/usr/bin/mktemp -d "$TMPDIR/diff.XXXXXXXX") || exit 2',
+    '  for arg in "$@"; do',
+    '    if [[ "$arg" =~ ^/dev/fd/[0-9]+$ ]]; then',
+    '      /bin/cat "$arg" > "$d/$i" || exit 2',
+    '      arg="$d/$i"',
+    '    fi',
+    '    operands[i++]="$arg"',
+    '  done',
+    '  /usr/bin/diff "${operands[@]}"',
+    "' diff \"$@\"; }",
+    command,
   ].join('\n');
 }
 
@@ -179,7 +229,7 @@ function isolatedProjectProfile(cwd: string, ipc?: string): string {
  * to run `command` sandboxed via execFile, so no shell-quoting hazard. Returns null when sandboxing
  * does not apply, signalling the caller to run the command normally.
  */
-export function sandboxArgv(command: string, cwd: string, ipc?: string): string[] | null {
+export function sandboxArgv(command: string, cwd: string, ipc?: CheckIPC, temp?: string): string[] | null {
   if (!isSandboxEnabled()) return null;
   const backend = sandboxBackend();
   if (!backend && enabled) throw new Error('Shell sandboxing is enabled but no OS backend is available.');
@@ -197,10 +247,10 @@ export function sandboxArgv(command: string, cwd: string, ipc?: string): string[
     ? ['/bin/bash', '--noprofile', '--norc', '-c'] : ['/bin/sh', '-c'];
   if (process.env.BIMAX_ISOLATED_PROJECT === '1') {
     if (backend !== 'seatbelt') throw new Error('The isolated project requires the macOS shell sandbox.');
-    return ['-p', isolatedProjectProfile(cwd, ipc), ...shell, command];
+    return ['-p', isolatedProjectProfile(cwd, ipc), ...shell, seatbeltScript(command, path.join(path.dirname(cwd), 'scratch'))];
   }
   if (backend === 'seatbelt') {
-    return ['-p', denyNetwork ? buildOfflineProfile(cwd) : buildProfile(cwd), ...shell, command];
+    return ['-p', workspaceProfile(cwd, denyNetwork, temp), ...shell, seatbeltScript(command, temp)];
   }
   if (backend === 'bwrap') return [...buildBwrapArgv(cwd, denyNetwork), command];
   return null;
@@ -241,20 +291,8 @@ export function floorRoot(): string | null {
   return v && v.trim() ? v : null;
 }
 
-/** Seatbelt floor profile: no network at all; writes only inside the episode root + temp. */
-export function buildFloorProfile(root: string): string {
-  return [
-    '(version 1)',
-    '(allow default)',
-    '(deny network*)',
-    '(deny file-write*)',
-    '(allow file-write*',
-    `  (subpath ${JSON.stringify(root)})`,
-    '  (subpath "/private/tmp")',
-    '  (subpath "/private/var/folders")',
-    '  (subpath "/tmp")',
-    '  (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty"))',
-  ].join('\n');
+export function buildFloorProfile(root: string, temp?: string): string {
+  return workspaceProfile(root, true, temp);
 }
 
 // Child processes of a floored episode never see the parent env (API keys, tokens):
@@ -313,7 +351,10 @@ export function checkCache(command: string, offline?: boolean, scratch?: string)
 }
 
 export function floorChildEnv(): NodeJS.ProcessEnv {
-  const out: NodeJS.ProcessEnv = {};
+  // Do not ask toolchains to open denied personal config files or run user hooks.
+  const out: NodeJS.ProcessEnv = {
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', npm_config_userconfig: '/dev/null',
+  };
   for (const k of FLOOR_ENV_ALLOWLIST) {
     if (process.env[k] !== undefined) out[k] = process.env[k];
   }
@@ -354,12 +395,12 @@ export function floorBlockedReason(): string | null {
  * floorBlockedReason() first). The floor ignores the user-level `enabled` toggle: episodes cannot
  * lower it, and it denies network (seatbelt `deny network*` / bwrap `--unshare-net`).
  */
-export function floorArgv(command: string): string[] | null {
+export function floorArgv(command: string, temp?: string): string[] | null {
   if (process.env.BIMAX_ISOLATED_PROJECT === '1') return null;
   const root = floorRoot();
   if (!root) return null;
   const backend = sandboxBackend();
-  if (backend === 'seatbelt') return ['-p', buildFloorProfile(root), '/bin/sh', '-c', command];
+  if (backend === 'seatbelt') return ['-p', buildFloorProfile(root, temp), '/bin/sh', '-c', command];
   if (backend === 'bwrap') return [...buildBwrapArgv(root, true), command];
   return null;
 }

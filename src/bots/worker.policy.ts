@@ -36,7 +36,7 @@ export async function applyBotWorkerPolicy(run: BotAssignment, registry: ToolReg
   const allowed = new Set(run.definition.requestedTools);
   const missing = [...allowed].filter(name => !registry.getToolNames().includes(name));
   if (missing.length) throw new Error(`Bot requested unavailable tools: ${missing.join(', ')}`);
-  for (const name of registry.getToolNames()) if (!allowed.has(name)) registry.unregister(name);
+  for (const name of registry.getToolNames({ includeDisabled: true })) if (!allowed.has(name)) registry.unregister(name);
   const root = await fs.realpath(run.workspace);
   const privateRoot = await fs.realpath(run.catalogDirectory);
   for (const name of ['ReadFileTool', 'GrepTool', 'GlobTool']) {

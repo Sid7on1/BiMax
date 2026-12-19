@@ -43,12 +43,32 @@ export interface WorktreeSnapshot {
   files: Array<{ path: string; digest: string }>;
 }
 
+// A host launched from a Git hook may inherit another checkout's index,
+// object store or repository. Neither the manager nor its child may use it.
+export function isolatedGitEnvironment(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (
+      /^GIT_(DIR|COMMON_DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|PREFIX|NAMESPACE|SHALLOW_FILE|GRAFT_FILE|CONFIG|CONFIG_COUNT|CONFIG_PARAMETERS|CONFIG_(KEY|VALUE)_\d+)$/.test(
+        key,
+      )
+    )
+      delete env[key];
+  }
+  return env;
+}
+
 function gitRaw(cwd: string, ...args: string[]): Buffer {
-  return execFileSync('git', ['--literal-pathspecs', ...args], {
-    cwd,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    maxBuffer: 16 * 1024 * 1024,
-  });
+  return execFileSync(
+    'git',
+    ['--literal-pathspecs', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args],
+    {
+      cwd,
+      env: isolatedGitEnvironment(),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 16 * 1024 * 1024,
+    },
+  );
 }
 
 function git(cwd: string, ...args: string[]): string {
@@ -68,7 +88,22 @@ function diff(root: string, base: string, ...rest: string[]) {
   return paths(root, 'diff', '--no-renames', '--name-only', '-z', base, ...rest, '--');
 }
 
+// git diff can silently omit files marked assume-unchanged or skip-worktree.
+function assertVisibleIndex(root: string) {
+  if (paths(root, 'ls-files', '-v', '-z').some((entry) => /^[a-zS] /.test(entry)))
+    throw new Error('The index hides tracked paths. Inspect the checkout before continuing.');
+}
+
+export function originalParent(info: WorktreeInfo): boolean {
+  return (
+    git(info.repoRoot, 'rev-parse', 'HEAD') === info.baseCommit &&
+    !!info.parentRef &&
+    git(info.repoRoot, 'rev-parse', '--abbrev-ref', 'HEAD') === info.parentRef
+  );
+}
+
 function dirty(root: string) {
+  assertVisibleIndex(root);
   return [
     ...diff(root, 'HEAD'),
     ...paths(root, 'ls-files', '--others', '--exclude-standard', '-z'),
@@ -301,7 +336,7 @@ export function createWorktree(cwd: string, taskId: string): WorktreeInfo | null
     const parentRef = git(repoRoot, 'rev-parse', '--abbrev-ref', 'HEAD');
     const branch = `bimax/sub-${shortId}`;
     const wtPath = path.join(repoRoot, '.bimax', 'worktrees', shortId);
-    git(repoRoot, '-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '-b', branch, wtPath, baseCommit);
+    git(repoRoot, 'worktree', 'add', '-b', branch, wtPath, baseCommit);
     Logger.info(`[Worktree] Created ${wtPath} (branch ${branch}) for ${taskId}`);
     return { path: wtPath, branch, baseCommit, repoRoot, parentRef, identity: identity(wtPath) };
   } catch (e: any) {

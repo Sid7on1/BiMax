@@ -1,3 +1,4 @@
+import { ProviderStallError } from '../core/llm.errors';
 import { BreakerOpen } from '../core/circuit-breaker';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,6 +17,7 @@ import { createSpawnSubagentTool, workerLimit } from '../tools/implementations/s
 import { createReadFileTool } from '../tools/implementations/file.tool';
 import { createEditFileTool } from '../tools/implementations/edit.tool';
 import { createToolSearchTool } from '../tools/implementations/toolsearch.tool';
+import { createTasksTool } from '../tools/implementations/tasks.tool';
 import { ToolRegistry } from '../tools/tool.registry';
 
 const governor = { approveTaskExecution: async () => {} } as unknown as IGovernor;
@@ -153,7 +155,56 @@ test('a new native definition appears once and never reorders the stable tools o
   expect(messages[1].content).toContain('input_schema');
 });
 
+test('an unconfigured worker pool is hidden and a stale call cannot launch a worker', async () => {
+  const settings = jest.spyOn(engineConfig, 'getConfig').mockImplementation(() => { throw new Error('config not loaded'); });
+  const tools = new ToolRegistry();
+  const spawn = createSpawnSubagentTool(governor, tools, {} as LlmAdapter);
+  tools.register(spawn);
+  expect(workerLimit()).toBe(0);
+  settings.mockReturnValue({ ...engineConfig.DEFAULTS });
+  expect(spawn.availableSlots?.()).toBe(0);
+  expect(spawn.canQueue?.('team')).toBe(false);
+  expect(tools.getSchemas({ mode: 'smart' }).map(s => s.name)).not.toContain(spawn.name);
+  expect(tools.getAllSchemas().map(s => s.name)).not.toContain(spawn.name);
+  expect(await spawn.execute({ prompt: 'inspect' }, { cwd })).toContain('Sub-agents are off');
+  settings.mockReturnValue({ ...engineConfig.DEFAULTS, subAgentsEnabled: true, maxSubAgents: 1 });
+  expect(workerLimit()).toBe(1);
+  expect(tools.getSchemas({ mode: 'smart' }).map(s => s.name)).toContain(spawn.name);
+});
+
+test('disabling delegation removes the spawn capability from discovery, aliases and the next model request', async () => {
+  const settings = { ...engineConfig.DEFAULTS, subAgentsEnabled: true };
+  jest.spyOn(engineConfig, 'getConfig').mockReturnValue(settings);
+  const tools = new ToolRegistry();
+  const spawn = createSpawnSubagentTool(governor, tools, {} as LlmAdapter);
+  const search = createToolSearchTool(governor, tools);
+  [spawn, search, createTasksTool(governor)].forEach(t => tools.register(t));
+  tools.markDiscovered([spawn.name]);
+  expect(tools.getTool('spawn_subagent')).toBe(spawn);
+  expect(tools.findCallable('select:' + spawn.name)).toEqual([spawn.name]);
+  settings.subAgentsEnabled = false;
+  expect(tools.getToolNames()).not.toContain(spawn.name);
+  expect(tools.getTool(spawn.name)).toBeUndefined();
+  expect(tools.getTool('spawn_subagent')).toBeUndefined();
+  expect(tools.findCallable('spawn')).not.toContain(spawn.name);
+  const result = await search.execute({ query: 'select:' + spawn.name });
+  expect(result).toContain('No deferred tools matched');
+  expect(result).not.toContain(spawn.name);
+  expect(JSON.stringify(tools.getAllSchemas())).not.toContain(spawn.name);
+  const execute = jest.spyOn(spawn, 'execute');
+  const offers: OfferedTool[][] = [];
+  await run(tools, (i, _messages, schemas) => {
+    offers.push(schemas);
+    return i ? [] : [['spawn_subagent', { prompt: 'stale call' }]];
+  });
+  expect(offers.length).toBeGreaterThan(0);
+  expect(JSON.stringify(offers)).not.toContain(spawn.name);
+  expect(offers[0].some(s => s.name === 'TasksTool')).toBe(true);
+  expect(execute).not.toHaveBeenCalled();
+});
+
 test('worker slots reflect the shared ledger, runtime cap and depth without reserving a worker', () => {
+  jest.spyOn(engineConfig, 'getConfig').mockReturnValue({ ...engineConfig.DEFAULTS, subAgentsEnabled: true });
   const file = path.join(cwd, 'slots.json');
   jest.replaceProperty(process, 'env', {
     ...process.env,
@@ -208,6 +259,7 @@ async function run(
 }
 
 test('same-turn siblings can reach the queue when the first assignment takes the final slot', async () => {
+  jest.spyOn(engineConfig, 'getConfig').mockReturnValue({ ...engineConfig.DEFAULTS, subAgentsEnabled: true });
   const tools = new ToolRegistry();
   const spawn = createSpawnSubagentTool(governor, tools, {} as LlmAdapter);
   let free = 1;
@@ -228,6 +280,7 @@ test('same-turn siblings can reach the queue when the first assignment takes the
 });
 
 test('one worker can start directly and oversubscribed siblings without a team never enter dispatch', async () => {
+  jest.spyOn(engineConfig, 'getConfig').mockReturnValue({ ...engineConfig.DEFAULTS, subAgentsEnabled: true });
   let free = 1;
   const tools = new ToolRegistry();
   const spawn = createSpawnSubagentTool(governor, tools, {} as LlmAdapter);
@@ -349,6 +402,7 @@ test.each([4, 5, 6, 0])(
     writeFileSync(path.join(cwd, 'one.txt'), 'keep this evidence');
     const attempts: number[] = [];
     const waits: number[] = [];
+    const reports: Message[][] = [];
     // After three real throttles the local breaker can refuse dispatch.
     // That cooldown must leave the fourth key available for this exchange.
     if (recover === 4) {
@@ -364,8 +418,14 @@ test.each([4, 5, 6, 0])(
     const client = (key: { idx: number }) => ({
       chat: {
         completions: {
-          create: async (body: { messages: Message[] }) => {
+          create: async (body: { messages: Message[]; tools?: unknown[] }) => {
             now += 13000; // all short cooldowns expire before the next selection
+            // The reserved final answer carries the evidence without tool frames.
+            // Keep the simulated outage active here instead of asking to read again.
+            if (!body.tools?.length) {
+              reports.push(body.messages);
+              throw Object.assign(new Error('Too Many Requests'), { status: 429, retryAfterSecs: 0 });
+            }
             if (!body.messages.some((m) => m.role === 'tool')) {
               manager.reportKeyLatency(key.idx, 1);
               return (async function* () {
@@ -413,7 +473,9 @@ test.each([4, 5, 6, 0])(
       output += token;
     expect(execute).toHaveBeenCalledTimes(1);
     expect(attempts).toHaveLength(recover || 8);
-    expect(waits.filter(ms => ms >= 15000)).toEqual(recover === 4 || recover === 5 ? [] : recover === 6 ? [15000] : [15000, 30000, 60000]);
+    expect(reports).toHaveLength(recover ? 0 : 1);
+    if (!recover) expect(JSON.stringify(reports[0])).toContain('keep this evidence');
+    expect(waits.filter(ms => ms >= 15000)).toEqual(recover === 4 || recover === 5 ? [] : recover === 6 ? [15000] : [15000, 30000, 60000, 120000]);
     expect(new Set(attempts).size).toBe(recover === 4 ? 4 : 5);
     if (recover === 4) expect(waits).toContain(1000);
     if (recover) expect(output).toContain('Finished after recovery.');
@@ -446,6 +508,7 @@ test('an untried sibling outranks a throttled worker preference only until succe
 });
 
 test('a retry of a live assignment attaches to the existing work even if the last slot just filled', async () => {
+  jest.spyOn(engineConfig, 'getConfig').mockReturnValue({ ...engineConfig.DEFAULTS, subAgentsEnabled: true });
   const tools = new ToolRegistry();
   const spawn = createSpawnSubagentTool(governor, tools, {} as LlmAdapter);
   const worker = { status: 'running' as 'running' | 'done', scope: 'source' };
@@ -498,9 +561,9 @@ test('the selected worker count can only narrow CPU capacity', () => {
   try {
     process.env = { ...env, BIMAX_MAX_CONCURRENT_SUBAGENTS: '3' };
     const get = jest.spyOn(engineConfig, 'getConfig');
-    get.mockReturnValue({ ...engineConfig.DEFAULTS, maxSubAgents: 1 });
+    get.mockReturnValue({ ...engineConfig.DEFAULTS, subAgentsEnabled: true, maxSubAgents: 1 });
     expect(workerLimit()).toBe(1);
-    get.mockReturnValue({ ...engineConfig.DEFAULTS, maxSubAgents: 20 });
+    get.mockReturnValue({ ...engineConfig.DEFAULTS, subAgentsEnabled: true, maxSubAgents: 20 });
     expect(workerLimit()).toBe(3);
     process.env.BIMAX_MAX_CONCURRENT_SUBAGENTS = '1';
     expect(workerLimit()).toBe(1);
@@ -595,4 +658,158 @@ test.each(['other thread', 'expired', 'missing receipt', 'throttle'])('prefix af
   const next = {};
   manager.bindPrefixScope(next, reason === 'other thread' ? {} : scope);
   expect((await manager.acquire({ toolTurn: next })).idx).not.toBe(first.idx);
+});
+
+test('a repetitive group keeps distinct lines in view without authorizing the omitted span', async () => {
+  const read = createReadFileTool(governor);
+  const args = { path: 'source.js', relatedPaths: ['target.js'] };
+  const rows = Array.from({ length: 360 }, (_, i) => 'const entry' + i + ' = buffer.get(' + i + ');');
+  rows[300] = 'const fallback = choose();';
+  for (const file of ['source.js', 'target.js']) writeFileSync(path.join(cwd, file), rows.join('\n'));
+  const reportEditEvidence = jest.fn();
+  const context = { cwd, compactReads: true, previewTerms: () => new Set(['compare']), reportEditEvidence };
+  const plain = String(await read.execute(args, { cwd, compactReads: true }));
+  const shown = String(await read.execute(args, context));
+  expect(shown.length).toBeLessThanOrEqual(plain.length);
+  expect(shown.match(/fallback = choose/g)).toHaveLength(2);
+  expect(shown).not.toContain('entry299');
+  expect(reportEditEvidence.mock.calls.filter(([span]) => span.firstLine === 301)).toHaveLength(2);
+  for (const [span] of reportEditEvidence.mock.calls) expect(shown).toContain(span.text);
+  expect(await read.execute({ ...args, startLine: 1, endLine: 2 }, context)).not.toContain('fallback');
+});
+
+test('a hard discovery stop transfers the inspected sources to a tool-free answer', async () => {
+  const { LoopDetector } = await import('../core/loop-detector');
+  const tools = new ToolRegistry();
+  tools.register(createReadFileTool(governor));
+  writeFileSync(path.join(cwd, 'scope.ts'), 'export const scope = 7193;');
+  const detector = jest.spyOn(LoopDetector.prototype, 'record');
+  let summary = false;
+  await run(tools, (i, messages, schemas) => {
+    if (i === 0) return [['ReadFileTool', { path: 'scope.ts' }]];
+    if (i === 1) {
+      detector.mockReturnValueOnce({ type: 'circuit_breaker', severity: 'hard', count: 2000, tool: 'ReadFileTool', argsHash: 'x' });
+      return [['ReadFileTool', { path: 'scope.ts' }]];
+    }
+    expect(schemas ?? []).toHaveLength(0);
+    expect(JSON.stringify(messages)).toContain('7193');
+    summary = true;
+    return [];
+  });
+  expect(detector).toHaveBeenCalledTimes(2);
+  expect(summary).toBe(true);
+});
+
+test('a refusal and a masked check failure remain visible without counting as tool malfunctions', async () => {
+  const { LoopDetector } = await import('../core/loop-detector');
+  const { createBashTool } = await import('../tools/implementations/bash.tool');
+  const { outcomeOk, outcomeBlocked } = await import('../tools/outcome');
+  const detector = jest.spyOn(LoopDetector.prototype, 'record');
+  const tools = new ToolRegistry();
+  const shell = createBashTool(governor);
+  shell.execute = async (args, context) => {
+    const result = args.command === 'npm test'
+      ? outcomeOk('masked failure', { exitCode: 0, verificationProblem: 'failed', shellChecks: [{ command: 'npm test', exitCode: 1 }] })
+      : outcomeBlocked('not approved');
+    context.reportOutcome(result);
+    return result.text;
+  };
+  tools.register(shell);
+  await run(tools, i => i < 2 ? [['BashTool', { command: i ? 'npm test' : 'npm run build' }]] : []);
+  expect(detector.mock.calls.map(([, , text, failed]) => [text, failed])).toEqual([
+    [expect.stringContaining('not approved'), false], [expect.stringContaining('masked failure'), false],
+  ]);
+});
+
+test('an unrelated throttle does not evict a proven prefix on a different available key', async () => {
+  let now = 1_000_000_000;
+  const keys = ['a','b','c'].map(name => ({keyStr:name.repeat(20),provider:'nvidia',rpm:5}));
+  const manager = new ApiKeyManager(keys, {now:()=>now,store:new MemoryKeyUsageStore()});
+  const turn = {};
+  manager.bindPrefixScope(turn,{});
+  const first = await manager.acquire({toolTurn:turn});
+  manager.rememberPrefix(turn,first,10000,0);
+  now += 13000;
+  const warm = await manager.acquire({toolTurn:turn});
+  manager.rememberPrefix(turn,warm,15000,9000);
+  now += 13000;
+  const busy = await manager.getNextKey({toolTurn:turn,exclude:first.idx!});
+  expect(busy.idx).not.toBeNull();
+  expect(busy.idx).not.toBe(first.idx);
+  manager.noteThrottle(turn,busy);
+  now += 13000;
+  expect((await manager.acquire({toolTurn:turn})).idx).toBe(first.idx);
+  manager.reportKeyResult(first.idx!,429,30);
+  now += 13000;
+  const fallback = await manager.getNextKey({toolTurn:turn});
+  expect(fallback.idx).not.toBeNull();
+  expect(fallback.idx).not.toBe(first.idx);
+});
+
+test('header timeout then 500 tries a fresh equivalent route even after the first cooldown expires', async () => {
+  let now = 1_000_000_000;
+  const keys = ['a', 'b', 'c', 'd'].map((k, i) => ({
+    keyStr: k.repeat(20), provider: 'nvidia', model: i === 3 ? 'other' : 'current', rpm: 5,
+  }));
+  const manager = new ApiKeyManager(keys, {
+    now: () => now, store: new MemoryKeyUsageStore(), preferredKeyId: keyId(keys[0].keyStr),
+  });
+  const adapter = new LlmAdapter(manager);
+  const toolTurn = {};
+  const attempts: number[] = [];
+  const client = (key: { idx: number }) => ({
+    chat: { completions: { create: async () => {
+      attempts.push(key.idx);
+      now += 60_000;
+      if (attempts.length === 1) throw new ProviderStallError('current', 'response headers', 120_000);
+      if (attempts.length === 2) throw Object.assign(new Error('connection error'), { status: 500 });
+      return (async function* () {
+        yield { choices: [{ delta: { content: 'Recovered.' }, finish_reason: 'stop' }] };
+      })();
+    } } },
+  });
+  jest.spyOn(adapter as unknown as { createClient: typeof client }, 'createClient').mockImplementation(client);
+  for (let i = 0; i < 3; i++) {
+    for await (const event of adapter.chat([{ role: 'user', content: 'Explain' }], { toolTurn })) {
+      if (event.type === 'error') expect(event.poolRetries).toBeUndefined();
+    }
+  }
+  expect(attempts.sort()).toEqual([0, 1, 2]);
+  now += 60_000;
+  expect((await manager.acquire({ toolTurn })).idx).toBe(0);
+});
+
+test('header retries defer late tools but immediately honor removals and schema changes', () => {
+  const st = new RunState({} as LLMProvider, 5);
+  st.orderSchemas([{name:'read'},{name:'write'}]);
+  st.headerStalls = 1;
+  const available = [{name:'index',version:1},{name:'read',version:2}];
+  const retry = available.slice();
+  st.orderSchemas(retry);
+  expect(retry).toEqual([{name:'read',version:2}]);
+  st.headerStalls = 0;
+  st.orderSchemas(available);
+  expect(available.map(s=>s.name)).toEqual(['read','index']);
+});
+
+test('a cold reasoning request can use the full header deadline, then only the unspent first-token allowance', async () => {
+  const { manager } = pool();
+  const adapter = new LlmAdapter(manager);
+  adapter.applyConfig({ model:'minimaxai/minimax-m3.1-flash' });
+  const durations: number[] = [];
+  const client = {chat:{completions:{create: async (_body:unknown, init:{timeout:number}) => {
+    durations.push(init.timeout);
+    return (async function* () {
+      yield { choices:[{delta:{content:'Response.'},finish_reason:'stop'}] };
+    })();
+  }}}};
+  jest.spyOn(adapter as unknown as {createClient:()=>typeof client}, 'createClient').mockReturnValue(client);
+  for (const headerWaitMs of [0, 120_000]) {
+    for await (const event of adapter.chat([{role:'user',content:'Inspect'}],{headerWaitMs})) expect(event.type).not.toBe('error');
+  }
+  expect(durations).toHaveLength(2);
+  expect(durations[0]).toBeGreaterThan(119_000);
+  expect(durations[0]).toBeLessThanOrEqual(120_000);
+  expect(durations[1]).toBeGreaterThan(59_000);
+  expect(durations[1]).toBeLessThanOrEqual(60_000);
 });

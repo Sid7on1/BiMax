@@ -24,13 +24,13 @@ const model = 'minimaxai/minimax-m3.1-flash';
 const server = createServer();
 const shortQuery = 'Which production releaseChannel do we use?';
 const query = 'What releaseChannel does this project use? Check the saved project memory.';
-const markers = ['OrchidNine', 'SaffronSix', 'TealFour'];
+const markers = ['OrchidNine', 'SaffronSix', 'TealFour', 'AzureEight', 'IndigoFive'];
 const fact = (value) => 'The production releaseChannel uses ' + value + '.';
 const records = () => JSON.parse(readFileSync(join(home, '.breakglass/memory/vectors.json'), 'utf8'));
 const projectA = join(home, 'a');
 const projectB = join(home, 'b');
 
-async function run(root, text, expected) {
+async function run(root, text, expected, searchText = 'production releaseChannel') {
   const { port1: port, port2 } = new MessageChannel();
   const url = 'http://127.0.0.1:' + server.address().port + '/v1';
   const env = {
@@ -93,7 +93,7 @@ async function run(root, text, expected) {
             );
             return;
           }
-          assert.ok(text === query || text === shortQuery);
+          assert.ok(text === query || text === shortQuery || text === searchText);
           const visible = JSON.stringify(body.messages);
           const found = (s) => markers.filter((value) => s.includes(value));
           assert.deepEqual(found(visible), expected, 'automatic recall in ' + root);
@@ -114,7 +114,7 @@ async function run(root, text, expected) {
                     type: 'function',
                     function: {
                       name: 'MemoryQueryTool',
-                      arguments: JSON.stringify({ query: 'production releaseChannel' }),
+                      arguments: JSON.stringify({ query: searchText }),
                     },
                   },
                 ],
@@ -222,8 +222,19 @@ try {
     records().map((d) => d.id),
     [other],
   );
+  // Test both automatic injection and MemoryQueryTool across worker restarts.
+  await run(projectA, '/remember The production releaseChannelArchive uses ' + markers[3] + '.');
+  await run(projectA, shortQuery, []);
+  await save(projectA, markers[1]);
+  await run(projectA, '/remember The staging releaseChannel uses ' + markers[4] + '.');
+  await run(projectA, shortQuery, [markers[1]]);
+  const staging = 'Which staging releaseChannel do we use?';
+  await run(projectA, staging, [markers[4]], staging);
+  const ambiguous = 'Which releaseChannel do we use?';
+  await run(projectA, ambiguous, [], ambiguous);
+  await run(projectB, shortQuery, [markers[2]]);
   console.log(
-    JSON.stringify({ engine, transport: 'loopback', workers: 10, recalls: 6, explicitQueries: 6, accepted: true }),
+    JSON.stringify({ engine, transport: 'loopback', workers: 18, recalls: 11, explicitQueries: 11, accepted: true }),
   );
 } finally {
   server.close();

@@ -1,3 +1,4 @@
+import { getCompletionChecks } from '../outcome/completion.check';
 import { previewTerms } from '../tools/read.preview';
 import { outboundTool, PRIVATE_ARGUMENTS, PRIVATE_REFUSAL, privateArguments } from '../security/outbound.arguments';
 import { outcomeBlocked as blockedPrivateCall } from '../tools/outcome';
@@ -248,7 +249,7 @@ async function executeToolCall(
   host: ToolRoundHost, st: RunState, tc: { id: string, name: string, args: string, truncated?: boolean }, options: AgentLoopOptions | undefined,
   context: any, signal: AbortSignal | undefined, rootSpan: ReturnType<ReturnType<typeof getTracer>['startSpan']>,
   strike: string | null = null, roundEdits?: RoundEdits,
-): Promise<{ id: string; result: string; isError: boolean; rejected?: boolean; diagnostic?: { revision?: string }; progressRevision?: string; numberedRead?: boolean; preciseEdit?: boolean; scopeRevision?: string; gapReview?: RunState['gapReview']; modelResult?: string; redirected?: boolean; commandResult?: Message['commandResult'] }> {
+): Promise<{ id: string; result: string; isError: boolean; rejected?: boolean; observedCheck?: boolean; diagnostic?: { revision?: string }; progressRevision?: string; numberedRead?: boolean; preciseEdit?: boolean; scopeRevision?: string; gapReview?: RunState['gapReview']; modelResult?: string; redirected?: boolean; commandResult?: Message['commandResult'] }> {
   if (privateArguments(tc.name,tc.args)) tc.args=PRIVATE_ARGUMENTS;
   const tracer = getTracer();
   if (options?.requireTool && tc.name === options.requireTool) {
@@ -337,7 +338,9 @@ async function executeToolCall(
       verificationProblem: typed?.verificationProblem, unexercisedFiles: typed?.executionGaps?.length,
       stale: typed?.workspaceRevision === null,
     } : undefined;
-    return { id: tc.id, result, isError, commandResult };
+    const observedCheck = typed?.status === 'ok' && Number.isInteger(typed.exitCode) &&
+      !!(typed.shellChecks?.length || typed.verificationProblem);
+    return { id: tc.id, result, isError, commandResult, observedCheck };
   };
 
   let argsObj: any;
@@ -375,7 +378,11 @@ async function executeToolCall(
     return finish(`Tool ${tc.name} requires an explicit task scope. Nothing was executed.`, true);
   }
 
-  const assignment = tc.name === 'SpawnSubagentTool' && !tc.truncated && !isReplayActive()
+  // Length is a finish reason for the entire response. A complete call in
+  // that response must keep the same observation and deduplication handle.
+  // Incomplete JSON was rejected above. The schema and permissions still
+  // gate execution before a worker can register the handle.
+  const assignment = tc.name === 'SpawnSubagentTool' && !isReplayActive()
     ? hashFileText(canonicalArgs(tc.args)) : undefined;
   if (assignment && st.assignments.get(assignment)?.status === 'running') {
     return finish('This exact assignment is already running. No second worker was started.', false, undefined, true);
@@ -935,7 +942,8 @@ async function attachNewestScreenshot(host: ToolRoundHost, screenshotPaths: Arra
 export async function runToolRound(
   host: ToolRoundHost, st: RunState, round: RoundState, options: AgentLoopOptions | undefined, context: any,
   signal: AbortSignal | undefined, loopDetector: LoopDetector, rootSpan: ReturnType<ReturnType<typeof getTracer>['startSpan']>,
-): Promise<'ok' | 'stop'> {
+  allowReport = false,
+): Promise<'ok' | 'stop' | 'report'> {
   const tracer = getTracer();
   // Interrupted right after the model asked for tools: don't start running them. The
   // assistant turn is already persisted above; we just stop before side effects.
@@ -1139,7 +1147,8 @@ export async function runToolRound(
       } else if (!ran.redirected && !ran.preciseEdit && !host.tools.getTool(tc.name)?.workflowReadOnly) st.components.clear();
       visible = fenceUntrusted(tc.name, tc.args || '{}', visible, host.tools.getTool(tc.name)?.outputSource);
     }
-    const message: Message = { role: 'tool', tool_call_id: tc.id, commandResult: ran?.commandResult, content: visible };
+    const message: Message = { role: 'tool', tool_call_id: tc.id, commandResult: ran?.commandResult, content: visible,
+      ...(ran?.isError && !ran.commandResult ? { observationFailed:true } : {}) };
     if (tc.name === 'SpawnSubagentTool' && !isReplayActive()) {
       st.backgroundResults.bindWorker(message, activeHumanMessages(host.messages)[0]);
     }
@@ -1163,9 +1172,12 @@ export async function runToolRound(
       if (options?.contextMode !== 'full' && !ran.isError && !ran.rejected && !structuredFailure && !isReplayActive()) {
         st.rememberSearch(message, tc.name, tc.args);
       }
-      const sig = loopDetector.record(tc.name, tc.args, result,
-        ran.isError || structuredFailure || !!ran.commandResult?.verificationProblem ||
-          (!!ran.progressRevision && !!ran.commandResult?.exitCode), ran.progressRevision);
+      // A refusal is a permission decision. A completed check with a red
+      // verdict is evidence. Neither is a tool malfunction across different
+      // inputs. Still record every attempt for repeat and total-call limits.
+      const malfunction = !ran.commandResult?.failedToStart && !ran.observedCheck &&
+        (ran.isError || structuredFailure || (!!ran.progressRevision && !!ran.commandResult?.exitCode));
+      const sig = loopDetector.record(tc.name, tc.args, result, malfunction, ran.progressRevision);
       if (sig) loopSignals.push(sig);
       if (!st.operationTerminalBlocker && ((options?.requireTool && tc.name === options.requireTool) || host.tools.getTool(tc.name)?.outputSource === 'screen')) {
         st.operationTerminalBlocker = terminalCapabilityBlocker(result);
@@ -1228,6 +1240,11 @@ export async function runToolRound(
   // No-signal gaps include detector cooldowns, so they cannot erase prior hard strikes.
   if (hard) st.hardLoopRounds++;
   if (loopSignals.some(signal => signal.type === 'circuit_breaker') || st.hardLoopRounds >= 3) {
+    if (allowReport && st.discovery === 'reading' && !st.checkpointError && !st.checkpointBlocked &&
+        !st.gapReview && !st.documentDraftPending && !signal?.aborted && !getCompletionChecks()?.snapshot().checks.length) {
+      engineEvents.emit('status', 'Investigation stopped. Summarizing the evidence collected so far.');
+      return 'report';
+    }
     const reason = loopSignals.some(signal => signal.type === 'circuit_breaker')
       ? 'Bimax reached the tool call limit. Inspect the last result in Tool calls before continuing.'
       : 'Bimax stopped after repeated attempts. The task is unfinished. Check the last result in Tool calls before retrying.';

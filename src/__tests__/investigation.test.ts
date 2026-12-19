@@ -36,12 +36,12 @@ describe('repeated observation rounds', () => {
   });
 });
 
-describe('interrupted desktop exchange', () => {
-  const stall: ChatEvent = { type: 'error', kind: 'transient', recoverable: true, stallPhase: 'mid-stream',
+describe.each(['', 'fixture'])('interrupted desktop exchange with strict model %j', strict => {
+  const stall: ChatEvent = { type: 'error', kind: 'transient', recoverable: true, status: 408, stallPhase: 'mid-stream',
     message: 'interrupted stream', retryAfterSecs: 0 };
 
   it('discards uncommitted text and proposed tools, never repeats the completed operation', async () => {
-    const env = jest.replaceProperty(process, 'env', { ...process.env, BIMAX_DESKTOP_ONE_MODEL: '1' });
+    const env = jest.replaceProperty(process, 'env', { ...process.env, BIMAX_DESKTOP_ONE_MODEL: '1', BIMAX_DESKTOP_STRICT_MODEL: strict });
     const registry = new ToolRegistry();
     const execute = jest.fn(async () => 'saved');
     registry.register({ name: 'RecordTool', description: 'save', schema: {}, isDestructive: false, isConcurrencySafe: false, execute } as never);
@@ -72,7 +72,7 @@ describe('interrupted desktop exchange', () => {
   });
 
   it('stops after one retry when the pinned stream stalls twice', async () => {
-    const env = jest.replaceProperty(process, 'env', { ...process.env, BIMAX_DESKTOP_ONE_MODEL: '1' });
+    const env = jest.replaceProperty(process, 'env', { ...process.env, BIMAX_DESKTOP_ONE_MODEL: '1', BIMAX_DESKTOP_STRICT_MODEL: strict });
     let attempts = 0;
     try {
       const loop = new AgentLoop({ async *chat(): AsyncGenerator<ChatEvent> { attempts++; yield stall; } }, new ToolRegistry());

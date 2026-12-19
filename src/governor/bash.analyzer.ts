@@ -1,3 +1,4 @@
+import { isApprovalReadOnlyShellCommand } from '../tools/shell.readonly';
 import Parser from 'web-tree-sitter';
 import { Logger, treeSitterOptions, treeSitterRuntimeAvailable } from '../utils';
 
@@ -8,7 +9,7 @@ export interface Classification {
 
 // Numeric ordering so we can aggregate the riskiest sub-command of a compound line.
 const RISK_ORDER: Record<Classification['risk'], number> = {
-  none: 0, low: 1, unknown: 1, medium: 2, high: 3,
+  none: 0, low: 1, unknown: 2, medium: 3, high: 4,
 };
 
 // Commands that "wrap" another command — the real command is the first non-flag argument
@@ -16,7 +17,7 @@ const RISK_ORDER: Record<Classification['risk'], number> = {
 // single biggest win over the old first-token tokenizer, which classified `sudo rm` as the
 // unknown command "sudo" and missed the dangerous payload entirely.
 const WRAPPERS = new Set([
-  'sudo', 'doas', 'env', 'command', 'exec', 'nice', 'nohup', 'setsid', 'stdbuf', 'nohup',
+  'sudo', 'doas', 'env', 'command', 'exec', 'nice', 'nohup', 'setsid', 'stdbuf', 'xargs',
 ]);
 
 // Shell / script interpreters — the dangerous tail of a `curl … | sh` pipeline.
@@ -39,7 +40,7 @@ export class BashStaticAnalyzer {
   private static languagePromise: Promise<Parser.Language> | null = null;
   private readonly READ_ONLY_COMMANDS = new Set([
     'ls', 'cat', 'echo', 'pwd', 'whoami', 'date', 'ps', 'top',
-    'head', 'tail', 'less', 'more', 'find', 'grep', 'awk', 'sed', 'wc',
+    'head', 'tail', 'less', 'more', 'grep', 'wc',
     'diff', 'stat', 'file', 'type', 'which', 'whereis', 'git status', 'git log', 'git diff', 'git show',
   ]);
 
@@ -121,13 +122,18 @@ export class BashStaticAnalyzer {
   // --- AST path -----------------------------------------------------------------------------
 
   private analyzeAst(command: string): Classification | null {
-    let root: Parser.SyntaxNode;
+    let tree: Parser.Tree;
     try {
-      root = this.parser!.parse(command).rootNode;
+      tree = this.parser!.parse(command);
     } catch {
       return null; // parser blew up — let the regex path try
     }
 
+    try { return this.classifyTree(tree.rootNode); }
+    finally { tree.delete(); }
+  }
+
+  private classifyTree(root: Parser.SyntaxNode): Classification {
     const cmdNodes = root.descendantsOfType('command');
 
     // 1) Download-piped-into-a-shell, detected structurally (catches multi-stage pipes and
@@ -138,20 +144,17 @@ export class BashStaticAnalyzer {
       }
     }
 
-    const errored = typeof (root as any).hasError === 'function'
-      ? (root as any).hasError()
-      : (root as any).hasError;
-    if (cmdNodes.length === 0) {
-      // Nothing we recognise as a command — only trust "safe" if the parse was clean.
-      return errored ? null : { category: 'read', risk: 'none' };
-    }
+    if (root.hasError() || !cmdNodes.length) return { category: 'unknown', risk: 'unknown' };
 
     // 2) Classify every command and keep the riskiest. This closes the biggest hole in the
     //    old analyzer: it only ever looked at the FIRST token, so `ls && rm -rf /` read as
     //    a harmless `ls`. Here `rm -rf /` is seen and wins.
     let worst: Classification = { category: 'read', risk: 'none' };
     for (const node of cmdNodes) {
-      const cls = this.classifyCommandText(this.effectiveCommandText(node));
+      let cls = this.classifyCommandText(this.effectiveCommandText(node));
+      // Unwrapping can reveal a dangerous payload, never authorize a wrapper's flags or environment.
+      if (WRAPPERS.has(basename(node.childForFieldName('name')?.text ?? '')) &&
+          (cls.risk === 'none' || cls.risk === 'low')) cls = { category: 'unknown', risk: 'unknown' };
       if (RISK_ORDER[cls.risk] > RISK_ORDER[worst.risk]) worst = cls;
     }
 
@@ -224,6 +227,10 @@ export class BashStaticAnalyzer {
     const cmdBase = tokens[0] || '';
     const cmdWithSub = tokens.length > 1 ? `${cmdBase} ${tokens[1]}` : cmdBase;
 
+    if (['find', 'awk', 'sed'].includes(cmdBase)) {
+      return isApprovalReadOnlyShellCommand(trimmed)
+        ? { category: 'read', risk: 'none' } : { category: 'unknown', risk: 'unknown' };
+    }
     if (this.READ_ONLY_COMMANDS.has(cmdWithSub) || this.READ_ONLY_COMMANDS.has(cmdBase)) {
       return { category: 'read', risk: 'none' };
     }
@@ -236,15 +243,17 @@ export class BashStaticAnalyzer {
   /** Escalate write redirections aimed at sensitive system / dotfile paths. */
   private redirectRisk(root: Parser.SyntaxNode): Classification | null {
     const redirects = root.descendantsOfType(['file_redirect', 'redirected_statement']);
+    let writes = false;
     for (const r of redirects) {
       const txt = r.text;
       // Only writes/appends, not reads (`<`). file_redirect text looks like `> /etc/passwd`.
       if (!/(^|\s)>>?(?!\|)/.test(txt) && !txt.includes('>')) continue;
       if (txt.includes('<') && !txt.includes('>')) continue;
+      writes = true;
       const dest = txt.replace(/^.*?>>?/, '').trim().split(/\s+/)[0] || '';
       if (this.isSensitivePath(dest)) return { category: 'write', risk: 'high' };
     }
-    return null;
+    return writes ? { category: 'write', risk: 'medium' } : null;
   }
 
   private isSensitivePath(p: string): boolean {
@@ -254,7 +263,7 @@ export class BashStaticAnalyzer {
     return false;
   }
 
-  // --- Regex fallback (original behaviour, unchanged) ---------------------------------------
+  // --- Conservative fallback ---------------------------------------
 
   private analyzeRegex(trimmed: string): Classification {
     // Pipe to bash/sh detection
@@ -267,20 +276,12 @@ export class BashStaticAnalyzer {
       return { category: 'install', risk: 'medium' };
     }
 
-    const tokens = this.tokenize(trimmed);
-    const cmdBase = tokens[0] || '';
-    const cmdWithSub = tokens.length > 1 ? `${cmdBase} ${tokens[1]}` : cmdBase;
-
-    if (this.READ_ONLY_COMMANDS.has(cmdWithSub) || this.READ_ONLY_COMMANDS.has(cmdBase)) {
-      return { category: 'read', risk: 'none' };
+    const result = this.classifyCommandText(trimmed);
+    // Without a parse tree the leading word cannot speak for the rest of the line.
+    if ((result.risk === 'none' || result.risk === 'low') && /[;&|<>`$()\n\r\\'"]/.test(trimmed)) {
+      return { category: 'unknown', risk: 'unknown' };
     }
-
-    if (this.WRITE_COMMANDS.has(cmdWithSub) || this.WRITE_COMMANDS.has(cmdBase)) {
-      const risk = this.assessWriteRisk(tokens);
-      return { category: 'write', risk };
-    }
-
-    return { category: 'unknown', risk: 'unknown' };
+    return result;
   }
 
   private tokenize(command: string): string[] {

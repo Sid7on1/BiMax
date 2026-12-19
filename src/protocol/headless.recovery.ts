@@ -19,7 +19,7 @@ export function startAssignmentRecovery(deps: {
   let recoveryStarted = false;
   let recoveryTimer: ReturnType<typeof setTimeout> | null = null;
   const attemptAutomaticRecovery = async (attempt = 0): Promise<void> => {
-    if (recoveryStarted || config.subAgentsEnabled === false) return;
+    if (recoveryStarted || config.subAgentsEnabled !== true) return;
     const checkpoint = require('../core/agent.checkpoint') as typeof import('../core/agent.checkpoint');
     const interrupted = checkpoint.crashedAgents();
     if (interrupted.length && interrupted.every(a=>a.interruption?.reason)) {

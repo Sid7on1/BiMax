@@ -27,6 +27,15 @@ describe('OutcomeTool', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it('a goal alone does not imply scheduled work, and reporting does not satisfy its gate', () => {
+    manager.define('Investigate this module', [{id:'a',description:'verified',verification:'build_test'}]);
+    expect(manager.hasScheduledWork()).toBe(false);
+    expect(manager.continuationPrompt()).not.toBe('');
+    manager.setTasks([{id:'a1',title:'Run check',scope:'src',criterionIds:['a']}]);
+    expect(manager.hasScheduledWork()).toBe(true);
+    expect(manager.snapshot()?.canComplete).toBe(false);
+  });
+
   it('returns a recoverable rejection for finish after an invalid definition', async () => {
     const tool = createOutcomeTool(governor);
     const reportOutcome = jest.fn();

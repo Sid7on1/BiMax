@@ -519,7 +519,10 @@ export class HeadlessSession {
       engineEvents.emit('cost_update', totalChars);
       // Whatever partial work streamed before the interrupt is kept; tell the user it stopped early.
       if (this.turnAbort.signal.aborted) engineEvents.emit('message', this.msg('system', '⏹ Turn interrupted.'));
-      const incomplete = !content || report?.incomplete || !!warning;
+      // A delivered analysis can include a failed diagnostic. Keep its
+      // receipt and never let it override edits, requested checks or gates.
+      const analysisDelivered = !!observedText.trim() && !staged && !requestedCheck && evidence.diagnosticOnly;
+      const incomplete = !content || (report?.incomplete && !analysisDelivered) || !!warning;
       if (incomplete && !evidence.failed && !this.turnAbort.signal.aborted) {
         engineEvents.emit('turn_failure', { kind: 'incomplete' });
       }

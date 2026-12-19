@@ -184,21 +184,29 @@ export function crashedAgents(): CheckpointedAgent[] {
   return crashedCache ?? [];
 }
 
-/** Consume the OLD crash snapshot before respawning, so new live checkpoints are never deleted. */
-export function consumeCrashedAgents(): CheckpointedAgent[] {
-  const agents = crashedAgents().filter(a=>!a.interruption?.reason);
-  const reserved: Array<()=>void>=[];
+// Reserve the batch together, but return a failed admission to the retry
+// list independently. Never release a reservation once ownership transferred.
+export function reserveCrashedAgents() {
+  const reserved: Array<{ agent: CheckpointedAgent; release: () => void }> = [];
   try {
-    for (const agent of agents) {
-      const undo=reserveRecovery(agent);
-      if (undo) reserved.push(undo);
+    for (const agent of crashedAgents()) {
+      if (agent.interruption?.reason) continue;
+      const release = reserveRecovery(agent);
+      if (release) reserved.push({ agent, release });
     }
-  } catch(error) {
-    for (const undo of reserved) undo();
+  } catch (error) {
+    for (const item of reserved) item.release();
     throw error;
   }
-  crashedCache = crashedAgents().filter(a=>a.interruption?.reason);
-  return agents;
+  crashedCache = crashedAgents().filter(a => a.interruption?.reason);
+  const pending = crashedCache;
+  return reserved.map(({ agent, release }) => ({
+    agent,
+    restore() {
+      release();
+      pending.push(agent);
+    },
+  }));
 }
 
 /** Forget the crash state (after resume/dismiss). */

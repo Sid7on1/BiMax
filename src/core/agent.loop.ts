@@ -23,14 +23,14 @@ import { droppedRecall, recallForTurn, recallKey, recallQuery } from '../memory/
 import { answerFromSavedNotes, savedNotesQuestion, SAVED_NOTES_UNAVAILABLE } from '../memory/grounded.answer';
 import { derivedEvidence } from '../context/evidence';
 import { overflowMessage, planRequest } from '../context/request.budget';
-import { reportEvidence, reportExcerpts } from '../context/report.evidence';
+import { checklistView, discoveryFocus, DiscoveryLoad, moduleEvidence, reportEvidence, reportExcerpts } from '../context/report.evidence';
 import { depthPolicy, type ContextDepth } from '../context/depth';
 import { fenceUntrusted, markToolTaint } from '../mind/taint';
 import { workingSet } from '../context/working.set';
-import { activeRequestText, latestHumanRequest, retainRecentHistory, shareClosedReadOutput, shareCommandOutput } from '../context/history';
+import { activeHumanMessages, activeRequestText, latestHumanRequest, retainRecentHistory, shareClosedReadOutput, shareCommandOutput } from '../context/history';
 import { withRequestDeadline } from '../utils/request.deadline';
 import { engineEvents, ToolCallEntry } from '../engine/events';
-import { getActiveTodos, todosTouchedThisTurn } from '../tools/implementations/todo.tool';
+import { getActiveTodos, reconcileTodos, todosTouchedThisTurn } from '../tools/implementations/todo.tool';
 import { getCompletionChecks } from '../outcome/completion.check';
 // These were inline require()s, a workaround for import cycles that no longer exist (flaw list C24, 2026-09-30).
 // import.cycles.test.ts now fails on any load-time cycle.
@@ -64,10 +64,16 @@ const CHECK_TIMEOUT_MS = 300_000;
 export { CLAIMING_TOOLS };
 
 export interface AgentLoopOptions {
+  /** Only for rounds where progress can accompany an action. */
+  progressInstructions?: string;
+  /** The same persona and project policy without the tool discovery catalog. */
+  reportPrompt?: string;
   subAgentTeam?: SubAgentTeam;
   projectMemoryRoot?: string;
   preferredSubAgentKeyId?: string;
   peerContext?: () => string;
+  reportRequested?: () => boolean;
+  workerEvidence?: () => string;
   maxIterations?: number;
   /** The longest this run may take, in minutes (backlog F5). Unset or 0: no limit. */
   maxMinutes?: number;
@@ -123,7 +129,11 @@ const FRAGMENT_HOLD_CHARS = 12;
 // A bare provider control delimiter can arrive split across token events.
 // Only hold the opening fragment, never prose or embedded examples.
 const controlFragment = /^\]<\][\w.-]{1,48}\[>\[$/;
-const encodedToolStart = /^\s*\]<\][\w.-]{1,48}\[>\[\s*<tool_call>/;
+// Hold just a possible trailing wire token. A following character that makes
+// it ordinary prose releases it immediately, including examples in code.
+const pendingControl = /\](?:<(?:\][\w.-]{0,48}(?:\[(?:>(?:\[\s*)?)?)?)?)?$/;
+const encodedToolStart = /^\s*(?:\]<\][\w.-]{1,48}\[>\[\s*)+<tool_call>/;
+const embeddedToolEnvelope = /\]<\][\w.-]{1,48}\[>\[\s*<tool_call>/;
 // A provider can serialize its private tool envelope as ordinary text even
 // when reporting without tools. Never dispatch it or count it as an answer.
 function afterEncodedTools(text: string): string {
@@ -153,18 +163,34 @@ export function isStrayFragment(text: string): boolean {
   return /^[A-Za-z]{1,12}$/.test(t) && !SHORT_ANSWERS.has(t.toLowerCase());
 }
 
-const REPORT_INSTRUCTION = 'Give the user your answer now from the evidence already collected. Distinguish verified findings from open questions. State any unfinished work and failed or pending checks accurately.';
+const REPORT_INSTRUCTION = 'Answer the original request directly from the observations. Lead with the result. ' +
+  'Cite the strongest evidence and impact for each material finding. Resolve conflicts before scoring or recommending a change. ' +
+  'Distinguish what the source declares, what actually ran here, and what a document reported at the time. ' +
+  'Current remote state needs a current observation. For failures cite the diagnostic from that same invocation. ' +
+  'Do not transfer the cause of one failure or probe to another. Group by observed symptom, and label inferred causes as hypotheses. ' +
+  'Keep uncertain conclusions conditional. Count checks from recorded outcomes, separate declined actions, and state what remains unverified. ' +
+  'Attribute delegated evidence. Names, excerpts and opinions alone cannot establish absence or duplication.';
 
 // The reporting request is a projection only. Keep tool results in their
 // original roles, with their call IDs and provenance. Never change the saved
 // conversation, edit evidence, or the original request to fit a summary.
-export function reportingView(history: Message[], compact = false, continuing = false, depth?: ContextDepth): Message[] {
+export function reportingView(history: Message[], compact = false, continuing = false, depth?: ContextDepth, planTerms = ''): Message[] {
   const request = activeRequestText(history);
-  const view = reportExcerpts(history, request, compact, depth);
+  const view = reportExcerpts(history, request, compact, depth, planTerms);
   // The engine already ends a continuation on the cut-off answer and its
   // resume instruction. Repeating the task after it invites a fresh investigation.
   if (!continuing) view.push({ role: 'user', origin: 'engine', content: request || REPORT_INSTRUCTION });
   return view;
+}
+
+function statusSchema(schema: ReturnType<ToolRegistry['getSchemas']>[number], count: number, delivered = false, grounded = false) {
+  const items = delivered ? {type:'string', enum:['pending','completed']} : schema.input_schema.properties.todos.items.properties.status;
+  return { ...schema, description: 'Supply one status per current checklist item in order. Keep unresolved work open.',
+    input_schema: { type:'object', required:grounded ? ['statuses','evidence'] : ['statuses'], additionalProperties:false, properties:{
+      ...(grounded ? {evidence:{type:'array', minItems:count, maxItems:count, items:{type:'integer',minimum:-1},
+        description:'One supporting observation number per item, in order. Use 0 for delivery of the response itself, -1 for pending.'}} : {}),
+      statuses:{type:'array', minItems:count, maxItems:count, items},
+    }} };
 }
 
 export class AgentLoop {
@@ -450,6 +476,7 @@ export class AgentLoop {
   ): AsyncGenerator<string, 'ok' | 'stop'> {
     const request = this.contextManager.lastRequest;
     let encodedTool = false;
+    let tail = '';
     for await (const event of turnStream(generator, signal)) {
       // Interrupted mid-stream: stop pulling tokens. Returning here runs the generator's
       // cleanup (.return()), which closes the underlying LLM stream.
@@ -466,13 +493,17 @@ export class AgentLoop {
           round.heldFragment = '';
           continue;
         }
+        const chunk = tail + event.text;
+        tail = chunk.match(pendingControl)?.[0] ?? '';
+        const visible = chunk.slice(0, chunk.length - tail.length);
+        if (!visible) continue;
         // On an operation turn, prose before the first required tool call is not an answer: it is
         // commonly a canned "I cannot access your apps" refusal from a model that ignored the
         // schema. Hold it back until the activation gate below can decide whether the tool was
         // actually called, so a bad first sample never leaks a false capability claim to the UI.
         if (!options?.requireTool || st.requiredToolUsed) {
           if (!round.releasedText) {
-            round.heldFragment += event.text;
+            round.heldFragment += visible;
             const prefix = round.heldFragment.trim();
             if (round.heldFragment.length <= 64 && (']<]'.startsWith(prefix) ||
                 (prefix.startsWith(']<]') && !/\s/.test(prefix)) ||
@@ -483,7 +514,7 @@ export class AgentLoop {
             round.heldFragment = '';
             yield opening;
           } else {
-            yield event.text;
+            yield visible;
           }
         }
       } else if (event.type === 'truncated') {
@@ -542,7 +573,7 @@ export class AgentLoop {
         if (round.heldFragment) { yield round.heldFragment; round.heldFragment = ''; round.releasedText = true; }
         round.chatErrorMsg = event.message;
         if (event.recoverable && event.kind === 'context') {
-          if (await this.recoverFromContextOverflow(st, event.message)) { round.discardTurn = true; break; }
+          if (await this.recoverFromContextOverflow(st, event.message, event.excessTokens)) { round.discardTurn = true; break; }
 
           const diagnostic = 'The task context stayed over the model\'s limit after draining, summarizing, and truncating — stopping this turn to avoid a compaction loop.';
           engineEvents.emit('turn_failure', { kind: 'context_budget' });
@@ -565,7 +596,20 @@ export class AgentLoop {
     }
     if (encodedTool) {
       round.currentContent = afterEncodedTools(round.currentContent);
+      if (options?.onWorkerProgress && !round.currentContent.trim()) round.brokenBoundary = true;
       if (!options?.requireTool || st.requiredToolUsed) round.heldFragment = round.currentContent;
+    } else if ((st.reporting || options?.onWorkerProgress) && options?.onTextBoundary && !isReplayActive() &&
+        !round.toolCalls.length && !round.turnTruncated && !options.requireTool &&
+        round.currentContent.trimEnd().endsWith('</tool_call>') && embeddedToolEnvelope.test(round.currentContent)) {
+      // A progress sentence followed by an encoded action cannot satisfy
+      // a tool-free report. Never execute its contents as text tools.
+      round.brokenBoundary = true;
+    } else if (controlFragment.test(tail.trim()) && !isReplayActive()) {
+      round.currentContent = round.currentContent.slice(0, -tail.length);
+      round.brokenBoundary = true;
+    } else if (tail && (!options?.requireTool || st.requiredToolUsed)) {
+      if (round.releasedText) yield tail;
+      else round.heldFragment += tail;
     }
     return 'ok';
   }
@@ -575,7 +619,7 @@ export class AgentLoop {
    * recent turns. A tier earns a retry only when it strictly shrinks the estimated request; a no-op tier falls through at
    * once, so no LLM retry is ever spent on an identically sized request. True when the round should be re-asked.
    */
-  private async recoverFromContextOverflow(st: RunState, message: string): Promise<boolean> {
+  private async recoverFromContextOverflow(st: RunState, message: string, excessTokens?: number): Promise<boolean> {
     // Tag the error as a context overflow explicitly: the classifier already decided this
     // (kind === 'context' covers HTTP 413 and provider-specific codes whose MESSAGE text
     // doesn't match reactiveCompact's patterns — e.g. a bare "Request Entity Too Large").
@@ -603,6 +647,16 @@ export class AgentLoop {
           const drained = this.contextManager.reactiveDrain(this.messages, st.editEvidence, true);
           recoveredMessages = drained.messages;
           transformChanged = drained.changed;
+          // The serialized payload can be larger than the message estimate.
+          // With no older result to drain, shrink the current exchange once
+          // before considering a summary. Never replay its tool calls.
+          if (!drained.changed && rejected?.messages) {
+            const reclaim = Math.max(excessTokens ?? 0, Math.ceil(rejected.messages * 0.1));
+            const target = rejected.messages - reclaim;
+            recoveredMessages = this.contextManager.fitLatestExchange(this.messages, target);
+            transformChanged = recoveredMessages !== this.messages;
+            action = 'excerpting oversized tool results';
+          }
           break;
         }
         case 1:
@@ -649,7 +703,11 @@ export class AgentLoop {
   private async *afterProviderError(
     st: RunState, event: Extract<ChatEvent, { type: 'error' }>, options: AgentLoopOptions | undefined, signal: AbortSignal | undefined, releasedText: boolean,
   ): AsyncGenerator<string, 'retry' | 'stop'> {
-    // Before headers arrive there is no partial response to replay. Use the existing bounded retry.
+    const headerStall = event.stallPhase === 'response headers';
+    if (headerStall) {
+      st.headerStalls++;
+      st.headerWaitMs += Math.max(0, event.waitedMs ?? 0);
+    }
     const selectedModelStalled = !!event.stallPhase && event.stallPhase !== 'response headers' && process.env.BIMAX_DESKTOP_ONE_MODEL === '1';
     // A pinned model forbids failover. A dropped transport, unavailable
     // service or explicit throttle can still be retried on that same model
@@ -688,6 +746,21 @@ export class AgentLoop {
       : (event.status === 429 || event.capacityWait || unavailable) && event.retryAfterSecs != null
       ? Math.ceil(event.retryAfterSecs * 1000) : undefined;
     if (rateWaitMs !== undefined && rateWaitMs + st.rateWaitSpentMs > MAX_KEY_WAIT_MS) {
+      // Preserve one parent exchange after the whole pool rejects a
+      // read-only investigation. Wait the full cooldown, never repeat
+      // tools or grant a new spend allowance. This reserve is per run.
+      if (exhausted && canResume && event.recoverable && event.kind === 'transient' &&
+          st.canFinalizeAfterThrottle && !st.usedReportReserve && rateWaitMs <= MAX_KEY_WAIT_MS) {
+        st.usedReportReserve = true;
+        st.rateWaitSpentMs += rateWaitMs;
+        st.reporting = true;
+        engineEvents.emit('status', `Waiting ${Math.ceil(rateWaitMs / 1000)}s to report the collected results…`);
+        try { await delay(rateWaitMs, undefined, { signal }); } catch (error) {
+          if (signal?.aborted) return 'stop';
+          throw error;
+        }
+        return 'retry';
+      }
       engineEvents.emit('turn_failure', { kind: 'provider' });
       const reason = unavailable ? 'Provider temporarily unavailable' : 'Provider rate limit reached';
       yield `\n⚠ ${reason}. Retry in ${Math.ceil(rateWaitMs / 1000)} seconds.\n`;
@@ -705,8 +778,12 @@ export class AgentLoop {
     // Never replay committed rounds or infer permission from a prior call.
     const retryStream = selectedModelStalled && !!options?.onTextBoundary && !st.retriedDesktopStream &&
       !signal?.aborted && !isReplayActive() && !hasSteer();
-    if ((!selectedModelStalled || retryStream) && event.recoverable && event.kind === 'transient' &&
-        st.transientRetries < retries) {
+    // Pinning prohibits model failover. A retractable, uncommitted stream
+    // retains its single same-model retry even if ordinary retries are zero.
+    const headerRetry = !headerStall || (canResume && st.headerStalls < 2 &&
+      st.headerWaitMs + 1000 < (event.headerLimitMs ?? Infinity));
+    if (headerRetry && (selectedModelStalled ? retryStream : st.transientRetries < retries) &&
+        event.recoverable && event.kind === 'transient') {
       if (retryStream) st.retriedDesktopStream = true;
       // A stalled stream, rate limit, or a single bad model emission — discard the partial
       // turn and re-ask. A fresh chat() call rotates the API key and re-samples. BACK OFF
@@ -748,6 +825,7 @@ export class AgentLoop {
     if (fb) {
       this.fallbackApplied = true;
       llmAny.applyConfig?.({ model: fb, ...(options?.useLite ? { liteModel: fb } : {}) });
+      st.headerStalls = st.headerWaitMs = 0;
       st.transientRetries = 0;
       st.poolPauses = 0;
       st.rateWaitSpentMs = 0;
@@ -772,6 +850,10 @@ export class AgentLoop {
     if (event.status === 429) {
       const wait = rateWaitMs ? 'in ' + Math.ceil(rateWaitMs / 1000) + ' seconds' : 'in a moment';
       yield '\n⚠ Provider rate limit reached. Retry ' + wait + '.\n';
+    } else if (headerStall && st.headerWaitMs > 0) {
+      const seconds = Math.round(st.headerWaitMs / 1000);
+      yield '\n⚠ No response headers arrived from the provider after ' + seconds +
+        's across ' + st.headerStalls + (st.headerStalls === 1 ? ' attempt.' : ' attempts.') + ' Try again later.\n';
     } else if (/model/i.test(m) && /(not a valid|not found|does not exist|unknown model|invalid)/i.test(m)) {
       yield `\n⚠ The provider rejected the current model id — run /model to pick one it serves.\n  (provider said: ${m})\n`;
     } else {
@@ -792,12 +874,28 @@ export class AgentLoop {
    */
   private async prepareRound(
     st: RunState, systemPrompt: string, options: AgentLoopOptions | undefined, contextMode: ContextMode, signal?: AbortSignal,
-    focusCorrection = false,
-  ): Promise<{ messages: Message[]; schemas: any[]; forceRequiredTool: boolean; callOutputTokenBudget: number | undefined } | { overflow: string }> {
+    focusCorrection = false, reconcile = false, openGoal = false, reportRoot?: string, workerSynthesis = false,
+    focusedDiscovery = false, focusNotice = false,
+  ): Promise<{ messages: Message[]; reportHistory?: Message[]; beforeFocus?: Map<Message, number>; schemas: any[]; forceRequiredTool: boolean; callOutputTokenBudget: number | undefined } | { overflow: string }> {
     // In smart mode the registry returns only the core working set + ToolSearch + any tools the
     // model has already surfaced via ToolSearchTool; in full mode it returns every schema. This
     // is recomputed each turn so a tool discovered mid-task becomes available immediately.
-    const callOutputTokenBudget = st.nextOutputTokenBudget;
+    // An evidence-rich reporting pass often needs more output than a
+    // single tool decision. Reserve it up front, inside the existing limits.
+    // A truncated report still needs the reporting allowance on continuation.
+    // Synthesizing several independent evidence sets is more expensive
+    // than selecting tools. Avoid throwing away a whole first attempt when
+    // enough window remains for the already configured escalation ceiling.
+    const multiSource = st.reporting && st.backgroundResults.hasWorkers(activeHumanMessages(this.messages)[0]);
+    // A scoped assessment can exhaust a tool-round allowance before it
+    // emits any text. Reserve the single-source answer allowance once,
+    // inside the existing context and spend limits. Never extend a worker
+    // that is already at its deadline or multiply it by sibling count.
+    const reportBudget = st.reporting && st.hasInspectedSources && (!options?.workerEvidence || workerSynthesis) &&
+      this.contextManager.contextWindow >= st.configuredBudget * 4
+      ? Math.min(st.configuredBudget * (multiSource && !options?.workerEvidence ? 4 : 2), st.MAX_OUTPUT_TOKENS_CEILING,
+        Math.floor(this.contextManager.contextWindow / 2)) : undefined;
+    let callOutputTokenBudget = st.nextOutputTokenBudget ?? reportBudget;
     const allowedToolNames = options?.toolNames ? new Set(options.toolNames) : null;
     // A specialized turn's explicit allow-list is authoritative. Start from the full registry for
     // an explicit allow-list, then narrow it so dynamically supplied tools remain selectable.
@@ -811,11 +909,14 @@ export class AgentLoop {
       ['EditFileTool', 'MultiEditTool', 'ReadFileTool'].includes(schema.name)) : [];
     const selected = corrections.some(schema => schema.name === 'EditFileTool') ? corrections : schemaPool;
     const schemas = (st.reporting || st.operationTerminalBlocker || st.investigation.reporting ? [] : selected)
+      .filter(schema => !reconcile || (schema.name === 'TodoWriteTool' && todosTouchedThisTurn() && getActiveTodos().length) ||
+        (schema.name === 'OutcomeTool' && openGoal))
       .filter((schema: any) => !allowedToolNames || allowedToolNames.has(String(schema?.name || '')))
       .map(schema => {
         // Make the group the ordinary unit of selection. The registered
         // tool, approvals and saved receipts still use path + relatedPaths.
         const props = schema.input_schema?.properties;
+        if (reconcile && schema.name === 'TodoWriteTool') return statusSchema(schema, getActiveTodos().length);
         if (schema.name !== 'ReadFileTool' || !props?.relatedPaths || !props.path) return schema;
         const { path, relatedPaths, ...ranges } = props;
         return { ...schema, input_schema: { ...schema.input_schema, required: ['paths'], properties: {
@@ -823,14 +924,14 @@ export class AgentLoop {
           ...ranges,
         } } };
       });
-    if (!narrow && options?.requestProjectRepair && !st.reporting && !st.operationTerminalBlocker && !st.investigation.reporting && !allowedToolNames) schemas.push(REPAIR_REQUEST_TOOL);
+    if (!reconcile && !narrow && options?.requestProjectRepair && !st.reporting && !st.operationTerminalBlocker && !st.investigation.reporting && !allowedToolNames) schemas.push(REPAIR_REQUEST_TOOL);
     // Once an external operation starts, prose cannot advance it. Ask the provider to require the
     // named native function until evidence proves the operation complete; then return to auto so
     // the model can provide its final answer. This closes the live failure where a capable model
     // called `open` once, then narrated "I will type" forever despite repeated textual nudges.
     const forceRequiredTool = !st.operationTerminalBlocker
       && options?.requireTool && (!st.requiredToolUsed || st.forceRequiredToolNextRound);
-    if (!narrow && (options?.onTextBoundary || options?.onWorkerProgress) && schemas.length && !forceRequiredTool) schemas.push(PUBLIC_PROGRESS_SCHEMA);
+    if (!reconcile && !narrow && (options?.onTextBoundary || options?.onWorkerProgress) && schemas.length && !forceRequiredTool) schemas.push(PUBLIC_PROGRESS_SCHEMA);
     st.forceRequiredToolNextRound = false;
     if (!isReplayActive()) {
       // A newly discovered schema must not move the existing core definitions.
@@ -838,7 +939,11 @@ export class AgentLoop {
       const spawn = schemas.findIndex(s => s.name === 'SpawnSubagentTool');
       if (spawn >= 0) {
         const free = this.tools.getTool('SpawnSubagentTool')?.availableSlots?.();
-        if (free !== undefined) {
+        // A delegated worker already shares the parent's pool. Once the
+        // provider throttles it, protect the remaining capacity for results.
+        if (options?.onWorkerProgress && st.throttled && options.requireTool !== 'SpawnSubagentTool') {
+          schemas.splice(spawn, 1);
+        } else if (free !== undefined) {
           const schema = schemas[spawn];
           if (free > 0 || options?.requireTool === schema.name) {
             schemas[spawn] = { ...schema, description: 'Available worker slots: ' + free + '. ' + schema.description };
@@ -956,8 +1061,29 @@ export class AgentLoop {
         fitted.steps.push('isolated the checked source and counterexample');
       }
     }
-    const working = contextMode === 'smart' && !isReplayActive() && !st.reporting
-      ? workingSet(messages, depth, closed ? 'active' : 'all') : messages;
+    // Age older worker observations sooner. The final report still uses the original reads.
+    // The durable transcript, edit evidence and higher-depth policy stay intact.
+    const scopedWorker = !!options?.onWorkerProgress && !depthPolicy(depth).preserve &&
+      st.discovery === 'reading' && !options.requireTool && !options.focusedRepair;
+    const project = contextMode === 'smart' && !isReplayActive() && !st.reporting && !reconcile;
+    const scope = closed ? 'active' : 'all';
+    const ordinary = project ? workingSet(messages, scopedWorker ? 'instant' : depth, scope) : messages;
+    const working = project && focusedDiscovery && !policy.preserve
+      ? workingSet(messages, depth, scope, Infinity, true) : ordinary;
+    // Only carry lengths for projected objects. If another transform
+    // replaces an observation, its new size wins. Never retain source here.
+    let beforeFocus: Map<Message, number> | undefined;
+    if (working !== ordinary) {
+      const original = st.shareReadOutput(ordinary);
+      for (let i = 0; i < working.length; i++) {
+        const m = working[i];
+        const text = original[i].content;
+        if (m.role === 'tool' && m !== ordinary[i] && typeof text === 'string' &&
+            typeof m.content === 'string' && text.length > m.content.length) {
+          (beforeFocus ??= new Map()).set(m, text.length);
+        }
+      }
+    }
     const reads = isReplayActive() ? messages : st.shareReadOutput(working);
     const commands = isReplayActive() ? messages : shareCommandOutput(reads);
     const shared = contextMode === 'smart' && !isReplayActive()
@@ -980,7 +1106,7 @@ export class AgentLoop {
         if (tokens > Math.min(projectionBudget, plan.messageBudget)) return false;
         messageTokens = tokens;
         return true;
-      });
+      }, st.reporting || reconcile);
       if (updated !== messages) {
         messages = updated;
         fitted.steps.push('refreshed background work');
@@ -997,16 +1123,61 @@ export class AgentLoop {
         }
       }
     }
-    if (st.reporting) {
+    // Keep the exact bounded tool view selected for this dispatch. A worker
+    // settling while the answer streams must not change the assessment.
+    let reportHistory: Message[] | undefined;
+    if (st.reporting || reconcile) {
       const continuing = st.truncationContinues > 0 && messages.at(-1)?.origin === 'engine';
-      const compact = st.emptyTurnRetried || st.reasoningEscalations > 0;
-      for (const reduced of compact ? [true] : [false, true]) {
-        const view = reportEvidence(reportingView(messages, reduced, continuing, depth));
-        const tokens = this.contextManager.requestTokens(view);
+      const modules = reportRoot && !reconcile && !isReplayActive() && !st.contextRecoveries &&
+        this.tools.getAllSchemas().some(s => s.name === 'CodeSearchTool')
+        ? await moduleEvidence(messages, reportRoot, signal, st.reportInventory).catch(() => undefined) : undefined;
+      // Only for passage selection. Model-written text never becomes an
+      // instruction, a user request, or evidence of task completion.
+      const planTerms = todosTouchedThisTurn()
+        ? getActiveTodos().slice(0, 16).map(t => t.content.slice(0, 160)).join(' ') : '';
+      // An output cutoff says nothing about available input. Measure the
+      // actual evidence before dropping sources from a retry.
+      for (const reduced of st.contextRecoveries ? [true] : [false, true]) {
+        let source = reconcile
+          ? reportExcerpts(messages, activeRequestText(messages), reduced, depth)
+          : reportingView(messages, reduced, continuing, depth, planTerms);
+        let view = reconcile ? source : reportEvidence(source);
+        let tokens = this.contextManager.requestTokens(view);
         if (tokens > plan.messageBudget) continue;
+        // Reinvest spare room once, after preserving every check and reserving
+        // space for the answer. The smaller report remains the overflow fallback.
+        if (reportRoot && !reconcile && !reduced && !continuing && !isReplayActive() &&
+            !policy.preserve && !focusCorrection && !st.gapReviewUsed) {
+          const spare = plan.messageBudget - tokens - st.promptOverhead;
+          const restored = await this.contextManager.reportRestore.project(source, reportRoot,
+            policy.reportTotal, Math.min(spare, policy.chunk * 0.75), signal);
+          if (restored !== source) {
+            const expanded = reportEvidence(restored);
+            const cost = this.contextManager.requestTokens(expanded);
+            if (cost <= tokens + spare) {
+              source = restored;
+              view = expanded;
+              tokens = cost;
+              fitted.steps.push('restored verified historical reads for synthesis');
+            }
+          }
+        }
+        if (!reconcile) reportHistory = source;
+        if (modules && view.length) {
+          const pos = Math.max(0, view.length - (continuing ? 2 : 1));
+          const enriched = [...view.slice(0, pos), modules, ...view.slice(pos)];
+          const cost = this.contextManager.requestTokens(enriched);
+          if (cost <= plan.messageBudget) {
+            tokens = cost;
+            messages = enriched;
+            messageTokens = tokens;
+            fitted.steps.push('bounded final answer evidence', 'verified local report evidence');
+            break;
+          }
+        }
         messages = view;
         messageTokens = tokens;
-        fitted.steps.push('bounded final answer evidence');
+        fitted.steps.push(reconcile ? 'bounded checklist evidence' : 'bounded final answer evidence');
         break;
       }
     }
@@ -1046,13 +1217,54 @@ export class AgentLoop {
         }
       }
     }
+    // Vary the suffix only. Changing the system prompt at the focus
+    // transition would evict the entire conversation from prefix caches.
+    if (reportRoot && !st.reporting && !reconcile && !isReplayActive() &&
+        this.tools.getAllSchemas().some(s => s.name === 'CodeSearchTool')) {
+      const evidence = await moduleEvidence(messages, reportRoot, signal, st.reportInventory).catch(() => undefined);
+      if (evidence) {
+        const enriched = [...messages, evidence];
+        const tokens = this.contextManager.requestTokens(enriched);
+        if (tokens <= Math.min(plan.messageBudget, projectionBudget)) {
+          messages = enriched;
+          messageTokens = tokens;
+          fitted.steps.push('included indexed source before discovery cutoff');
+        }
+      }
+    }
+    if (focusNotice && !st.reporting && !reconcile) {
+      const note = discoveryFocus(messages, todosTouchedThisTurn() ? getActiveTodos() : []);
+      const focused = [...messages, note];
+      const tokens = this.contextManager.requestTokens(focused);
+      if (tokens <= Math.min(plan.messageBudget, projectionBudget)) {
+        messages = focused;
+        messageTokens = tokens;
+        fitted.steps.push('focused remaining evidence');
+      }
+    }
+    // Large solo reports can exhaust the ordinary allowance before any
+    // visible text. Reserve only spare room AFTER fitting the evidence.
+    // A reasoning-only cutoff already requested a larger retry. Treat that
+    // reserve as a floor, not a reason to skip sizing the first actual answer.
+    if (reportHistory && reportBudget && callOutputTokenBudget && !options?.onWorkerProgress &&
+        !st.contextRecoveries && messageTokens > reportBudget) {
+      const spare = plan.messageBudget - messageTokens - st.promptOverhead;
+      const extra = Math.min(spare, st.MAX_OUTPUT_TOKENS_CEILING - callOutputTokenBudget,
+        Math.floor(plan.window / 2) - callOutputTokenBudget, st.configuredBudget * 4 - callOutputTokenBudget);
+      if (extra > 0) {
+        callOutputTokenBudget += extra;
+        plan.outputReserve += extra;
+        plan.messageBudget -= extra;
+        fitted.steps.push('reserved spare space for final synthesis');
+      }
+    }
     const sendable = plan.messageBudget > 0 && messageTokens <= plan.messageBudget;
     this.contextManager.recordRequest({
       ...plan, messages: messageTokens, sent: false, phase: sendable ? 'prepared' : 'overflow', steps: fitted.steps,
       residentEvidenceIds: this.contextManager.residentEvidence(messages), at: new Date().toISOString(),
     }, messages);
     if (!sendable) return { overflow: overflowMessage(plan, messageTokens) };
-    return { messages, schemas, forceRequiredTool: !!forceRequiredTool, callOutputTokenBudget };
+    return { messages, reportHistory, beforeFocus, schemas, forceRequiredTool: !!forceRequiredTool, callOutputTokenBudget };
   }
 
   /**
@@ -1412,12 +1624,97 @@ export class AgentLoop {
     return 'stop';
   }
 
+  // A status-only transaction with one format repair. A failed response
+  // cannot overwrite the checklist, replay work or discard the main answer.
+  private async reportChecklist(st: RunState, llm: LLMProvider, systemPrompt: string, answer: string, history: Message[],
+    roundMs: number, options?: AgentLoopOptions, signal?: AbortSignal): Promise<RoundState | undefined> {
+    const items = getActiveTodos();
+    const schema = this.tools.getSchemas({ mode: 'smart' }).find(s => s.name === 'TodoWriteTool');
+    if (!schema || !items.length) return undefined;
+    const support = st.backgroundResults.hasAssignments(activeHumanMessages(this.messages)[0]) ||
+      history.some(m => m.commandResult) ? new Set<number>() : undefined;
+    const tools = [statusSchema(schema, items.length, true, !!support)];
+    const system = systemPrompt + '\n\nThis turn has ended. Evaluate each item against observed activity and the delivered response. ' +
+      'Distinguish running a check from passing it. Mark fulfilled items completed and unresolved items pending. ' +
+      'Return one status per original item in order. No prose.' +
+      (support ? ' Cite an eligible observation number that covers each completed item. A partial report, file listing or launch cannot establish a completed review. ' +
+        'A check that failed cannot satisfy an item requiring a passing result. Keep such items pending. Respect limitations in the delivered answer. Use 0 only for delivering that answer, never for investigation.' : '');
+    const maxTokens = Math.min(st.configuredBudget, 1024 + 64 * items.length);
+    const plan = planRequest({window: this.contextManager.contextWindow, systemPrompt: system, tools, outputBudget: maxTokens});
+    const messages = checklistView(history, items, answer, support);
+    if (messages === history || this.contextManager.requestTokens(messages) > plan.messageBudget) return undefined;
+    // The response is already streamed. Slow providers still need enough
+    // time to read it and return a single status transaction. Never retry
+    // indefinitely, or detach this decision from parent cancellation.
+    const timeout = AbortSignal.timeout(Math.min(60_000, Math.max(15_000, roundMs)));
+    const control = signal ? AbortSignal.any([signal,timeout]) : timeout;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (control.aborted || hasSteer() || items !== getActiveTodos()) break;
+      const request = attempt === 0 ? system : system + '\nThe previous status update was invalid. Return exactly ' +
+        items.length + ' statuses' + (support ? ' and the same number of evidence references' : '') + ' using the supplied schema.';
+      if (attempt && this.contextManager.requestTokens(messages) > planRequest({
+        window: plan.window, systemPrompt: request, tools, outputBudget: maxTokens,
+      }).messageBudget) break;
+      const span = getTracer().startSpan('chat checklist', {'bimax.chat.stage':'checklist', 'bimax.chat.attempt':attempt + 1});
+      let accepted = false;
+      try {
+        st.llmRounds++;
+        taskMetrics.recordTurn();
+        const stream = llm.chat(messages, {system:request, tools, maxTokens, lite:options?.useLite, signal:control,
+          contextLimit: {window:plan.window,margin:plan.margin}, reasoningEffort:'low',
+          toolChoice:{type:'function',function:{name:schema.name}}});
+        const result = new RoundState();
+        let done = false;
+        let invalid = false;
+        let text = '';
+        let sawTool = false;
+        for await (const event of turnStream(stream, control)) {
+          // Only repair malformed, fully received decisions. A provider
+          // cutoff or outage must never consume another status request.
+          if (event.type === 'error' || event.type === 'truncated') return undefined;
+          if (event.type === 'usage') span.setAttributes({'gen_ai.usage.input_tokens':event.prompt,'gen_ai.usage.output_tokens':event.completion});
+          if (event.type === 'done') done = true;
+          if (event.type === 'token') {
+            if (text.length + event.text.length > 16_384) invalid = true;
+            else text += event.text;
+          }
+          if (event.type !== 'tool_call') continue;
+          sawTool = true;
+          if (event.name !== schema.name) continue;
+          if (event.truncated) return undefined;
+          const args = reconcileTodos(event.args, items, true, support);
+          if (!args || result.toolCalls.length) invalid = true;
+          else result.toolCalls.push({...event, args});
+        }
+        if (!done || control.aborted || items !== getActiveTodos() || hasSteer()) break;
+        // Some providers return the requested status object as bare JSON.
+        // Accept only a complete, unambiguous transaction, with the same
+        // snapshot and evidence checks as a native checklist response.
+        if (!invalid && !sawTool && text.trim()) {
+          const args = reconcileTodos(text, items, true, support);
+          if (args) result.toolCalls.push({name:schema.name, id:randomUUID(), args});
+        }
+        if (!invalid && result.toolCalls.length === 1) {
+          accepted = true;
+          return result;
+        }
+      } catch {
+        break;
+      } finally {
+        span.end(accepted ? 'ok' : 'error');
+      }
+    }
+    return undefined;
+  }
+
   private async *run(
     initialMessages: Message[],
-    systemPrompt: string,
+    basePrompt: string,
     options?: AgentLoopOptions,
     context?: any
   ): AsyncGenerator<string> {
+    const systemPrompt = basePrompt + (options?.progressInstructions ?? '');
+    const reportPrompt = isReplayActive() ? basePrompt : options?.reportPrompt ?? basePrompt;
     this.messages = [...initialMessages];
     const latestRequest = [...initialMessages].reverse().find(m => m.role === 'user')?.content;
     // A narrow, explicit export request has an observable delivery requirement. Reuse the bounded
@@ -1508,6 +1805,12 @@ export class AgentLoop {
     let roundStarted = Date.now();
     let longestRoundMs = 0;
     let historyProcessed = 0;
+    let load = new DiscoveryLoad();
+    let retriedBoundary = false;
+    let joined = false;
+    let reconciled = false;
+    let checklistClosed = false;
+    let reportPrefix = '';
     let priorRepeats = 0;
     let priorRequest = latestHumanRequest(this.messages);
     while (workRounds < st.maxIter) {
@@ -1620,6 +1923,13 @@ export class AgentLoop {
         priorRequest = request;
         longestRoundMs = 0;
         historyProcessed = 0;
+        load = new DiscoveryLoad();
+        st.throttled = false;
+        retriedBoundary = false;
+        joined = false;
+        reconciled = false;
+        checklistClosed = false;
+        reportPrefix = '';
         priorRepeats = st.repeatedInspections + st.revisitedFiles.size;
         if (st.reporting) st.persistenceNudges = 0;
         st.reporting = false;
@@ -1630,6 +1940,25 @@ export class AgentLoop {
       // Bound read-only discovery by the actual context processed. Large
       // advertised windows must not postpone synthesis until spend runs out.
       const window = this.contextManager.contextWindow;
+      // Defining a goal alone does not constitute an active edit. Never
+      // short-circuit scheduled work or change the outcome's verification gate.
+      let scheduled = false;
+      let openGoal = false;
+      try {
+        const manager = getOutcomeManager();
+        if (manager.wasTouchedThisTurn()) {
+          scheduled = manager.hasScheduledWork();
+          openGoal = !scheduled && !!manager.continuationPrompt();
+        }
+      } catch { /* standalone loops have no outcome runtime */ }
+      const discovery = contextMode === 'smart' && st.discovery === 'reading' && st.hasInspectedSources &&
+        !options?.requireTool && !options?.focusedRepair && !options?.askForCompletionCheck && !options?.toolNames &&
+        !context?.workflowEvidence && !st.documentDraftPending && !st.gapReview && !isReplayActive() &&
+        !getCompletionChecks()?.snapshot().checks.length && !scheduled;
+      // Capture only bounded path hints before prepareRound ages old results.
+      if (discovery && !options?.onWorkerProgress) st.reportInventory.record(this.messages, context?.cwd ?? process.cwd());
+      st.canFinalizeAfterThrottle = discovery && !options?.onWorkerProgress && workRounds > 0;
+      const pressure = discovery ? load.pressure(options?.contextDepth, repeated >= 2, !!options?.onWorkerProgress, st.throttled) : 'normal';
       const explorationSpent = st.discovery === 'reading' &&
         (repeated >= 2 && historyProcessed >= window || historyProcessed >= window * 3 &&
           st.hasInspectedSources && this.messages.some(m => m.commandResult?.exitCode != null)) &&
@@ -1637,14 +1966,52 @@ export class AgentLoop {
       // A quick read after a long provider wait must not erase the worker's
       // estimate of how much time it needs to return its report.
       if (workRounds) longestRoundMs = Math.max(longestRoundMs, Date.now() - roundStarted);
-      if (workRounds && !options?.requireTool && !context?.workflowEvidence &&
+      const due = workRounds > 0 && !options?.requireTool && !context?.workflowEvidence &&
           !st.documentDraftPending && !isReplayActive() && !hasSteer() &&
-          (explorationSpent || reportDue(estimatedUsd, longestRoundMs))) {
-        st.reporting = true;
+          reportDue(estimatedUsd, longestRoundMs);
+      // Repeated listings and docs can consume the soft budget before
+      // any implementation is examined. Offer one bounded look at source.
+      const sourceOpportunity = discovery && repeated >= 2 && (pressure === 'report' || explorationSpent) &&
+        !due && !st.reporting && !st.throttled && !options?.onWorkerProgress && !openGoal &&
+        !st.contextRecoveries && !hasSteer() && workRounds + 1 < st.maxIter && st.reportInventory.takeSourceOpportunity();
+      const finishDiscovery = !sourceOpportunity && workRounds > 0 && !options?.requireTool && !context?.workflowEvidence &&
+        !st.documentDraftPending && !isReplayActive() && !hasSteer() && (pressure === 'report' || explorationSpent ||
+          (discovery && !!options?.onWorkerProgress && options.reportRequested?.()));
+      // A pressured shared reader can hand back its existing evidence
+      // instead of competing with the parent for another provider retry.
+      // Never substitute this for a write, verification or scheduled task.
+      if (discovery && options?.onWorkerProgress && options.reportRequested?.() &&
+          (st.throttled || st.reasoningEscalations > 0) && !reportPrefix &&
+          !st.truncationContinues && !hasSteer() && !signal?.aborted) {
+        const handoff = options.workerEvidence?.();
+        if (handoff) {
+          yield handoff;
+          return;
+        }
       }
+      // A formal outcome still needs its own gate before reporting.
+      // Procedural checklists can only be evaluated against a real answer.
+      const reconcile = finishDiscovery && discovery && !due && !st.reporting && !reconciled &&
+        workRounds + 1 < st.maxIter && openGoal;
+      // Join before the last checklist update or the first answer-only
+      // request, including throttle recovery. Leave room for the current
+      // worker call and its report. Never repeat this wait on continuation.
+      if (!joined && discovery && (finishDiscovery || st.reporting || due) && !options?.onWorkerProgress) {
+        joined = true;
+        const waitMs = due ? 15_000 : Math.min(180_000, Math.max(30_000, longestRoundMs * 2));
+        await st.backgroundResults.collect(activeHumanMessages(this.messages)[0], waitMs, signal);
+        if (signal?.aborted) return;
+        if (hasSteer()) continue;
+      }
+      if (reconcile) reconciled = true;
+      else if (finishDiscovery || due || (discovery && reconciled)) st.reporting = true;
       roundStarted = Date.now();
       const roundPrompt = st.reporting
-        ? systemPrompt + '\n\nTools are unavailable for this final response. ' + REPORT_INSTRUCTION
+        ? reportPrompt + '\n\nTools are unavailable for this final response. ' + REPORT_INSTRUCTION +
+          (options?.onWorkerProgress ? ' Return only your scoped findings to the parent. Use short, source-linked observations with counterevidence and gaps. The parent writes the overall assessment.' : '')
+        : reconcile
+        ? basePrompt + '\n\nThis is the last tool opportunity before reporting. Reconcile the plan with observed results. ' +
+          'Record the checklist now. Update only items actually satisfied. Leave unresolved work explicit.'
         : cycle.reporting
         ? systemPrompt + '\n\nThe same observations repeated on the checked revision. Summarize the changes, actual check results and unresolved evidence now. Distinguish the project check from separate diagnostics.'
         : discrepancy && !st.gapReview
@@ -1661,7 +2028,12 @@ export class AgentLoop {
           'Do not change code just to increase coverage. If no defect is supported, report the evidence and remaining uncertainty.')
         : systemPrompt;
       let prepared: Awaited<ReturnType<AgentLoop['prepareRound']>>;
-      try { prepared = await this.prepareRound(st, roundPrompt, options, contextMode, signal, focusCorrection); }
+      const reportRoot = discovery && (st.reporting || sourceOpportunity) && !options?.onWorkerProgress
+        ? context?.cwd ?? process.cwd() : undefined;
+      try { prepared = await this.prepareRound(st, roundPrompt, options, contextMode, signal, focusCorrection, reconcile, openGoal,
+        reportRoot, !!options?.workerEvidence && discovery && !due && !openGoal && workRounds > 1,
+        pressure === 'focus' && !options?.onWorkerProgress && !openGoal,
+        pressure === 'focus' && !cycle.reporting && !discrepancy && !st.gapReview); }
       catch (error) { if (signal?.aborted) return; throw error; }
       if (signal?.aborted) return;
       if ('overflow' in prepared) {
@@ -1673,9 +2045,13 @@ export class AgentLoop {
       const requestRecord = this.contextManager.lastRequest;
       const generator = recordedLlm.chat(prepared.messages, {
         toolTurn,
+        ...(process.env.BIMAX_DESKTOP_ONE_MODEL === '1' ? {headerWaitMs:st.headerWaitMs} : {}),
         prefixScope: this.contextManager.prefixScope,
         system: roundPrompt,
         tools: schemas as any,
+        // Workers are returning scoped observations to the primary author.
+        // Keep the user's reasoning preference on exploration and the answer.
+        ...(st.reporting && discovery && options?.workerEvidence ? {reasoningEffort:'low'} : {}),
         ...(callOutputTokenBudget !== undefined ? { maxTokens: callOutputTokenBudget } : {}),
         // Tier routing: when the turn was routed to the lite model, every step of this loop
         // (incl. tool-call follow-ups) runs on lite. Heavy turns leave this unset → coding model.
@@ -1691,6 +2067,7 @@ export class AgentLoop {
         projectionSteps: requestRecord?.steps,
         contextLimit: requestRecord ? { window: requestRecord.window, margin: requestRecord.margin } : undefined,
         requestObserver: event => {
+          if (event.phase === 'answered' && event.status === 429) st.throttled = true;
           if (event.phase === 'admitted' && event.estimatedUsd !== undefined) estimatedUsd = event.estimatedUsd;
           if (!requestRecord || this.contextManager.lastRequest !== requestRecord) return;
           requestRecord.requestId = event.id;
@@ -1713,6 +2090,9 @@ export class AgentLoop {
           'gen_ai.request.model': String((this.llm as any)?.userModel || (this.llm as any)?.defaultModel || 'unknown'),
           'bimax.chat.round': workRounds + 1,
           'bimax.chat.attempt': st.llmRounds,
+          'bimax.chat.stage': reconcile ? 'checklist' : st.reporting ? 'answer' : 'work',
+          'bimax.chat.worker_results': st.backgroundResults.projectedWorkers.reports,
+          'bimax.chat.worker_excerpts': st.backgroundResults.projectedWorkers.partial,
           ...(options?.useLite ? { 'bimax.chat.lite': true } : {}),
         },
         rootSpan.context
@@ -1735,7 +2115,9 @@ export class AgentLoop {
           'bimax.chat.content_chars': round.currentContent.length, 'bimax.chat.reasoning_chars': round.reasoningChars,
         });
         chatSpan.setAttribute('bimax.chat.tool_calls', round.toolCalls.length);
-        chatSpan.end(round.chatErrorMsg && !round.discardTurn ? 'error' : 'ok', round.discardTurn ? undefined : round.chatErrorMsg);
+        const failedAttempt = round.chatErrorMsg && (!round.discardTurn || round.retryingProvider);
+        if (round.retryingProvider) chatSpan.setAttribute('bimax.chat.retrying', true);
+        chatSpan.end(failedAttempt ? 'error' : 'ok', failedAttempt ? round.chatErrorMsg : undefined);
       }
 
       if (streamed === 'stop' || signal?.aborted) return;
@@ -1744,12 +2126,19 @@ export class AgentLoop {
       if (!round.retryingProvider) {
         workRounds++;
         historyProcessed += requestRecord?.messages ?? 0;
+        if (contextMode === 'smart' && !st.reporting && !round.discardTurn && !isReplayActive())
+          load.record(prepared.messages, prepared.beforeFocus);
       }
       // Discard the partial turn and let the outer loop re-ask (after compaction or a
       // transient retry). Any tokens already streamed to stdout are intentionally not
       // persisted to history, so the message log stays well-formed.
       if (round.discardTurn) {
-        options?.onTextBoundary?.('discard');
+        // A rejected continuation has no new visible tokens to retract.
+        // If its own draft streamed, restore only the committed segments.
+        if (!reportPrefix || round.releasedText) {
+          options?.onTextBoundary?.('discard');
+          if (options?.onTextBoundary && reportPrefix) yield reportPrefix;
+        }
         engineEvents.emit('thinking_clear');
         continue;
       }
@@ -1762,6 +2151,29 @@ export class AgentLoop {
         continue;
       }
 
+      // An unterminated handoff after a progress sentence is not an answer.
+      // Keep genuine native calls, but never replay a malformed draft or
+      // repeat investigation when a report was already due.
+      // A native action in a tool-free round is also a broken handoff.
+      // Otherwise clearing calls below would promote its preface to the answer.
+      if (st.reporting && round.toolCalls.length && !isReplayActive()) {
+        round.toolCalls.length = 0;
+        round.brokenBoundary = true;
+      }
+      if (round.brokenBoundary && !round.toolCalls.length && !round.turnTruncated &&
+          !options?.requireTool && (!round.releasedText || options?.onTextBoundary)) {
+        if (retriedBoundary) {
+          options?.onTextBoundary?.('discard');
+          engineEvents.emit('turn_failure', { kind: 'incomplete' });
+          yield 'The provider ended its reply unexpectedly. The recorded work is saved, but the answer is incomplete.';
+          return;
+        }
+        retriedBoundary = true;
+        options?.onTextBoundary?.('discard');
+        if (discovery) st.reporting = true;
+        if (reportPrefix && options?.onTextBoundary) yield reportPrefix;
+        continue;
+      }
       // A reply still held back is decided now that the whole round is in: show it, or — when it is the
       // entire answer, with no tool call and no cutoff, and only a stray fragment — ask once more.
       if (round.heldFragment) {
@@ -1784,15 +2196,28 @@ export class AgentLoop {
 
       // Enforce the output contract: strip leaked tool-meta filler before it can
       // land in the reply or the history, and learn whether the turn was nothing but.
+      const trailingSpace = round.turnTruncated ? /\s+$/.exec(round.currentContent)?.[0] : undefined;
       const sanitized = responseSanitizer.sanitize(round.currentContent);
       round.currentContent = sanitized.text;
       const pureReasoningOverflow = round.turnTruncated && round.toolCalls.length === 0 && !round.currentContent;
+      // A scoped reader already in answer-only mode has no further actions
+      // to execute. A second, larger empty attempt would compete with the
+      // parent for the same quota. Return explicitly partial evidence.
+      if (pureReasoningOverflow && discovery && st.reporting && options?.onWorkerProgress &&
+          !reportPrefix && !st.truncationContinues && !openGoal && !todosTouchedThisTurn() &&
+          !depthPolicy(options.contextDepth).preserve && !signal?.aborted) {
+        const partial = options.workerEvidence?.();
+        if (partial) {
+          yield partial;
+          return;
+        }
+      }
       // A cut-off after investigation is not a fresh task. Retry with the
       // collected evidence, instead of reopening discovery on a larger budget.
       if (pureReasoningOverflow && !st.reporting && workRounds > 1 && st.discovery === 'reading' &&
           st.hasInspectedSources && !options?.requireTool && !options?.focusedRepair && !options?.askForCompletionCheck &&
           !context?.workflowEvidence && !st.gapReview && !st.documentDraftPending && !isReplayActive() &&
-          historyProcessed >= this.contextManager.contextWindow) st.reporting = true;
+          (pressure !== 'normal' || historyProcessed >= this.contextManager.contextWindow)) st.reporting = true;
 
       // Reached here ⇒ the stream completed cleanly (no transient error broke us out). Reset the
       // transient budget so it means "2 CONSECUTIVE failures", not "2 per entire run". Without this a
@@ -1800,6 +2225,7 @@ export class AgentLoop {
       // into a long autonomous run — would kill the loop instead of retrying.
       st.transientRetries = 0;
       st.retriedDesktopStream = false;
+      st.headerStalls = st.headerWaitMs = 0;
       st.poolPauses = 0;
       st.rateWaitSpentMs = 0;
       st.contextRecoveries = 0;
@@ -1817,12 +2243,16 @@ export class AgentLoop {
       // answer together across rounds. Bounded by st.MAX_TRUNCATION_CONTINUES.
       const cutoff = yield* this.afterTruncation(st, round, pureReasoningOverflow, callOutputTokenBudget);
       if (cutoff === 'continue') {
+        if (!pureReasoningOverflow && options?.onTextBoundary)
+          reportPrefix += round.currentContent.trimEnd() + (trailingSpace ?? '');
         // No action or visible output was produced. The strictly increasing
         // output ceiling bounds these retries. Usage still counts every attempt.
         if (pureReasoningOverflow) workRounds--;
         continue;
       }
       if (cutoff === 'stop') return;
+      const delivered = reportPrefix + round.currentContent;
+      reportPrefix = '';
 
       if (cycle.reporting) {
         const revision = recorder?.checkedEditRevision;
@@ -1846,6 +2276,24 @@ export class AgentLoop {
       if (st.reporting) {
         round.toolCalls.length = 0;
         st.persistenceNudges = st.MAX_PERSISTENCE_NUDGES;
+      }
+      if (reconcile && round.toolCalls.length) {
+        // Providers can emit a previous tool even when it is no longer in
+        // the schema. Do not dispatch it or turn its draft into the answer.
+        const allowed = new Set(schemas.map(s => s.name));
+        for (let i = round.toolCalls.length - 1; i >= 0; i--) {
+          const call = round.toolCalls[i];
+          if (!allowed.has(call.name)) round.toolCalls.splice(i, 1);
+          else if (call.name === 'TodoWriteTool') {
+            const args = reconcileTodos(call.args, getActiveTodos());
+            if (args) call.args = args;
+            else round.toolCalls.splice(i, 1);
+          }
+        }
+        if (!round.toolCalls.length) {
+          options?.onTextBoundary?.('discard');
+          continue;
+        }
       }
       const gate = yield* this.operationGates(st, round, options);
       if (gate === 'stop') return;
@@ -1892,6 +2340,29 @@ export class AgentLoop {
           yield note;
         }
       }
+      // Resolve answer-dependent tasks only once a complete answer exists.
+      // Keep the answer last in durable history, including on a failed status request.
+      // A pre-answer attempt to close a formal outcome cannot assess a
+      // delivered answer. Reconcile the procedural list independently, once.
+      // This never changes the formal outcome gate or reopens a hard stop.
+      // 'due' forecasts a full investigation round. It cannot tell whether
+      // a small status-only request fits after a report retry. The adapter
+      // still has to admit it under the same cost and request limits.
+      if (st.reporting && discovery && !checklistClosed &&
+          !options?.onWorkerProgress && !round.turnTruncated && round.currentContent.trim() &&
+          workRounds < st.maxIter && todosTouchedThisTurn() && getActiveTodos().some(t => t.status !== 'completed') &&
+          !signal?.aborted && !hasSteer()) {
+        checklistClosed = true;
+        const update = await this.reportChecklist(st, recordedLlm, reportPrompt, delivered,
+          prepared.reportHistory ?? prepared.messages, longestRoundMs, options, signal);
+        if (update && !signal?.aborted && !hasSteer()) {
+          await runToolRound(this.toolRoundHost(), st, update, options, context, signal, loopDetector, rootSpan);
+        }
+        if (hasSteer()) {
+          options?.onTextBoundary?.('discard');
+          continue;
+        }
+      }
       // A tool round already stores its prose on the assistant tool_calls message.
       if (round.currentContent && !round.toolCalls.length) {
         this.messages.push({
@@ -1904,7 +2375,9 @@ export class AgentLoop {
         !options?.focusedRepair && !options?.requireTool && !options?.askForCompletionCheck && !context?.workflowEvidence);
 
       if (round.toolCalls.length > 0) {
-        const disposition = await runToolRound(this.toolRoundHost(), st, round, toolOptions, context, signal, loopDetector, rootSpan);
+        const allowReport = discovery && !openGoal && !options?.onWorkerProgress && !options?.initialRepairFiles?.length && !currentRun()?.staged &&
+          !hasSteer() && workRounds < st.maxIter;
+        const disposition = await runToolRound(this.toolRoundHost(), st, round, toolOptions, context, signal, loopDetector, rootSpan, allowReport);
         const update = activityProgress?.afterRound();
         if (update && !signal?.aborted) options?.onTextBoundary?.('commentary', update);
         if (st.checkpointError && !signal?.aborted) {
@@ -1913,6 +2386,13 @@ export class AgentLoop {
           return;
         }
         if (disposition === 'stop' || currentRun()?.verificationInterrupted || currentRun()?.generalCheckNeedsReview) return;
+        if (disposition === 'report') {
+          // The loop guard exhausted the tool budget, including checklist
+          // writes. Use the normal evidence-only path with no tool schemas.
+          checklistClosed = true;
+          st.reporting = true;
+          continue;
+        }
         if (options?.finishVerifiedRepair && !signal?.aborted
           && !isReplayActive() && !hasSteer() && !st.checkpointBlocked && !st.documentDraftPending
           && !todosTouchedThisTurn() && !getOutcomeManager().wasTouchedThisTurn()

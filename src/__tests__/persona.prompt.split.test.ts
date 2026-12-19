@@ -23,6 +23,21 @@ function persona(): BiMaxPersona {
 }
 
 describe('Persona system prompt cache split', () => {
+  test('only suggests delegation when the spawn tool is enabled and in scope', () => {
+    const registry = new ToolRegistry();
+    let enabled = false;
+    registry.register({ ...deferredTool, name: 'SpawnSubagentTool', disabledReason: () => enabled ? undefined : 'off' });
+    const p = new BiMaxPersona(registry, {} as LlmAdapter);
+    expect(p.getSystemPrompt()).not.toMatch(/SpawnSubagentTool|can spawn sub-agents/);
+    expect(p.getAvailableTools().map(t => t.name)).not.toContain('SpawnSubagentTool');
+    enabled = true;
+    expect(p.getAvailableTools().map(t => t.name)).toContain('SpawnSubagentTool');
+    expect(p.getSystemPrompt()).toContain('SpawnSubagentTool');
+    expect(p.getSystemPrompt({ toolNames: ['ReadFileTool'] })).not.toContain('SpawnSubagentTool');
+    enabled = false;
+    expect(p.getSystemPrompt({ toolNames: ['SpawnSubagentTool'] })).not.toContain('SpawnSubagentTool');
+  });
+
   test('keeps the static prefix stable while volatile memory remains in turn context', () => {
     const p = persona();
     const a = p.getSystemPromptParts({ memory: 'fact A', planMode: false });
@@ -166,4 +181,22 @@ test('bounds optional recall without truncating safety, user preferences or live
   expect(parts.turnContext).toContain('CHECKS ' + huge);
   expect(parts.turnContext.length).toBeLessThan(313_000);
   expect(parts.turnContext).toContain('Optional context clipped');
+});
+
+test('reporting removes only the unavailable action catalog and retains policy and project text verbatim', () => {
+  const p = persona();
+  const parts = p.getSystemPromptParts({ contextMode: 'smart', planMode: true });
+  expect(parts.reportPrompt.startsWith(parts.staticPrefix)).toBe(true);
+  expect(parts.reportPrompt).toContain('PLAN MODE');
+  expect(parts.reportPrompt).not.toMatch(/### (TOOL SELECTION|LOAD-ON-DEMAND TOOLS|AVAILABLE SKILLS)/);
+  const sections = {
+    role: 'role', security: 'security', projectGuide: 'guide\n### TOOL SELECTION\nlocal guidance',
+    folderRules: 'folder', tools: 'lookup-only', mcp: 'catalog-only', skills: 'skills-only',
+    goals: 'goals', workspace: 'workspace', pathRules: 'paths', plan: 'plan', todos: 'pending',
+  };
+  const split = p['splitPrompt'](sections);
+  expect(split.reportPrompt).toBe(['role', 'security', sections.projectGuide, 'folder', 'paths', 'goals',
+    'workspace', 'plan'].join('\n\n'));
+  expect(split.turnContext).toContain('pending');
+  expect(split.dynamicSuffix).toContain('lookup-only');
 });

@@ -101,8 +101,12 @@ jobs:
         working-directory: .deps/bimax-mobile
       - run: npm ci
         working-directory: app
-      - name: Verify Isolated checks and project hook containment with macOS Seatbelt
-        run: npm exec -- jest --coverage=false --runInBand --runTestsByPath src/__tests__/requested.verification.test.ts src/__tests__/hooks.test.ts
+      - name: Verify project checks, hooks and shell boundaries with macOS Seatbelt
+        run: >-
+          npm exec -- jest --coverage=false --runInBand --runTestsByPath
+          src/__tests__/requested.verification.test.ts src/__tests__/hooks.test.ts
+          src/__tests__/sandbox.reads.test.ts src/__tests__/isolated.loopback.test.ts
+          src/__tests__/bash.analyzer.test.ts src/__tests__/threads.scope.test.ts
       - name: Build (electron-vite bundles; no packaging)
         run: npm run build
         working-directory: app

@@ -38,7 +38,7 @@ export function checkEgress(request: EgressRequest, options?: EgressCheckOptions
 
   if (options?.record !== false) recordEgress({
     at: new Date().toISOString(),
-    host: host || request.target,
+    host: host || '[unknown host]',
     destination,
     verdict: refused ? 'refused' : 'allowed',
     subsystem: request.subsystem,
@@ -46,7 +46,7 @@ export function checkEgress(request: EgressRequest, options?: EgressCheckOptions
     sovereign,
   });
 
-  return refused ? refusalFor(host || request.target, request.subsystem) : null;
+  return refused ? refusalFor(host || '[unknown host]', request.subsystem) : null;
 }
 
 /**
@@ -62,5 +62,5 @@ export class EgressRefused extends Error {
 
 export function assertEgressAllowed(request: EgressRequest, options?: EgressCheckOptions): void {
   const refusal = checkEgress(request, options);
-  if (refusal) throw new EgressRefused(hostOf(request.target), refusal);
+  if (refusal) throw new EgressRefused(hostOf(request.target) || '[unknown host]', refusal);
 }

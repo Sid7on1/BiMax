@@ -152,3 +152,80 @@ it('a competing SQLite writer, lease conflict or persistence failure prevents ad
   }
   expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual([]);
 });
+
+it('does not replay a checkpoint replaced after discovery', () => {
+  const agent = crashed('changed');
+  const [pending] = interruptedWorkers();
+  recordWorker({ ...agent, config: { ...agent.config, prompt: 'replacement' } });
+  expect(() => reserveRecovery(pending)).toThrow();
+  expect(fs.existsSync(workerMarker('changed').slice(0, -7) + '.taken')).toBe(false);
+});
+
+it('rejects recovery after the parent branch moved even if the worker is clean', () => {
+  const wt = createWorktree(root, 'subagent-old')!;
+  const agent = crashed('old');
+  agent.config = { ...agent.config, cwd: wt.path, isolation: 'worktree', recoveryWorktree: wt };
+  fs.writeFileSync(workerMarker('old').slice(0, -7), JSON.stringify({ pid: 999999999, agent }));
+  const [pending] = interruptedWorkers();
+  expect(pending.interruption?.reason).toBeUndefined();
+  git(root, 'switch', '-q', '-c', 'other');
+  expect(() => reserveRecovery(pending)).toThrow();
+  expect(fs.existsSync(wt.path)).toBe(true);
+});
+
+it('does not inherit parent Git paths or run checkout hooks during worker integration', () => {
+  const hook = join(root, '.git', 'hooks', 'pre-commit');
+  fs.writeFileSync(hook, '#!/bin/sh\nexit 33\n', { mode: 0o755 });
+  process.env.GIT_INDEX_FILE = join(root, 'wrong-index');
+  const wt = createWorktree(root, 'subagent-env')!;
+  fs.writeFileSync(join(wt.path, 'a'), 'reviewed');
+  wt.settled = snapshotWorktree(wt);
+  const integration = integrateWorktree(wt, ['a'], 'a', 'env');
+  expect(integration.paths).toEqual(['a']);
+  expect(fs.existsSync(process.env.GIT_INDEX_FILE)).toBe(false);
+  expect(fs.readFileSync(join(root, 'a'), 'utf8')).toBe('reviewed');
+});
+
+it('retains hidden tracked edits instead of issuing an empty receipt', () => {
+  const wt = createWorktree(root, 'subagent-hidden')!;
+  git(wt.path, 'update-index', '--assume-unchanged', 'a');
+  fs.writeFileSync(join(wt.path, 'a'), 'hidden');
+  expect(() => snapshotWorktree(wt)).toThrow();
+  expect(fs.readFileSync(join(wt.path, 'a'), 'utf8')).toBe('hidden');
+});
+
+it('initializes a nested disposable profile but refuses a symlinked workers directory', () => {
+  delete process.env.BIMAX_AGENT_TREE_PATH;
+  const profile = join(root, 'fresh', 'profile');
+  process.env.BIMAX_BREAKGLASS_DIR = profile;
+  crashed('nested');
+  expect(interruptedWorkers()).toHaveLength(1);
+  fs.renameSync(join(profile, 'workers'), join(profile, 'redirect'));
+  fs.symlinkSync(join(profile, 'redirect'), join(profile, 'workers'));
+  expect(() => crashed('other')).toThrow(/Unsafe/);
+});
+
+it('keeps the original assignment identity during resume and rejects duplicate work', async () => {
+  const agent = crashed('interrupted');
+  const script = join(root, 'resume.js');
+  fs.writeFileSync(
+    script,
+    `
+    const { parentPort, workerData } = require('node:worker_threads');
+    parentPort.postMessage({type:'success', result:workerData.prompt});
+  `,
+  );
+  const manager = new SubAgentManager({ workerScriptPath: script, timeoutMs: 5000 });
+  const team = { id: 'retry-team', request: 'inspect' };
+  const resumed = manager.spawnWorker('replacement', { ...resumeConfigFor(agent), team }, undefined, {
+    originalPrompt: agent.config.prompt,
+    onCheckpointed() {
+      const file = workerMarker('replacement').slice(0, -7);
+      const saved = JSON.parse(fs.readFileSync(file, 'utf8')).agent;
+      expect(saved.config.prompt).toBe(agent.config.prompt);
+      expect(resumeConfigFor(saved).prompt.match(/RESUMED AFTER CRASH/g)).toHaveLength(1);
+    },
+  });
+  await expect(manager.spawnWorker('duplicate', { ...agent.config, team })).rejects.toThrow(/overlapping/);
+  expect((await resumed).report).toContain('RESUMED AFTER CRASH');
+});

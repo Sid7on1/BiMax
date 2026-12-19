@@ -148,6 +148,12 @@ export function normalizeReviewSnapshot(raw: unknown): ReviewSnapshot | null {
     })).filter(change => change.file && (change.added.length || change.removed.length)),
     verifications: arr<Record<string, any>>(raw.verifications).filter(isRecord).map(check => ({
       command: str(check.command),
+      ...(typeof check.commandHash === 'string' && /^[a-f0-9]{64}$/.test(check.commandHash)
+        ? { commandHash: check.commandHash } : {}),
+      ...(Number.isSafeInteger(check.testPasses) && check.testPasses > 0
+        ? { testPasses: check.testPasses } : {}),
+      ...(check.problem === 'failed' || check.problem === 'empty' || check.problem === 'missing' || check.problem === 'changed'
+        ? { problem: check.problem } : {}),
       // A verification whose result was not stated is NOT a pass.
       ok: check.ok === true,
       settled: num(check.settled),

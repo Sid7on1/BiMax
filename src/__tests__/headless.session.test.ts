@@ -766,3 +766,29 @@ test('worker milestones stay separate from the final report, private tokens and 
   expect(inspect).toHaveBeenCalledTimes(1);
   expect(rounds).toBe(2);
 });
+
+it.each([
+  ['Describe the queue in this project.',false,false],
+  ['Run npm test',false,true],
+  ['Update the queue in this project.',true,true],
+] as const)('preserves failed diagnostics and distinguishes requested work for %s', async (prompt, edited, incomplete) => {
+  const execute = async (_prompt: string, onToken: (text: string) => void) => {
+    engineEvents.emit('tool_call_result', {toolName:'ReadFileTool',status:'success',input:'{}',output:'queue'} as import('../engine/events').ToolCallEntry);
+    if (edited) engineEvents.emit('review_change',{file:'queue.ts'});
+    engineEvents.emit('review_evidence',{command:'npm test',ok:false});
+    onToken('The queue uses volatile storage.');
+  };
+  const session = new HeadlessSession({
+    personas:{bimax:{messages:[],execute} as never},
+    options:{llmAdapter:{userModel:'model',liteModel:'model'},governor:{mode:'default'}},graphStore:{} as never,
+  });
+  const failed = jest.fn();
+  const replies: string[] = [];
+  const collect = (m: {segment?:string;content:string}) => { if(m.segment==='response') replies.push(m.content); };
+  engineEvents.on('turn_failure',failed);
+  engineEvents.on('message',collect);
+  try { await session.dispatch(prompt); }
+  finally { engineEvents.off('turn_failure',failed); engineEvents.off('message',collect); }
+  expect(replies.join('')).toContain('`npm test` failed.');
+  expect(failed.mock.calls.length>0).toBe(incomplete);
+});

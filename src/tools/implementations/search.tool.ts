@@ -155,6 +155,11 @@ export const createGrepTool = (governor: IGovernor) => buildTool({
     const windows: { rel: string; file: string; hash?: string; lines: string[]; from: number; to: number; hits: Map<number, number> }[] = [];
     const excerpts: Array<{ file: string; hash: string; text: string }> = [];
     const collectFusion = outputMode === 'content' && args.contextLines === undefined;
+    // A quoted package-root query excludes subpath imports and re-exports.
+    // Keep counterexamples from the same scan separate from exact hits,
+    // workflow evidence, counts and edit-authorizing excerpts.
+    const related = new Map<string,string>();
+    const inspectImports = collectFusion && !evidence && /\b(?:from|import|require)\b/.test(args.pattern);
 
     outer: for await (const file of files) {
       signal?.throwIfAborted();
@@ -177,7 +182,18 @@ export const createGrepTool = (governor: IGovernor) => buildTool({
         // Reset lastIndex defensively in case a global flag is ever added.
         regex.lastIndex = 0;
         const match = regex.exec(lines[i]);
-        if (!match) continue;
+        if (!match) {
+          if (inspectImports && !total && related.size < Math.min(maxResults, 4) &&
+              lines[i].length <= MAX_MATCH_LINE_CHARS && lines[i].includes('/')) {
+            const spec = /\b(?:from\s+|(?:import|require)\s*\(?\s*)["']((?:@[\w.-]+\/)?[\w-][\w.-]*)\/[\w./-]+["']/.exec(lines[i]);
+            if (spec && !related.has(spec[0])) {
+              const rootImport = spec[0].slice(0, spec[0].search(/["']/) + 1 + spec[1].length) + spec[0].slice(-1);
+              if (regex.test(lines[i].replace(spec[0], rootImport)))
+                related.set(spec[0], path.relative(cwd, file) + ':' + (i + 1) + ':' + spec[0]);
+            }
+          }
+          continue;
+        }
         fileMatches++;
         total++;
 
@@ -230,7 +246,8 @@ export const createGrepTool = (governor: IGovernor) => buildTool({
       counts.sort((a, b) => b.n - a.n);
       return counts.map(c => `${c.n}\t${c.file}`).join('\n');
     }
-    if (contentLines.length === 0) return `No matches for /${args.pattern}/ in ${where}.`;
+    if (contentLines.length === 0) return `No matches for /${args.pattern}/ in ${where}.` +
+      (related.size ? '\nRelated subpath references outside this pattern (not exact matches):\n' + [...related.values()].join('\n') : '');
 
     // Grep→Read fusion: ≤5 matches and user didn't specify contextLines → auto-expand to ±20
     const suffix = () => clipped ? '\n[Search output clipped. Narrow the search or read specific source lines for exact text.]' : '';

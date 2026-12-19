@@ -1,3 +1,4 @@
+import { ReportInventory } from '../context/report.evidence';
 import { WorkerQueue } from './subagent.queue';
 import { BackgroundResults } from '../context/background.results';
 import { canonicalArgs } from './loop-detector';
@@ -19,11 +20,20 @@ import { isHumanRequest } from '../context/history';
  * memory budget (AGENTS.md).
  */
 export class RunState {
+  readonly reportInventory = new ReportInventory();
   readonly backgroundResults = new BackgroundResults();
   // Preserve each still-offered tool's position across discovery. Reuse
   // names only, never a prior grant, definition or scope.
   private readonly schemaOrder = new Map<string, number>();
   orderSchemas(schemas: { name: string }[]): void {
+    // Indexing can finish while the first request is waiting. On a
+    // transport retry delay newly discovered schemas until the next step,
+    // but always honor removals, current constraints and schema updates.
+    if (this.headerStalls && this.schemaOrder.size) {
+      for (let i = schemas.length - 1; i >= 0; i--) {
+        if (schemas[i].name !== 'SpawnSubagentTool' && !this.schemaOrder.has(schemas[i].name)) schemas.splice(i, 1);
+      }
+    }
     for (const { name } of schemas) {
       if (name !== 'SpawnSubagentTool' && !this.schemaOrder.has(name)) this.schemaOrder.set(name, this.schemaOrder.size);
     }
@@ -61,6 +71,7 @@ export class RunState {
   get hasInspectedSources(): boolean { return this.readCounts.size > 0 || this.inspectionLines.size > 0; }
   repeatedInspections = 0;
   reporting = false;
+  throttled = false;
   inspectionOverlap(text: string) {
     const lines = new Set(text.split('\n').filter(line => line.trim().length >= 20).map(line => hashFileText(line)));
     let repeated = 0;
@@ -321,7 +332,12 @@ export class RunState {
   strayFragmentRetried = false;
   /** Re-asks spent on transient errors, counted CONSECUTIVELY: a clean round resets it. */
   transientRetries = 0;
+  // Per exchange. A rotated key does not grant another full header wait.
+  headerStalls = 0;
+  headerWaitMs = 0;
   poolPauses = 0;
+  canFinalizeAfterThrottle = false;
+  usedReportReserve = false;
   rateWaitSpentMs = 0;
   retriedDesktopStream = false;
   readonly investigation = new Investigation();
@@ -408,6 +424,7 @@ export class RoundState {
   /** The opening of the reply, held until it contains a space or outgrows a word, so a stray fragment never shows. */
   heldFragment = '';
   releasedText = false;
+  brokenBoundary = false;
   /** The provider error that ended the round, if any — for the chat span. */
   chatErrorMsg: string | undefined = undefined;
 }

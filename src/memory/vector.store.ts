@@ -669,6 +669,7 @@ export class VectorStore {
     const mode = options.mode ?? 'hybrid';
     const relevance = options.requireRelevantEvidence ? recallQueryEvidence(query) : null;
     if (relevance && !relevance.hasTerms) return [];
+    const matchesSymbol = relevance && projectSymbolMatcher(query);
     const lexicalEligible = (text: string): boolean => minScore <= 0 || lexicalRelevance(query, text) >= minScore;
     // Tag scoping happens BEFORE depth is consumed (see SearchOptions) — filtering after
     // truncation quietly returns fewer results than asked for whenever unscoped documents rank
@@ -730,9 +731,14 @@ export class VectorStore {
       if (relevance) {
         const bestByFacet: number[] = [];
         const ownersByFacet: Set<string>[] = [];
-        const supported = lexicalHits.map(hit => {
+        // Split identifiers improve BM25 recall, but matching the parts of
+        // another setting is not evidence for the requested project symbol.
+        const projectOwners = new Map<number, Set<string>>();
+        const supported = [];
+        for (const hit of lexicalHits) {
           const owner = this.ownerOf(hit.id)!;
           const text = this.chunkAt(this.chunkOwner.get(hit.id)!, owner)!.text;
+          if (matchesSymbol && owner.metadata.projectNote && !matchesSymbol(text)) continue;
           const points = relevance.coverage(text);
           // Identical stored copies agree. Different notes with the same
           // identifier still require disambiguation, even for a shared chunk.
@@ -742,31 +748,34 @@ export class VectorStore {
             if (score > (bestByFacet[i] ?? 0)) {
               bestByFacet[i] = score;
               ownersByFacet[i] = new Set([source]);
+              projectOwners.delete(i);
             } else if (score === bestByFacet[i]) {
               ownersByFacet[i].add(source);
             }
+            if (matchesSymbol && owner.metadata.projectNote && score === bestByFacet[i]) {
+              if (!projectOwners.has(i)) projectOwners.set(i, new Set());
+              projectOwners.get(i)!.add(source);
+            }
           });
-          return { hit, points, text, owner };
-        });
+          supported.push({ hit, points, text, owner });
+        }
         // Deduplicate only after scoping and ambiguity checks. Do it before
         // the retrieval window, so repeated excerpts cannot crowd out a hit.
         const passages = new Set<string>();
         lexicalHits = [];
-        for (const { hit, points, text } of supported) {
+        for (const { hit, points, text, owner } of supported) {
           const facets = points.flatMap((score, i) =>
-            score > 0 && score === bestByFacet[i] && (!relevance.exactFacets[i] || ownersByFacet[i].size === 1) ? [i] : []);
+            score > 0 && score === bestByFacet[i] && (!relevance.exactFacets[i] || ownersByFacet[i].size === 1)
+              && !(owner.metadata.projectNote && (projectOwners.get(i)?.size ?? 0) > 1) ? [i] : []);
           if (!facets.length || passages.has(text)) continue;
           passages.add(text);
           if (points.length > 1) coverage.set(hit.id, facets);
           lexicalHits.push(hit);
         }
-        if (!lexicalHits.length && supported.some(hit => hit.owner.metadata.projectNote)) {
-          const matches = projectSymbolMatcher(query);
-          if (matches) {
-            const exact = supported.filter(({ owner, text }) => owner.metadata.projectNote && matches(text));
-            if (exact.length && exact.every(entry => entry.owner === exact[0].owner)) {
-              lexicalHits = exact.map(entry => entry.hit);
-            }
+        if (!lexicalHits.length && matchesSymbol && !/\p{N}/u.test(query)) {
+          const exact = supported.filter(({ owner }) => owner.metadata.projectNote);
+          if (exact.length && exact.every(entry => entry.owner === exact[0].owner)) {
+            lexicalHits = exact.map(entry => entry.hit);
           }
         }
         if (lexicalHits.length > depth) lexicalHits = prioritizeCoverage(lexicalHits, coverage);
@@ -786,6 +795,7 @@ export class VectorStore {
         const distinct = new BoundedTopK<DenseCandidate>(2, compare);
         for (const doc of this.store) {
           if (!docAllowed(doc)) continue;
+          if (semanticOnly && matchesSymbol && doc.metadata.projectNote) continue;
           let best: DenseCandidate | undefined;
           for (const chunk of doc.chunks ?? []) {
             if (supported?.size && !supported.has(chunk.id)) continue;

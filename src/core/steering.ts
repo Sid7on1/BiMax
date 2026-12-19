@@ -8,9 +8,18 @@
  */
 const inbox: { text: string; inputId?: string; displayText?: string }[] = [];
 
+// Wake a parent waiting for workers without consuming the user's input.
+const listeners = new Set<() => void>();
+export function onSteer(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
 export function pushSteer(text: string, inputId?: string, displayText?: string): void {
   const trimmed = text.trim();
-  if (trimmed) inbox.push({ text: trimmed, inputId, displayText });
+  if (!trimmed) return;
+  inbox.push({ text: trimmed, inputId, displayText });
+  for (const listener of listeners) listener();
 }
 
 /** Everything waiting, oldest first; the inbox is empty afterwards. */

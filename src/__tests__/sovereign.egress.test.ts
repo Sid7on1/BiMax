@@ -161,6 +161,14 @@ describe('the egress guard', () => {
     resetSovereignMode();
   });
 
+  test('an invalid destination cannot expose the raw URL to the ledger or refusal', () => {
+    setSovereignMode(true);
+    const refusal = checkEgress({ target: 'invalid host/?token=private-trial', subsystem: 'test' });
+    expect(refusal).toBeTruthy();
+    expect(refusal).not.toContain('private-trial');
+    expect(fs.readFileSync(ledgerFile, 'utf8')).not.toContain('private-trial');
+  });
+
   test('sovereign mode refuses an external host and says so in the model-visible message', () => {
     setSovereignMode(true);
     const refusal = checkEgress({

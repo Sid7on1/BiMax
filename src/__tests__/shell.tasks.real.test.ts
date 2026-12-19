@@ -5,6 +5,7 @@ import type { IGovernor } from '../core/interfaces';
 import * as os from 'os';
 import * as path from 'path';
 import { startShellTask } from '../core/shell.tasks';
+import { claimWrite } from '../core/file.claims';
 import { __resetTaskRegistryForTests, TaskRegistry } from '../core/task.registry';
 import { getExecutionLedger, __resetExecutionLedgerForTests } from '../core/execution.ledger';
 import { createTasksTool } from '../tools/implementations/tasks.tool';
@@ -25,6 +26,34 @@ describe('real background shell end states', () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bimax-shell-real-'));
     __resetExecutionLedgerForTests(dir); registry = __resetTaskRegistryForTests(); pids = [];
   });
+  test('a conflicting lease is a proven non-start and the owner keeps the claim', async () => {
+    const cwd = fs.realpathSync(dir);
+    const release = claimWrite(cwd, ['**']);
+    const notRun = jest.fn();
+    try {
+      const tool = createBashTool({ approveTaskExecution: async () => {} } as unknown as IGovernor);
+      await expect(tool.execute({command:'echo unexpected > probe',background:true},
+        {cwd, reportToolNotRun:notRun})).rejects.toThrow('No write started');
+      expect(notRun).toHaveBeenCalledTimes(1);
+      expect(() => claimWrite(cwd, ['**'])).toThrow('No write started');
+      expect(fs.existsSync(path.join(cwd, 'probe'))).toBe(false);
+    } finally { release(); }
+  });
+
+  test('background checks wait for the previous child to release its lease', async () => {
+    const cwd = fs.realpathSync(dir);
+    fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({scripts:{
+      lint:'sleep 0.5 && echo lint >> order', test:'echo test >> order',
+    }}));
+    const tool = createBashTool({ approveTaskExecution: async () => {} } as unknown as IGovernor);
+    for (const command of ['npm run lint','npm test']) {
+      const reply = await tool.execute({command,background:true},{cwd});
+      expect(JSON.parse(reply).taskId).toBeTruthy();
+    }
+    await until(() => registry.live().length === 0);
+    expect(fs.readFileSync(path.join(cwd,'order'),'utf8')).toBe('lint\ntest\n');
+  });
+
   test('failed shell diagnostics survive restart with bounded, redacted output', async () => {
     const secret = 'sk-' + 'z'.repeat(45);
     const { task } = startShellTask("echo unneeded; echo 'TypeError EPERM " + secret + "' >&2; seq 120 >&2; exit 1", { cwd: dir });
@@ -75,7 +104,10 @@ describe('real background shell end states', () => {
       fs.mkdirSync(cwd);
       process.env = { ...env, BIMAX_THREAD_ROOT: cwd };
       fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ scripts: { check: changed ? 'echo fresh > changed.txt; exit 7' : 'exit 7' } }));
-      const log = path.join(os.tmpdir(), path.basename(dir) + '.log');
+      // The wrapper needs an accessible, non-source log inside the project.
+      const cache = path.join(cwd, 'node_modules', '.cache');
+      fs.mkdirSync(cache, { recursive: true });
+      const log = path.join(cache, 'check.log');
       try {
         const command = '(npm run check > ' + log + ' 2>&1; echo "EXIT=$?" >> ' + log + ')';
         const tool = createBashTool({ approveTaskExecution: async () => {} } as unknown as IGovernor);

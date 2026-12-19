@@ -90,3 +90,17 @@ it('prefers measured paths to a project-wide command name and keeps test totals 
     manager.shutdown();
   }
 });
+
+it('a newer unconfirmed revision cannot resurrect an earlier green check', () => {
+  const unknown = { ...check, at: 4, revisionUnknown: true };
+  expect(verificationState(changes, [check, unknown])).toBe('unverified');
+  expect(verificationState(changes, [unknown, check])).toBe('unverified');
+  expect(verificationState(changes, [unknown, { ...check, at: 5 }])).toBe('verified');
+});
+
+it('screens credentials in headers, URL userinfo and nested inputs, preserving normal searches', () => {
+  expect(privateArguments('WebFetchTool', { url: 'https://user:synthetic@example.invalid/docs' })).toBe(true);
+  expect(privateArguments('mcp__local__send', { headers: { 'X-API-Key': ['synthetic'] } })).toBe(true);
+  expect(privateArguments('mcp__local__send', { headers: { Cookie: 'session=fixture' } })).toBe(true);
+  expect(privateArguments('WebSearchTool', { query: 'what is a cookie or x-api-key header?' })).toBe(false);
+});

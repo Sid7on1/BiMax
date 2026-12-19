@@ -7,13 +7,14 @@ installEgressPerimeter();
 import { reserveRetrieval } from '../memory/retrieval.credentials';
 import { workerData, parentPort } from 'worker_threads';
 import { createInterface } from 'node:readline';
+import { WorkerReads } from '../context/background.results';
 import * as path from 'path';
 import * as os from 'os';
 import { EventBus } from '../core/event.bus';
 import { buildKeyPool } from './provider';
 import { SubAgentConfig, SUB_RESULT, SUB_ERROR, SUB_EVENT, SUB_READY, SUB_MEMORY, MAX_SUBAGENT_DEPTH, globalSubAgentManager } from '../core/subagent.manager';
 import { connectWorkerApprovals } from '../core/worker.approval';
-import { PEER_CONTEXT_CHARS, teamText } from '../core/subagent.context';
+import { localAssignment, PEER_CONTEXT_CHARS, teamText } from '../core/subagent.context';
 import { loadConfig } from './config';
 import { PersonaConfigLoader } from './persona.config.loader';
 import { DynamicPersona } from './personas/dynamic.persona';
@@ -72,7 +73,7 @@ async function runSubAgentCore(
   config: SubAgentConfig,
   emitEvent: (subtype: 'tool_call' | 'tool_call_result' | 'tool_progress' | 'worker_progress' | 'worker_notice', call: any) => void,
   signalReady?: () => void,
-  coordination?: { read: () => string; publish: (note: string) => void },
+  coordination?: { reportRequested: () => boolean; read: () => string; publish: (note: string) => void },
 ): Promise<string> {
   // Sandbox floor (BiMax v2): this worker is an isolated autonomous episode. Bash enforcement
   // lives in bash.tool.ts (kernel sandbox via the thread-local FLOOR_ENV), but the Node-side
@@ -260,7 +261,12 @@ async function runSubAgentCore(
     // transport-specific emitEvent relays it (postMessage for a thread, a stdout sentinel for a
     // subprocess). The parent (SubAgentManager) tags it with parentId/agentLabel.
     const onCall = (call: any) => emitEvent('tool_call', call);
-    const onResult = (call: any) => emitEvent('tool_call_result', call);
+    const samples = config.team && !config.outcomeTaskId && !botRun && !episodeFloor
+      ? new WorkerReads(undefined, config.scope || '', config.isolation === 'worktree') : undefined;
+    const onResult = (call: any) => {
+      samples?.record(call);
+      emitEvent('tool_call_result', call);
+    };
     const onProgress = (progress: any) => emitEvent('tool_progress', progress);
     engineEvents.on('tool_call', onCall);
     engineEvents.on('tool_call_result', onResult);
@@ -275,8 +281,11 @@ async function runSubAgentCore(
     try {
       // Keep recall anchored to the exact task. Using the entire handoff as its query makes
       // wrapper/instruction words drown the subject and can trigger lexical abstention.
-      const team = !botRun && !episodeFloor ? config.team : undefined;
-      return await workerReport(() => agent.execute(botRun?.task ?? config.prompt, undefined, {
+      const bound = !botRun && !episodeFloor ? config.team : undefined;
+      const root = bound && config.isolation === 'worktree' && config.recoveryWorktree?.repoRoot;
+      const local = (text: string) => root ? localAssignment(text, root, config.cwd) : text;
+      const team = bound && { ...bound, request: local(bound.request) };
+      return await workerReport(() => agent.execute(botRun?.task ?? local(config.prompt), undefined, {
         streamToolActivity: true,
         ...(team && {
           onWorkerProgress: (message: string) => emitEvent('worker_progress', teamText(message, 320)),
@@ -284,6 +293,8 @@ async function runSubAgentCore(
           projectMemoryRoot: config.projectMemoryRoot,
           preferredSubAgentKeyId: config.preferredKeyId,
           peerContext: coordination?.read,
+          reportRequested: coordination?.reportRequested,
+          workerEvidence: samples && (() => samples.handoff()),
         }),
       }));
     } finally {
@@ -306,6 +317,7 @@ async function runSubAgentCore(
 
 function subscribeToTeam(config: SubAgentConfig, publish: (note: string) => void) {
   let latest = '';
+  let reporting = false;
   const accept = (context: unknown) => {
     if (typeof context !== 'string' || context.length > PEER_CONTEXT_CHARS) return;
     latest = context;
@@ -313,14 +325,19 @@ function subscribeToTeam(config: SubAgentConfig, publish: (note: string) => void
   };
   const receive = (message: { type: string; context?: unknown }) => {
     if (message?.type === 'peer_context') accept(message.context);
+    if (message?.type === 'report_request') reporting = true;
   };
   const terminal = config.team && !parentPort ? createInterface({ input: process.stdin, terminal: false }) : undefined;
   terminal?.on('line', (line: string) => {
-    try { accept(JSON.parse(line)); } catch { /* Ignore incomplete or foreign messages. */ }
+    try {
+      const packet = JSON.parse(line);
+      if (typeof packet === 'string') accept(packet);
+      else receive(packet);
+    } catch { /* Ignore incomplete or foreign messages. */ }
   });
   if (config.team) parentPort?.on('message', receive);
   return {
-    context: config.team ? { read: () => latest, publish: (note: string) => publish(teamText(note, 320)) } : undefined,
+    context: config.team ? { reportRequested: () => reporting, read: () => latest, publish: (note: string) => publish(teamText(note, 320)) } : undefined,
     close: () => { terminal?.close(); parentPort?.off('message', receive); },
   };
 }

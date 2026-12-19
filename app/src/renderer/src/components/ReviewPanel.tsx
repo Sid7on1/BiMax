@@ -15,8 +15,13 @@ export function ReviewPanel({ review, activity, items, subagents = [] }: {
   const pending = approvals.filter(a => !a.resolution);
   const decisions = approvals.filter(a => a.resolution);
   const checks = review ? currentEvidence(review.changes, review.verifications) : [];
-  const failed = checks.filter(check => !check.ok).length;
-  const reported = checks.filter(check => check.reportedPasses !== undefined).length;
+  const previous = !checks.length ? review?.verifications.at(-1) : undefined;
+  const normalized = (file: string) => file.replace(/\\/g, '/').replace(/^\.\//, '');
+  const changes = new Set(review?.changes.map(change => normalized(change.file)));
+  const inconclusive = checks.filter(check => !check.ok && check.problem && check.problem !== 'failed').length;
+  const failed = checks.filter(check => !check.ok).length - inconclusive;
+  const passed = checks.filter(check => check.ok && check.reportedPasses === undefined).length;
+  const reported = checks.filter(check => check.ok && check.reportedPasses !== undefined).length;
   const calls = items.filter(item => item.kind === 'tool').slice(-12).reverse();
   const issues = calls.filter(({ call }) => !call.recovered && toolProblem(call)).length;
   const running = calls.filter(({ call }) => call.status === 'running').length;
@@ -27,23 +32,32 @@ export function ReviewPanel({ review, activity, items, subagents = [] }: {
       <div className="mb-1 flex items-center gap-1.5 font-medium text-amber"><Clock3 size={13} /> Waiting for approval</div>
       <p className="break-words text-ink">{a.question}</p>
     </div>)}
+    {previous && <p className="my-2 px-3 py-2 text-dim">
+      {previous.revisionUnknown ? 'Could not confirm the last check against the current files.'
+        : 'The last check is out of date for these files.'}
+    </p>}
     {checks.length > 0 && <details className="group my-2 rounded-xl border border-line px-3">
       <summary className="flex cursor-pointer list-none items-center gap-2 py-2.5 text-dim">
         <ChevronRight size={13} className="group-open:rotate-90" />
         <span className="mr-auto font-medium text-ink">Current checks</span>
-        {checks.length > failed + reported && <span>{checks.length - failed - reported} passed</span>}
+        {passed > 0 && <span>{passed} passed</span>}
+        {inconclusive > 0 && <span className="text-amber">{inconclusive} unconfirmed</span>}
         {failed > 0 && <span className="text-rust">{failed} failed</span>}
         {reported > 0 && <span>{reported} reported</span>}
       </summary>
       <ul className="divide-y divide-line">
         {checks.slice().reverse().map(check => {
+          const issue = check.problem === 'empty' ? 'No tests ran'
+            : check.problem === 'missing' ? 'Previously failing cases were not confirmed'
+            : check.problem === 'changed' ? 'Check inputs changed' : 'Failed';
           const count = check.reportedPasses ?? check.testPasses;
-          const scope = check.repoWide ? 'Project check' : check.coveredFiles.length
-            ? `${check.coveredFiles.length} changed file${check.coveredFiles.length === 1 ? '' : 's'} covered`
+          const covered = new Set(check.coveredFiles.map(normalized).filter(file => changes.has(file))).size;
+          const scope = check.reportedPasses !== undefined ? 'Coverage unconfirmed' : check.repoWide ? 'Project check' : covered
+            ? `${covered} changed file${covered === 1 ? '' : 's'} covered`
             : 'Coverage unconfirmed';
           return <li key={check.commandHash ?? check.command} className="py-2">
             <code className="text-ink [overflow-wrap:anywhere]">{check.command}</code>
-            <p className="mt-1 text-dim">{!check.ok ? 'Failed' : count
+            <p className="mt-1 text-dim">{!check.ok ? issue : count
               ? `${count} test${count === 1 ? '' : 's'} reported passing · ${scope}` : 'Passed · ' + scope}</p>
           </li>;
         })}
@@ -63,7 +77,7 @@ export function ReviewPanel({ review, activity, items, subagents = [] }: {
           </div>)}
         </div>
       </section>
-    ) : !activity && !checks.length && !pending.length && !subagents.length && <div className="flex flex-col items-center gap-2 py-10 text-center">
+    ) : !activity && !checks.length && !previous && !pending.length && !subagents.length && <div className="flex flex-col items-center gap-2 py-10 text-center">
       <Terminal size={20} className="text-faint" />
       <h3 className="font-medium text-ink">No tool calls yet</h3>
       <p className="max-w-52 leading-5 text-dim">When Bimax uses a tool, you can open its result here.</p>

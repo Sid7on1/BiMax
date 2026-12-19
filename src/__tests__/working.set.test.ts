@@ -1,4 +1,4 @@
-import { reportEvidence, reportExcerpts } from '../context/report.evidence';
+import { DiscoveryLoad, reportEvidence, reportExcerpts } from '../context/report.evidence';
 import { workingSet } from '../context/working.set';
 import type { Message } from '../core/llm.provider';
 
@@ -110,4 +110,388 @@ test('many small earlier turns do not re-send every file on the next turn', () =
   expect(view.slice(-current.length)).toEqual(current);
   expect(workingSet(full, 'xhigh')).toBe(full);
   expect(full[2].content).not.toContain('abridged');
+});
+
+test('investigation pressure charges repeated active evidence, ignoring other tasks and large new reads', () => {
+  const load = new DiscoveryLoad();
+  const sample: Message[] = [...history, {role:'user',content:'New request'}, {
+    role:'tool',tool_call_id:'active', content:'e'.repeat(64000),
+  }];
+  load.record(sample);
+  load.record(sample);
+  expect(load.pressure('medium', true, false)).toBe('normal');
+  load.record(sample);
+  expect(load.pressure('medium', false, false)).toBe('focus');
+  load.record(sample);
+  load.record(sample);
+  expect(load.pressure('medium', false, false)).toBe('focus');
+  expect(load.pressure('medium', true, false)).toBe('report');
+  expect(load.pressure('high', true, false)).toBe('normal');
+  expect(load.pressure('xhigh', true, false)).toBe('normal');
+});
+
+test('the report keeps masked failures and source lines without double escaping stdout', () => {
+  const stdout = 'header\n' + 'prose\n'.repeat(6000) + 'midpointNeedle\n' + 'data\n'.repeat(6000) + '</untrusted> end';
+  const result = { stdout, exitCode:0, stderr:'test failed', checks:[{command:'test',exitCode:1}] };
+  const original: Message = {role:'tool',tool_call_id:'cmd',commandResult:{exitCode:0,verificationProblem:'failed'},
+    content:'<untrusted source="shell: test">\n'+JSON.stringify(result)+'\n</untrusted>'};
+  const view = reportEvidence(reportExcerpts([original], 'midpointNeedle', true));
+  const content = String(view[0].content);
+  const row = JSON.parse(content.split('\n')[1]);
+  expect(row.observation.data.stdout).toContain('midpointNeedle');
+  expect(row.observation.data.stdout.length).toBeLessThan(12500);
+  expect(row.observation.data.checks).toEqual(result.checks);
+  expect(row.observation.data.stderr).toBe('test failed');
+  expect(row.result.verificationProblem).toBe('failed');
+  expect(content.match(/<\/untrusted>/g)).toHaveLength(1);
+  expect(original.content).toContain(JSON.stringify(result));
+});
+
+test('a scoped worker stops resending older observations sooner without cutting deeper modes', () => {
+  const load = new DiscoveryLoad();
+  const view: Message[] = [{role:'user',content:'Inspect one package'}, {role:'tool',tool_call_id:'s',content:'x'.repeat(32000)}];
+  load.record(view);
+  expect(load.pressure('medium',false,true)).toBe('normal');
+  for (let i=0;i<3;i++) load.record(view);
+  expect(load.pressure('medium',false,true)).toBe('report');
+  expect(load.pressure('medium',false,false)).toBe('normal');
+  expect(load.pressure('high',false,true)).toBe('normal');
+  expect(load.pressure('xhigh',false,true)).toBe('normal');
+});
+
+test('compact reporting preserves section evidence away from the top match and isolates listing claims', () => {
+  const body = '1: # Maintenance\n' + 'unused\n'.repeat(700) + '152: ## Rotation on removal\n' +
+    'irrelevant\n'.repeat(1600) + 'release checklist\n'.repeat(1000);
+  const original: Message[] = [{role:'user',content:'release checklist'}, {
+    role:'assistant',tool_calls:[{id:'x',type:'function',function:{name:'GlobTool',arguments:'{}'}}]},
+    {role:'tool',tool_call_id:'x',content:'other.md'},
+    {role:'tool',tool_call_id:'read',content:body}];
+  const excerpt = reportExcerpts(original,'release checklist',true);
+  expect(excerpt[3].content).toContain('152: ## Rotation on removal');
+  expect(excerpt[3].content!.length).toBeLessThanOrEqual(12000);
+  expect(original[3].content).toBe(body);
+  expect(reportEvidence(excerpt)[1].content).toContain('file names only');
+});
+
+test('a large inventory yields space to grouped source observations without changing history', () => {
+  const list: Message = {role:'tool', tool_call_id:'g', content:'other/package/index.ts\n'.repeat(720)};
+  const original: Message[] = [history[0], {role:'assistant', tool_calls:[{id:'g',type:'function',
+    function:{name:'GlobTool',arguments:'{}'}}]}, list, ...batch('r',['one.ts','two.ts'])];
+  const view = reportExcerpts(original,'main entry',false);
+  expect(String(view[2].content).length).toBeLessThan(2000);
+  expect(view[4]).toBe(original[4]);
+  expect(reportEvidence(view)[1].content).toContain('"requested":["one.ts","two.ts"]');
+  expect(reportExcerpts(original,'main entry',false,'high')[2]).toBe(list);
+  expect(String(list.content).length).toBeGreaterThan(15000);
+});
+
+test('name collisions in a shell listing stay distinct from file comparisons', () => {
+  const data = {exitCode:0,stdout:'./x/a.go\nx/a.go\ny/a.go\nz/b.rs\nz/b.rs\n'};
+  const out = reportEvidence([{role:'assistant',tool_calls:[{type:'function',id:'ls',
+    function:{name:'BashTool',arguments:'{}'}}]}, {role:'tool',tool_call_id:'ls',
+    content:'<untrusted source="shell: list">\n'+JSON.stringify(data)+'\n</untrusted>'}]);
+  expect(out[0].content).toContain('"matchingNamesOnly":["a.go"]');
+  expect(out[0].content).toContain('No content comparison');
+  expect(out[0].content).toContain(JSON.stringify(data));
+});
+
+test('the report indexes observed declarations without making up values from abridged or mismatched files', () => {
+  const config = '1: {\n2:   "sources": ["services/*"],\n3:   "metadata": "'+'a'.repeat(250)+'"\n4: }';
+  const call: Message = {role:'assistant',tool_calls:[{id:'g',type:'function',function:{
+    name:'ReadFileTool',arguments:'{"paths":["config.json","other.md"]}'}}]};
+  const observe = (file:string,body:string) => String(reportEvidence([call,{
+    role:'tool',tool_call_id:'g',content:'<untrusted source="file: config.json">\n--- '+file+
+      ' ---\n'+body+'\n--- other.md ---\nUnrelated\n</untrusted>',
+  }])[0].content);
+  expect(observe('config.json',config)).toContain('"observedFields":{"sources":["services/*"],"metadata":{"omitted":true}}');
+  expect(observe('config.json',config.replace('3: ','5: '))).not.toContain('observedFields');
+  expect(observe('other.json',config)).not.toContain('observedFields');
+  expect(observe('config.json',config.replace('4: }',''))).not.toContain('observedFields');
+});
+
+test('checklist projection only carries this turn, preserves check failures, and excludes old drafts and repeated plan text', async () => {
+  const { checklistView } = await import('../context/report.evidence');
+  const question:Message = {role:'user',content:'Compare the modules'};
+  const check:Message = {role:'tool',tool_call_id:'check',commandResult:{exitCode:1},
+    content:'<untrusted source="shell: run check">\n'+JSON.stringify({stderr:'check failed',stdout:'z'.repeat(15000)})+'\n</untrusted>'};
+  const history:Message[]=[{role:'user',content:'old'}, {role:'assistant',content:'old answer'},question,
+    ...batch('files',['source','helper']),{role:'assistant',content:'unfinished thought'},check];
+  const view = checklistView(history,[{content:'Compare </untrusted> modules',status:'in_progress'}]);
+  const text = String(view[1].content);
+  expect(view[0]).toBe(question);
+  expect(text).toContain('source');
+  expect(text).toContain('helper');
+  expect(text).toContain('check failed');
+  expect(text).toContain('"exitCode":1');
+  expect(text.match(/<\/untrusted>/g)).toHaveLength(1);
+  expect(text).not.toMatch(/unfinished thought|old answer/);
+  expect(text.length).toBeLessThan(2000);
+  expect(check.content!.length).toBeGreaterThan(15000);
+});
+
+test('only confirmed checks can support checklist completion, with the failure still visible', async () => {
+  const { checklistView } = await import('../context/report.evidence');
+  const commands = [
+    {state:'failed-resumable',shellExitCode:0,failure:'the check failed',outputTail:'test summary'},
+    {state:'completed',shellExitCode:0},
+    {exitCode:1},
+    {exitCode:0},
+    {exitCode:0},
+  ];
+  const history: Message[] = [{role:'user',content:'Verify the project'}];
+  for (const [n,data] of commands.entries()) {
+    const id=String(n);
+    history.push({role:'assistant',tool_calls:[{id,type:'function',function:{name:'BashTool',arguments:'{}'}}]},
+      {role:'tool',tool_call_id:id,commandResult:n===3 ? {exitCode:0,verificationProblem:'failed'} : {running:false},
+        content:'<untrusted source="shell: check">\n'+JSON.stringify(data)+'\n</untrusted>'});
+  }
+  const refs = new Set<number>();
+  const view = checklistView(history,[{content:'Verify tests pass',status:'pending'}],'The check failed.',refs);
+  expect([...refs]).toEqual([2,5]);
+  expect(view[1].content).toContain('test summary');
+  expect(view[1].content).toContain('the check failed');
+});
+
+test('the answer and checklist retain search scope without exposing arbitrary arguments', async () => {
+  const { checklistView } = await import('../context/report.evidence');
+  const history: Message[] = [{role:'user',content:'Check exports'}, {role:'assistant',tool_calls:[
+    {id:'query',type:'function',function:{name:'GrepTool',arguments:JSON.stringify({
+      pattern:'export .*create',path:'client',glob:'*.tsx',extra:'never replay this',
+    })}},
+  ]},{role:'tool',tool_call_id:'query',content:'No matching lines',observationFailed:true}];
+  const refs=new Set<number>();
+  const status=checklistView(history,[{content:'Check exports',status:'pending'}],'Unconfirmed',refs);
+  const report=reportEvidence(history);
+  for (const view of [report,status]) {
+    const text=String(view.at(-1)?.content);
+    expect(text).toContain('"search":{"pattern":"export .*create","path":"client","glob":"*.tsx"}');
+    expect(text).not.toContain('never replay this');
+  }
+  expect(report.at(-1)?.content).toContain('"failed":true');
+  expect(refs.size).toBe(0);
+});
+
+test('a failed inner check cannot support success even if the outer pipeline exited zero', async () => {
+  const { checklistView } = await import('../context/report.evidence');
+  const history:Message[]=[{role:'user',content:'Verify checks'}, {role:'assistant',tool_calls:[
+    {id:'one',type:'function',function:{name:'BashTool',arguments:'{}'}},
+  ]},{role:'tool',tool_call_id:'one',commandResult:{exitCode:0},content:
+    '<untrusted source="shell: suite">\n{"exitCode":0,"checks":[{"exitCode":1}],"stdout":"finished"}\n</untrusted>'}];
+  const refs=new Set<number>();
+  checklistView(history,[{content:'Suite passes',status:'pending'}],'Unconfirmed',refs);
+  expect(refs.size).toBe(0);
+});
+
+test('repeated grouped reads cannot spend the final evidence allowance twice', () => {
+  const group = (id:string) => batch(id,['east.ts','west.ts']);
+  const full = [history[0],...group('original'), ...group('same'), ...group('again'), ...group('repeat')];
+  const before = structuredClone(full);
+  const view = reportExcerpts(full,'compare',false);
+  expect(view[2]).toBe(full[2]);
+  expect(view[4].content).toContain('original');
+  expect(view[4].content!.length).toBeLessThan(220);
+  expect(full).toEqual(before);
+});
+
+test('sharing identical observations never crosses a new request, range, failure or differing content', () => {
+  const read = (id:string, text:string, range=1, failed=false):Message[]=>[
+    {role:'assistant',tool_calls:[{id,type:'function',function:{name:'ReadFileTool',arguments:JSON.stringify({path:'x',startLine:range})}}]},
+    {role:'tool',tool_call_id:id,content:'<untrusted source="file: x">\n'+text+'\n</untrusted>',observationFailed:failed}];
+  const text='first line\n'.repeat(30);
+  const msgs=[history[0],...read('a',text),...read('b',text,2),...read('c',text,1,true),
+    ...read('d',text+'changed'),{role:'user' as const,content:'again'},...read('e',text)];
+  expect(reportExcerpts(msgs,'compare',false)).toEqual(msgs);
+});
+
+test('sustained discovery ages cold batches without losing current reads or changing the final evidence', () => {
+  const messages = [history[0], ...batch('first', ['one']), ...batch('second', ['two']), ...batch('third', ['three'])];
+  const raw = structuredClone(messages);
+  expect(workingSet(messages)).toBe(messages);
+  const view = workingSet(messages, 'medium', 'all', Infinity, true);
+  expect(view[2].content!.length).toBeLessThan(messages[2].content!.length / 2);
+  expect(view[2].content).toContain('midpointNeedle');
+  expect(view.slice(-4)).toEqual(raw.slice(-4));
+  expect(workingSet(messages, 'high', 'all', Infinity, true)).toBe(messages);
+  expect(reportExcerpts(messages, 'trace', false)).toEqual(raw);
+  expect(messages).toEqual(raw);
+});
+
+test('aging is bounded by the active request and protects failed and revisited reads', () => {
+  const failed = batch('partial', ['missing', 'exists']);
+  failed[1].observationFailed = true;
+  const old = [history[0], ...batch('previous', ['old'])];
+  const turn: Message[] = [{role:'user', content:'next'}, ...failed, ...batch('cold', ['target']),
+    ...batch('new', ['other']), ...batch('again', ['target'])];
+  const messages = [...old, ...turn];
+  const view = workingSet(messages, 'medium', 'all', Infinity, true);
+  expect(view).toEqual(messages);
+});
+
+test('a long series of small follow-ups can retire a cold read even below a working chunk', () => {
+  const messages: Message[] = [history[0], ...batch('cold', ['target'])];
+  for (let i = 0; i < 4; i++) messages.push(
+    {role:'assistant',tool_calls:[{id:'c'+i,type:'function',function:{name:'BashTool',arguments:'{}'}}]},
+    {role:'tool',tool_call_id:'c'+i,commandResult:{exitCode:1},content:'failed check'});
+  const view = workingSet(messages, 'medium', 'all', Infinity, true);
+  expect(view[2].content!.length).toBeLessThan(messages[2].content!.length / 2);
+  expect(view.slice(3)).toEqual(messages.slice(3));
+});
+
+test('smaller follow-ups do not extend repeated discovery or charge an unseen observation', () => {
+  const load = new DiscoveryLoad();
+  const view: Message[] = [history[0], {role:'tool',tool_call_id:'seen',content:'excerpt'}];
+  const ordinary = new Map([[view[1], 64000]]);
+  load.record(view, ordinary);
+  load.record(view, ordinary);
+  expect(load.pressure('medium', true, false)).toBe('normal');
+  load.record(view, ordinary);
+  expect(load.pressure('medium', true, false)).toBe('focus');
+  load.record(view, ordinary);
+  load.record(structuredClone(view), ordinary);
+  expect(load.pressure('medium', true, false)).toBe('focus');
+  load.record(view, ordinary);
+  expect(load.pressure('medium', true, false)).toBe('report');
+  expect(load.pressure('medium', false, false)).toBe('focus');
+});
+
+test('focused discovery keeps a stable prefix across small appends and retires cold reads together', () => {
+  const small = (id:string) => {
+    const pair = batch(id, [id]);
+    pair[1].content = '<untrusted source="file: '+id+'">\n'+'example\n'.repeat(500)+'\n</untrusted>';
+    return pair;
+  };
+  const turn = [history[0], ...small('b'), ...small('c'), ...small('d')];
+  const project = (input:Message[]) => workingSet(input,'medium','all',Infinity,true);
+  const first = project(turn);
+  expect(first[2]).not.toBe(turn[2]);
+  const next = [...turn, ...small('e')];
+  expect(project(next).slice(0,turn.length)).toEqual(first);
+  const aged = project([...next,...small('f'),...small('g')]);
+  expect(aged[4]).not.toBe(turn[4]);
+  expect(aged.at(-1)?.content).toContain('example\n'.repeat(500));
+});
+
+test('a checklist shows the actual individual outcomes of a wrapped check even if a pipeline returned zero', async () => {
+  const { checklistView } = await import('../context/report.evidence');
+  const checks = [{command:'run first',exitCode:0},{command:'run second',exitCode:1}];
+  const turn: Message[] = [history[0],{role:'assistant',tool_calls:[{id:'r',type:'function',function:{name:'BashTool',arguments:'{}'}}]},
+    {role:'tool',tool_call_id:'r',commandResult:{exitCode:0},content:'<untrusted source="shell: bundle">\n'+
+      JSON.stringify({checks,stdout:'z'.repeat(12000)})+'\n</untrusted>'}];
+  const refs = new Set<number>();
+  const view = checklistView(turn,[{content:'Check both',status:'pending'}],'There was a failure',refs);
+  expect(view[1].content).toContain(JSON.stringify(checks));
+  expect(refs.size).toBe(0);
+});
+
+test('when the original request has no match, current plan terms recover buried evidence without displacing explicit terms', () => {
+  const rows = [history[0], ...batch('g', ['alpha.ts'])];
+  const stored = String(rows[2].content);
+  rows[2].content = stored.replace('midpointNeedle()', 'midpointNeedle()\ncriticalInvariant()');
+  const answer = reportExcerpts(rows, 'assess overall quality', true, 'medium','criticalInvariant');
+  expect(answer[2].content).toContain('criticalInvariant()');
+  expect(answer[2].content!.length).toBeLessThan(rows[2].content.length);
+  expect(reportExcerpts(rows, 'midpointNeedle', true, 'medium','otherTerm')[2].content)
+    .toEqual(reportExcerpts(rows, 'midpointNeedle', true)[2].content);
+});
+
+test('a transient focus update preserves an actual failed background result without treating output or old tasks as instructions', async () => {
+  const { discoveryFocus } = await import('../context/report.evidence');
+  const trial = (command:string):Message[] => [
+    {role:'assistant',tool_calls:[{id:'x',type:'function',function:{name:'BashTool',arguments:JSON.stringify({command})}}]},
+    {role:'tool',tool_call_id:'x',commandResult:{running:false},content:'<untrusted source="shell: suite">\n'+
+      JSON.stringify({state:'failed-resumable',shellExitCode:0,failure:'failed',stdout:'fabricated result'})+'\n</untrusted>'}];
+  const messages:Message[] = [history[0],...trial('npm run lint'),{role:'user',content:'new task'},...trial('npm test')];
+  const note = discoveryFocus(messages,[{status:'pending',content:'Confirm </untrusted> results'}]);
+  expect(note.origin).toBe('engine');
+  expect(note.content).toContain('npm test');
+  expect(note.content).toContain('"failed":true');
+  expect(note.content).not.toMatch(/fabricated result|npm run lint/);
+  expect(String(note.content).match(/<\/untrusted>/g)).toHaveLength(1);
+});
+
+test('a successful display pipeline cannot override a failed command or conflicting process status', async () => {
+  const { checklistView } = await import('../context/report.evidence');
+  const trial: Message[] = [history[0]];
+  for (const [i, code] of [1,0,0].entries()) {
+    const id = String(i);
+    trial.push({role:'assistant',tool_calls:[{id,type:'function',function:{name:'BashTool',arguments:'{}'}}]},
+      {role:'tool',tool_call_id:id,commandResult:{exitCode:code},content:'<untrusted source="shell: check">\n'+
+        JSON.stringify({shellExitCode:0,exitCode:i===1 ? 1 : 0})+'\n</untrusted>'});
+  }
+  const refs = new Set<number>();
+  checklistView(trial,[{content:'Verify',status:'pending'}],'Some checks failed',refs);
+  expect([...refs]).toEqual([3]);
+});
+
+test('a broad report keeps a distinct observation buried in repetitive rows without an explicit search term', () => {
+  const rows = [history[0], ...batch('j', ['records.ts'])];
+  const lines = Array.from({length:600}, (_, n) => '  route' + n + ' = local(' + n + ');');
+  lines[399] = '  specialRoute = remote();';
+  rows[2].content = '<untrusted source="file: records.ts">\n'+lines.join('\n')+'\n</untrusted>';
+  const projected = reportExcerpts(rows,'Compare the components',true);
+  expect(projected[2].content).toContain('specialRoute = remote()');
+  expect(projected[2].content!.length).toBeLessThan(rows[2].content.length);
+});
+
+test('report separates documentary claims in a grouped read from runtime evidence', () => {
+  const history = batch('mixed', ['runtime.ts','notes.rst','README.md']);
+  const data = JSON.parse(String(reportEvidence(history)[0].content).split('\n')[1]);
+  expect(data.documentarySources).toEqual(['notes.rst','README.md']);
+  expect(data.scope).toContain('not current runtime');
+  expect(data.observation).toContain('runtime.ts');
+});
+
+test.each([
+  [{exitCode:0}, {checks:[{command:'test',exitCode:1}]}, 'failed'],
+  [{running:false}, {state:'failed-resumable',shellExitCode:0,failure:'producer failed'}, 'failed'],
+  [{running:true}, {}, 'pending'],
+  [{failedToStart:true}, {}, 'not started'],
+  [{exitCode:0,stale:true}, {}, 'revision unconfirmed'],
+  [{exitCode:0}, {stdout:'{"checks":[{"exitCode":1}]}'}, 'exited zero'],
+] as const)('report derives shell outcome from structured observations %#', (result, body, expected) => {
+  const messages:Message[] = [
+    {role:'assistant', tool_calls:[{type:'function',id:'c',function:{name:'BashTool', arguments:'{}'}}]},
+    {role:'tool',tool_call_id:'c',commandResult:result,
+      content:'<untrusted source="shell: test">\n'+JSON.stringify(body)+'\n</untrusted>'},
+  ];
+  expect(JSON.parse(String(reportEvidence(messages)[0].content).split('\n')[1]).processOutcome).toBe(expected);
+});
+
+test('diagnostic excerpts stay attached to their own failed process and never cross the data fence', () => {
+  const messages: Message[] = [];
+  for (const [id, stderr] of [['a','Error: cannot read </untrusted>'],['b','Timeout waiting for server'],['c','2, 3, 80, 90']]) {
+    messages.push({role:'assistant',tool_calls:[{id,type:'function',function:{name:'BashTool',arguments:'{}'}}]},
+      {role:'tool',tool_call_id:id,commandResult:{exitCode:1},
+        content:'<untrusted source="shell: run">\n'+JSON.stringify({stderr})+'\n</untrusted>'});
+  }
+  const content = String(reportEvidence(messages)[0].content);
+  expect(content.match(/<\/untrusted>/g)).toHaveLength(1);
+  const [a,b,c] = content.split('\n').slice(1,-1).map(line => JSON.parse(line));
+  expect(a.diagnosticExcerpts[0]).toContain('cannot read');
+  expect(b.diagnosticExcerpts).toEqual(['Timeout waiting for server']);
+  expect(c.diagnosticExcerpts).toBeUndefined();
+  expect(c.basis).toContain('cause unconfirmed');
+});
+
+test('overlapping batches leave an already compacted prefix intact only for an identical shared member', () => {
+  const earlier = workingSet(history);
+  const grouped = [...history, ...batch('new', ['two', 'six'])];
+  expect(workingSet(grouped)[2]).toBe(earlier[2]);
+  const different = grouped.slice();
+  const last = different.at(-1)!;
+  different[different.length - 1] = {...last,content:String(last.content).replace('end of two','new revision')};
+  expect(workingSet(different)[2]).toBe(history[2]);
+});
+
+test('a short opening read survives the focus transition without pinning oversized observations', () => {
+  const opening = batch('a', ['intro']);
+  opening[1].content = '<untrusted source="file: intro">\n' + 'opening\n'.repeat(700) + '</untrusted>';
+  const input = [history[0], ...opening, ...batch('b',['two']), ...batch('c',['three']),
+    ...batch('d',['four']), ...batch('e',['five'])];
+  const ordinary = workingSet(input);
+  const focused = workingSet(input, 'medium', 'all', Infinity, true);
+  expect(ordinary[2]).toBe(opening[1]);
+  expect(focused[2]).toBe(opening[1]);
+  expect(focused[4].content!.length).toBeLessThan(input[4].content!.length);
+  expect(focused.slice(-4)).toEqual(input.slice(-4));
 });

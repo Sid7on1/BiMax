@@ -8,7 +8,7 @@ export function previewTerms(request: string) {
   return new Set(identifiers(request.slice(-16_384)).map(term => term.toLowerCase()));
 }
 
-export function focusedPreview(text: string, limit: number, terms: ReadonlySet<string>) {
+export function focusedPreview(text: string, limit: number, terms: ReadonlySet<string>, compactGroup = false) {
   if (!terms.size || text.length <= limit) return undefined;
   const remaining = new Set(terms);
   for (const word of identifiers(text.slice(0, limit))) remaining.delete(word.toLowerCase());
@@ -23,7 +23,26 @@ export function focusedPreview(text: string, limit: number, terms: ReadonlySet<s
     candidates.set(i, found);
     for (const word of found) hits.set(word, (hits.get(word) ?? 0) + 1);
   }
-  if (!candidates.size) return undefined;
+  // For broad requests the first page can be almost entirely numbered
+  // boilerplate. Spend a little of that same page on distinct lines further
+  // down. Explicit matches above always win. Only compare normalized shapes,
+  // and return the original lines with their actual offsets.
+  if (!candidates.size) {
+    // Never look beyond the single-file preview for implicit cues.
+    if (!compactGroup) return undefined;
+    const shape = (s: string) => s.trim().replace(/\d+/g, '#');
+    const prefix = text.slice(0, offset).split('\n').filter(Boolean);
+    const seen = new Set(prefix.map(shape));
+    if (prefix.length < 2 * seen.size || !seen.size) return undefined;
+    for (const [i, line] of lines.entries()) {
+      const key = shape(line);
+      if (!key || seen.has(key) || !identifiers(line).length) continue;
+      hits.set(key, (hits.get(key) ?? 0) + 1);
+      if (hits.get(key) === 1) candidates.set(i, new Set([key]));
+      remaining.add(key);
+    }
+    if (!candidates.size) return undefined;
+  }
   const first = text.slice(0, offset).split('\n').length;
   const weight = (words: Set<string>) => [...words].reduce((sum, word) => sum + 1 / hits.get(word)!, 0);
   const ordered = [...candidates].map(([i, words]) => ({ i, words, weight: weight(words) }))

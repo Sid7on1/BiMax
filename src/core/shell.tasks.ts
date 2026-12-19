@@ -1,12 +1,13 @@
+import { workspaceRunner } from '../tools/workspace.runner';
 import { privateArguments, PRIVATE_REFUSAL } from '../security/outbound.arguments';
 import { claimWrite } from './file.claims';
 import { isApprovalReadOnlyShellCommand } from '../tools/shell.readonly';
 import { redactLedgerText } from './execution.ledger';
 import { spawn } from 'child_process';
-import { isShellCheck, offlineBrowserIssue, traceShellChecks, type ShellCheck } from '../tools/shell.checks';
+import { isShellCheck, offlineBrowserIssue, traceExecutedChecks, type ShellCheck } from '../tools/shell.checks';
 import { StringDecoder } from 'string_decoder';
 import { testReportProblem } from '../utils/test.report';
-import { checkCache, offlineCheckArgv, sandboxArgv, sandboxBin, floorArgv, floorRoot, floorChildEnv, floorBlockedReason, sovereignShellBlockedReason } from '../sandbox/exec.sandbox';
+import { commandScratch, checkCache, offlineCheckArgv, sandboxArgv, sandboxBin, floorArgv, floorRoot, floorChildEnv, floorBlockedReason, sovereignShellBlockedReason } from '../sandbox/exec.sandbox';
 import { guiAutomationRefusal } from '../tools/gui.automation.guard';
 import type { SpanContext } from '../telemetry/trace';
 import { beginBackgroundEvidence } from '../mind/background.evidence';
@@ -24,6 +25,27 @@ import { getTaskRegistry, WorkspaceTask } from './task.registry';
 export interface ShellTaskResult {
   task: WorkspaceTask;
   summary: string;
+  /** Positive evidence that spawn never returned a child. */
+  notStarted?: boolean;
+}
+
+// Wait for a known sibling check, never an unknown writer. This is a
+// scheduling hint only. Admission still requires the normal write claim.
+const activeChecks = new Map<string, ReturnType<typeof spawn>>();
+export async function waitForSiblingCheck(command: string, cwd: string, signal?: AbortSignal): Promise<void> {
+  const child = activeChecks.get(process.env.BIMAX_THREAD_ROOT || cwd);
+  if (!child || !isShellCheck(command) || signal?.aborted) return;
+  await new Promise<void>(resolve => {
+    const done = () => {
+      child.removeListener('close', done);
+      signal?.removeEventListener('abort', done);
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(done, 15_000);
+    signal?.addEventListener('abort', done, { once: true });
+    child.once('close', done);
+  });
 }
 
 // Cancellation gives cooperative cleanup one second, then bounds an ignored SIGTERM.
@@ -45,23 +67,26 @@ export function startShellTask(command: string, opts: {
 
   // A spawn that fails — sync throw (fork EAGAIN, injected fault) or async 'error' — must land
   // the task in failed-resumable with the command recorded, never wedge it or escape the caller.
+  let scratch: ReturnType<typeof commandScratch>;
   let cache: ReturnType<typeof checkCache>;
   let release: (() => void) | undefined;
   let child: ReturnType<typeof spawn>;
-  let trace: ReturnType<typeof traceShellChecks>;
+  let spawned = false;
+  let trace: ReturnType<typeof traceExecutedChecks>;
   try {
     require('./fault.injection').faultPoint('shell.spawn');
     // detached → own process group, so signals reach the whole pipeline (`a | b`), not just the shell.
     const gui = guiAutomationRefusal(command);
     const blocked = floorBlockedReason() || sovereignShellBlockedReason() || (gui.refused ? gui.reason : null);
     if (blocked) throw new Error(blocked);
-    const floor = floorArgv(command);
-    if (!floor && (opts.onChecks || opts.offline)) trace = traceShellChecks(command, true);
+    scratch = commandScratch(opts.offline);
+    const floor = floorArgv(command, scratch?.dir);
+    if (!floor && (opts.onChecks || opts.offline)) trace = traceExecutedChecks(command, true);
     const launch = trace?.script ?? command;
-    const argv = opts.offline ? offlineCheckArgv(launch, undefined, opts.workspace?.dir, opts.workspace?.ipc) : floor ?? sandboxArgv(launch, cwd);
+    const argv = opts.offline ? offlineCheckArgv(launch, undefined, opts.workspace?.dir, opts.workspace?.ipc) : floor ?? sandboxArgv(launch, cwd, undefined, scratch?.dir);
     const bin = opts.offline ? '/usr/bin/sandbox-exec' : argv ? sandboxBin() : '/bin/bash';
     if (!bin) throw new Error('Sandbox executable unavailable.');
-    cache = checkCache(command, opts.offline, opts.workspace?.dir);
+    cache = checkCache(command, opts.offline, opts.workspace?.dir ?? scratch?.dir);
     // Disposable/offline jobs cannot write the checkout. Use the stricter
     // inspection classifier here rather than the parallel execution hint.
     if (!opts.offline && !isApprovalReadOnlyShellCommand(command) && !/^sleep +[0-9]+$/.test(command.trim())) {
@@ -71,24 +96,28 @@ export function startShellTask(command: string, opts: {
     child = spawn(bin, argv ?? ['-c', launch], {
       cwd: opts.workspace?.work ?? cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe', ...(trace ? ['pipe' as const] : [])],
       env: { ...((floorRoot() || process.env.BIMAX_THREAD_ROOT) ? floorChildEnv() : process.env),
-        ...opts.workspace?.env, ...cache?.env,
+        ...opts.workspace?.env, ...scratch?.env, ...cache?.env,
         ...(opts.offline && { npm_config_offline: 'true' }),
         NO_COLOR: '1', FORCE_COLOR: '0', CLICOLOR: '0', CLICOLOR_FORCE: '0' },
     });
+    spawned = true;
+    const root = process.env.BIMAX_THREAD_ROOT || cwd;
+    if (release && (trace || isShellCheck(command))) activeChecks.set(root, child);
     child.once('close', () => {
+      if (activeChecks.get(root) === child) activeChecks.delete(root);
       try { release?.(); } catch { /* Storage unavailable. Keep the outstanding claim. */ }
-      cache?.dispose(); void opts.workspace?.dispose(); });
+      scratch?.dispose(); cache?.dispose(); void opts.workspace?.dispose(); });
     trace?.attach(child);
   } catch (e: any) {
     try { release?.(); } catch { /* leave pinned on disk */ }
-    cache?.dispose();
+    scratch?.dispose(); cache?.dispose();
     void opts.workspace?.dispose();
     const task = registry.create({ kind: 'shell', title, command, cwd });
     registry.transition(task.id, 'starting', 'spawning');
     registry.transition(task.id, 'failed-resumable', `spawn error: ${e?.message || e}`);
     try { evidence?.finish(task.id, null, false); } catch { /* observer */ }
     notifyDone(task.id);
-    return { task, summary: `Background task ${task.id} failed to start: ${e?.message || e}. Retry with /tasks retry ${task.id}.` };
+    return { task, notStarted: !spawned, summary: `Background task ${task.id} failed to start: ${e?.message || e}. Retry with /tasks retry ${task.id}.` };
   }
 
   let closed = false;
@@ -181,6 +210,10 @@ export function startShellTask(command: string, opts: {
       }
     }
     const failed = trace?.receipts.find(check => check.exitCode !== 0);
+    if (failed && !opts.offline && cwd === process.env.BIMAX_THREAD_ROOT) {
+      const location = workspaceRunner(cwd, trace?.receipts, registry.output(task.id, 1000));
+      if (location) registry.appendOutput(task.id, '\n[Bimax] ' + location + '\n');
+    }
     if (opts.workspace && (failed || problem || code !== 0) && t.state !== 'cancelling') {
       const note = offlineBrowserIssue(registry.output(task.id, 1000));
       if (note) registry.appendOutput(task.id, '\n[Bimax] ' + note + '\n');

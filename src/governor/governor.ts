@@ -203,6 +203,13 @@ export class Governor implements IGovernor {
           } else if (answer !== 'Allow') {
             throw new GovernorVetoError('Action declined. Nothing ran.');
           }
+          // A shared worker cannot take an unrestricted shell lease.
+          // Preserve the offline restriction on an approved, eligible
+          // check just as we do for the equivalent automatic check.
+          if (answer === 'Allow' && taskType === 'OS_COMMAND' && payload.tool === 'BashTool' &&
+              automatic && process.env.BIMAX_WRITE_OWNER && !process.env.BIMAX_WORKER_ISOLATED) {
+            payload[OFFLINE_CHECK]();
+          }
         }
       }
       // Recorded once the change is allowed (or routine) and before it runs, so "↶ Undo" can reverse it.

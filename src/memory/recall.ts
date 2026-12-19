@@ -264,13 +264,44 @@ function around(lines: string[], best: number, weight: ReadonlyMap<string, numbe
 
 // Source projections can quote several disjoint passages. A memory evidence
 // span, in contrast, must always be a single verbatim substring.
-export function sourceExcerpt(text: string, query: string, budget: number): string {
+export function sourceExcerpt(text: string, query: string, budget: number, fallbackQuery?: string): string {
   if (budget <= 0) return '';
   if (text.length <= budget) return text;
   const gap = '\n[…]\n';
   const lines = text.split('\n');
   const slots = Math.max(1, Math.min(4, Math.floor(budget / (MIN_EXCERPT_CHARS + gap.length))));
-  const { picks, weight } = selectPassages(lines, query, slots);
+  const primary = selectPassages(lines, query, slots);
+  // An open-ended request often names no symbols. Only spend otherwise
+  // unused slots on locally observed plan terms, never override user matches.
+  const { picks, weight } = !primary.picks.length && fallbackQuery
+    ? selectPassages(lines, fallbackQuery, slots) : primary;
+  if (!picks.length && fallbackQuery !== undefined) {
+    // In repetitive source the head and tail already show the common
+    // pattern. Spend the middle excerpt on a distinct row if one exists.
+    // Normalize only for ranking. Always return the original source.
+    const shapes = lines.map(line => line.trim().replace(/\d+/g, '#'));
+    const counts = new Map<string, number>();
+    let peak = 0;
+    for (const shape of shapes) {
+      if (!shape) continue;
+      const count = (counts.get(shape) ?? 0) + 1;
+      counts.set(shape, count);
+      peak = Math.max(peak, count);
+    }
+    if (peak > lines.length / 2) {
+      let rare = peak;
+      let index = -1;
+      // Ignore cut rows at the edges of the excerpt.
+      for (let i = 1; i < lines.length - 1; i++) {
+        const frequency = counts.get(shapes[i]) ?? peak;
+        if (frequency < rare && /[\p{L}\p{N}]/u.test(lines[i])) {
+          rare = frequency;
+          index = i;
+        }
+      }
+      if (index !== -1) picks.push(index);
+    }
+  }
   if (!picks.length) return text.slice(0, budget).trimEnd();
   if (picks.length === 1) return around(lines, picks[0], weight, budget);
   // Divide at midpoints so nearby anchors never repeat a source line.

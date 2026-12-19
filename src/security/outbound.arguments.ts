@@ -11,7 +11,7 @@ export function outboundTool(name: string): boolean {
 }
 
 const sensitiveField =
-  /^(?:authorization|proxy-authorization|password|passwd|api[-_]?key|access[-_]?token|refresh[-_]?token|client[-_]?secret|private[-_]?key)$/i;
+  /^(?:authorization|proxy-authorization|cookie|set-cookie|password|passwd|(?:x[-_])?api[-_]?key|access[-_]?token|refresh[-_]?token|client[-_]?secret|private[-_]?key)$/i;
 const inline =
   /(?:\bBearer\s+|\b(?:password|passwd|api[-_]?key|access[-_]?token|refresh[-_]?token|client[-_]?secret|authorization)\s*[:=]\s*["']?)(?!\$)[^\s"'&,;]{6,}/i;
 
@@ -28,6 +28,8 @@ export function privateArguments(name: string, args: unknown): boolean {
     if (remaining < 0) return true;
     let value = raw;
     for (let pass = 0; pass < 3; pass++) {
+      // Embedded URL credentials also appear inside command arguments.
+      if (/\b(?:https?|wss?|ftps?):\/\/[^\s/?#@:]*:[^\s/?#@]+@/i.test(value)) return true;
       if (looksLikeSecret(value) || inline.test(value) || known.some((key) => value.includes(key))) return true;
       if (!/%[a-f\d]{2}/i.test(value)) break;
       value = value.replace(/%([a-f\d]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
@@ -41,7 +43,7 @@ export function privateArguments(name: string, args: unknown): boolean {
     for (const [key, item] of Object.entries(value)) {
       if (
         text(key) ||
-        (sensitiveField.test(key) && typeof item === 'string' && item.trim().length > 0) ||
+        (sensitiveField.test(key) && item != null && (typeof item !== 'string' || !!item.trim())) ||
         inspect(item, depth + 1)
       )
         return true;

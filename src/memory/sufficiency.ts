@@ -74,9 +74,13 @@ const WORD = /[\p{L}\p{N}]+(?:[-_][\p{L}\p{N}]+)*/gu;
 export function projectSymbolMatcher(query: string): ((text: string) => boolean) | undefined {
   const words = [...query.matchAll(WORD)].map(match => match[0]);
   const symbols = new Set(words.filter(w => /\p{Ll}\p{Lu}|\p{L}_\p{L}/u.test(w)));
-  if (symbols.size !== 1 || words.some(w => /\p{N}/u.test(w))) return undefined;
+  if (symbols.size !== 1) return undefined;
   const [symbol] = symbols;
-  return text => [...text.matchAll(WORD)].some(word => word[0] === symbol);
+  const qualifiers = words.filter(w => /\p{N}/u.test(w));
+  return text => {
+    const tokens = new Set([...text.matchAll(WORD)].map(word => word[0]));
+    return tokens.has(symbol) && qualifiers.every(word => tokens.has(word));
+  };
 }
 
 const IDENTIFIER = /^(?=.{3,}$)(?=[\p{L}])[\p{L}\p{N}_-]*\p{N}/u;

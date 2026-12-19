@@ -6,6 +6,9 @@ export interface Message {
   /** Engine metadata. The provider receives only the wire fields. */
   origin?: 'human' | 'steering' | 'engine';
   humanText?: string;
+  /** Set by live worker projection only, never parsed from worker output. */
+  workerReport?: 'reported' | 'unconfirmed';
+  observationFailed?: boolean;
   commandResult?: {
     exitCode?: number; running?: boolean; failedToStart?: boolean;
     verificationProblem?: 'failed' | 'empty' | 'missing' | 'changed'; unexercisedFiles?: number; stale?: boolean;
@@ -30,6 +33,8 @@ export interface ChatOptions {
   toolTurn?: object;
   /** Opaque session identity for endpoint-local prefix reuse, separate from retry state. */
   prefixScope?: object;
+  /** Time already spent waiting for headers on this uncommitted exchange. */
+  headerWaitMs?: number;
   system?: string;
   tools?: any[]; // We'll pass the JSON Schema tool definitions here
   temperature?: number;
@@ -74,7 +79,7 @@ export type ChatEvent =
   | { type: 'truncated' }
   // `kind` tells the agent loop *how* to recover: 'context' → compact and retry;
   // 'transient' → bounded re-ask (new key / re-sampled output). Absent when fatal.
-  | { type: 'error'; message: string; status?: number; recoverable: boolean; kind?: 'context' | 'transient'; capacityWait?: boolean; breakerWait?: boolean; poolRetries?: number; poolExhausted?: boolean; retryAfterSecs?: number; stallPhase?: StallPhase }
+  | { type: 'error'; message: string; status?: number; recoverable: boolean; kind?: 'context' | 'transient'; excessTokens?: number; capacityWait?: boolean; breakerWait?: boolean; poolRetries?: number; poolExhausted?: boolean; retryAfterSecs?: number; stallPhase?: StallPhase; headerLimitMs?: number; waitedMs?: number }
   | { type: 'done'; replayDiscard?: boolean };
 
 export interface LLMProvider {

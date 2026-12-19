@@ -106,25 +106,25 @@ globalCommandRegistry.register({
         return { type: 'message', level: 'info', content: `Recovery needs ${recoverable.length} free worker slots. The checkpoint is still saved.` };
       }
 
-      // Consume the dead snapshot BEFORE registering replacement workers. Clearing it afterwards
-      // would delete the brand-new checkpoint written by the first resumed agent.
+      // Reserve before dispatch. Each replacement takes ownership only when durable.
       let crashed;
-      try { crashed = ckpt.consumeCrashedAgents(); }
+      try { crashed = ckpt.reserveCrashedAgents(); }
       catch { return {type:'message',level:'error',content:'Recovery was already claimed or the checkout changed. Inspect the interrupted work.'}; }
       const lines = [`Respawning ${crashed.length} sub-agent(s) from the crashed session:`];
-      for (const a of crashed) {
+      for (const { agent: a, restore } of crashed) {
         const taskId = `subagent-${randomUUID()}`;
         const config = ckpt.resumeConfigFor(a);
         config.workerLimit = Math.min(limit, config.workerLimit ?? limit);
-        if (a.config.outcomeTaskId && outcomeManager) {
-          try { outcomeManager.resumeAssignment(a.config.outcomeTaskId, a.claim.taskId, taskId); }
-          catch (error: any) {
-            lines.push(`  ✗ ${a.claim.agentType} · \`${a.claim.scope}\` · ${error?.message || error}`);
-            continue;
-          }
-        }
-        // Fire-and-forget like SpawnSubagentTool — results surface as system messages via the board.
-        globalSubAgentManager.spawnWorker(taskId, config).then(result => {
+        let transferred = false;
+        const bind = () => {
+          if (a.config.outcomeTaskId && outcomeManager)
+            outcomeManager.resumeAssignment(a.config.outcomeTaskId, a.claim.taskId, taskId);
+          transferred = true;
+        };
+        globalSubAgentManager.spawnWorker(taskId, config, undefined, {
+          originalPrompt: a.config.prompt,
+          onCheckpointed: bind,
+        }).then(result => {
           const text = formatSubAgentResult(result);
           if (config.outcomeTaskId && config.outcomeSessionId && outcomeManager) {
             try { outcomeManager.settleAssignmentForSession(config.outcomeSessionId, config.outcomeTaskId, taskId, true, result); } catch { /* task remains inspectable */ }
@@ -135,6 +135,15 @@ globalCommandRegistry.register({
             timestamp: new Date(),
           });
         }).catch(error => {
+          if (!transferred) {
+            let message = 'Worker could not start. The checkpoint was preserved for another /subagents resume.';
+            try { restore(); }
+            catch { message = 'Worker could not start. Review the retained recovery record before retrying.'; }
+            engineEvents.emit('message', {
+              id: 'subagent-retry-' + taskId, role: 'system', level: 'info', content: message, timestamp: new Date(),
+            });
+            return;
+          }
           if (config.outcomeTaskId && config.outcomeSessionId && outcomeManager) {
             try { outcomeManager.settleAssignmentForSession(config.outcomeSessionId, config.outcomeTaskId, taskId, false, error?.message || String(error)); } catch { /* task remains inspectable */ }
           }

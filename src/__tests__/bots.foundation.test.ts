@@ -117,13 +117,16 @@ test('actual registry loses forbidden tools and guards outside/symlink/private f
   const bot = await catalog.create({ ...draft, requestedTools: ['ReadFileTool'] });
   const prepared = await new BotService(catalog).prepare(bot.id, context, authority());
   const registry = new ToolRegistry(); const executed: string[] = [];
+  let disabled = true;
   for (const name of ['ReadFileTool', 'BashTool', 'SpawnSubagentTool']) registry.register({ name, description: name,
+    disabledReason: () => name === 'SpawnSubagentTool' && disabled ? 'off' : undefined,
     schema: { type: 'object', properties: {} }, isDestructive: false, isConcurrencySafe: true,
     execute: async args => { executed.push(args.path); return fs.readFile(args.path, 'utf8'); } });
   await fs.writeFile(path.join(workspace, 'allowed.txt'), 'allowed source');
   await fs.writeFile(path.join(dir, 'private.txt'), 'outside secret');
   await fs.symlink(path.join(dir, 'private.txt'), path.join(workspace, 'alias.txt'));
   await applyBotWorkerPolicy(prepared.botRun!, registry);
+  disabled = false; // A later preference change must not restore a forbidden tool.
   expect(registry.getTool('BashTool')).toBeUndefined(); expect(registry.getTool('SpawnSubagentTool')).toBeUndefined();
   expect(await registry.getTool('ReadFileTool')!.execute({ path: 'allowed.txt' }, { cwd: dir })).toBe('allowed source');
   await expect(registry.getTool('ReadFileTool')!.execute({ path: '../private.txt' })).rejects.toThrow(/outside/);

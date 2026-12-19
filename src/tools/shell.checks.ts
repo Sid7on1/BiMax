@@ -147,6 +147,22 @@ export function projectInvocation(command: string, cwd: string, request: string)
  * and final status. Only the supervising shell can write to descriptor 3.
  * Neither a skipped command nor a line printed by a tool creates a receipt. */
 export function traceShellChecks(command: string, background = false) {
+  return instrument(command, background, false);
+}
+
+// Extra producers for already authorized programs only. These names are
+// never used to grant offline execution, strip a cd or satisfy a checkpoint.
+export function traceExecutedChecks(command: string, background = false) {
+  return instrument(command, background, true);
+}
+
+function checkInvocation(text: string): boolean {
+  return /^(?:npm|pnpm|yarn) run (?:test|lint|check|typecheck|verify)(?::[\w.-]+)+(?: +[\w./@+=:-]+)*$/.test(text) ||
+    /^node (?:\.\/)?node_modules\/(?:vitest\/vitest\.mjs|jest\/bin\/jest\.js|eslint\/bin\/eslint\.js|typescript\/bin\/tsc)(?: +[\w./@+=:-]+)*$/.test(text) ||
+    /^node (?:[\w.-]+\/)*(?:[\w.]+-)*(?:tests?|regressions?|checks?)(?:[-.][\w-]+)*\.[cm]?js$/.test(text);
+}
+
+function instrument(command: string, background: boolean, authorized: boolean) {
   if (process.platform === 'win32' || (!background && checkpointVerificationCommand(command))) return undefined;
   // A literal diagnostic can mask the producer's status. Trace the producer
   // on fd 3, never trust the printed value. Keep this outside permission parsing.
@@ -164,7 +180,7 @@ export function traceShellChecks(command: string, background = false) {
     const invocation = part.replace(/^timeout +\d+[smh]? +/, '')
       .replace(/ +2>&1$/, '').replace(/ +> *[\w./+-]+$/, '');
     if (part.endsWith('>')) return undefined;
-    if (isShellCheck(invocation) && !invocation.startsWith('cd ') && parts[i - 1] !== '|') {
+    if ((isShellCheck(invocation) || (authorized && checkInvocation(invocation))) && !invocation.startsWith('cd ') && parts[i - 1] !== '|') {
       const index = checks.push(invocation) - 1;
       parts[i] = "( " + part + " 3>&-; rc=$?; printf '" + index + ":%s\\n' \"$rc\" >&3; exit \"$rc\" )";
     } else if (/^(?:echo|printf|grep|rg|head|tail|wc|cat|ls|true|false)(?: |$)/.test(part) ||

@@ -77,14 +77,25 @@ export function verificationCovers(changes: VerdictChange[], runs: VerdictRun[])
 // command cannot resolve a failure. Wrapper reports do not supply coverage.
 export function currentEvidence<T extends VerdictRun>(changes: VerdictChange[], runs: T[]): T[] {
   const latest = new Map<string, T>();
+  const unconfirmed = new Map<string, number>();
   for (const run of runs) {
-    if (!describesCurrentChanges(changes, run)) continue;
+    if (!Number.isFinite(run.at)) continue;
     const key = run.commandHash ? 'hash:' + run.commandHash : 'text:' + (run.command?.trim() ?? '');
+    if (!describesCurrentChanges(changes, run)) {
+      // A later attempt with unknown inputs cannot refresh a previous
+      // success or clear a known failure. Results can arrive out of order.
+      if (run.revisionUnknown || run.workspaceRevision === null)
+        unconfirmed.set(key, Math.max(unconfirmed.get(key) ?? -Infinity, run.at));
+      continue;
+    }
     if ((latest.get(key)?.at ?? -Infinity) > run.at) continue;
     latest.delete(key);
     latest.set(key, run);
   }
-  return [...latest.values()].sort((a,b)=>a.at-b.at);
+  return [...latest.entries()]
+    .filter(([key, run]) => !run.ok || (unconfirmed.get(key) ?? -Infinity) < run.at)
+    .map(([, run]) => run)
+    .sort((a, b) => a.at - b.at);
 }
 
 export function currentChecks<T extends VerdictRun>(changes: VerdictChange[], runs: T[]): T[] {

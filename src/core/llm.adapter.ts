@@ -64,11 +64,13 @@ class CapacityWait extends Error {
   }
 }
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
+
 export class LlmAdapter implements LLMProvider {
   public readonly strictModel = String(process.env.BIMAX_DESKTOP_STRICT_MODEL || '').trim();
   private readonly oneModel = process.env.BIMAX_DESKTOP_ONE_MODEL === '1';
   public defaultModel = process.env.BGW_MODEL || 'moonshotai/kimi-k3';
-  public requestTimeout = parseInt(process.env.BGW_TIMEOUT || '120000', 10);
+  public requestTimeout = parseInt(process.env.BGW_TIMEOUT || String(DEFAULT_REQUEST_TIMEOUT_MS), 10);
   /** Logged once per engine: a tool list over the per-request cap (tool.wire.ts). */
   private warnedToolCap = false;
   public temperature: number = parseFloat(process.env.BGW_TEMPERATURE || '0.1');
@@ -746,12 +748,12 @@ export class LlmAdapter implements LLMProvider {
    * `chatCompletion` asks for the Work budget: naming a conversation must not be able to spend like a turn.
    * Same key rotation, spend reservation and error reporting as every other call (`completeOnce`).
    */
-  async quickText(system: string, user: string, maxTokens = 48): Promise<string> {
+  async quickText(system: string, user: string, maxTokens = 48, signal?: AbortSignal): Promise<string> {
     const messages = [{ role: 'system', content: system }, { role: 'user', content: user }];
     const response = await this.completeOnce(maxTokens + 400, (kr) => {
       const model = this.pickModel(kr, true, false);
       return { model, messages, ...this.samplingFieldsFor(model, 0.2), max_tokens: maxTokens };
-    }, { lite: true });
+    }, { lite: true, signal });
     return stripThink(response.choices?.[0]?.message?.content || '');
   }
 
@@ -832,13 +834,15 @@ export class LlmAdapter implements LLMProvider {
     // The byte count already used for admission upper-bounds byte-pair tokens.
     // Tokenize the whole wire payload only when that bound cannot prove it fits.
     let inputTokens = 0;
+    let excessTokens = 0;
     const exceedsBudget = () => {
       const serialized = JSON.stringify(request.requestOptions);
       inputTokens = this.requestInputTokens(serialized);
       const limit = options.contextLimit;
       if (!limit || LlmAdapter.messagesHaveImages(wire)) return false;
       const room = limit.window - outputTokens - limit.margin;
-      return inputTokens > room && countTokens(serialized) > room;
+      excessTokens = inputTokens > room ? countTokens(serialized) - room : 0;
+      return excessTokens > 0;
     };
     let budgetChecked = false;
     if (previous && previous.client === client && previous.model === request.model) {
@@ -856,7 +860,7 @@ export class LlmAdapter implements LLMProvider {
     }
     if (!budgetChecked && exceedsBudget()) {
       try { options.requestObserver?.({ id: randomUUID(), phase: 'denied' }); } catch { /* observational */ }
-      yield { type: 'error', kind: 'context', recoverable: true, message: 'The serialized provider request exceeded the model context budget before dispatch.' };
+      yield { type: 'error', kind: 'context', recoverable: true, excessTokens, message: 'The serialized provider request exceeded the model context budget before dispatch.' };
       return;
     }
     const admission = this.admitRequest(kr, request.model, 'conversation', inputTokens, outputTokens, options.requestObserver);
@@ -865,6 +869,7 @@ export class LlmAdapter implements LLMProvider {
     let reportedTokens: ReturnType<typeof readTokenUsage>;
     let completed = false;
     let closeUnfinishedStream: (() => void) | undefined;
+    let headerLimitMs = this.requestTimeout;
 
     try {
       const { model, caps } = request;
@@ -884,7 +889,15 @@ export class LlmAdapter implements LLMProvider {
       const tightBudget = !process.env.BGW_FIRST_CHUNK_TIMEOUT_MS && !capsSayReasoner && this.apiKeyManager.size() > 1;
       const firstBudgetMs = tightBudget ? Math.min(this.firstChunkTimeoutMs, 60_000) : this.firstChunkTimeoutMs;
 
-      const opened = await transportObservation.run(admission.transport, () => this.openStream(kr, client, request, options, firstBudgetMs));
+      // Queued reasoning requests can wait before HTTP headers. Splitting the
+      // ordinary timeout in half repeatedly cancelled viable cold starts.
+      const pool = options.headerWaitMs !== undefined && this.apiKeyManager.size() > 1;
+      if (pool && capsSayReasoner && this.requestTimeout === DEFAULT_REQUEST_TIMEOUT_MS &&
+          !process.env.BGW_FIRST_CHUNK_TIMEOUT_MS && !process.env.BGW_TIMEOUT) {
+        headerLimitMs = Math.max(this.requestTimeout, firstBudgetMs);
+      }
+      const opened = await transportObservation.run(admission.transport,
+        () => this.openStream(kr, client, request, options, firstBudgetMs, headerLimitMs));
       kr = opened.key;
       const { stream, startedAt: requestStartMs } = opened;
 
@@ -1013,6 +1026,9 @@ export class LlmAdapter implements LLMProvider {
       // this same turn using the pool's existing fallback when the server
       // omits Retry-After. Other work still has access to available keys.
       const cooldown = this.apiKeyManager.reportKeyResult(kr.idx!, status, retryAfterSecs ?? null);
+      if (options.toolTurn && status !== 429 && recoverable && isProviderFault(status)) {
+        this.apiKeyManager.noteRouteFailure(options.toolTurn, kr);
+      }
       const poolRetries = status === 429 && options.toolTurn
         ? this.apiKeyManager.noteThrottle(options.toolTurn, kr) : undefined;
       // Feed the provider breaker: count only provider-side faults (5xx/429/timeouts), so a client
@@ -1028,7 +1044,8 @@ export class LlmAdapter implements LLMProvider {
         ...(poolRetries ? { poolRetries } : {}),
         ...(poolRetries === 0 && options.toolTurn && this.apiKeyManager.poolExhausted(options.toolTurn)
           ? { poolExhausted: true } : {}),
-        ...(e instanceof ProviderStallError ? { stallPhase: e.phase } : {}) };
+        ...(e instanceof ProviderStallError ? { stallPhase: e.phase,
+          ...(e.phase === 'response headers' ? { waitedMs:e.waitedMs, headerLimitMs } : {}) } : {}) };
     } finally {
       // Consumers may return from this generator while it is paused at a yielded
       // event. That bypasses both the loop and catch; release the HTTP stream here.
@@ -1045,7 +1062,15 @@ export class LlmAdapter implements LLMProvider {
   private buildChatRequest(kr: KeyResult, messages: Message[], options: ChatOptions, onModel: (model: string) => void): {
     model: string; caps: ModelCapabilities; requestOptions: any; requestInit: any; wireNames: ToolNameMap;
   } {
-    const wire = messages.map(({ origin, humanText, commandResult, ...payload }) => payload);
+    const wire = messages.map(message => {
+      const payload = { ...message };
+      delete payload.origin;
+      delete payload.humanText;
+      delete payload.commandResult;
+      delete payload.workerReport;
+      delete payload.observationFailed;
+      return payload;
+    });
     let finalMessages: any[] = options.system
       ? [{ role: 'system', content: options.system }, ...wire]
       : wire;
@@ -1163,7 +1188,7 @@ export class LlmAdapter implements LLMProvider {
    */
   private async openStream(
     kr: KeyResult, client: OpenAI, request: { model: string; requestOptions: any; requestInit: any },
-    options: ChatOptions, firstBudgetMs: number,
+    options: ChatOptions, firstBudgetMs: number, headerLimitMs: number,
   ): Promise<{ stream: any; key: KeyResult; startedAt: number }> {
     // Perf: mark the exact instant the provider request leaves the engine. Everything before this
     // point is Bimax overhead (routing, context assembly); everything between here and the first
@@ -1172,7 +1197,11 @@ export class LlmAdapter implements LLMProvider {
     // No-op when no turn timeline is active (classifier/critic/sub-agent calls, tests) and
     // idempotent within a turn (only the first streaming call of a turn counts).
     const startedAt = Date.now();
-    const headerBudgetMs = Math.min(this.requestTimeout, firstBudgetMs);
+    // Share a single pre-header allowance across attempts. An alternate
+    // route only gets the remainder. The reader separately enforces time
+    // to first payload measured from the start of the responding request.
+    const remaining = Math.max(1, headerLimitMs - (options.headerWaitMs ?? 0));
+    const headerBudgetMs = Math.min(remaining, firstBudgetMs, this.requestTimeout);
     const { model, requestOptions, requestInit } = request;
     try {
       // Hedged: a request NIM is still holding after `hedgeAfterMs` gets one backup copy on another

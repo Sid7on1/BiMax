@@ -8,6 +8,10 @@ const engineLog = { text: '' };
 jest.mock('electron', () => ({ dialog: { showSaveDialog: jest.fn() } }));
 jest.mock('../main/engine', () => ({ recentEngineLog: () => engineLog.text }));
 
+import { dialog } from 'electron';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { registerDiagnosticsIpc } from '../main/diagnostics.ipc';
 import { InvalidPayloadError } from '../main/security';
 import type { IpcGate } from '../main/ipc.gate';
@@ -59,4 +63,33 @@ test('an evidence delete must name its scope; each scope deletes only its own re
 
 test('with no main window the export fails closed instead of opening a dialog', async () => {
   await expect(call('trust:export-diagnostics')).resolves.toBe('failed');
+});
+
+test('export creates a private file without following a pre-existing temporary link', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'diagnostics-'));
+  try {
+    const file = join(root, 'report.json');
+    const target = join(root, 'other');
+    writeFileSync(target, 'untouched');
+    const old = file + '.tmp-' + process.pid;
+    if (process.platform !== 'win32') symlinkSync(target, old);
+    const local: Handler[] = [];
+    registerDiagnosticsIpc({ handle(name: string, _fallback: unknown, fn: Handler) {
+      if (name === 'trust:export-diagnostics') local.push(fn);
+    } } as unknown as IpcGate, {
+      mainWindow: () => ({} as never), supervisor: () => null, lastStatus: () => null, evidence: {} as never,
+    });
+    const save = dialog.showSaveDialog as jest.Mock;
+    save.mockResolvedValueOnce({ canceled: false, filePath: file });
+    await expect(local[0]({})).resolves.toBe('saved');
+    expect(readFileSync(target, 'utf8')).toBe('untouched');
+    expect(JSON.parse(readFileSync(file, 'utf8')).privacy.localFirst).toBe(true);
+    if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600);
+    const files = readdirSync(root);
+    save.mockResolvedValueOnce({ canceled: false, filePath: root + '/.' });
+    await expect(local[0]({})).resolves.toBe('failed');
+    expect(readdirSync(root)).toEqual(files);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -103,7 +103,7 @@ export class BudgetVeto {
   // requests retain their unique request IDs throughout settlement.
   private take(estimate: number): ProviderSpendReservation | undefined {
     const index = this.pending.findIndex(item => item.estimate === estimate);
-    if (index >= 0) return this.pending.splice(index, 1)[0].reservation;
+    return index < 0 ? undefined : this.pending.splice(index, 1)[0].reservation;
   }
 
   async recordSpend(actual: number, estimate = 0, model: string | null = null): Promise<void> {

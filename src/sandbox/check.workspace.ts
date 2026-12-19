@@ -227,7 +227,7 @@ export async function prepareCheckWorkspace(cwd: string, signal?: AbortSignal) {
         await linkedApp(root).catch(() => null) === app;
     };
     if (!await unchanged(signal)) throw new Error('Check inputs changed before launch. No check ran.');
-    return { dir, work, revision, snapshot: snapshot.current, unchanged, env, ipc: loopback?.dir, dispose };
+    return { dir, work, revision, snapshot: snapshot.current, unchanged, env, ipc: loopback, dispose };
   } catch (error) {
     await dispose();
     throw error;

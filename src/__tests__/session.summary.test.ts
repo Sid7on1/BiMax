@@ -62,7 +62,11 @@ describe('summarizeSession', () => {
   });
   test('a failing, hanging or garbage model gives null, so the headline stands', async () => {
     expect(await summarizeSession({ quickText: async () => { throw new Error('404'); } }, 'a', 'b')).toBeNull();
-    expect(await summarizeSession({ quickText: () => new Promise<string>(() => undefined) }, 'a', 'b', 20)).toBeNull();
+    let cancelled = false;
+    expect(await summarizeSession({ quickText: (_system, _user, _limit, signal) => new Promise<string>(() => {
+      signal!.addEventListener('abort', () => { cancelled = true; }, { once: true });
+    }) }, 'a', 'b', 20)).toBeNull();
+    expect(cancelled).toBe(true);
     expect(await summarizeSession({ quickText: async () => '' }, 'a', 'b')).toBeNull();
   });
 });
@@ -80,6 +84,27 @@ describe('a session is named after its first reply', () => {
   afterEach(() => {
     process.chdir(cwd);
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('a failed turn keeps the local title and the next real reply can name the chat', async () => {
+    const { engineEvents } = require('../engine/events');
+    const { startSessionRecorder } = require('../engine/session.recorder');
+    const { startSessionSummaries } = require('../engine/session.summary');
+    startSessionRecorder();
+    const quickText = jest.fn(async () => 'Example project summary');
+    const stop = startSessionSummaries({quickText});
+    try {
+      const send = (role: string, content: string) => engineEvents.emit('message', {role,content,timestamp:new Date()});
+      send('user', 'First attempt');
+      engineEvents.emit('turn_failure', {kind:'provider'});
+      send('assistant', 'Connection interrupted');
+      expect(quickText).not.toHaveBeenCalled();
+      send('user','Second attempt');
+      send('assistant','The complete answer.');
+      expect(quickText).toHaveBeenCalledTimes(1);
+      expect(quickText).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('Second attempt'), 48, expect.anything());
+      await new Promise(resolve => setTimeout(resolve, 0));
+    } finally { stop(); engineEvents.emit('shutdown'); }
   });
 
   test('Recents shows the model title, and until then the cleaned request — never the raw prompt', async () => {

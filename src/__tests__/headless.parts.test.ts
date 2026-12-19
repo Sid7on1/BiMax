@@ -48,7 +48,7 @@ test('recovery never moves a fresh session onto an old crashed one; it says how 
   const session = { isBusy: false, dispatch: async (t: string) => { dispatched.push(t); } } as any;
   const outcomeManager = { activeSessionId: () => '' } as any;
   const log = statuses();
-  const stop = startAssignmentRecovery({ session, outcomeManager, config: {} });
+  const stop = startAssignmentRecovery({ session, outcomeManager, config: { subAgentsEnabled: true } });
   engineEvents.emit('agent_recovery_available');
   await new Promise((r) => setImmediate(r));
   expect(dispatched).toEqual([]);
@@ -74,7 +74,7 @@ test('disabling sub-agents leaves interrupted assignments alone even in their or
 test('recovery in the crashed session itself resumes it, then its assignments', async () => {
   const dispatched: string[] = [];
   const session = { isBusy: false, dispatch: async (t: string) => { dispatched.push(t); } } as any;
-  const stop = startAssignmentRecovery({ session, outcomeManager: { activeSessionId: () => 'old-session' } as any, config: {} });
+  const stop = startAssignmentRecovery({ session, outcomeManager: { activeSessionId: () => 'old-session' } as any, config: { subAgentsEnabled: true } });
   engineEvents.emit('agent_recovery_available');
   await new Promise((r) => setTimeout(r, 10));
   expect(dispatched).toEqual(['/resume old-session', '/subagents resume']);

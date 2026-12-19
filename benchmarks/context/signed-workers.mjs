@@ -10,7 +10,7 @@ import { once } from 'node:events';
 import { readdirSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { MessageChannel, Worker } from 'node:worker_threads';
 
 const app = resolve(process.argv[2]);
@@ -23,10 +23,14 @@ const model = 'minimaxai/minimax-m3.1-flash';
 const server = createServer();
 const root = join(home, 'project');
 const interrupt = process.argv.includes('--interrupt');
+const ambient = process.argv.includes('--ambient');
+const retry = process.argv.includes('--retry');
+const ledger = join(home, 'capacity.json');
+const records = join(cfg, 'workers', createHash('sha256').update(root).digest('hex'));
 const before = 'export const count = 1;';
 const after = 'export const count = 2;';
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
-async function run(restart = false) {
+async function run(restart = false, busy = false) {
   const text = 'Delegate the sample.js update to one isolated worker. Leave the parent checkout untouched.';
   let child = 0;
   let complete;
@@ -37,6 +41,8 @@ async function run(restart = false) {
   const url = 'http://127.0.0.1:' + server.address().port + '/v1';
   const env = {
     HOME: home,
+    BIMAX_AGENT_CAPACITY_PATH: ledger,
+    ...(ambient ? { GIT_DIR: join(home, 'foreign.git'), GIT_INDEX_FILE: join(home, 'wrong-index') } : {}),
     PATH: process.env.PATH,
     TMPDIR: home,
     USER: process.env.USER,
@@ -87,7 +93,7 @@ async function run(restart = false) {
             res.end(JSON.stringify({ data: [{ id: model }] }));
             return;
           }
-          assert.ok(!restart, 'Unexpected provider call after interruption');
+          assert.ok(!restart && !busy, 'Unexpected provider call after interruption');
           let raw = '';
           for await (const chunk of req) raw += chunk;
           const body = JSON.parse(raw);
@@ -103,23 +109,27 @@ async function run(restart = false) {
             (m) => m.role === 'user' && JSON.stringify(m.content).includes('WORKER_TRIAL'),
           );
 
+          if (retry) assert.ok(delegated, 'Only the recovered worker may call the provider');
           const step = delegated ? child++ : calls++;
-          const pair = delegated
-            ? [
-                ['ReadFileTool', { path: 'sample.js' }],
-                ['EditFileTool', { path: 'sample.js', oldString: before, newString: after }],
-              ][step]
-            : step === 0
-              ? [
-                  'SpawnSubagentTool',
-                  {
-                    agentType: 'BiMax',
-                    isolation: 'worktree',
-                    scope: 'sample.js',
-                    prompt: 'WORKER_TRIAL Read sample.js then change count from 1 to 2.',
-                  },
-                ]
-              : undefined;
+          const pair =
+            retry && step > 0
+              ? undefined
+              : delegated
+                ? [
+                    ['ReadFileTool', { path: 'sample.js' }],
+                    ['EditFileTool', { path: 'sample.js', oldString: before, newString: after }],
+                  ][step]
+                : step === 0
+                  ? [
+                      'SpawnSubagentTool',
+                      {
+                        agentType: 'BiMax',
+                        isolation: 'worktree',
+                        scope: 'sample.js',
+                        prompt: 'WORKER_TRIAL Read sample.js then change count from 1 to 2.',
+                      },
+                    ]
+                  : undefined;
           if (!pair && delegated && interrupt) return;
           if (!pair && !delegated) await ready;
           const search = !!pair;
@@ -165,6 +175,24 @@ async function run(restart = false) {
         try {
           port.postMessage({ t: '__ack', bytes: typeof frame === 'string' ? Buffer.byteLength(frame) : 0 });
           const m = typeof frame === 'string' ? JSON.parse(frame) : frame;
+          if (
+            retry &&
+            !sent &&
+            m.t === 'event' &&
+            m.name === 'status' &&
+            /interrupted assignment.+found/.test(String(m.args[0]))
+          ) {
+            sent = true;
+            port.postMessage({ t: 'input', inputId: randomUUID(), text: '/subagents resume' });
+          }
+          if (
+            busy &&
+            sent &&
+            m.t === 'event' &&
+            m.name === 'message' &&
+            /Respawning|preserved|slot/.test(JSON.stringify(m.args))
+          )
+            done();
           if (restart) {
             if (m.t === 'request') throw Error('Unexpected replay approval');
             if (m.t !== 'event') return;
@@ -175,7 +203,7 @@ async function run(restart = false) {
             if (sent && m.name === 'message' && JSON.stringify(m.args).includes('No worker restarted.')) done();
             return;
           }
-          if (m.t === 'ready') {
+          if (!retry && m.t === 'ready') {
             sent = true;
             port.postMessage({ t: 'input', inputId: randomUUID(), text });
           }
@@ -201,6 +229,7 @@ async function run(restart = false) {
           if (m.name === 'subagent_update' && a.some((c) => c.status === 'done')) {
             assert.ok(!interrupt);
             complete();
+            if (retry) done();
           }
           if (!interrupt && m.name === 'spinner_state' && a === 'idle' && calls > 1 && child === 3) done();
         } catch (error) {
@@ -208,9 +237,14 @@ async function run(restart = false) {
         }
       });
     });
-    if (restart) return;
-    assert.deepEqual(tools, ['SpawnSubagentTool', 'ReadFileTool', 'EditFileTool']);
-    assert.equal(approvals, 1);
+    if (restart || busy) {
+      assert.equal(approvals, 0);
+      assert.equal(tools.length, 0);
+      return;
+    }
+    if (retry) assert.equal(child, 2);
+    assert.deepEqual(tools, retry ? ['ReadFileTool'] : ['SpawnSubagentTool', 'ReadFileTool', 'EditFileTool']);
+    assert.equal(approvals, retry ? 0 : 1);
   } finally {
     complete();
     clearTimeout(timer);
@@ -230,20 +264,65 @@ try {
   const head = git('rev-parse', 'HEAD');
   writeFileSync(
     join(cfg, 'config.json'),
-    JSON.stringify({ provider: 'nvidia', model, onboardingComplete: true, autoIndex: false }),
+    JSON.stringify({ provider: 'nvidia', model, onboardingComplete: true, autoIndex: false, subAgentsEnabled: true }),
   );
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
+  if (retry) {
+    // Seed a dead read-only assignment and a live lease occupying its only slot.
+    const taskId = 'subagent-' + randomUUID();
+    const prompt = 'WORKER_TRIAL Read sample.js and report the count.';
+    const agent = {
+      claim: {
+        taskId,
+        agentType: 'BiMax',
+        scope: 'sample.js',
+        prompt,
+        status: 'running',
+        phase: 'booting',
+        startedAt: Date.now(),
+        toolCalls: 0,
+      },
+      config: { agentType: 'BiMax', cwd: root, prompt, scope: 'sample.js', parentMode: 'default', workerLimit: 1 },
+    };
+    mkdirSync(records, { recursive: true, mode: 0o700 });
+    const file = join(records, createHash('sha256').update(taskId).digest('hex') + '.json');
+    writeFileSync(file, JSON.stringify({ pid: 999999999, agent }), { mode: 0o600 });
+    writeFileSync(
+      ledger,
+      JSON.stringify({
+        version: 1,
+        leases: [
+          {
+            id: 'busy',
+            holderPid: process.pid,
+            expiresAt: Date.now() + 60000,
+          },
+        ],
+      }),
+    );
+    await run(false, true);
+    assert.deepEqual(
+      readdirSync(records).filter((f) => f.includes('.json')),
+      [basename(file)],
+    );
+    rmSync(ledger);
+  }
   await run();
   if (interrupt) await run(true);
   const dir = join(root, '.bimax', 'worktrees');
-  const trees = readdirSync(dir);
-  assert.equal(trees.length, 1);
-  assert.equal(readFileSync(join(dir, trees[0], 'sample.js'), 'utf8'), after + '\n');
+  if (!retry) {
+    const trees = readdirSync(dir);
+    assert.equal(trees.length, 1);
+    assert.equal(readFileSync(join(dir, trees[0], 'sample.js'), 'utf8'), after + '\n');
+  }
   assert.equal(readFileSync(join(root, 'sample.js'), 'utf8'), before + '\n');
   assert.equal(git('rev-parse', 'HEAD'), head);
+  assert.equal(git('symbolic-ref', '--short', 'HEAD'), 'main');
+  assert.equal(git('diff', '--name-only'), '');
+  assert.ok(!readdirSync(home).includes('wrong-index'));
   assert.equal(git('diff', '--cached'), '');
-  const records = join(cfg, 'workers', createHash('sha256').update(root).digest('hex'));
+
   const entries = readdirSync(records).filter((name) => name.endsWith('.json'));
   assert.equal(entries.length, interrupt ? 1 : 0);
   if (interrupt) {
@@ -264,9 +343,12 @@ try {
     JSON.stringify({
       engine,
       interrupt,
+      ambient,
+      retry,
       restartRefused: interrupt,
       transport: 'loopback',
-      workerEdit: true,
+      workerEdit: !retry,
+      resumedReadOnce: retry,
       parentUntouched: true,
     }),
   );

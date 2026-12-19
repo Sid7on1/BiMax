@@ -28,6 +28,13 @@ describe('SubAgentManager — worker watchdog timeout', () => {
 
   const cfg = { agentType: 'test', prompt: 'x', cwd: os.tmpdir(), parentMode: 'safe' };
 
+  it('never rounds a disabled worker limit up to one at launch', async () => {
+    const mgr = new SubAgentManager({ workerScriptPath: quickScript, timeoutMs: 5000 });
+    await expect(mgr.spawnWorker('t-disabled', { ...cfg, workerLimit: 0 })).rejects.toThrow(/disabled/i);
+    expect(mgr.activeCount()).toBe(0);
+    expect(globalSubAgentBlackboard.all().some(c => c.taskId === 't-disabled')).toBe(false);
+  });
+
   // Regression: sub-agents crashed at module load ("Cannot find package 'minimatch'") because the
   // worker ran the TypeScript source with a tsx loader that doesn't propagate into worker threads.
   // The default entry must resolve to a COMPILED .js worker with no TS-loader execArgv.
@@ -56,6 +63,24 @@ describe('SubAgentManager — worker watchdog timeout', () => {
     expect(mgr.activeCount()).toBe(0);
     expect(globalSubAgentBlackboard.active().some(c => c.taskId === 't-stop')).toBe(false);
     await expect(mgr.spawnWorker('t-never', cfg, stop.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('delivers an early report request only to the matching live team', async () => {
+    const script = path.join(dir, 'join.js');
+    fs.writeFileSync(script, `
+      const {parentPort} = require('worker_threads');
+      parentPort.on('message', m => {
+        if (m.type === 'report_request') { parentPort.postMessage({type:'success',result:'joined'}); parentPort.close(); }
+      });
+    `);
+    const mgr = new SubAgentManager({workerScriptPath:script,timeoutMs:4000});
+    const team = {id:'reader',request:'Review'};
+    const job = mgr.spawnWorker('join-reader', {...cfg,team,cwd:dir});
+    for (let i=0;i<100 && !mgr.activeCount();i++) await new Promise(r=>setTimeout(r,10));
+    mgr.requestReport('join-reader','other');
+    expect(await Promise.race([job, new Promise(r=>setTimeout(()=>r('waiting'),120))])).toBe('waiting');
+    mgr.requestReport('join-reader',team.id);
+    expect((await job).report).toBe('joined');
   });
 
   it('terminates and rejects a worker that exceeds the timeout', async () => {
@@ -249,4 +274,24 @@ test('a provider interruption cannot turn a partial worker draft into a successf
   await expect(workerReport(async () => '  ')).rejects.toThrow(/without returning/);
   await expect(workerReport(async () => 'The rate limit test passed.')).resolves.toBe('The rate limit test passed.');
   expect(engineEvents.listenerCount('turn_failure')).toBe(before);
+});
+
+test('isolated assignment resolves only the parent checkout and its descendants', async () => {
+  const { localAssignment } = await import('../core/subagent.context');
+  const parent = '/projects/one + two';
+  const checkout = parent + '/.trees/topic';
+  const request = 'from "' + parent + '" read ' + parent + '/src/lib';
+  const keep = [parent + '-archive', '/another' + parent, checkout, parent + '/../other', parent + '/dir/../../tmp'];
+  expect(localAssignment(request,parent,checkout)).toBe('from "' + checkout + '" read ' + checkout + '/src/lib');
+  for (const item of keep) expect(localAssignment(item,parent,checkout)).toBe(item);
+});
+
+test('worker control frames and bare calls cannot turn into reports', async () => {
+  const { workerReport } = await import('../engine/worker.report');
+  const call = '{"name":"Inspect","arguments":{"scope":"file"}}';
+  for (const body of [call,'<tool_call>'+call+'</tool_call>',']<]tool[>[]<]tool[>[<tool_call>'+call]) {
+    await expect(workerReport(async () => body)).rejects.toThrow(/without returning/);
+  }
+  const prose = 'Here is an example call: <tool_call>'+call+'</tool_call>.';
+  await expect(workerReport(async () => prose)).resolves.toBe(prose);
 });

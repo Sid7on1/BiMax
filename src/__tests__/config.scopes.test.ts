@@ -55,6 +55,25 @@ async function disk(): Promise<any> {
 }
 
 describe('config scopes — precedence and provenance', () => {
+  it('does not treat a malformed preference as permission to delegate', async () => {
+    await fs.writeFile(cfgPath, JSON.stringify({ subAgentsEnabled: 'false', maxSubAgents: 4 }));
+    expect((await freshConfigModule().loadConfig()).subAgentsEnabled).toBe(false);
+  });
+
+  it('keeps workers off until the user opts in and preserves the choice across reloads', async () => {
+    const cfg = freshConfigModule();
+    expect((await cfg.loadConfig()).subAgentsEnabled).toBe(false);
+    expect(cfg.configSource('subAgentsEnabled')).toBe('default');
+    await cfg.saveConfig({ maxSubAgents: 1 });
+    expect((await freshConfigModule().loadConfig()).subAgentsEnabled).toBe(false);
+    await cfg.saveConfig({ subAgentsEnabled: true });
+    const enabled = freshConfigModule();
+    expect(await enabled.loadConfig()).toMatchObject({ subAgentsEnabled: true, maxSubAgents: 1 });
+    expect(enabled.configSource('subAgentsEnabled')).toBe('global');
+    await enabled.saveConfig({ subAgentsEnabled: false });
+    expect((await freshConfigModule().loadConfig()).subAgentsEnabled).toBe(false);
+  });
+
   it('env override (BGW_MODEL) beats the persisted global value', async () => {
     await fs.writeFile(cfgPath, JSON.stringify({ model: 'user/persisted-model' }));
     process.env.BGW_MODEL = 'mock';

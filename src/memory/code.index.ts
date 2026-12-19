@@ -35,6 +35,7 @@ import * as path from 'path';
 import { createHash } from 'crypto';
 import { fileEvidence, versionOfBytes, type EvidenceSpan } from '../context/evidence';
 import { readEvidenceFile } from '../core/workflow.evidence';
+import { loadCompiler } from '../utils/compiler';
 import type { VectorDocument } from './vector.store';
 import { SqliteCodeVectorStore } from './sqlite.code.store';
 import type { EmbeddingBackend } from './embeddings';
@@ -215,6 +216,7 @@ export class CodeIndex {
   private readonly sliceBudgetMs: number;
   private readonly manifestPath: string;
   private manifest: Manifest | null = null;
+  private inventory?: { root: string; paths: Set<string> };
   private syncFlight: Promise<{ indexed: number; removed: number; pending: number }> | null = null;
   private pendingFiles: number | null = null;
   private readonly maxFiles: number;
@@ -343,6 +345,7 @@ export class CodeIndex {
 
       // Deleted/renamed files first: their chunks are pure noise in every future search.
       const known = new Set(files.map((f) => f.rel));
+      this.inventory = { root, paths: known };
       for (const rel of Object.keys(this.manifest!)) {
         if (!known.has(rel)) {
           await this.store.deleteWhere((d) => d.tags.includes(fileTag(rel)));
@@ -637,6 +640,205 @@ export class CodeIndex {
    * so a caller can say so instead of presenting fewer results as all there is (record 50 step 8).
    */
   lastDroppedStale = 0;
+
+  // Compare raw bytes for a bounded subset of the listing. Running Git
+  // filters to normalize these files could execute project-controlled code.
+  // Report differences only, never a clean bill of health for the workspace.
+  async reportDifferences(cwd: string, blobs: ReadonlyMap<string,string>, signal?: AbortSignal) {
+    const inventory = this.inventory;
+    const manifest = this.manifest;
+    if (!inventory || !manifest || signal?.aborted || path.resolve(cwd) !== this.root ||
+        await fs.realpath(cwd).catch(() => null) !== inventory.root) return undefined;
+    const different: string[] = [];
+    let remaining = 2 * 1024 * 1024, checked = 0, attempts = 0;
+    for (const [file, id] of blobs) {
+      if (signal?.aborted || inventory !== this.inventory || manifest !== this.manifest) return undefined;
+      if (file.startsWith('.') || !inventory.paths.has(file) || !manifest[file]?.h ||
+          this.excludePath?.(file) || manifest[file].s > remaining) continue;
+      if (++attempts > 192 || different.length === 12 || !remaining) break;
+      const bytes = await readSource(inventory.root, file).catch(() => undefined);
+      if (!bytes) continue;
+      remaining -= bytes.length;
+      if (remaining < 0) break;
+      const actual = createHash(id.length === 64 ? 'sha256' : 'sha1')
+        .update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+      checked++;
+      if (id !== actual) different.push(file);
+    }
+    return { checked, rawBytesDifferentFromIndex: different,
+      scope: 'Listed source subset. No line-ending normalization or clean filters applied.' };
+  }
+
+  // Answer-time sampling is local and read-only. An inventory provides
+  // candidates, never evidence of behavior. Only admit indexed bytes that
+  // still match this checkout. Do not refresh the index or run a reranker.
+  async reportSources(cwd: string, listed: ReadonlySet<string>, query: string,
+    locations: ReadonlyMap<string, number>, signal?: AbortSignal) {
+    const inventory = this.inventory;
+    const manifest = this.manifest;
+    if (!inventory || !manifest || signal?.aborted || path.resolve(cwd) !== this.root ||
+        await fs.realpath(cwd).catch(() => null) !== inventory.root) return undefined;
+    const terms = new Set(tokenize(query.slice(0, 2048)));
+    const candidates = [...listed].filter(rel => !rel.startsWith('.') && inventory.paths.has(rel) && manifest[rel]?.h &&
+      !this.excludePath?.(rel) && !/\.d\.[cm]?ts$/.test(rel));
+    const inbound = new Map<string, number>();
+    for (const file of candidates) {
+      for (const dep of manifest[file].i ?? []) inbound.set(dep, (inbound.get(dep) ?? 0) + 1);
+    }
+    // Prefer observed failure locations and files at boundaries between
+    // modules. Diversify across directories so one large package cannot
+    // monopolize the report. Scores affect selection, never the verdict.
+    const ranked = candidates.map(file => {
+      const named = tokenize(file).filter(t => terms.has(t)).length;
+      const links = (inbound.get(file) ?? 0) + (manifest[file].i?.length ?? 0);
+      return { file, score: (locations.has(file) ? 100 : 0) + 4 * named +
+        Math.log2(1 + links) + Math.log2(1 + manifest[file].s / 1024) / 2 };
+    }).sort((a, b) => b.score - a.score);
+    const samples: { path: string; startLine: number; endLine: number; diagnosticLine?: number; excerpt: string }[] = [];
+    const dirs = new Set<string>();
+    let bytesLeft = 512_000;
+    for (const {file} of ranked.slice(0, 24)) {
+      if (signal?.aborted || inventory !== this.inventory || samples.length >= 4) break;
+      const dir = path.posix.dirname(file);
+      if (dirs.has(dir) || manifest[file].s > bytesLeft) continue;
+      const hash = manifest[file].h;
+      bytesLeft -= manifest[file].s;
+      const bytes = await readSource(inventory.root, file).catch(() => undefined);
+      if (!bytes || hashSource(bytes) !== hash || bytes.includes(0)) continue;
+      const lines = bytes.toString('utf8').split(/\r?\n/);
+      const location = locations.get(file);
+      let anchor = -1;
+      if (location && location <= lines.length) anchor = location - 1;
+      else {
+        // Score a neighborhood, not the first declaration (often just
+        // types). Prefer a decision together with the action it controls.
+        let best = 0, nearby = 0;
+        const weights: number[] = [];
+        for (const [i, line] of lines.entries()) {
+          let weight = 0;
+          if (line.length <= 320 && !/^\s*(?:\/\/|\/\*|\*|#|import\b|export\s+[{*])/.test(line)) {
+            const name = declarationName(line);
+            if (name && !/\b(?:interface|type|enum)\b/.test(line))
+              weight += 1 + 4 * tokenize(name).filter(t => terms.has(t)).length;
+            if (/\b(?:throw|await|raise|return|if|except|catch|case|match)\b/.test(line)) weight += 2;
+          }
+          weights.push(weight);
+          nearby += weight - (weights[i - 8] ?? 0);
+          if (weight && nearby > best) { best = nearby; anchor = Math.max(0, i - 4); }
+        }
+        while (anchor >= 0 && anchor < lines.length && !lines[anchor].trim()) anchor++;
+      }
+      if (anchor < 0 || !lines[anchor]?.trim() || lines[anchor].length > 320) continue;
+      let lo = anchor, hi = anchor + 1, left = 900 - lines[anchor].length;
+      while (lo > 0 && lo > anchor - 3 && lines[lo - 1].length + 1 <= left / 2)
+        left -= lines[--lo].length + 1;
+      while (hi < lines.length && hi < anchor + 16 && lines[hi].length + 1 <= left)
+        left -= lines[hi++].length + 1;
+      samples.push({path:file, startLine:lo + 1, endLine:hi,
+        diagnosticLine: location === anchor + 1 ? location : undefined, excerpt:lines.slice(lo,hi).join('\n')});
+      dirs.add(dir);
+    }
+    if (signal?.aborted || inventory !== this.inventory || manifest !== this.manifest) return undefined;
+    return { indexedCandidates: candidates.length, samples };
+  }
+
+  // Resolve conflicting descriptions against the indexed revision. Only
+  // literal, exported scalars are admitted. No string data, evaluation,
+  // inferred constants or lookups outside the observed project inventory.
+  async exportedLiterals(cwd: string, mentioned: ReadonlySet<string>, identifiers: ReadonlySet<string>, signal?: AbortSignal) {
+    const inventory = this.inventory;
+    const manifest = this.manifest;
+    const facts: {path:string; line:number; name:string; value:number | boolean}[] = [];
+    if (!inventory || !manifest || !identifiers.size || path.resolve(cwd) !== this.root ||
+        await fs.realpath(cwd).catch(() => null) !== inventory.root) return facts;
+    let bytesLeft = 1_000_000, filesLeft = 96;
+    const candidates = [...mentioned].filter(rel => inventory.paths.has(rel) &&
+      /\.[cm]?[jt]sx?$/.test(rel) && manifest[rel]?.h);
+    // Prefer paths containing part of a named symbol within the bounded scan.
+    const terms = new Set([...identifiers].flatMap(name => name.toLowerCase().split('_')).filter(t => t.length > 2));
+    const rank = (rel:string) => rel.toLowerCase().split(/\W+/).filter(t => terms.has(t)).length;
+    const ranked = candidates.map(rel => ({rel, rank:rank(rel)})).sort((a,b) => b.rank - a.rank);
+    for (const {rel} of ranked) {
+      if (signal?.aborted || inventory !== this.inventory || !filesLeft || facts.length >= 16) break;
+      const entry = manifest[rel];
+      if (entry.s > bytesLeft || entry.s > MAX_FILE_BYTES || rel.length > 240) continue;
+      filesLeft--;
+      bytesLeft -= entry.s;
+      try {
+        const bytes = await readSource(inventory.root, rel);
+        if (hashSource(bytes) !== entry.h) continue;
+        const text = bytes.toString('utf8');
+        if (![...identifiers].some(name => text.includes(name))) continue;
+        const ts = loadCompiler();
+        const file = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest);
+        if ((file as typeof file & {parseDiagnostics?: unknown[]}).parseDiagnostics?.length) continue;
+        for (const node of file.statements) {
+          if (!ts.isVariableStatement(node) || !(node.declarationList.flags & ts.NodeFlags.Const) ||
+              !node.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
+          for (const decl of node.declarationList.declarations) {
+            if (!ts.isIdentifier(decl.name) || !identifiers.has(decl.name.text) || !decl.initializer || facts.length >= 16) continue;
+            let literal = decl.initializer;
+            while (ts.isAsExpression(literal) || ts.isParenthesizedExpression(literal)) literal = literal.expression;
+            const value = ts.isNumericLiteral(literal) ? Number(literal.text)
+              : literal.kind === ts.SyntaxKind.TrueKeyword ? true : literal.kind === ts.SyntaxKind.FalseKeyword ? false : undefined;
+            if (value === undefined || (typeof value === 'number' && !Number.isSafeInteger(value))) continue;
+            facts.push({path:rel, line:file.getLineAndCharacterOfPosition(decl.name.getStart(file)).line + 1,
+              name:decl.name.text, value});
+          }
+        }
+      } catch { /* Changes or missing evidence leave the declaration unresolved. */ }
+    }
+    return signal?.aborted || inventory !== this.inventory || manifest !== this.manifest ? [] : facts;
+  }
+
+  // Disambiguate same-name sources using actual syntax. A filename from
+  // the conversation is never a path to open. Only consider the current
+  // index's own inventory, rechecking its source version before admission.
+  async forwardingModules(cwd: string, mentioned: ReadonlySet<string>, signal?: AbortSignal) {
+    const inventory = this.inventory;
+    const edges: { path: string; exportsFrom: string[] }[] = [];
+    if (!inventory || !this.manifest || !mentioned.size || path.resolve(cwd) !== this.root ||
+        await fs.realpath(cwd).catch(() => null) !== inventory.root) return edges;
+    const matches = new Map<string, string[]>();
+    for (const rel of inventory.paths) {
+      if (!mentioned.has(rel) || !/\.[cm]?[jt]sx?$/.test(rel)) continue;
+      const name = path.basename(rel);
+      const group = matches.get(name) ?? [];
+      group.push(rel);
+      matches.set(name, group);
+    }
+    const candidates = [...matches.values()].filter(group => group.length > 1).flat()
+      .filter(rel => this.manifest![rel]?.s <= 4096 && this.manifest![rel].h);
+    // Short forwarding files are cheap. Bound both file reads and the
+    // serialized evidence, so a run of tiny adapters doesn't crowd out peers.
+    let remaining = 6_000;
+    for (const rel of candidates.slice(0,64)) {
+      if (signal?.aborted || inventory !== this.inventory || remaining <= 0) break;
+      try {
+        const bytes = await readSource(inventory.root, rel);
+        if (bytes.length > 4096 || hashSource(bytes) !== this.manifest[rel]?.h) continue;
+        const text = bytes.toString('utf8');
+        if (!text.includes('export')) continue;
+        const ts = loadCompiler();
+        const file = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest);
+        const targets = new Set<string>();
+        if ((file as typeof file & {parseDiagnostics?: unknown[]}).parseDiagnostics?.length) continue;
+        const pure = file.statements.every(node => {
+          if (!ts.isExportDeclaration(node) || !node.moduleSpecifier ||
+              !ts.isStringLiteral(node.moduleSpecifier) || node.moduleSpecifier.text.length > 180) return false;
+          targets.add(node.moduleSpecifier.text);
+          return true;
+        });
+        if (!pure || !targets.size || targets.size > 4) continue;
+        const edge = {path:rel, exportsFrom:[...targets]};
+        const cost = JSON.stringify(edge).length + 1;
+        if (cost > remaining) continue;
+        remaining -= cost;
+        edges.push(edge);
+      } catch { /* Unavailable, changed or unsupported source contributes no facts. */ }
+    }
+    return signal?.aborted || inventory !== this.inventory ? [] : edges;
+  }
 
   /** Drop manifest entries so the next sync re-indexes those files. Saved by that sync, not here. */
   private async forgetEntries(rels: Set<string>): Promise<void> {

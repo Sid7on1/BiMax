@@ -64,7 +64,8 @@ describe('sandbox floor (v2) — pure', () => {
     if (process.platform === 'darwin') {
       expect(argv).toEqual(['-p', expect.stringContaining('(deny network*)'), '/bin/sh', '-c', 'ls']);
     } else if (process.platform === 'linux') {
-      expect(argv?.slice(0, 3)).toEqual(['--ro-bind', '/', '/']);
+      expect(argv).toContain('--bind');
+      expect(argv?.join(' ')).not.toMatch(/--(?:ro-)?bind(?:-try)? \/ \/ /);
       expect(argv).toContain('--unshare-net');
       expect(argv?.slice(-3)).toEqual(['/bin/sh', '-c', 'ls']);
     } else {

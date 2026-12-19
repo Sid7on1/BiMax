@@ -81,3 +81,45 @@ describe('BashStaticAnalyzer — AST command analysis', () => {
     expect(a.analyze('echo hello > notes.txt').risk).not.toBe('high');
   });
 });
+
+describe('shell approval agrees with the complete command', () => {
+  const cold = new BashStaticAnalyzer();
+  const warm = new BashStaticAnalyzer();
+  beforeAll(async () => { await warm.warmUp(); });
+
+  it.each([
+    'ls && rm -rf build', 'ls; unknown-program', 'ls > result',
+    'find . -delete', 'find . -exec echo {} +', 'find . -fprint output',
+    'find . *', 'find . -de""lete', 'find . -execdir echo {} +',
+    "awk 'BEGIN {system(\"echo test\")}'", "sed -i '' s/x/y/ file",
+    'xargs rm -rf /', 'sudo ls', 'ls | xargs sh',
+  ])('does not grant read or low-risk fallback to %s', async command => {
+    const { YoloClassifier } = await import('../security/yolo.classifier');
+    for (const analyzer of [cold, warm]) {
+      expect(['none', 'low']).not.toContain(analyzer.analyze(command).risk);
+    }
+    expect(await new YoloClassifier().evaluateAction(command)).toBe(false);
+  });
+
+  it('never auto-approves a low-risk write after a read, including before warm-up', async () => {
+    const { YoloClassifier } = await import('../security/yolo.classifier');
+    const compound = 'ls && mkdir output';
+    expect(cold.analyze(compound).risk).not.toBe('none');
+    expect(warm.analyze(compound).category).toBe('write');
+    expect(await new YoloClassifier().evaluateAction(compound)).toBe(false);
+  });
+
+  it('awaits the same parser for concurrent initial calls and accepts safe reads', async () => {
+    const { YoloClassifier } = await import('../security/yolo.classifier');
+    const gate = new YoloClassifier();
+    expect(await Promise.all(['ls -la', 'git status', 'find . -type f', 'sed -n 1,2p sample']
+      .map(command => gate.evaluateAction(command)))).toEqual([true, true, true, true]);
+  });
+
+  it('refuses the fallback when parser initialization is unavailable', async () => {
+    const { YoloClassifier } = await import('../security/yolo.classifier');
+    const unavailable = jest.spyOn(BashStaticAnalyzer.prototype, 'warmUp').mockResolvedValue(undefined);
+    try { expect(await new YoloClassifier().evaluateAction('ls')).toBe(false); }
+    finally { unavailable.mockRestore(); }
+  });
+});

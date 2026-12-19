@@ -32,7 +32,7 @@ export interface SubAgentClaim {
 function tokens(scope: string): string[] {
   return (scope || '')
     .split(/[\s,;]+/)
-    .map(s => s.trim().replace(/^\.\//, '').replace(/\/+$/, '').toLowerCase())
+    .map(s => s.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '').replace(/\/\*\*$/, '').toLowerCase())
     .filter(Boolean);
 }
 
@@ -41,7 +41,7 @@ export function scopesOverlap(a: string, b: string): boolean {
   const ta = tokens(a), tb = tokens(b);
   for (const x of ta) {
     for (const y of tb) {
-      if (x === y || ['*','.','repo'].includes(x) || ['*','.','repo'].includes(y)) return true;
+      if (x === y || ['*','**','.','repo'].includes(x) || ['*','**','.','repo'].includes(y)) return true;
       if (x.startsWith(y + '/') || y.startsWith(x + '/')) return true;
     }
   }

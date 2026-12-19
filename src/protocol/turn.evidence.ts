@@ -59,6 +59,7 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
   const unavailable = (command: string) => blocked.has(command) || refusedRetries.has(command);
   const missingChecks = () => required.filter(command => !checks.has(command));
   let sawTool = recoveredFiles.length > 0;
+  let inspected = false;
   let failure: string | undefined;
   let providerAccess: ProviderAccessStatus | undefined;
   let limited = false;
@@ -92,6 +93,7 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
   };
   const onTool = (call: ToolCallEntry) => {
     sawTool = true;
+    if (!call.parentId && call.status === 'success' && call.toolName === 'ReadFileTool') inspected = true;
     if (call?.toolName !== 'BashTool' || call.parentId) return;
     if (call.verificationProblem === 'changed' && !call.commandRunning) {
       // A changed test entry is a negative receipt in its own right. Drop
@@ -210,6 +212,14 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
       }).join('\n');
     },
     get hasRecordedChanges() { return files.size > 0; },
+    // The failed receipt remains visible. Only an unrequested diagnostic
+    // alongside actual inspection can be separate from answer delivery.
+    get diagnosticOnly() {
+      return inspected && !files.size && !required.length && !restored.length && !lastCompletionAt &&
+        !steered && !failure && !limited && !refusedRetries.size && !unresolved.size &&
+        [...checks.values()].some(check => !check.ok) &&
+        [...checks.values()].every(check => !check.problem);
+    },
     get failed() { return failure !== undefined || limited; },
     get loopStopped() { return failure === 'loop_limit'; },
     get providerInterrupted() { return failure === 'provider' || failure === 'empty_response'; },

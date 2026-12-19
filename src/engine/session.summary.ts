@@ -63,17 +63,21 @@ const TITLE_SYSTEM =
   'the question, never a greeting. No quotes, no trailing punctuation, no emoji.';
 
 export interface TitleSource {
-  quickText: (system: string, user: string, maxTokens?: number) => Promise<string>;
+  quickText: (system: string, user: string, maxTokens?: number, signal?: AbortSignal) => Promise<string>;
 }
 
 /** One title for one request/reply pair; null when the model gave nothing usable or failed. */
 export async function summarizeSession(llm: TitleSource, request: string, reply: string, timeoutMs = 20_000): Promise<string | null> {
   const user = `Request: ${request.slice(0, 800)}\n\nReply: ${reply.slice(0, 600)}`;
+  const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const raw = await Promise.race([
-      llm.quickText(TITLE_SYSTEM, user, 48),
-      new Promise<string>((_, reject) => { timer = setTimeout(() => reject(new Error('title timed out')), timeoutMs); }),
+      llm.quickText(TITLE_SYSTEM, user, 48, controller.signal),
+      new Promise<string>((_, reject) => { timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error('title timed out'));
+      }, timeoutMs); }),
     ]);
     return acceptTitle(raw);
   } catch {
@@ -107,9 +111,14 @@ export function startSessionSummaries(llm: TitleSource | null | undefined): () =
   };
   // A new or resumed session starts its own request; a half-seen one from before must not name it.
   const onSession = (): void => { request = ''; };
+  // An app-generated failure is not a conversation reply. Keep the local
+  // headline and leave the title opportunity for a later successful turn.
+  const onFailure = () => { request = ''; };
+  engineEvents.on('turn_failure', onFailure);
   engineEvents.on('message', onMessage);
   engineEvents.on('session_changed', onSession);
   return () => {
+    engineEvents.off('turn_failure', onFailure);
     engineEvents.off('message', onMessage);
     engineEvents.off('session_changed', onSession);
   };

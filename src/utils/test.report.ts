@@ -22,11 +22,41 @@ export function nodeTotals(stdout: string) {
   return found ? { passes, failures } : undefined;
 }
 
+// Jest reports skipped suites as e.g. "1 skipped, 0 of 1 total". A
+// suite can fail before collecting a single test (setup or syntax error).
+function jestCounts(line: string) {
+  const parts = line.split(', ');
+  const total = /^(?:(\d+) of )?(\d+) total$/.exec(parts.pop() ?? '');
+  if (!total || !Number.isSafeInteger(Number(total[2]))) return undefined;
+  const counts = new Map<string, number>();
+  let sum = 0;
+  for (const part of parts) {
+    const match = /^(\d+) (passed|failed|skipped|todo)$/.exec(part);
+    if (!match || counts.has(match[2])) return undefined;
+    counts.set(match[2], Number(match[1]));
+    sum += Number(match[1]);
+  }
+  if (sum !== Number(total[2])) return undefined;
+  const passes = counts.get('passed') ?? 0;
+  const failures = counts.get('failed') ?? 0;
+  if (total[1] !== undefined && passes + failures !== Number(total[1])) return undefined;
+  return { passes, failures };
+}
+
 // Parse complete terminal records only. Combine suites so a trailing green
 // suite cannot hide an earlier failure. Skips never contribute a pass.
 export function testTotals(output: string) {
   const node = nodeTotals(output);
   let found = !!node, passes = node?.passes ?? 0, failures = node?.failures ?? 0;
+  const jest = /^Test Suites:[ \t]+([^\r\n]+)\r?\nTests:[ \t]+([^\r\n]+)\r?\nSnapshots:[ \t]+[^\r\n]+\r?\nTime:[ \t]+[\d.]+[ \t]*s\b/gm;
+  for (const match of output.matchAll(jest)) {
+    const suites = jestCounts(match[1]);
+    const tests = jestCounts(match[2]);
+    if (!suites || !tests) continue;
+    found = true;
+    passes += tests.passes;
+    failures += tests.failures || suites.failures;
+  }
   for (const match of output.matchAll(/^-{10,}\r?\nRan (\d+) tests? in [\d.]+s\r?\n\r?\n(OK|FAILED|NO TESTS RAN)(?: \(([^)\r\n]+)\))?\r?$/gm)) {
     const total = Number(match[1]);
     const stats = (match[3] ?? '').split(', ');

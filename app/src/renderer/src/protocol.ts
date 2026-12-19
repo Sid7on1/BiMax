@@ -185,6 +185,7 @@ export interface ReviewChange {
 }
 
 export interface ReviewVerification {
+  problem?: 'failed' | 'empty' | 'missing' | 'changed';
   commandHash?: string;
   testPasses?: number; // Direct runner count, independent of the files it covered.
   reportedPasses?: number;

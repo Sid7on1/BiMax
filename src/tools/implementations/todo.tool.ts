@@ -64,6 +64,36 @@ export function retireCompletedTodos(): void {
   }
 }
 
+// During synthesis the checklist already exists. Keep the item identities
+// outside the model's control, including when a provider ignores the schema.
+export function reconcileTodos(raw: string, current: readonly TodoItem[], delivered = false,
+  support?: ReadonlySet<number>): string | undefined {
+  if (!current.length) return undefined;
+  try {
+    const data = JSON.parse(raw);
+    const statuses = data?.statuses;
+    if (delivered && (!Array.isArray(statuses) || Object.keys(data).length !== (support ? 2 : 1) ||
+        statuses.some(status => status !== 'pending' && status !== 'completed'))) return undefined;
+    if (support) {
+      if (!delivered || !Array.isArray(data.evidence) || data.evidence.length !== current.length ||
+          !data.evidence.every(Number.isSafeInteger)) return undefined;
+      // Only a delivered answer can support a delivery item (0). All other
+      // references must be eligible in the dispatch snapshot, never a draft,
+      // launch receipt, pending worker or an observation acquired later.
+      for (const [i, ref] of data.evidence.entries()) {
+        if (ref !== 0 && !support.has(ref)) statuses[i] = 'pending';
+      }
+    }
+    const list = Array.isArray(statuses)
+      ? statuses.map((status, i) => ({ content: current[i]?.content, status }))
+      : data?.todos;
+    if (!Array.isArray(list) || list.length !== current.length) return undefined;
+    const todos = parseTodoArgs({ todos: list });
+    if (todos.length !== current.length || todos.some((item, i) => item.content !== current[i].content)) return undefined;
+    return JSON.stringify({todos: todos.map(({content, status}) => ({content, status}))});
+  } catch { return undefined; }
+}
+
 export function renderTodoList(todos: TodoItem[]): string {
   if (todos.length === 0) return 'Todo list is empty.';
   const done = todos.filter(t => t.status === 'completed').length;
@@ -90,7 +120,7 @@ export function getTodoPromptBlock(): string {
 export const createTodoWriteTool = (governor: IGovernor) => buildTool({
   name: 'TodoWriteTool',
   sessionOnly: true,
-  description: `Maintains a structured task checklist for the current session. Use when requested or useful for coordinating longer work. Routine edits do not need a checklist.
+  description: `Maintains a structured task checklist for the current session. Use when requested or useful for coordinating longer work. Track actionable steps only. The final answer itself cannot be checked off before delivery.
 
 # Instructions
 - Pass the FULL list every time — this replaces the previous list, it does not append.

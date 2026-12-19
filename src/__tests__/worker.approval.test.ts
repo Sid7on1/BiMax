@@ -133,3 +133,22 @@ test('desktop worker transport asks the parent before a gated shell operation an
     rmSync(cwd, { recursive: true, force: true });
   }
 }, 16000);
+
+test('a shared worker cannot obtain an unrestricted command lease by asking for approval', async () => {
+  const saved = process.env;
+  const {createBashTool} = await import('../tools/implementations/bash.tool');
+  const approveTaskExecution = jest.fn(async () => {throw new Error('Denied by test');});
+  const governor = {approveTaskExecution} as unknown as import('../core/interfaces').IGovernor;
+  try {
+    process.env = {...saved,BIMAX_WRITE_OWNER:'sample',BIMAX_WORKER_ISOLATED:''};
+    const bash = createBashTool(governor);
+    expect(bash.description).toContain('Shared checkout');
+    await expect(bash.execute({command:'node -e "console.log(42)"'})).rejects.toThrow('isolated worktree');
+    expect(approveTaskExecution).not.toHaveBeenCalled();
+    await expect(bash.execute({command:'git status'})).rejects.toThrow('Denied by test');
+    expect(approveTaskExecution).toHaveBeenCalledTimes(1);
+    process.env.BIMAX_WORKER_ISOLATED='1';
+    await expect(createBashTool(governor).execute({command:'node -e "console.log(42)"'})).rejects.toThrow('Denied by test');
+    expect(approveTaskExecution).toHaveBeenCalledTimes(2);
+  } finally { process.env=saved; }
+});

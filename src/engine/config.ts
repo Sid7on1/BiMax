@@ -189,7 +189,7 @@ export const DEFAULTS: EngineConfig = {
   autoIndex: true,
   excludeFromIndex: [],
   maxToolIterations: 500, // Several hours of visual stepping at ordinary model latency; progress-aware loop guards catch stalls.
-  subAgentsEnabled: true,
+  subAgentsEnabled: false,
   maxSubAgents: 4, // hard global runtime ceiling; nested agents share the same lease coordinator
   taskCheckRetries: 2,
   taskMaxMinutes: 0,
@@ -314,6 +314,7 @@ export async function loadConfig(): Promise<EngineConfig> {
   ) as Partial<EngineConfig>;
   // Compose the scopes in precedence order, recording where each effective value came from.
   const merged: EngineConfig = { ...DEFAULTS, ...globalCfg, ...projectCfg };
+  merged.subAgentsEnabled = globalCfg.subAgentsEnabled === true;
   if (!isContextDepth(merged.contextDepth)) merged.contextDepth = 'medium';
   sources = {};
   for (const key of Object.keys(DEFAULTS) as (keyof EngineConfig)[]) {

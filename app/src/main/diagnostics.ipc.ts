@@ -1,5 +1,6 @@
 import { dialog, type BrowserWindow } from 'electron';
-import { renameSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { closeSync, openSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import type { IpcGate } from './ipc.gate';
 import type { EngineSupervisor } from './supervisor/supervisor';
 import type { SupervisorStatus } from './supervisor/types';
@@ -51,13 +52,22 @@ export function registerDiagnosticsIpc(ipc: IpcGate, host: DiagnosticsIpcHost): 
       status: host.lastStatus() ?? host.supervisor()?.status() ?? null,
       crashes: host.supervisor()?.crashHistory() ?? [],
     });
-    const tmp = `${selected.filePath}.tmp-${process.pid}`;
+    const tmp = `${selected.filePath}.tmp-${randomUUID()}`;
+    let created = false;
     try {
-      writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
+      const fd = openSync(tmp, 'wx', 0o600);
+      created = true;
+      try {
+        writeFileSync(fd, `${JSON.stringify(payload, null, 2)}\n`);
+      } finally {
+        closeSync(fd);
+      }
       renameSync(tmp, selected.filePath);
       return 'saved';
-    } catch (error) {
-      console.error('[diagnostics] export failed:', error);
+    } catch {
+      if (created) {
+        try { unlinkSync(tmp); } catch { /* Do not log the user's chosen path. */ }
+      }
       return 'failed';
     }
   });

@@ -377,7 +377,7 @@ describe('AgentLoop — honors an AbortSignal', () => {
       async *chat(): AsyncGenerator<ChatEvent> {
         calls++;
         setImmediate(() => ctrl.abort(new Error('user stopped')));
-        await new Promise<void>(() => {});
+        yield await new Promise<ChatEvent>(() => {});
       },
     }, new ToolRegistry());
     const run = loop.execute([{ role: 'user', content: 'go' }], 'sys', { signal: ctrl.signal });
@@ -642,3 +642,48 @@ it('stops rather than dispatching early when Retry-After exceeds the wait budget
   expect(requests).toBe(1);
   expect(out).toContain('600 seconds');
 }, 2000);
+
+it('reserves one tool-free result after sustained full-pool throttling without replaying work', async () => {
+  const { RunState } = await import('../core/agent.run.state');
+  const timers = require('node:timers/promises');
+  const sleep = jest.spyOn(timers,'setTimeout').mockResolvedValue(undefined as never);
+  const seen = jest.spyOn(RunState.prototype,'hasInspectedSources','get').mockReturnValue(true);
+  const registry = new ToolRegistry();
+  const execute = jest.fn(async ()=>'observed');
+  registry.register({name:'Inspect',description:'Read',schema:{},isDestructive:false,isConcurrencySafe:true,execute});
+  let calls = 0;
+  const loop = new AgentLoop({async *chat(_messages, options): AsyncGenerator<ChatEvent> {
+    if (++calls===1) yield {type:'tool_call',name:'Inspect',id:'once',args:'{}'};
+    else if (calls<=4) yield {type:'error',status:429,kind:'transient',message:'limited',poolExhausted:true,recoverable:true,retryAfterSecs:60};
+    else {
+      expect(options?.tools).toEqual([]);
+      yield {type:'token',text:'The observations are available.'};
+    }
+    yield {type:'done'};
+  }},registry);
+  try {
+    let answer = '';
+    for await(const token of loop.execute([{role:'user',content:'Review the example'}],'sys',{maxIterations:2})) answer+=token;
+    expect(answer).toBe('The observations are available.');
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(sleep.mock.calls.map(([ms])=>ms)).toEqual([60000,60000,60000]);
+  } finally { seen.mockRestore(); sleep.mockRestore(); }
+});
+
+it('limits consecutive no-header stalls without retrying on every available key', async () => {
+  const env = jest.replaceProperty(process, 'env', { ...process.env, BIMAX_DESKTOP_ONE_MODEL: '1' });
+  try {
+    const waits: number[] = [];
+    const loop = new AgentLoop({
+      async *chat(_messages,options): AsyncGenerator<ChatEvent> {
+        waits.push(options?.headerWaitMs ?? -1);
+        yield { type:'error', message:'headers unavailable', recoverable:true, kind:'transient',
+          stallPhase:'response headers', waitedMs:40000, headerLimitMs:120000, retryAfterSecs:0 };
+      },
+    }, new ToolRegistry());
+    let reply = '';
+    for await (const token of loop.execute([{role:'user',content:'hello'}],'sys',{maxIterations:8})) reply += token;
+    expect(waits).toEqual([0,40000]);
+    expect(reply).toContain('80s across 2 attempts');
+  } finally { env.restore(); }
+});

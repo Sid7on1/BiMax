@@ -4,13 +4,14 @@ import { IGovernor } from '../../core/interfaces';
 import { ToolRegistry } from '../tool.registry';
 import { LlmAdapter } from '../../core/llm.adapter';
 import { depthPolicy } from '../../context/depth';
+import { WorkerReads } from '../../context/background.results';
 import { getConfig } from '../../engine/config';
 import { PersonaConfigLoader } from '../../engine/persona.config.loader';
 import { Logger } from '../../utils/logger';
 import { SubAgentManager, globalSubAgentManager, MAX_SUBAGENT_DEPTH } from '../../core/subagent.manager';
 import { globalSubAgentBlackboard } from '../../core/subagent.blackboard';
 import { engineEvents } from '../../engine/events';
-import { PROVIDER_INTERRUPTED } from '../../engine/worker.report';
+import { MISSING_REPORT, PROVIDER_INTERRUPTED, SOURCE_HANDOFF } from '../../engine/worker.report';
 import { createHash, randomUUID } from 'crypto';
 import { getOutcomeManager, OutcomeManager } from '../../outcome/outcome.manager';
 import {
@@ -28,13 +29,13 @@ import { teamText, type SubAgentTeam } from '../../core/subagent.context';
 // The user's preference may lower the CPU ceiling, never raise the host's
 // limit. Use the same value for discovery, scheduling and lease acquisition.
 export function workerLimit(): number {
-  const limit = runtimeConcurrentSubagentLimit();
   try {
     const config = getConfig();
-    if (config.subAgentsEnabled === false) return 0;
+    if (config.subAgentsEnabled !== true) return 0;
+    const limit = runtimeConcurrentSubagentLimit();
     const selected = config.maxSubAgents;
     return Number.isInteger(selected) ? Math.max(1, Math.min(limit, selected)) : limit;
-  } catch { return limit; }
+  } catch { return 0; }
 }
 
 export function createSpawnSubagentTool(governor: IGovernor, registry: ToolRegistry, llmAdapter: LlmAdapter): BuiltTool {
@@ -192,8 +193,16 @@ Use it when work can genuinely run in parallel (independent sub-tasks across dis
         ? `${args.prompt}\n\nENGINE ASSIGNMENT\n- Outcome task: ${outcomeTask.id} — ${outcomeTask.title}\n- Owned scope: ${scope || '(read-only/unscoped)'}\n- Acceptance criteria: ${outcomeTask.criterionIds.join(', ') || 'report concrete verification evidence'}\nWork persistently until this bounded assignment is complete. Return exact changed files, commands/checks run, results, gaps, and blockers. Your report is not trusted completion evidence; the parent will verify it independently.`
         : args.prompt;
 
+      // An isolated worker already forwards its tool results to this parent.
+      // Use those observations too, but never interrupt an isolated task.
+      const reads = team && context?.onWorkerLaunch && !outcomeTask
+        ? new WorkerReads(taskId, scope, isolation === 'worktree') : undefined;
       const observation: import('../../context/background.results').WorkerObservation = {
+        reads,
         status: 'running', scope,
+        get deadline() { return reads && team ? globalSubAgentManager.reportDeadline(taskId, team.id) : undefined; },
+        requestReport: reads && !reads.isolated && team
+          ? () => globalSubAgentManager.requestReport(taskId, team.id) : undefined,
         get started() { return globalSubAgentBlackboard.active().some(claim => claim.taskId === taskId && claim.toolCalls > 0); },
       };
       context?.onWorkerLaunch?.(observation);
@@ -230,12 +239,14 @@ Use it when work can genuinely run in parallel (independent sub-tasks across dis
         if (workerLimit() === 0 || (governor as any).mode !== parentMode) return -1;
         return tool.availableSlots?.() ?? 0;
       }, launch) : launch();
-      job.then(result => {
+      if (reads) engineEvents.on('tool_call_result', reads.record);
+      observation.settled = job.then(result => {
         Logger.info(`[SpawnSubagentTool] Sub-agent ${taskId} finished successfully.`);
         // Surface the result instead of discarding it (the prior code only logged). Posted as a
         // system message so it's visible to the user and captured in the transcript.
         const text = formatSubAgentResult(result);
         observation.status = 'done';
+        observation.partial = result.report.trimStart().startsWith(SOURCE_HANDOFF);
         const limit = depthPolicy(context?.contextDepth).worker;
         observation.result = text.length <= limit ? text : text.slice(0, limit / 2 - 20)
           + '\n[… report excerpt …]\n' + text.slice(-limit / 2 + 20);
@@ -245,8 +256,9 @@ Use it when work can genuinely run in parallel (independent sub-tasks across dis
         engineEvents.emit('message', {
           id: `subagent-result-${taskId}`,
           role: 'system',
-          level: 'success',
-          content: `✓ Sub-agent ${agentType} (${taskId}) finished:\n\n${text.slice(0, 4000)}`,
+          level: observation.partial ? 'info' : 'success',
+          content: observation.partial ? 'Sub-agent returned source excerpts without an independent assessment.' :
+            `✓ Sub-agent ${agentType} (${taskId}) finished:\n\n${text.slice(0, 4000)}`,
           timestamp: new Date(),
         });
       }).catch(err => {
@@ -257,7 +269,8 @@ Use it when work can genuinely run in parallel (independent sub-tasks across dis
         }
         const timedOut = err.message?.startsWith(`Worker for task ${taskId} timed out after `);
         observation.status = 'failed';
-        observation.failure = timedOut ? 'timeout' : err.message === PROVIDER_INTERRUPTED ? 'provider' : 'interrupted';
+        observation.failure = timedOut ? 'timeout' : err.message === PROVIDER_INTERRUPTED ? 'provider'
+          : err.message === MISSING_REPORT ? 'missing' : 'interrupted';
         if (outcomeManager && outcomeTask) {
           try { outcomeManager.settleAssignmentForSession(outcomeSessionId, outcomeTask.id, taskId, false, err.message); } catch { /* surfaced by task state */ }
         }
@@ -274,6 +287,8 @@ Use it when work can genuinely run in parallel (independent sub-tasks across dis
             : observation.failure === 'provider' ? PROVIDER_INTERRUPTED : 'Sub-agent stopped without returning a report.',
           timestamp: new Date(),
         });
+      }).finally(() => {
+        if (reads) engineEvents.off('tool_call_result', reads.record);
       });
 
       const overlapNote = collisions.length > 0

@@ -160,3 +160,13 @@ describe('the adapter sends provider-safe tools and reads the calls back', () =>
     expect((events.find((e) => e.type === 'error') as any).recoverable).toBe(false);
   });
 });
+
+test('a serialized request that does not fit reports the measured excess without dispatch', async () => {
+  const { adapter, requests } = adapterFor('openai', 'gpt-4.1', () => [stop]);
+  const events = await collect(adapter.chat([{ role: 'user', content: 'payload '.repeat(3000) }],
+    { maxTokens: 100, contextLimit: { window: 1024, margin: 32 } }));
+  expect(requests).toHaveLength(0);
+  const error = events.find(e => e.type === 'error');
+  expect(error).toMatchObject({ kind: 'context', recoverable: true });
+  expect(error?.excessTokens).toBeGreaterThan(2000);
+});

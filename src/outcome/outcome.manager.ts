@@ -103,6 +103,11 @@ export class OutcomeManager {
 
   wasTouchedThisTurn(): boolean { return this.touchedThisTurn; }
 
+  hasScheduledWork(): boolean {
+    return !!this.contract && (this.contract.tasks.length > 0 || this.contract.lastMutationAt > 0 ||
+      this.contract.gaps.length > 0 || this.contract.phase !== 'planning');
+  }
+
   /**
    * Persistence nudge for AgentLoop. Empty means it is honest to return control to the user. A
    * user-required blocker is terminal for this turn; everything else keeps converging.

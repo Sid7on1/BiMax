@@ -30,7 +30,11 @@ const PREVIEW_CHARS = 16_000;
 // Bound the working set even for single-line bundles. Keep hashing the original bytes
 // when an exact excerpt needs edit evidence, without retaining the rest or copying it to disk.
 async function readLargeExcerpt(file: string, start: number, end: number, numbered: boolean,
-  context?: EditEvidenceSink & { signal?: AbortSignal }) {
+  context?: EditEvidenceSink & { signal?: AbortSignal; previewTerms?: () => ReadonlySet<string>; groupLimit?: number }) {
+  // The stream already visits every byte to hash the file. A grouped preview
+  // may select exact later lines, but only from a bounded, complete snapshot.
+  let snapshot: Buffer[] | undefined = context?.groupLimit && context.previewTerms && !numbered ? [] : undefined;
+  let bytes = 0;
   const hash = context?.reportEditEvidence ? crypto.createHash('sha256') : undefined;
   const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
   let line = 1;
@@ -40,6 +44,11 @@ async function readLargeExcerpt(file: string, start: number, end: number, number
   let atLineStart = true;
   for await (const chunk of createReadStream(file, { signal: context?.signal })) {
     hash?.update(chunk);
+    if (snapshot) {
+      bytes += chunk.length;
+      if (bytes > MAX_FILE_BYTES) snapshot = undefined;
+      else snapshot.push(chunk);
+    }
     if (done) continue;
     const part = decoder.decode(chunk, { stream: true });
     let cursor = 0;
@@ -70,8 +79,23 @@ async function readLargeExcerpt(file: string, start: number, end: number, number
   if (clipped) return text + '\n[Preview clipped. Use a narrower line range or GrepTool to locate specific text.]';
   if (!done) text += decoder.decode();
   if (numbered && !done && atLineStart) text += `${line}: `;
-  await reportEditExcerpt(context, file, hash?.digest('hex'), numbered ? text.replace(/^\d+: /gm, '') : text, start);
+  const fileHash = hash?.digest('hex');
+  if (snapshot && fileHash && context?.groupLimit && context.previewTerms) {
+    const limit = Math.min(text.length, context.groupLimit - 64);
+    const focus = focusedPreview(Buffer.concat(snapshot).toString('utf8'), limit, context.previewTerms());
+    if (focus) {
+      await reportEditExcerpt(context, file, fileHash, focus.head, 1);
+      for (const part of focus.excerpts) await reportEditExcerpt(context, file, fileHash, part.text, part.firstLine);
+      return renderPreview(focus);
+    }
+  }
+  await reportEditExcerpt(context, file, fileHash, numbered ? text.replace(/^\d+: /gm, '') : text, start);
   return numbered ? text : `[Large file: showing lines 1–${line}. Use startLine/endLine to read more.]\n\n${text}`;
+}
+
+function renderPreview(focus: NonNullable<ReturnType<typeof focusedPreview>>): string {
+  const next = focus.head.split('\n').length;
+  return focus.head + '[Preview only. Continue at line ' + next + '.]' + focus.excerpts.map(e => e.display).join('');
 }
 
 /** Whitespace-delimited count, matching the familiar `wc -w` behavior. */
@@ -313,6 +337,7 @@ export function createReadFileTool(governor: IGovernor) {
         let outcome: TypedOutcome | undefined;
         const value = guide ?? await single.execute({ path: file, ...(ranged && { startLine, endLine }) }, {
           ...context,
+          groupLimit: context?.compactReads && !ranged ? limit : undefined,
           reportOutcome: (result: TypedOutcome) => {
             outcome = result;
             if (result.status === 'blocked' || result.status === 'rejected') blocked = true;
@@ -367,14 +392,12 @@ export function createReadFileTool(governor: IGovernor) {
         const limited = !fits && content.length > limits[index];
         if (limited && !failure && !ranged && context?.compactReads && context.previewTerms &&
             excerpts.length === 1 && excerpts[0].text === content) {
-          const focus = focusedPreview(content, limits[index], context.previewTerms());
+          const focus = focusedPreview(content, limits[index], context.previewTerms(), true);
           if (focus) {
             context.reportEditEvidence?.({ ...excerpts[0], text: focus.head, firstLine: 1 });
             for (const { text, firstLine } of focus.excerpts)
               context.reportEditEvidence?.({ ...excerpts[0], text, firstLine });
-            const next = focus.head.split('\n').length;
-            return header + focus.head + '[Preview only. Continue at line ' + next + '.]' +
-              focus.excerpts.map(e => e.display).join('');
+            return header + renderPreview(focus);
           }
         }
         const shown = limited ? content.slice(0, limits[index]) : content;

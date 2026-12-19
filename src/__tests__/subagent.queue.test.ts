@@ -23,7 +23,7 @@ describe('sub-agent admission within a single parent turn', () => {
     jest.replaceProperty(process, 'env', { ...process.env, BIMAX_AGENT_CAPACITY_PATH: join(cwd, 'capacity.json'),
       BIMAX_SUBAGENT_DEPTH: '0', BIMAX_MAX_CONCURRENT_SUBAGENTS: '1', BIMAX_POWER_AWARE: 'off' });
     queue = new WorkerQueue();
-    settings = { ...config.DEFAULTS, maxSubAgents: 1 };
+    settings = { ...config.DEFAULTS, subAgentsEnabled: true, maxSubAgents: 1 };
     jest.spyOn(config, 'getConfig').mockReturnValue(settings);
     jest.spyOn(config, 'loadConfig').mockResolvedValue(settings);
     board.clear();

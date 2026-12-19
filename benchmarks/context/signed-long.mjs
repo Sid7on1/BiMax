@@ -1,4 +1,4 @@
-// node benchmarks/context/signed-long.mjs /path/to/Bimax.app [number of sources] [--pairs] [--ranges] [--cache | --interrupt]
+// node benchmarks/context/signed-long.mjs /path/to/Bimax.app [number of sources] [--pairs] [--ranges] [--cache | --interrupt] [--large-window=16000]
 // Actual engine worker, loopback transport. No provider credentials or real project.
 import { Buffer } from 'node:buffer';
 import process from 'node:process';
@@ -20,6 +20,12 @@ const count = Number(process.argv[3] || 24);
 assert(Number.isInteger(count) && count >= 2 && count <= 48);
 const paired = process.argv.includes('--pairs');
 const ranges = process.argv.includes('--ranges');
+// The large fixture puts each requested value beyond the initial file preview.
+// Use the same source with different configured windows to separate read loss
+// from request overflow. The grader still sees only actual provider messages.
+const windowArg = process.argv.find(arg => arg.startsWith('--large-window='));
+const windowTokens = windowArg && Number(windowArg.split('=')[1]);
+if (windowArg) assert(paired && !ranges && Number.isSafeInteger(windowTokens) && windowTokens > 0);
 const group = paired ? 2 : 1;
 assert.equal(count % group, 0);
 execFileSync('codesign', ['--verify', '--deep', '--strict', app]);
@@ -156,15 +162,15 @@ try {
   mkdirSync(cfg);
   writeFileSync(
     join(cfg, 'config.json'),
-    JSON.stringify({ provider: 'nvidia', model, onboardingComplete: true, autoIndex: false }),
+    JSON.stringify({ provider: 'nvidia', model, onboardingComplete: true, autoIndex: false, ...(windowTokens && { contextWindowTokens: windowTokens }) }),
   );
   const sources = expected.map((code, i) => {
     const call = paired ? 'backend.resolve' : 'service.delay';
     const lines = Array.from(
-      { length: 135 },
+      { length: windowTokens ? 950 : 135 },
       (_, n) => 'export const wait' + i + '_' + n + ' = ' + call + '(' + n + ', "background");',
     );
-    lines[paired ? 11 + ((i * 17) % 110) : 28 + ((i * 29) % 85)] = 'export const ' + field + ' = "' + code + '";';
+    lines[paired ? (windowTokens ? 440 : 11) + ((i * 17) % 110) : 28 + ((i * 29) % 85)] = 'export const ' + field + ' = "' + code + '";';
     const text = lines.join('\n');
     writeFileSync(join(root, 'job' + i + '.ts'), text);
     return text;
@@ -248,6 +254,7 @@ try {
   console.log(
     JSON.stringify({
       engine,
+      ...(windowTokens && { windowTokens }),
       count,
       reads,
       group,
