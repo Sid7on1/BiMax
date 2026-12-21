@@ -1149,6 +1149,12 @@ export class LlmAdapter implements LLMProvider {
     if ((direct || notes) && !options.tools?.length && kr.provider === 'nvidia' &&
         (!kr.baseURL || kr.baseURL.replace(/\/$/, '') === 'https://integrate.api.nvidia.com/v1')) {
       requestOptions.chat_template_kwargs = { enable_thinking: false };
+      if (direct) {
+        // A single purpose sentence needs neither the reasoning sampling
+        // floor nor the full coding allowance. Respect smaller caller caps.
+        requestOptions.max_tokens = Math.min(requestOptions.max_tokens, 128);
+        if (!caps.fixedSampling) requestOptions.temperature = options.temperature ?? this.temperature;
+      }
     }
 
     // Wire-name map for this request's tools; identity when no tool name needed rewriting.

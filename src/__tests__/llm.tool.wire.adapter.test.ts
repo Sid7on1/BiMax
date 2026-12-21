@@ -189,7 +189,7 @@ it('uses direct answers only for hosted Lightning overview synthesis with automa
   const input = [{ role: 'user' as const, content: 'What is this project?' }];
   const respond = () => [{ choices: [{ delta: { content: 'A project overview.' }, finish_reason: 'stop' }] }];
   const { adapter, requests } = adapterFor('nvidia', model, respond);
-  adapter.applyConfig({ reasoningEffort: '' });
+  adapter.applyConfig({ reasoningEffort: '', temperature: 0.15, maxTokens: 1200 });
   await collect(adapter.chat(input, { directOverview: true }));
   await collect(adapter.chat(input, {}));
   await collect(adapter.chat(input, { directOverview: true, reasoningEffort: 'high' }));
@@ -198,10 +198,18 @@ it('uses direct answers only for hosted Lightning overview synthesis with automa
   await collect(adapter.chat(input, { directOverview: true }));
   expect(requests).toHaveLength(5);
   expect(requests[0].chat_template_kwargs).toEqual({ enable_thinking: false });
-  for (const request of requests.slice(1)) expect(request).not.toHaveProperty('chat_template_kwargs');
+  expect(requests[0]).toMatchObject({ max_tokens: 128, temperature: 0.15 });
+  for (const request of requests.slice(1)) {
+    expect(request).not.toHaveProperty('chat_template_kwargs');
+    expect(request.max_tokens).toBe(1200);
+  }
+  adapter.applyConfig({ reasoningEffort: '' });
+  await collect(adapter.chat(input, { directOverview: true, maxTokens: 80, temperature: 0.3 }));
+  expect(requests[5]).toMatchObject({ max_tokens: 80, temperature: 0.3 });
   for (const [provider, id, url] of [['openrouter', model], ['nvidia', 'other'], ['nvidia', model, 'http://localhost:1234/v1']]) {
     const other = adapterFor(provider, id, respond, url);
     await collect(other.adapter.chat(input, { directOverview: true }));
     expect(other.requests[0]).not.toHaveProperty('chat_template_kwargs');
+    expect(other.requests[0].max_tokens).toBe(other.adapter.maxTokens);
   }
 });

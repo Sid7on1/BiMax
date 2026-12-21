@@ -7,6 +7,7 @@ import * as path from 'path';
 import { IGovernor } from '../core/interfaces';
 import { OutcomeManager, __setOutcomeManager } from '../outcome/outcome.manager';
 import { createOutcomeTool } from '../tools/implementations/outcome.tool';
+import { createWriteFileTool } from '../tools/implementations/file.tool';
 
 const governor = { approveTaskExecution: jest.fn().mockResolvedValue(undefined) } as unknown as IGovernor;
 
@@ -48,6 +49,28 @@ describe('OutcomeTool', () => {
     expect(await tool.execute({ action: 'status' })).toMatch(/No outcome contract/);
   });
 
+  it.each([false, true])('avoids a retroactive contract after a real write, active contract = %s', async active => {
+    const root = fs.realpathSync(dir);
+    if (active) manager.define('Write a note', [{ description: 'Confirm its content' }]);
+    const registry = new ToolRegistry();
+    registry.register(createOutcomeTool(governor));
+    registry.register(createWriteFileTool(governor));
+    const offered: boolean[] = [];
+    const loop = new AgentLoop({
+      async *chat(_messages, options) {
+        offered.push(!!options?.tools?.some(tool => tool.name === 'OutcomeTool'));
+        if (offered.length === 1) yield {type:'tool_call', id:'write', name:'WriteFileTool',
+          args:JSON.stringify({path:'note.txt', content:'project note'})};
+        else yield {type:'token', text:'The note was written.'};
+        yield {type:'done'};
+      },
+    }, registry);
+    for await (const word of loop.execute([{role:'user', content:'Write a note.'}], 'sys',
+      {maxIterations:2}, {cwd:root})) void word;
+    expect(fs.readFileSync(path.join(root, 'note.txt'), 'utf8')).toBe('project note');
+    expect(offered).toEqual([true, active]);
+  });
+
   it('returns generated IDs and rejects unknown references without changing a live contract', async () => {
     const tool = createOutcomeTool(governor);
     const status = await tool.execute({ action: 'define', objective: 'Inspect',
@@ -83,8 +106,11 @@ describe('OutcomeTool', () => {
       {action:'status'},
     ];
     let i = 0;
+    const offered: string[][] = [];
     const loop = new AgentLoop({
-      async *chat() {
+      async *chat(_messages, options) {
+        const outcome = options?.tools?.find(tool => tool.name === 'OutcomeTool');
+        if (outcome) offered.push(outcome.input_schema.properties.action.enum);
         if (i < attempts.length) {
           yield {type:'tool_call',id:'call-'+i,name:'OutcomeTool',args:JSON.stringify(attempts[i++])};
         } else yield {type:'token',text:'The check remains unverified.'};
@@ -96,6 +122,8 @@ describe('OutcomeTool', () => {
     });
     const saved=readRunCheckpoint(file,root)!;
     expect(i).toBe(3);
+    expect(offered[0]).toEqual(['define']);
+    expect(offered[1]).toEqual(expect.arrayContaining(['status', 'record_evidence', 'finish']));
     expect(saved.steps.some(step => step.state === 'started')).toBe(false);
     expect(saved.steps.at(-1)).toMatchObject({tool:'OutcomeTool',state:'finished'});
     expect(manager.snapshot()?.canComplete).toBe(false);

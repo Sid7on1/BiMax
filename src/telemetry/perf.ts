@@ -75,7 +75,7 @@ export interface TurnTimeline {
 export interface TurnBreakdown {
   overheadMs: number;      // Bimax work before the provider request (routing + context assembly)
   providerWaitMs: number;  // provider request → first meaningful payload (provider queue/compute)
-  renderMs: number;        // first meaningful payload → first visible token (filter/emit latency)
+  renderMs: number;        // first payload → first visible token, including streamed reasoning or a held draft
   totalMs: number;
   lane: TurnLane;
   model?: string;

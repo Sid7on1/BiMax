@@ -26,11 +26,9 @@ export function performanceBudgetReport(snapshot: PerfSnapshot = perfSnapshot())
     { metric: 'first_token_p95', value: snapshot.firstTokenP95, budget: envBudget('BIMAX_BUDGET_FIRST_TOKEN_P95_MS', 120000), unit: 'ms', measured: snapshot.turns > 0 && snapshot.firstTokenP95 > 0, pass: false },
     { metric: 'tool_p95', value: toolP95, budget: envBudget('BIMAX_BUDGET_TOOL_P95_MS', 120000), unit: 'ms', measured: toolP95 > 0, pass: false },
     { metric: 'guard_max', value: guardMax, budget: envBudget('BIMAX_BUDGET_GUARD_MAX_MS', 5000), unit: 'ms', measured: guardTimings().length > 0, pass: false },
-    // Phase-timeline SLOs (the P0-3 gates). These measure BIMAX overhead, not provider queue time,
-    // so they are honest, deterministic budgets a CI gate can fail on.
     // Greeting lane: Bimax work before the provider request must be tiny (p95 <= 250ms).
     { metric: 'greeting_overhead_p95', value: snapshot.liteOverheadP95, budget: envBudget('BIMAX_BUDGET_GREETING_OVERHEAD_P95_MS', 250), unit: 'ms', measured: snapshot.liteOverheadP95 > 0, pass: false },
-    // Raw provider chunk → visible engine token (our filter/emit path): p95 <= 100ms.
+    // First payload → visible token. Includes any streamed reasoning or buffered answer.
     { metric: 'render_p95', value: snapshot.renderP95, budget: envBudget('BIMAX_BUDGET_RENDER_P95_MS', 100), unit: 'ms', measured: snapshot.renderP95 > 0, pass: false },
   ];
   for (const check of checks) check.pass = check.measured && check.value <= check.budget;

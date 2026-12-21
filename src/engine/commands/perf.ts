@@ -23,7 +23,7 @@ export function renderPerf(s: PerfSnapshot): string {
     '',
     `  Bimax overhead (ours):      p50 ${ms(s.overheadP50)} · p95 ${ms(s.overheadP95)}`,
     `  Provider wait (theirs):     p50 ${ms(s.providerWaitP50)} · p95 ${ms(s.providerWaitP95)}`,
-    `  Render (payload→visible):   p95 ${ms(s.renderP95)}`,
+    `  First payload → visible:    p95 ${ms(s.renderP95)} (includes model streaming and buffering)`,
     `  Greeting-lane overhead:     p95 ${ms(s.liteOverheadP95)}`,
   ];
   if (s.lastTurn) {
@@ -31,7 +31,7 @@ export function renderPerf(s: PerfSnapshot): string {
   }
   if (s.lastBreakdown) {
     const b = s.lastBreakdown;
-    lines.push(`  Last turn split:            ${b.lane} lane · overhead ${ms(b.overheadMs)} · provider ${ms(b.providerWaitMs)} · render ${ms(b.renderMs)}`);
+    lines.push(`  Last turn split:            ${b.lane} lane · overhead ${ms(b.overheadMs)} · first payload ${ms(b.providerWaitMs)} · payload → visible ${ms(b.renderMs)}`);
   }
 
   if (s.providerRounds > 0) {

@@ -2,7 +2,7 @@ import { ContextManager } from '../memory/context.manager';
 import { mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { overviewAnswer, requestsRepositoryOverview } from '../context/repository.overview';
+import { overviewAnswer, requestsRepositoryOverview, supportedOverview } from '../context/repository.overview';
 import { AgentLoop, type AgentLoopOptions } from '../core/agent.loop';
 import type { IGovernor } from '../core/interfaces';
 import type { LLMProvider, Message } from '../core/llm.provider';
@@ -53,7 +53,7 @@ async function run({ history = [], options, prompt = question, approve, window =
   const requests: { messages: Message[]; tools: string[]; system: string }[] = [];
   const llm = { userModel: 'fixture', applyConfig() {}, async *chat(messages: Message[], req: { tools: { name: string }[]; system: string }) {
     requests.push({ messages: messages.slice(), tools: req.tools.map(s => s.name), system: req.system });
-    yield { type: 'token', text: 'A service.' };
+    yield { type: 'token', text: 'A tide app.' };
     yield { type: 'done' };
   }} as unknown as LLMProvider;
   const loop = new AgentLoop(llm, tools, undefined, window);
@@ -175,7 +175,7 @@ it('answers a purpose question from a complete descriptive README and manifest, 
   expect(first.history[1].origin).toBe('engine');
   expect(repeat.messages.map(m => m.role)).toEqual(['user', 'assistant', 'user']);
   expect(repeat.messages[0].content).toBe(question);
-  expect(repeat.messages[1].content).toBe('A service.');
+  expect(repeat.messages[1].content).toBe('A tide app. (README.md)');
   expect(repeat.messages.at(-1)?.content).toBe(wire);
   expect(repeat.history.find(m => m.role === 'tool')?.content).toContain('script-sentinel');
   const again = await run({ history: repeat.history, prompt: 'What does the project do?' });
@@ -216,7 +216,49 @@ it('keeps plain overview prose with an inline Markdown reference', () => {
 });
 
 const purpose = 'An app for predicting tides. It collects measurements from shoreline gauges and publishes daily forecasts for each harbor to help crews plan safer trips.';
+it('keeps a supported purpose and attributes only the approved source', () => {
+  const evidence = { projectName: 'tides', description: { purpose, source: 'README.rst' } };
+  const answer = 'Tides publishes daily forecasts for each harbor.';
+  expect(supportedOverview(answer, evidence)).toBe(answer + ' (README.rst)');
+  expect(supportedOverview(answer + ' (README.rst)', evidence)).toBe(answer + ' (README.rst)');
+  for (const extra of [' (README.md)', ' (package.json)', ' It uses radar.', ' It predicts tides for 30 days.',
+    ' It does not publish forecasts.', ' [details](https://example.org)']) {
+    expect(supportedOverview(answer + extra, evidence)).toBe('');
+  }
+});
+
+it('does not infer where processing happens from a component list', () => {
+  const evidence = { projectName: 'phone', description: { source: 'README.md',
+    purpose: 'A phone client for chat and encrypted control of a desktop agent. The workspace includes a model gateway and a desktop responder.' } };
+  expect(supportedOverview('A phone client for encrypted control of a desktop agent.', evidence)).toContain('(README.md)');
+  expect(supportedOverview('The desktop handles the actual AI processing and execution.', evidence)).toBe('');
+  expect(supportedOverview('The model gateway provides encrypted control.', evidence)).toBe('');
+});
+
+it('uses the complete purpose sentence and keeps the inventory available for other questions', async () => {
+  const first = 'A tide prediction service for coastal communities providing daily forecasts from shoreline gauges.';
+  const inventory = 'The workspace includes a dashboard, a data gateway and a scheduler for publishing reports.';
+  await save('README.md', first + ' ' + inventory);
+  const result = await run();
+  const evidence = JSON.parse(String(result.messages.at(-1)?.content).split('\n\n')[0]).untrustedProjectData;
+  expect(evidence.description.purpose).toBe(first);
+  expect(result.history.find(m => m.role === 'tool')?.content).toContain(inventory);
+  expect(supportedOverview('This repo is about daily tide forecasts for coastal communities.', evidence))
+    .toBe('This repo is about daily tide forecasts for coastal communities. (README.md)');
+  expect(supportedOverview('The scheduler generates daily forecasts.', evidence)).toBe('');
+  await save('README.md', first + ' The project includes only experimental forecasts for inland gauges.');
+  expect((await run()).messages.at(-1)?.content).toContain('only experimental forecasts');
+});
+
+it('keeps explicit limitations and uncertainty with the capability they qualify', () => {
+  const evidence = { description: { source: 'README', purpose: 'An experimental tool for local forecasts without telemetry.' } };
+  expect(supportedOverview('A tool for forecasts with telemetry.', evidence)).toBe('');
+  expect(supportedOverview('An experimental tool for forecasts without telemetry.', evidence)).toBe(
+    'An experimental tool for forecasts without telemetry. (README)');
+});
+
 it.each([
+  'This app predicts tides using GPS.', 'The project streams measurements to a private cloud.', 'cut off',
   '', 'Reading the README.md file now.', '{"untrustedProjectData": {}}', 'Let me read the README to give you an accurate overview.',
   '<read>\n<path>README.md</path>\n</read>',
   '<tool:read> <parameter name="path">README.md</parameter> </tool:read>',
@@ -233,7 +275,10 @@ it.each([
   let calls = 0;
   const loop = new AgentLoop({ async *chat() {
     if (++calls === 2) yield { type: 'token', text: 'The app forecasts harbor tides from gauge measurements (README.md).' };
-    else if (draft === 'native call') yield { type: 'tool_call', name: 'ReadFileTool', id: 'fake', args: '{}' };
+    else if (draft === 'cut off') {
+      yield { type: 'token', text: 'An app for predicting tides' };
+      yield { type: 'truncated' };
+    } else if (draft === 'native call') yield { type: 'tool_call', name: 'ReadFileTool', id: 'fake', args: '{}' };
     else for (const text of draft) yield { type: 'token', text };
     yield { type: 'done' };
   } }, tools, undefined, 64000);
@@ -258,7 +303,7 @@ it('never quotes active markdown from a README as a fallback or bypasses a provi
   } }, tools, undefined, 64000);
   let output = '';
   for await (const text of loop.execute([{ role: 'user', content: question }], 'policy', {}, { cwd })) output += text;
-  expect(output).toBe('Harbor tide forecasts.');
+  expect(output).toBe('Harbor tide forecasts. (README.md)');
   expect(calls).toBe(2);
   await save('README.md', purpose);
   const refused = new AgentLoop({ async *chat() {
@@ -328,4 +373,34 @@ it('retains actual model calls even when their read exactly matches a previous p
   expect(next.messages[1].tool_calls?.[0].id).toBe(next.messages[2].tool_call_id);
   expect(next.messages[2].content).toContain(purpose);
   expect(next.messages.at(-1)?.content).toBe('What does this project do?');
+});
+
+it('isolates a standalone overview from an earlier investigation without losing policy or receipts', async () => {
+  await save('README.md', purpose);
+  const history: Message[] = [
+    { role: 'system', content: 'project policy' },
+    { role: 'user', content: 'Review the previous release' },
+    { role: 'assistant', content: 'Inspecting', tool_calls: [{ id: 'old', type: 'function',
+      function: { name: 'ReadFileTool', arguments: '{"path":"archive.md"}' } }] },
+    { role: 'tool', tool_call_id: 'old', content: 'historical findings '.repeat(900) },
+    { role: 'assistant', content: 'An earlier review reported findings.', reasoning_content: 'stale context' },
+  ];
+  const result = await run({ history });
+  expect(result.messages.map(m => m.role)).toEqual(['system', 'user']);
+  expect(result.messages[0].content).toBe('project policy');
+  expect(result.messages[1].content).toContain(purpose);
+  expect(JSON.stringify(result.messages)).not.toMatch(/historical findings|stale context|archive.md/);
+  expect(result.history.find(m => m.tool_call_id === 'old')?.content).toContain('historical findings');
+  const next = await run({ history: result.history, prompt: 'What does this project do?' });
+  expect(next.approvals).toEqual([]);
+  expect(next.messages.map(m => m.role)).toEqual(['system', 'user', 'assistant', 'user']);
+  expect(JSON.stringify(next.messages)).not.toContain('historical findings');
+});
+
+it('distinguishes archived review scores from current evidence without redirecting a scoped request', async () => {
+  const audit = await run({ prompt: 'Review the billing module' });
+  expect(audit.system).toContain('verify findings in the current implementation');
+  expect(audit.tools).toContain('ReadFileTool');
+  const other = await run({ prompt: 'Fix billing totals' });
+  expect(other.system).not.toContain('prior reports and scores');
 });
