@@ -2,19 +2,41 @@ import { isMainThread, workerData, type MessagePort } from 'node:worker_threads'
 import type { EngineWorkerData, EmbeddedToolSpec } from '../engine/api';
 import type { IGovernor } from '../core/interfaces';
 import { buildTool } from './tool.factory';
+import { outcomeBlocked, outcomeError, outcomeRejected } from './outcome';
 import type { ToolRegistry } from './tool.registry';
 
 /** Generic internal host client. Terminal, project config and MCP cannot create this transferred port. */
-export function registerEmbeddedHostTools(registry: ToolRegistry, governor: IGovernor, data?: EngineWorkerData): void {
+export function registerEmbeddedHostTools(registry: ToolRegistry, governor: IGovernor & { readonly mode?: string }, data?: EngineWorkerData): void {
   const actual: EngineWorkerData | undefined = data || (!isMainThread ? workerData : undefined);
   const port = actual?.bimaxEmbeddedToolsPort as MessagePort | undefined;
   const tools = actual?.bimaxEmbeddedTools;
   if (!port || !Array.isArray(tools)) return;
   const execute = embeddedClient(port);
   for (const spec of tools as EmbeddedToolSpec[]) {
-    registry.register(buildTool({ ...spec, isDestructive: true, approvalHandledInternally: true,
-      execute: (args, context) => execute(spec.name, args, context?.signal),
-    }, governor));
+    // A scoped screen capability is attended-only. Recheck the live mode at actual
+    // dispatch too: tools resolved before a mode transition cannot retain permission.
+    const scopedScreen = spec.scopeOnly === true && spec.outputSource === 'screen';
+    const disabled = (): string | undefined => scopedScreen && !['interactive','auto','turbo','bypass'].includes(governor.mode ?? '')
+      ? 'This Mac preview requires an interactive desktop turn; Plan, Strict and unattended modes cannot control apps.' : undefined;
+    const tool = buildTool({ ...spec, isDestructive: true, approvalHandledInternally: true,
+      refuseBeforeApproval: disabled,
+      execute: async (args, context) => {
+        const reason = disabled();
+        if (reason) throw new Error(reason);
+        const reply = await execute(spec.name, args, context?.signal);
+        if (!scopedScreen || !reply || typeof reply !== 'object' || !('ok' in reply) || reply.ok !== false) return reply;
+        // A host refusal must not appear as a successful tool call in a completion receipt.
+        const code = 'code' in reply && typeof reply.code === 'string' && /^[a-z_]{1,32}$/.test(reply.code) ? reply.code : 'unavailable';
+        const stop = (reason: string) => JSON.stringify({ok:false,blocked:true,executor:'stop',code,reason});
+        if (code === 'declined') return outcomeRejected(stop('The person declined. The Mac preview ended. Do not try another input.'));
+        if (code === 'outcome_unknown') return outcomeError('interrupted', stop('The Mac input might already have happened. The preview ended; do not retry it.'));
+        if (['not_authorized','permission_required','cancelled'].includes(code))
+          return outcomeBlocked(stop('The Mac preview is not currently authorized. Do not retry it.'));
+        return outcomeError('external', 'Mac preview did not complete the operation (' + code + ').');
+      },
+    }, governor);
+    if (scopedScreen) tool.disabledReason = disabled;
+    registry.register(tool);
     registry.discover(spec.name);
   }
 }

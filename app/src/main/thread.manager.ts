@@ -487,6 +487,45 @@ export class ThreadManager {
     r.engine!.sendFromRenderer({ t: 'steer', text, displayText: display, inputId } as Inbound);
   }
 
+  /** Main-process entry for the native menu's one-turn Calculator grant. This is intentionally
+   * not a renderer route or a general tool-name parameter. Never queue, steer, or auto-resume:
+   * only the person's unexpanded words are journaled, already marked sent before dispatch.
+   */
+  submitCalculatorTurn(id: string, inputId: string, display: string, modelText: string): void {
+    const r = this.records.get(id);
+    if (!r || this.activeId !== id || r.summary.origin !== 'project' || r.summary.nightShift
+      || this.closing || !r.engine || !r.ready || r.summary.status !== 'idle' || r.inputs.length || r.pending.size
+      || r.draining || r.holdInputs || r.storageBlocked || r.continuingRun || r.resumeWanted || this.folderTaken(r))
+      throw new Error('Calculator needs an idle, ready project conversation. Nothing was queued.');
+    if (!isMessageInputId(inputId) || !display.trim() || !modelText.trim() || display.length > 200_000
+      || modelText.length > 200_000 || /^\s*\//.test(display) || isRetiredComputerRequest(display) || isRetiredComputerRequest(modelText))
+      throw new Error('Invalid Calculator request.');
+    if (this.acknowledgeComposerRetry(id, inputId, display)) return;
+
+    const engine = r.engine, now = Date.now(), oldId = r.summary.lastInputId, oldOutcome = r.summary.outcome;
+    r.summary.lastInputId = inputId;
+    r.summary.status = 'working';
+    r.summary.outcome = undefined;
+    try {
+      this.admitInput(r, {id:inputId, text:display, display, state:'sent', at:now, sentAt:now}, true, true);
+    } catch (error) {
+      r.summary.lastInputId = oldId;
+      r.summary.outcome = oldOutcome;
+      r.summary.status = 'idle';
+      throw error;
+    }
+    r.interruptAsked = false;
+    r.turnError = false;
+    r.turnLimited = false;
+    r.nightVerified = false;
+    r.turnStartedAt = now;
+    r.lastStreamSave = undefined;
+    // The scope exists on this private worker frame only. send() still strips any renderer-supplied scope.
+    engine.sendFromRenderer({t:'input', text:modelText, displayText:display, inputId,
+      toolScope:{names:['MacComputerTool']}} satisfies Inbound);
+    this.deps.changed();
+  }
+
   /** A retry after a lost acknowledgment refers to the same accepted input, even after the turn finishes. */
   acknowledgeComposerRetry(id: string, inputId: string, display: string): boolean {
     const r = this.get(id);

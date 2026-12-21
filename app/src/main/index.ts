@@ -4,6 +4,8 @@ import { cancelVerification, pendingRunCheck, readRunCheckpoint, reconcileRun, r
   captureWorkspaceRevision, type RunCheckpoint, type RunTimeline, type VerificationJob } from '../../../src/engine/desktop.state.api';
 import { OutputsStore } from './outputs.store';
 import { outputBinding } from './outputs.service';
+import { combineEmbeddedTools } from './embedded.tools';
+import { CalculatorPreview, STOP_CALCULATOR_ACCELERATOR } from './mac-cua.desktop';
 import { OutputPreview } from './outputs.preview';
 import type { TokenUsageView } from '../shared/token.usage';
 import { CapabilityReplay } from './capability.replay';
@@ -962,6 +964,7 @@ function installAppMenu(): void {
     },
     openQuickBar: () => { void showQuickBar(); },
     quickShortcut: shortcutLabel(wantedShortcut),
+    ...(app.isPackaged && process.platform === 'darwin' ? { calculatorPreview: { start: () => void calculatorPreview.arm(), stop: () => calculatorPreview.stop() } } : {}),
   })));
 }
 /** The menu bar's Keyboard shortcut menu (quick.shortcut.ts, backlog N14). A refused choice keeps the shortcut the bar had. */
@@ -1520,6 +1523,33 @@ function legacyState(s: SupervisorStatus): { state: string; detail: string } | n
   }
 }
 
+const calculatorPreview = new CalculatorPreview({
+  enabled: app.isPackaged,
+  platform: process.platform,
+  helper: path.join(process.resourcesPath, '../Helpers/bimax-mac-cua'),
+  stopKey: () => globalShortcut.isRegistered(STOP_CALCULATOR_ACCELERATOR),
+  trustedAX: () => systemPreferences.isTrustedAccessibilityClient(false),
+  target: () => {
+    const thread = threads?.activeId;
+    if (!thread || waitingForAccount || !win || win.isDestroyed() || !win.isVisible() || win.isMinimized()) return undefined;
+    const record = threads.get(thread);
+    const summary = record.summary;
+    if (summary.origin !== 'project' || summary.nightShift || isolatedProject(summary.root)) return undefined;
+    return {
+      thread, window: win, inputId: summary.lastInputId,
+      ready: summary.status === 'idle' && !record.inputs?.length,
+      running: summary.status === 'working',
+      restricted: record.state.snapshot?.approvals?.readOnly === true || record.state.snapshot?.approvals?.unattended === true,
+    };
+  },
+  ask: (window, options) => {
+    // The user may already be in Calculator; bring the native sheet into view.
+    window.focus();
+    return dialog.showMessageBox(window, options);
+  },
+  notice: (owner, line) => threads.addNote(owner, line),
+});
+
 const tokenLedgerPath = () => path.join(app.getPath('userData'), 'token-usage.sqlite3');
 let tokenUsageLedger: TokenLedger | undefined;
 const getTokenUsageLedger = () => tokenUsageLedger ??= new TokenLedger(tokenLedgerPath());
@@ -1574,11 +1604,13 @@ function createSupervisor(threadId?: string): EngineSupervisor {
           ...threadVoiceEnvironment(threads.talkState(threadId).voice),
           ...(threads.talkState(threadId).model ? { BIMAX_THREAD_MODEL: threads.talkState(threadId).model } : {}),
         } : {}),
-      }, callbacks, threadId ? outputBinding(outputsStore, threadId, () => {
+      }, callbacks, threadId ? combineEmbeddedTools(outputBinding(outputsStore, threadId, () => {
         const items = threads.get(threadId).state.items;
         const user = [...items].reverse().find((item: any) => item.kind === 'msg' && item.msg?.role === 'user') as any;
         return user?.msg?.id || `engine:${threadId}`;
-      }, () => broadcast('outputs:changed', null)) : undefined);
+      }, () => broadcast('outputs:changed', null)), threads.get(threadId).summary.origin === 'project'
+        ? calculatorPreview.binding(threadId)
+        : undefined) : undefined);
     },
     now: () => Date.now(),
     setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -1591,7 +1623,10 @@ function createSupervisor(threadId?: string): EngineSupervisor {
     journal,
     logTail: () => recentEngineLog(),
     onStatus: (status) => {
-      if (threadId) threads.lifecycle(threadId, status.phase, status.message);
+      if (threadId) {
+        if (['stopping', 'restarting', 'failed', 'exited'].includes(status.phase)) calculatorPreview.finish(threadId);
+        threads.lifecycle(threadId, status.phase, status.message);
+      }
       if (threadId && threads.activeId !== threadId) return;
       lastStatus = status;
       broadcast('supervisor:status', status);
@@ -1604,7 +1639,11 @@ function createSupervisor(threadId?: string): EngineSupervisor {
         try { presentationWaiters.get(msg.id)?.resolve(JSON.parse(value || '{"error":"Tool UI is unavailable."}')); } catch { presentationWaiters.get(msg.id)?.resolve({error:'Invalid tool UI reply.'}); }
         return;
       }
-      if (threadId) { threads.receive(threadId, msg); return; }
+      if (threadId) {
+        if (msg?.t === 'event' && (msg.name === 'mode_change' || msg.name === 'config_changed')) calculatorPreview.finish(threadId);
+        threads.receive(threadId, msg);
+        return;
+      }
       capabilityReplay.accept(msg);
       if (msg?.t === 'event' && msg.name === 'ui_snapshot') latestUiSnapshot = msg;
       if (msg?.t === 'event' && msg.name === 'review_update') latestReviewSnapshot = msg;
@@ -1625,6 +1664,7 @@ function createSupervisor(threadId?: string): EngineSupervisor {
 
 let selectedProjectFiles: ProjectFiles | null = null;
 function selectThread(id: string): void {
+  calculatorPreview.select(id);
   outputPreview.stop();
   // Talking in the main window follows the conversation on screen: moving to another one ends it.
   if (talkOwner === 'main' && talk.threadId && talk.threadId !== id) { talkLog('ending: the main window moved to another conversation'); talk.end(); }
@@ -1742,6 +1782,10 @@ function createWindow(): void {
   // on screen, the window asks it again and the popup lets it go.
   win.on('minimize', showThreadApproval);
   win.on('hide', showThreadApproval);
+  win.on('hide', () => calculatorPreview.stop());
+  win.on('minimize', () => calculatorPreview.stop());
+  win.webContents.on('render-process-gone', () => calculatorPreview.stop());
+  win.webContents.on('did-start-navigation', () => calculatorPreview.stop());
   win.on('restore', threadChanged);
   win.on('show', threadChanged);
   // Key-window state (Prompt 2 §15), and the moment the user is most likely to have just changed
@@ -1781,7 +1825,7 @@ function createWindow(): void {
     void win.loadFile(path.join(__dirname, '../renderer/index.html'));
   }
 
-  win.on('closed', () => { if (talkOwner === 'main' && talk.active) { talkLog('ending: the main window closed'); talk.end(); } win = null; });
+  win.on('closed', () => { calculatorPreview.stop(); if (talkOwner === 'main' && talk.active) { talkLog('ending: the main window closed'); talk.end(); } win = null; });
 }
 
 /**
@@ -1862,6 +1906,10 @@ app.whenReady().then(async () => {
   // main: the renderer may report interaction/accessibility preference but cannot manufacture the
   // thermal state that controls engine concurrency.
   if (process.platform === 'darwin') {
+    try { if (app.isPackaged) globalShortcut.register(STOP_CALCULATOR_ACCELERATOR, () => calculatorPreview.stop()); }
+    catch { /* The preview will refuse to arm if this shortcut is unavailable. */ }
+    powerMonitor.on('suspend', () => calculatorPreview.stop());
+    powerMonitor.on('lock-screen', () => calculatorPreview.stop());
     powerMonitor.on('thermal-state-change', ({ state }) => {
       thermalState = state;
       broadcast('adaptive:changed', adaptiveSnapshot());
@@ -1973,6 +2021,7 @@ app.whenReady().then(async () => {
       saveOutcomes(all);
     },
     finished: (id, tookMs) => {
+      calculatorPreview.finish(id);
       const outcome = threads.summary(id).outcome;
       mobileAdapter?.handleTurnFinished(id, outcome === 'completed' ? undefined : `Thread ${outcome ?? 'ended'}`);
       recordModelTime(id, tookMs);
@@ -2247,7 +2296,18 @@ app.whenReady().then(async () => {
     try {
       if (rawRoute !== undefined) return { ok: false, error: 'Computer Use has been removed from Bimax.' };
       if (threads.acknowledgeComposerRetry(expected, inputId, display)) return { ok: true };
-      threads.steer(expected, engineText, display, true, inputId, true);
+      const calculatorPrompt = engineText.length <= 199_600 ? calculatorPreview.attachInput(expected, inputId, engineText) : engineText;
+      try {
+        if (calculatorPrompt !== engineText) threads.submitCalculatorTurn(expected, inputId, display, calculatorPrompt);
+        else {
+          calculatorPreview.finish(expected);
+          threads.steer(expected, engineText, display, true, inputId, true);
+        }
+      } catch (error) {
+        if (calculatorPrompt !== engineText) calculatorPreview.finish(expected);
+        throw error;
+      }
+      if (calculatorPrompt !== engineText && threads.get(expected).summary.lastInputId !== inputId) calculatorPreview.finish(expected);
       return { ok: true };
     } catch (error) {
       return { ok: false, error: (error as Error).message };
@@ -3036,6 +3096,7 @@ app.whenReady().then(async () => {
     // Frames are addressed to a thread. One from a renderer still showing a thread it has left is dropped
     // rather than delivered to whichever engine happens to be selected now.
     if (typeof threadId !== 'string' || threadId !== threads.activeId) return;
+    if (['interrupt', 'resume', 'input', 'steer', 'controls'].includes(String(frame.t))) calculatorPreview.finish(threadId);
     threads.send(threadId, msg);
     supervisor = (threads.engine(threadId) as EngineSupervisor | undefined) ?? null;
   });
@@ -3586,6 +3647,7 @@ app.on('before-quit', (event) => {
   void selectedProjectFiles?.close();
   if (quitCleanupDone) return;
   quitCleanupDone = true;
+  calculatorPreview.stop();
   talk.end();
   voice.dispose();
   globalShortcut.unregisterAll();

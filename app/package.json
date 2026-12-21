@@ -7,8 +7,8 @@
   "private": true,
   "author": "Bimax",
   "scripts": {
-    "dev": "bash scripts/build-project-files.sh && electron-vite dev",
-    "build": "bash scripts/build-project-files.sh && electron-vite build",
+    "dev": "bash scripts/build-project-files.sh && bash scripts/build-mac-cua.sh && electron-vite dev",
+    "build": "bash scripts/build-project-files.sh && bash scripts/build-mac-cua.sh && electron-vite build",
     "typecheck": "tsc --noEmit",
     "prepare:engine": "bash scripts/prepare-engine.sh",
     "verify:engine": "electron scripts/verify-engine.js",

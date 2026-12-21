@@ -7,6 +7,28 @@ export interface EmbeddedToolsBinding {
   close(): void;
 }
 
+/** Keep output tools and privileged desktop tools on the original generation-bound port. */
+export function combineEmbeddedTools(base: EmbeddedToolsBinding, extension?: EmbeddedToolsBinding): EmbeddedToolsBinding {
+  if (!extension) return base;
+  const bindings = new Map<string, EmbeddedToolsBinding>();
+  for (const group of [base, extension]) for (const tool of group.tools) {
+    if (bindings.has(tool.name)) {
+      try { extension.close(); } finally { base.close(); }
+      throw new Error('Duplicate embedded tool name');
+    }
+    bindings.set(tool.name, group);
+  }
+  return {
+    tools: [...base.tools, ...extension.tools],
+    async execute(name, args, signal) {
+      const binding = bindings.get(name);
+      if (!binding) throw new Error('Invalid embedded tool');
+      return binding.execute(name, args, signal);
+    },
+    close() { try { extension.close(); } finally { base.close(); } },
+  };
+}
+
 /** Birth-bound to one engine generation. There is no socket, token, config entry or reconnect path. */
 export function bindEmbeddedTools(port: MessagePort, binding: EmbeddedToolsBinding): () => void {
   let closed = false;

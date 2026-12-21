@@ -3,6 +3,7 @@ out/
 release/
 engine/
 /voice/
+/mac-cua/
 /notch/
 native-service/
 native/**/.build/

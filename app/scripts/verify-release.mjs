@@ -69,6 +69,8 @@ function machOFiles(dir, found = []) {
 }
 
 const binaries = machOFiles(app);
+const calculatorHelper = path.join(app, 'Contents', 'Helpers', 'bimax-mac-cua');
+if (!binaries.includes(calculatorHelper)) failures.push('Missing native Calculator helper in Contents/Helpers.');
 const teams = new Map();
 // Three DIFFERENT states, and conflating them hides which one you are in
 // (bimax-error-must-name-real-cause):
