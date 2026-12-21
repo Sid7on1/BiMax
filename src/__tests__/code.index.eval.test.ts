@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { createHash } from 'node:crypto';
 import { CodeIndex } from '../memory/code.index';
 import { evaluateCodeRetrieval, CODE_EVAL_CASES } from '../memory/code.eval';
 import { RemoteEmbeddingBackend, normalize, type EmbeddingBackend, type EmbeddingTransport } from '../memory/embeddings';
@@ -185,6 +186,19 @@ async function grepClassBaseline(cases: typeof CODE_EVAL_CASES, k: number) {
 }
 
 const K = 3;
+
+test('retrieval v2 keeps its frozen questions and every target exists in the active source tree', () => {
+  const suites = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'benchmarks/context/retrieval.v2.json'), 'utf8'));
+  for (const [suite, root, digest] of [
+    ['engine', 'src', 'ab86696d24a1db72e7ce18552af937fa4761e7726d7805e1abb8784af79bce8f'],
+    ['desktop', 'app/src', '1327445d32b8c03c4ed84509b65f244b685d4ffc9771cee74147c4835b34c7ba'],
+  ]) {
+    const cases = suites[suite].map(([query, file]: string[]) => ({ query, file }));
+    expect(createHash('sha256').update(JSON.stringify(cases)).digest('hex')).toBe(digest);
+    for (const { file } of cases) expect(fs.statSync(path.join(REPO_ROOT, root, file)).isFile()).toBe(true);
+  }
+  for (const { file } of CODE_EVAL_CASES) expect(fs.statSync(path.join(REPO_ROOT, 'src', file)).isFile()).toBe(true);
+});
 
 describe('code retrieval, measured on this repository', () => {
   jest.setTimeout(240_000);

@@ -1,6 +1,28 @@
 import { engineEvents } from '../engine/events';
 import type { HeadlessSession } from './headless.session';
 import type { OutcomeManager } from '../outcome/outcome.manager';
+import { readRunCheckpoint, runOwner, type RunCheckpoint } from '../core/run.checkpoint';
+import { desktopJobs } from '../engine/job.client';
+
+// Capture launch values from the private capability. A repository .env must
+// never supply the journal location or the Thread for a scheduled worker.
+export function desktopCheckpoint(): string | undefined {
+  return desktopJobs ? desktopJobs.binding?.checkpoint : process.env.BIMAX_DESKTOP_RUN_CHECKPOINT;
+}
+
+export function checkRunOwner(file: string, root: string, id: string, instruction: string,
+  binding: { thread: string; directory: string }, continuing?: RunCheckpoint) {
+  const owner = runOwner(binding.thread, root, instruction);
+  if (owner.directory !== binding.directory) throw new Error('The project folder changed. Reopen the Thread.');
+  if (continuing) {
+    const saved = continuing.owner;
+    if (!saved || saved.thread !== owner.thread || saved.directory !== owner.directory || saved.instruction !== owner.instruction)
+      throw new Error('The original Thread, instruction or folder could not be verified. Review the saved work.');
+  } else if (readRunCheckpoint(file, root)?.id === id) {
+    throw new Error('This message already has a saved run. Inspect its results or choose Resume.');
+  }
+  return owner;
+}
 
 /**
  * Unattended crash recovery: only recent, single-session, outcome-bound assignments running

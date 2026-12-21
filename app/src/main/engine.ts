@@ -1,3 +1,4 @@
+import { desktopJobs } from './job.scheduler';
 import { execFile } from 'node:child_process';
 import { MessageChannel, Worker } from 'node:worker_threads';
 import { app } from 'electron';
@@ -8,6 +9,7 @@ import type { EngineHandle, SpawnCallbacks } from './supervisor/supervisor';
 import { PORT_ACK, type EngineWorkerData, type PortAck } from '../../../src/engine/api';
 import { bindEmbeddedTools, type EmbeddedToolsBinding } from './embedded.tools';
 import { extensionWorkerCredentials } from './extension.credentials';
+import { ProjectServices } from './project.services';
 import { ProcessProvenanceTracker, type ProcessProvenanceRecord } from '../phase9/process.provenance';
 import {
   buildEngineChildEnv, EngineArtifactError, PackagedRuntimeError, type Resolution,
@@ -20,6 +22,7 @@ import {
  * shell and merge in the usual tool dirs as a fallback (shell probe can fail in odd setups).
  */
 let resolvedPath: string | undefined;
+const projectServices = new ProjectServices();
 let shellPathProbe: Promise<string> | undefined;
 export function prewarmEnginePath(): Promise<string> {
   if (shellPathProbe) return shellPathProbe;
@@ -147,12 +150,33 @@ function openEngineLog(projectDir: string, command: string): {
   const logDir = path.join(app.getPath('userData'));
   mkdirSync(logDir, { recursive: true });
   const logStream = createWriteStream(path.join(logDir, 'engine.log'), { flags: 'a' });
+  let skipped = 0;
+  let failed = false;
+  logStream.on('error', () => {
+    failed = true;
+    ringWrite('[desktop] Could not save engine.log. Check available storage.');
+  });
   const logLine = (line: string): void => {
+    if (failed) return;
+    if (desktopJobs && logStream.writableNeedDrain) { skipped++; return; }
+    if (skipped) {
+      const notice = `[desktop] Withheld ${skipped} log lines while storage was busy.`;
+      ringWrite(notice);
+      logStream.write(notice + '\n');
+      skipped = 0;
+    }
     ringWrite(line);
     logStream.write(line + '\n');
   };
+  logStream.on('drain', () => { if (skipped && !logStream.writableEnded) logLine('[desktop] Log resumed.'); });
   logLine(`[desktop] ${new Date().toISOString()} starting engine for ${projectDir}: ${command}`);
-  return { logLine, closeLog: () => logStream.end() };
+  return { logLine, closeLog: () => {
+    if (skipped && !failed) {
+      const notice = `[desktop] Withheld ${skipped} log lines while storage was busy.`;
+      ringWrite(notice);
+      logStream.end(notice + '\n');
+    } else logStream.end();
+  } };
 }
 
 /**
@@ -298,19 +322,46 @@ export function spawnEngineWorker(
   const closeEmbedded = embeddedChannel ? bindEmbeddedTools(embeddedChannel.port1, embedded!) : () => {};
   const shellPath = prewarmEnginePath();
   const waitForPath = resolvedPath === undefined;
+  const env = engineModuleEnv(projectDir, extraEnv, modulePath);
+  let jobs: ReturnType<NonNullable<typeof desktopJobs>['attach']> | undefined;
+  let project: ReturnType<typeof projectServices.attach>;
+  try {
+    if (env.BIMAX_THREAD_ID && env.BIMAX_THREAD_ROOT === projectDir) jobs = desktopJobs?.attach(projectDir, env.BIMAX_THREAD_ID);
+    project = projectServices.attach(projectDir, env, modulePath);
+  } catch (error) {
+    jobs?.close();
+    closeEmbedded();
+    port.close();
+    closeLog();
+    throw error;
+  }
   const data: EngineWorkerData & { bimaxExtensionVault: ReturnType<typeof extensionWorkerCredentials> } = {
     bimaxEngineRoot: projectDir, bimaxEnginePort: enginePort, bimaxExtensionVault: extensionWorkerCredentials(),
+    ...project?.data,
+    ...(jobs ? { bimaxJobsPort: jobs.port, bimaxJobOwner: {
+      thread: env.BIMAX_THREAD_ID, directory: jobs.directory, checkpoint: extraEnv.BIMAX_DESKTOP_RUN_CHECKPOINT,
+    } } : {}),
     ...(embeddedChannel ? { bimaxEmbeddedTools: embedded!.tools, bimaxEmbeddedToolsPort: embeddedChannel.port2 } : {}) };
-  const worker = new Worker(waitForPath ? WAIT_FOR_ENGINE_PATH : modulePath, {
+  const spawn = () => new Worker(waitForPath ? WAIT_FOR_ENGINE_PATH : modulePath, {
     eval: waitForPath,
-    env: engineModuleEnv(projectDir, extraEnv, modulePath),
+    env,
     workerData: waitForPath ? { ...data, bootstrapModulePath: modulePath } : data,
-    transferList: [enginePort, ...(embeddedChannel ? [embeddedChannel.port2] : [])],
+    transferList: [enginePort, ...(jobs ? [jobs.port] : []), ...(embeddedChannel ? [embeddedChannel.port2] : []), ...(project ? [project.port] : [])],
     stdout: true, stderr: true,
     // Bound the young generation too: Node 24 otherwise adds ~192 MiB beyond the old-generation budget.
     resourceLimits: { maxOldGenerationSizeMb: ENGINE_WORKER_HEAP_MB, maxYoungGenerationSizeMb: 16 },
     name: 'Bimax Engine',
   });
+  let worker: Worker;
+  try { worker = spawn(); }
+  catch (error) {
+    jobs?.close();
+    project?.close();
+    closeEmbedded();
+    port.close();
+    closeLog();
+    throw error;
+  }
   const command = `worker thread ${worker.threadId} ${modulePath}`;
   const provenanceLaunchId = processProvenance.begin({
     pid: process.pid,
@@ -324,10 +375,15 @@ export function spawnEngineWorker(
     let buf = '';
     stream.on('data', (chunk: Buffer | string) => {
       buf += chunk.toString();
-      let nl: number;
-      while ((nl = buf.indexOf('\n')) !== -1) {
-        logLine(buf.slice(0, nl));
-        buf = buf.slice(nl + 1);
+      // A diagnostic producer may never send a newline. Limit each
+      // chunk passed to both destinations even for mixed lines.
+      const limit = jobs ? 16_384 : Infinity;
+      while (buf.length) {
+        const newline = buf.slice(0, limit).indexOf('\n');
+        if (newline < 0 && buf.length <= limit) break;
+        const size = newline < 0 ? limit : newline;
+        logLine(buf.slice(0, size));
+        buf = buf.slice(size + (newline < 0 ? 0 : 1));
       }
     });
     return () => { if (buf) { logLine(buf); buf = ''; } };
@@ -335,6 +391,7 @@ export function spawnEngineWorker(
   const flushStdout = logStream(worker.stdout);
   const flushStderr = logStream(worker.stderr);
 
+  let sequence = 0;
   let unacked = 0;
   let ackScheduled = false;
   let exited = false;
@@ -344,7 +401,7 @@ export function spawnEngineWorker(
     if (!unacked || exited) return;
     const bytes = unacked;
     unacked = 0;
-    try { port.postMessage({ t: PORT_ACK, bytes } satisfies PortAck); } catch { /* the engine is gone */ }
+    try { port.postMessage({ t: PORT_ACK, bytes, ...(jobs ? { sequence } : {}) } satisfies PortAck); } catch { /* the engine is gone */ }
   };
   port.on('message', (frame: unknown) => {
     if (typeof frame !== 'string') {
@@ -361,7 +418,8 @@ export function spawnEngineWorker(
       cb.onMalformed(frame);
     }
     // Handled: tell the engine it may send more — in bulk, not per message.
-    unacked += frame.length;
+    sequence++;
+    unacked += jobs ? Buffer.byteLength(frame) : frame.length;
     if (unacked >= ACK_EVERY_BYTES) acknowledge();
     else if (!ackScheduled) { ackScheduled = true; setImmediate(acknowledge); }
   });
@@ -375,6 +433,8 @@ export function spawnEngineWorker(
   worker.on('exit', (code: number) => {
     if (exited) return;
     exited = true;
+    jobs?.close();
+    project?.close();
     closeEmbedded();
     if (graceTimer) clearTimeout(graceTimer);
     processProvenance.finish(provenanceLaunchId, { exitCode: code, signal: null });
@@ -391,8 +451,9 @@ export function spawnEngineWorker(
     command,
     send: (msg) => { if (!exited) { try { port.postMessage(msg); } catch { /* the engine is gone */ } } },
     // Closing our end is the engine's signal to shut down (port.host.ts), as the end of stdin was.
-    endStdin: () => { closeEmbedded(); try { port.close(); } catch { /* already closed */ } },
+    endStdin: () => { jobs?.stop(); closeEmbedded(); try { port.close(); } catch { /* already closed */ } },
     kill: (signal) => {
+      jobs?.stop();
       closeEmbedded();
       if (exited) return;
       if (signal === 'SIGKILL') { terminate(); return; }

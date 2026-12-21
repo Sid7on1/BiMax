@@ -11,16 +11,18 @@ import { __resetFailureMemoryForTests } from '../core/failure.memory';
 
 function scripted(rounds: ChatEvent[][]) {
   const requests: Message[][] = [];
+  const systems: string[] = [];
   const llm = {
     userModel: 'scripted-model',
     applyConfig() {},
-    async *chat(messages: Message[]): AsyncGenerator<ChatEvent> {
+    async *chat(messages: Message[], options: {system: string}): AsyncGenerator<ChatEvent> {
+      systems.push(options.system);
       requests.push(messages.map((m) => ({ ...m })));
       const round = rounds[Math.min(requests.length - 1, rounds.length - 1)];
       for (const event of round) yield event;
     },
   };
-  return { llm: llm as unknown as LLMProvider, requests };
+  return { llm: llm as unknown as LLMProvider, requests, systems };
 }
 
 const lastUser = (messages: Message[]) => [...messages].reverse().find((m) => m.role === 'user')?.content;
@@ -55,7 +57,7 @@ test('interleaved commentary preserves the human request and every preceding too
 });
 
 test('a reply that is only a remark about tool usage is re-asked once, as that â€” not as an empty reply', async () => {
-  const { llm, requests } = scripted([
+  const { llm, requests, systems } = scripted([
     [{ type: 'token', text: 'I will now call the search tool.' }, { type: 'done' }],
     [{ type: 'token', text: 'Paris is the capital of France.' }, { type: 'done' }],
   ]);
@@ -64,7 +66,9 @@ test('a reply that is only a remark about tool usage is re-asked once, as that â
   for await (const t of loop.execute([{ role: 'user', content: 'capital of France?' }], 'sys', { maxIterations: 5 })) out += t;
   expect(out).toContain('Paris is the capital of France.');
   expect(requests).toHaveLength(2);
-  expect(String(lastUser(requests[1]))).toMatch(/only a remark about tool usage/);
+  expect(lastUser(requests[1])).toBe('capital of France?');
+  expect(systems[1]).toMatch(/only a remark about tool usage/);
+  expect(loop.messages).toHaveLength(2);
 });
 
 test('an interrupt between tool batches still answers every call the model made, so the next request is valid', async () => {

@@ -1,6 +1,7 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
+import { DEFAULT_CODING_MODEL, DEFAULT_LITE_MODEL } from './models';
 
 // ─── Configuration scopes and precedence ────────────────────────────────────────────────────────
 // Effective config is composed from explicit scopes, lowest to highest precedence:
@@ -158,18 +159,9 @@ export interface EngineConfig {
 
 export const DEFAULTS: EngineConfig = {
   defaultAgent: 'bimax',
-  // Work: Kimi K3 is the requested current NVIDIA default. The authenticated provider catalogue
-  // served this exact id on 2026-08-29, and NVIDIA documents multimodal input, tool calling,
-  // structured output and a 1M context window. Real Bimax task quality and latency remain Target;
-  // the bounded local first-token probe did not answer within 60 seconds.
-  //
-  // These MUST equal the DEFAULT_* constants in engine/models.ts (enforced by models.test.ts).
-  // Re-measure with `npm run benchmark:models` — that script, not this comment, is the authority.
-  model: 'moonshotai/kimi-k3',
-  // Quick stays a plain instruct route; Kimi K3 always thinks and would defeat this slot's purpose.
-  liteModel: 'mistralai/mistral-7b-instruct-v0.3',
-  // Kimi K3 is natively multimodal, so Work and Vision share the same current provider route.
-  visionModel: 'moonshotai/kimi-k3',
+  model: DEFAULT_CODING_MODEL,
+  liteModel: DEFAULT_LITE_MODEL,
+  visionModel: DEFAULT_CODING_MODEL,
   fallbackModel: '', // off by default — set to a second NIM id to survive mid-run model outages
   subagentModel: '', // '' = sub-agents use the main model
   provider: '', // '' = follow BGW_PROVIDER, else 'nvidia' (see engine/provider.ts)

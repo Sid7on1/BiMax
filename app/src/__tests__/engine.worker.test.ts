@@ -118,3 +118,46 @@ test('the app acknowledges the output it handled, so the engine may send more', 
   e.handle.kill('SIGKILL');
   await e.exited;
 }, 20_000);
+
+test('scheduled worker log floods without newlines stay separate from UTF-8 protocol acknowledgements', async () => {
+  const before = process.env.BIMAX_JOB_SCHEDULER;
+  process.env.BIMAX_JOB_SCHEDULER = '1';
+  let launch!: typeof spawnEngineWorker;
+  try {
+    jest.isolateModules(() => {
+      launch = jest.requireActual<typeof import('../main/engine')>('../main/engine').spawnEngineWorker;
+    });
+  } finally {
+    if (before === undefined) delete process.env.BIMAX_JOB_SCHEDULER;
+    else process.env.BIMAX_JOB_SCHEDULER = before;
+  }
+  const entry = path.join(tmp, 'log-flood.cjs');
+  fs.writeFileSync(entry, `
+    const { workerData } = require('node:worker_threads');
+    const port = workerData.bimaxEnginePort;
+    const text = JSON.stringify({ t: 'ready', greeting: '界', scheduled: !!workerData.bimaxJobsPort });
+    process.stderr.write('x'.repeat(12 * 1024 * 1024));
+    port.on('message', ack => {
+      if (ack.t === '__ack' && ack.sequence === 1) {
+        port.postMessage(JSON.stringify({ t: 'pong', id: ack.bytes === Buffer.byteLength(text) ? 1 : 0 }));
+      }
+    });
+    port.postMessage(text);
+    port.on('close', () => process.exit(0));
+  `);
+  let done!: (value: number | null) => void;
+  const exited = new Promise<number | null>(resolve => { done = resolve; });
+  const messages: Record<string, unknown>[] = [];
+  const engine = launch(tmp, { BIMAX_THREAD_ID: 'test', BIMAX_THREAD_ROOT: tmp }, {
+    onMessage: m => { messages.push(m); if (m.t === 'pong') engine.endStdin(); },
+    onMalformed: jest.fn(), onError: jest.fn(), onExit: code => done(code),
+  }, entry);
+  const timer = setTimeout(() => engine.kill('SIGKILL'), 10000);
+  try {
+    expect(await exited).toBe(0);
+    expect(messages).toEqual([{ t: 'ready', greeting: '界', scheduled: true }, { t: 'pong', id: 1 }]);
+    const lines = fs.readFileSync(path.join(tmp, 'engine.log'), 'utf8').split('\n');
+    expect(lines.some(line => line === 'x'.repeat(16_384))).toBe(true);
+    expect(lines.every(line => line.length <= 16_384)).toBe(true);
+  } finally { clearTimeout(timer); }
+}, 20000);

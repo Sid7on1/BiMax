@@ -28,6 +28,8 @@ export type ErrorClass =
   | 'unknown';
 
 export interface TypedOutcome {
+  /** Folder names returned by a read, excluded from source evidence. */
+  listedDirectories?: string[];
   presentation?: import('../protocol/presentation').PresentationPart[];
   __typedOutcome: true;
   status: OutcomeStatus;
@@ -66,7 +68,7 @@ export function isTypedOutcome(v: any): v is TypedOutcome {
   return !!v && typeof v === 'object' && v.__typedOutcome === true && typeof v.text === 'string';
 }
 
-export function outcomeOk(text: string, opts?: Pick<TypedOutcome, 'exitCode' | 'shellChecks' | 'moduleExports' | 'commandRunning' | 'verificationGeneration' | 'verificationOutput' | 'verificationProblem' | 'checkedFiles' | 'executionGaps' | 'workspaceRevision' | 'editedFiles' | 'removedPath'>): TypedOutcome {
+export function outcomeOk(text: string, opts?: Pick<TypedOutcome, 'listedDirectories' | 'exitCode' | 'shellChecks' | 'moduleExports' | 'commandRunning' | 'verificationGeneration' | 'verificationOutput' | 'verificationProblem' | 'checkedFiles' | 'executionGaps' | 'workspaceRevision' | 'editedFiles' | 'removedPath'>): TypedOutcome {
   return { __typedOutcome: true, status: 'ok', text, confidence: 'high', ...opts };
 }
 

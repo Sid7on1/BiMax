@@ -2,8 +2,7 @@ import { copyFileSync, readFileSync, readdirSync, realpathSync, writeFileSync } 
 import path from 'node:path';
 import process from 'node:process';
 
-const [, , bundle, checkout] = process.argv;
-const directory = path.dirname(bundle);
+const [, , directory, checkout] = process.argv;
 const assets = readdirSync(directory);
 const wasm = (prefix) => {
   const matches = assets.filter(name => prefix.test(name));
@@ -21,24 +20,43 @@ const root = realpathSync(checkout);
 const prefix = JSON.stringify(root + path.sep).slice(1, -1);
 const escaped = prefix.replace(/[.*+?^{}$()|[\]\\]/g, '\\$&');
 const absoluteLiteral = new RegExp('"' + escaped + '((?:[^"\\\\]|\\\\.)*)"', 'g');
-const source = readFileSync(bundle, 'utf8');
-// Bun's source comments can also name dependency checkouts outside the project.
-// Keep the compiler out of every thread's startup parse. Resolve only the
-// packaged dependency, never a TypeScript installation from the open project.
+// Static, package-relative bindings only. Fail the build on a changed bundler
+// spelling instead of letting an unbundled dependency resolve at runtime.
+const entries = new Map([
+  ['require("./transport.sdk")', 'transport.sdk.cjs'],
+  ...['pdf', 'docx', 'pptx', 'xlsx'].map(format => [
+    'import("../../documents/' + format + '.writer")', format + '.writer.js',
+  ]),
+]);
+for (const name of assets.filter(name => name.endsWith('.js') || name === 'transport.sdk.cjs')) {
+  const bundle = path.join(directory, name);
+  let source = readFileSync(bundle, 'utf8');
+  if (name === 'index.js') {
+    for (const [specifier, asset] of entries) {
+      if (!source.includes(specifier) || !assets.includes(asset)) throw new Error('Missing packaged entry ' + asset);
+      const call = specifier.slice(0, specifier.indexOf('('));
+      source = source.replaceAll(specifier, call + '("./' + asset + '")');
+    }
+  }
+  if (name === 'index.js' || name === 'project.service.worker.js') {
+    const lazy = source.replace(/\b(__require|require)\("typescript"\)/g, '$1("./typescript.cjs")');
+    if (lazy === source) throw new Error('Expected an external TypeScript compiler in ' + name);
+    source = lazy;
+  }
+  const relocated = source.replace(/^\/\/ (?:\.\.\/)+[^\r\n]+\r?\n/gm, '').replace(absoluteLiteral, (_literal, encoded) => {
+    const relative = JSON.parse('"' + encoded + '"');
+    return '__bimaxPackagedPath(' + JSON.stringify(packagedAssets.get(relative) ?? relative) + ')';
+  });
+  if (relocated.includes(prefix)) throw new Error(name + ' still contains its build directory.');
+  const preamble = name.endsWith('.cjs')
+    ? 'const __bimaxPackagedPath = relative => require("node:path").join(__dirname, relative);\n'
+    : 'import { fileURLToPath as __bimaxAssetPath } from "node:url";\n'
+      + 'const __bimaxPackagedPath = relative => __bimaxAssetPath(new URL(relative, import.meta.url));\n';
+  writeFileSync(bundle, (relocated !== source ? preamble : '') + relocated);
+}
+
 const compiler = path.join(root, 'node_modules', 'typescript');
-const lazy = source.replace(/\b(__require|require)\("typescript"\)/g, '$1("./typescript.cjs")');
-if (lazy === source) throw new Error('Expected an external TypeScript compiler in the engine bundle.');
 copyFileSync(path.join(compiler, 'lib/typescript.js'), path.join(directory, 'typescript.cjs'));
 for (const notice of ['LICENSE.txt', 'ThirdPartyNoticeText.txt']) {
   copyFileSync(path.join(compiler, notice), path.join(directory, 'typescript-' + notice));
-}
-const relocated = lazy.replace(/^\/\/ (?:\.\.\/)+[^\r\n]+\r?\n/gm, '').replace(absoluteLiteral, (_literal, encoded) => {
-  const relative = JSON.parse('"' + encoded + '"');
-  return '__bimaxPackagedPath(' + JSON.stringify(packagedAssets.get(relative) ?? relative) + ')';
-});
-if (relocated.includes(prefix)) throw new Error('The engine still contains its build directory.');
-if (relocated !== source) {
-  const preamble = 'import { fileURLToPath as __bimaxAssetPath } from "node:url";\n'
-    + 'const __bimaxPackagedPath = relative => __bimaxAssetPath(new URL(relative, import.meta.url));\n';
-  writeFileSync(bundle, preamble + relocated);
 }

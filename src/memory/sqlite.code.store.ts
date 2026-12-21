@@ -34,7 +34,7 @@ import { stateDir } from '../utils/state.dir';
 import * as fs from 'fs';
 import * as path from 'path';
 import { openSqlite, type SqliteDB } from '../core/sqlite';
-import { Logger } from '../utils';
+import { Logger } from '../utils/logger';
 import { rankSourceFiles, type SourceFiles } from './code.rank';
 import { tokenize } from './bm25';
 import { diverseCodeHits } from './passage.selection';
@@ -46,6 +46,8 @@ import type { EmbeddingBackend } from './embeddings';
 import type { Reranker } from './rerank';
 
 export interface SqliteStoreOptions {
+  /** A coordinated CodeIndex opens the database under its writer reservation. */
+  deferOpen?: boolean;
   /** Composer only. Code index sync owns its separate consent and backfill policy. */
   recoverOnSearch?: boolean;
   storePath?: string;
@@ -63,6 +65,7 @@ const DEFAULT_MIN_DENSE_SCORE = 0.20;
 export class SqliteCodeVectorStore {
   private db: SqliteDB | null = null;
   private readonly recovery?: EmbeddingRecovery;
+  private readonly coordinated: boolean;
   private completeSpace?: string;
   private hasWordIndex = false;
   private pendingBackfill = false;
@@ -82,16 +85,48 @@ export class SqliteCodeVectorStore {
     options: SqliteStoreOptions = {},
   ) {
     this.storePath = options.storePath ?? path.join(stateDir('.breakglass'), 'memory', 'code-index.db');
+    this.coordinated = !!options.deferOpen;
     this.maxVectors = Math.max(1, options.maxVectors ?? DEFAULT_MAX_VECTORS);
     this.maxIndexBytes = options.maxIndexBytes ?? DEFAULT_MAX_INDEX_BYTES;
     this.minDenseScore = options.minDenseScore ?? DEFAULT_MIN_DENSE_SCORE;
     if (options.recoverOnSearch) this.recovery = new EmbeddingRecovery();
-    this.open();
+    if (!options.deferOpen) this.open();
   }
 
   private portable = false;
+  private reading = false;
 
-  private open(): void {
+  /** Never initialize a journal, create schema or repair postings on a reader. */
+  openReader(): void {
+    if (this.reading && this.db) return;
+    this.close();
+    const db = openSqlite(this.storePath, true);
+    if (!db) throw new Error('Cannot open code snapshot');
+    try {
+      db.exec('PRAGMA query_only = ON');
+      const schema = db.prepare("SELECT sql FROM sqlite_master WHERE name='fts'").get()?.sql;
+      if (!schema) throw new Error('Missing search schema');
+      this.portable = !/VIRTUAL TABLE/i.test(String(schema));
+      this.hasWordIndex = !!db.prepare("SELECT 1 FROM sqlite_master WHERE name='source_words'").get();
+      this.pendingBackfill = this.hasWordIndex &&
+        !!db.prepare('SELECT 1 FROM fts WHERE rowid NOT IN (SELECT rowid FROM source_words) LIMIT 1').get();
+      this.db = db;
+      this.reading = true;
+      this.loadTagMap();
+    } catch (error) {
+      this.db = null;
+      db.close();
+      throw error;
+    }
+  }
+
+  dataVersion(): number {
+    return Number(this.db?.prepare('PRAGMA data_version').get()?.data_version);
+  }
+
+  open(): void {
+    if (this.reading) this.close();
+    if (this.db) return;
     try {
       // SQLite cannot create its parent directory. A first launch must not permanently poison the
       // manifest by opening the store before .breakglass/memory exists.
@@ -99,8 +134,8 @@ export class SqliteCodeVectorStore {
       const db = openSqlite(this.storePath);
       if (!db) throw new Error('no SQLite backend on this runtime');
       this.db = db;
-      db.exec('PRAGMA journal_mode = WAL');
       db.exec('PRAGMA busy_timeout = 3000');
+      db.exec('PRAGMA journal_mode = WAL');
       db.exec('PRAGMA foreign_keys = ON');
       db.exec(`CREATE TABLE IF NOT EXISTS docs (
         id TEXT PRIMARY KEY,
@@ -114,10 +149,11 @@ export class SqliteCodeVectorStore {
       const schema = db.prepare("SELECT sql FROM sqlite_master WHERE name='fts'").get()?.sql;
       this.portable = !!schema && !/VIRTUAL TABLE/i.test(String(schema));
       if (!schema) {
-        try { db.exec('CREATE VIRTUAL TABLE fts USING fts5(id UNINDEXED, content)'); }
+        // Another Thread can initialize the same new checkout after our schema lookup.
+        try { db.exec('CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(id UNINDEXED, content)'); }
         catch (error) {
           if (!/no such module: fts5/i.test(String(error))) throw error;
-          db.exec('CREATE TABLE fts (id TEXT PRIMARY KEY, content TEXT NOT NULL)');
+          db.exec('CREATE TABLE IF NOT EXISTS fts (id TEXT PRIMARY KEY, content TEXT NOT NULL)');
           this.portable = true;
         }
       }
@@ -146,6 +182,8 @@ export class SqliteCodeVectorStore {
   close(): void {
     const db = this.db;
     this.db = null;
+    this.reading = false;
+    this.hasWordIndex = this.pendingBackfill = false;
     this.rowIndex = undefined;
     this.tagsById.clear();
     db?.close();
@@ -253,8 +291,8 @@ export class SqliteCodeVectorStore {
 
   // Older databases fill in gradually without re-embedding, changing
   // manifest ownership or blocking the desktop heartbeat on a large repo.
-  private fillWords(): void {
-    if (!this.db || !this.hasWordIndex || !this.pendingBackfill) return;
+  fillWords(): void {
+    if (this.reading || !this.db || !this.hasWordIndex || !this.pendingBackfill) return;
     try {
       this.db.exec('BEGIN IMMEDIATE');
       const rows = this.db.prepare('SELECT rowid, id, content FROM fts WHERE rowid NOT IN (SELECT rowid FROM source_words) LIMIT 128').all();
@@ -442,7 +480,7 @@ export class SqliteCodeVectorStore {
       const terms = words.map((t) => `"${t.replace(/"/g, '')}"`);
       if (terms.length) {
         try {
-          this.fillWords();
+          if (!this.coordinated) this.fillWords();
           const match = terms.join(' OR ');
           // A path match reinforces body evidence but cannot win by
           // filename alone. Scope is applied before taking the top ranks.
@@ -567,7 +605,9 @@ export class SqliteCodeVectorStore {
     const texts = this.textsFor(diversify ? ids : ids.slice(0, limit), locations);
     const finalIds = diversify ? diverseCodeHits(ids, texts, limit) : ids.slice(0, limit);
 
-    if (finalIds.length) {
+    // Coordinated code searches must perform no writes outside a sync.
+    // Composer stores retain their existing usage accounting.
+    if (!this.coordinated && !this.reading && finalIds.length) {
       const now = Date.now();
       for (let i = 0; i < finalIds.length; i += 128) {
         const batch = finalIds.slice(i, i + 128);

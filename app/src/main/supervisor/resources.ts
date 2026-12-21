@@ -1,4 +1,27 @@
-import { CapabilityDecision, CapabilityPlan, MemoryInfo, ProfileId } from './types';
+import type { CapabilityDecision, CapabilityPlan, MemoryInfo, ProfileId } from './types';
+import os from 'node:os';
+import type { JobKind } from '../../../../src/engine/api';
+
+// Extra allocation headroom, not another sum of RSS across Electron's shared pages.
+export const jobGrowthBytes: Record<JobKind, number> = {
+  command: 192 * 1024 ** 2, index: 128 * 1024 ** 2, search: 32 * 1024 ** 2,
+};
+
+/**
+ * Available system memory, counting the page cache macOS will hand back — see availableBytes() in
+ * supervisor/resources.ts for the measurement that made this necessary. Falls back to os.freemem()
+ * where `process.getSystemMemoryInfo` is absent (it exists in Electron, not in a bare jest run), so
+ * the fallback is under-reporting rather than nothing.
+ */
+export function availableMemoryBytes(): number {
+  try {
+    const sample = (process as unknown as { getSystemMemoryInfo?: () => SystemMemorySample }).getSystemMemoryInfo;
+    if (typeof sample === 'function') return availableBytes(sample.call(process));
+  } catch { /* fall through to the conservative reading */ }
+  return os.freemem();
+}
+
+
 
 /**
  * Resource-aware capability selection. Decides, per launch, which optional engine subsystems run —

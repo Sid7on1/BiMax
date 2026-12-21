@@ -2557,7 +2557,7 @@ html.aux-surface, html.aux-surface body, html.aux-surface #root { background: tr
 .mobile-help {color:var(--color-dim);font-size:11px;}
 
 /* Keep action and status colors local to the controls and receipts that use them. */
-.settings-shell, .tool-call-panel, [data-chat-transcript], [aria-label="Approval required"], .approval-pending, .workspace-problem {
+.settings-shell, .tool-call-panel, [data-chat-transcript], [aria-label="Approval required"], .approval-pending {
   --color-moss: light-dark(#146c51, #73d6ad);
   --color-amber: light-dark(#8c5109, #f6c379);
   --color-rust: light-dark(#ac3633, #ff9993);
@@ -2565,7 +2565,7 @@ html.aux-surface, html.aux-surface body, html.aux-surface #root { background: tr
 
 .approval-prompt:focus-visible { outline: 2px solid var(--color-ember); outline-offset: -2px; }
 .approval-pending:focus-visible,
-:is(.approval-prompt, .workspace-problem, [data-tool-activity], .run-summary) button:focus-visible {
+:is(.approval-prompt, [data-tool-activity], .run-summary) button:focus-visible {
   outline: 2px solid var(--color-ember);
   outline-offset: 1px;
 }
@@ -2582,11 +2582,11 @@ html.aux-surface, html.aux-surface body, html.aux-surface #root { background: tr
       animation: conversation-blink 1.1s ease-in-out infinite;
     }
     & :is(.settings-page, [aria-labelledby="workspace-heading"] > div, .approval-prompt,
-          .approval-pending, .workspace-problem, .activity-details:not(.activity-details *)) {
+          .approval-pending, .activity-details:not(.activity-details *)) {
       animation: surface-enter 155ms cubic-bezier(.2, .75, .25, 1);
     }
     & :is(.settings-nav-item, .settings-subnav-item, .settings-toggle, .settings-close,
-          .approval-pending, .approval-prompt button, .workspace-problem button, [aria-label="Project activity"] li) {
+          .approval-pending, .approval-prompt button, [aria-label="Project activity"] li) {
       transition: background-color 130ms ease-out, color 130ms ease-out, border-color 130ms ease-out;
     }
   }

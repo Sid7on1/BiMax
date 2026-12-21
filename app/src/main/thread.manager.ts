@@ -35,7 +35,7 @@ export interface SavedInput {
   /** When it went to the engine (F6): what the journal shows after this, this message's turn did. */
   sentAt?: number;
 }
-export interface SavedThread { summary: ThreadSummary; state: EngineUiState; inputs?: SavedInput[] }
+export interface SavedThread { summary: ThreadSummary; state: EngineUiState; inputs?: SavedInput[]; reviewBeforeDispatch?: true }
 interface LiveThread extends SavedThread {
   engine?: ThreadEngine;
   ready: boolean;
@@ -70,6 +70,7 @@ interface LiveThread extends SavedThread {
   holdInputs?: boolean;
   /** Dispatch is paused after a failed acceptance/sent-state save until an explicit user retry. */
   storageBlocked?: boolean;
+  lastStreamSave?: number;
   storageError?: string;
   /** The previous engine's process is still exiting: nothing else may write in this folder yet (backlog F11). */
   draining?: Promise<unknown>;
@@ -139,7 +140,10 @@ interface Dependencies {
    * the cap is the historical fixed MAX_LIVE_ENGINES, so existing hosts and tests are unaffected.
    * The desktop supplies a reading that counts reclaimable pages, not os.freemem().
    */
-  memory?(): { freeBytes: number };
+  memory?(): { freeBytes: number; jobGrowth?: number };
+  scheduled?: boolean;
+  hasJobs?(id: string): boolean;
+  interruptedEffects?(summary: ThreadSummary): boolean;
 }
 
 /** How many threads the list holds. Past this, the least recently used one that can be put away is archived (backlog N11). */
@@ -203,6 +207,7 @@ export class ThreadManager {
       summary: { ...item.summary, peers: [], status: 'stopped' },
       state: { ...initialEngineState, ...item.state, items: interruptTranscript(item.state), threadId: item.summary.id, request: null,
         streaming: '', streamPosition: undefined, discardedStream: undefined, thinking: '', spinner: { state: 'idle', message: '' }, engine: { state: 'exited', detail: 'Saved thread. Send a message to resume.' } },
+      reviewBeforeDispatch: item.reviewBeforeDispatch === true ? true : undefined,
       ready: false, inputs: inputs.map((input) => ({ ...input })), pending: new Map(), notes: [],
     };
     if (r.summary.lastMessageAt === undefined) {
@@ -411,9 +416,10 @@ export class ThreadManager {
       if (r.draining) draining++;
       if (!r.engine && this.wantsEngine(r)) queued++;
     }
-    const availableBytes = this.deps.memory?.().freeBytes;
+    const memory = this.deps.memory?.();
+    const availableBytes = memory?.freeBytes;
     // Starting engines reserve headroom until their allocations show up in the system sample.
-    const limit = availableBytes === undefined ? MAX_LIVE_ENGINES : maxLiveEngines(availableBytes - starting * ENGINE_BUDGET_BYTES, resident);
+    const limit = availableBytes === undefined ? MAX_LIVE_ENGINES : maxLiveEngines(availableBytes - starting * ENGINE_BUDGET_BYTES, resident, memory?.jobGrowth);
     return { resident, starting, draining, queued, availableBytes, reservationBytes: ENGINE_BUDGET_BYTES, reserveBytes: RESERVE_BYTES, limit };
   }
 
@@ -470,6 +476,7 @@ export class ThreadManager {
     if (!r) throw new Error('Thread not found');
     if (isRetiredComputerRequest(display) || isRetiredComputerRequest(text)) throw new Error('Computer Use has been removed from Bimax.');
     if (text.trim().startsWith('/')) { this.send(id, { t: 'input', text }); return; }
+    if (this.deps.scheduled && this.acknowledgeComposerRetry(id, inputId, display)) return;
     const running = !r.interruptAsked && r.ready && !!r.engine && (r.summary.status === 'working' || r.summary.status === 'needs-you') && !r.draining && !r.holdInputs && !r.storageBlocked;
     if (!running) { this.submit(id, text, display, echo, inputId, fromComposer); return; }
     if (!text.trim() || text.length > 200_000) throw new Error('Prompt must contain 1–200,000 characters');
@@ -495,6 +502,7 @@ export class ThreadManager {
     if (!r) throw new Error('Thread not found');
     if (isRetiredComputerRequest(display) || isRetiredComputerRequest(text)) throw new Error('Computer Use has been removed from Bimax.');
     if (!text.trim() || text.length > 200_000) throw new Error('Prompt must contain 1–200,000 characters');
+    if (this.deps.scheduled && this.acknowledgeComposerRetry(id, inputId, display)) return;
     if (r.inputs.filter((input) => input.state === 'queued').length >= 20) throw new Error('This thread already has 20 queued messages');
     // Undos the user made from the app since the engine's last turn go in front of this message, so the engine does
     // not act on a folder that is no longer the way it left it. The person's own words are shown unchanged.
@@ -524,13 +532,13 @@ export class ThreadManager {
     r.notes = [];
     r.recovered = [];
     // A new message after a failed resume is the user acting: stop holding what was queued, and close the choice.
-    if (r.holdInputs) {
+    if (r.holdInputs && (origin === 'user' || !this.deps.scheduled)) {
       r.holdInputs = false;
       if (r.pending.delete(RESUME_CHOICE_ID)) this.dropRequest(r);
     }
     if (!saved) return;
     // A new user interaction may retry a previously held queue, only after saving it succeeds.
-    r.storageBlocked = false;
+    if (origin === 'user' || !this.deps.scheduled) r.storageBlocked = false;
     this.resumeWaiting();
     this.persist(r);
   }
@@ -538,12 +546,17 @@ export class ThreadManager {
   private admitInput(r: LiveThread, input: SavedInput, echo: boolean, fromComposer: boolean, origin: 'user' | 'background' = 'user'): boolean {
     const previousState = r.state;
     const { title, updatedAt, lastMessageAt } = r.summary;
-    if (origin === 'user') r.summary.lastMessageAt = input.at;
+    const previousReview = r.reviewBeforeDispatch;
+    if (origin === 'user') {
+      r.reviewBeforeDispatch = undefined;
+      r.summary.lastMessageAt = input.at;
+    }
     else r.summary.lastMessageAt ??= 0;
     if (input.state === 'queued' && title.startsWith('New thread in ')) r.summary.title = input.display.trim().slice(0, 80);
     r.state = engineReducer(r.state, { type: 'localUser', text: input.display, inputId: input.id });
     r.inputs.push(input);
-    const saved = this.persist(r, true, fromComposer);
+    const saved = this.persist(r, true, fromComposer || !!this.deps.scheduled);
+    if (!saved) r.reviewBeforeDispatch = previousReview;
     if (!saved && fromComposer) {
       // The renderer still owns the draft. Leaving a deferred copy here could send it again on retry.
       r.inputs.pop();
@@ -562,7 +575,7 @@ export class ThreadManager {
   }
   private wantsEngine(r: LiveThread): boolean {
     return !r.storageBlocked && !r.holdInputs && (Boolean(r.startPending || r.continuingRun)
-      || r.inputs.some(input => input.state === 'queued' && input.autoStart));
+      || !r.reviewBeforeDispatch && r.inputs.some(input => input.state === 'queued' && input.autoStart));
   }
 
   /** A released slot or fresh memory sample may advance work that has already been saved. */
@@ -597,17 +610,28 @@ export class ThreadManager {
       r.engine.sendFromRenderer(r.pendingControls);
       r.pendingControls = undefined;
     }
-    if (this.folderTaken(r)) return;
+    if (this.folderTaken(r) || r.storageBlocked || r.holdInputs) return;
     if (r.continuingRun && r.ready && !r.pending.size && r.summary.status === 'idle') {
       const run = r.continuingRun;
       r.continuingRun = undefined;
       r.summary.status = 'working';
       r.interruptAsked = r.turnError = r.turnLimited = false;
       r.turnStartedAt = Date.now();
+      if (this.deps.scheduled) {
+        r.inputs.push({ id: run.id, text: run.original, display: run.original, state: 'sent', at: r.turnStartedAt, sentAt: r.turnStartedAt });
+        if (!this.persist(r, true, true)) {
+          r.inputs.pop();
+          r.summary.status = 'idle';
+          r.turnStartedAt = undefined;
+          this.appendNote(r, 'Could not save Resume. Check available storage and choose Resume again.', 'warning', true);
+          this.persist(r);
+          return;
+        }
+      }
       r.engine?.sendFromRenderer({ t: 'input', text: `/bimax-resume-run ${run.id}`, displayText: run.original });
       return;
     }
-    if (r.continuingRun) return;
+    if (r.continuingRun || r.reviewBeforeDispatch) return;
     const next = r.inputs.find((input) => input.state === 'queued');
     if (!r.ready || r.pending.size || r.summary.status === 'working' || !next || r.holdInputs || r.storageBlocked) return;
     if (next.route !== undefined || isRetiredComputerRequest(next.display) || isRetiredComputerRequest(next.text)) {
@@ -630,7 +654,7 @@ export class ThreadManager {
     r.nightVerified = false;
     r.turnStartedAt = Date.now();
     // Recorded as sent before it is sent: after a crash in between, the message is reported as possibly run, never repeated.
-    if (!this.persist(r, true)) {
+    if (!this.persist(r, true, !!this.deps.scheduled)) {
       next.state = 'queued'; delete next.sentAt;
       r.summary.lastInputId = priorInput;
       r.summary.status = 'idle'; r.turnStartedAt = undefined;
@@ -638,7 +662,9 @@ export class ThreadManager {
       this.blockForStorage(r);
       return;
     }
-    r.engine!.sendFromRenderer({ t: 'input', text: next.text, inputId: next.id });
+    r.lastStreamSave = undefined;
+    r.engine!.sendFromRenderer({ t: 'input', text: next.text, inputId: next.id,
+      ...(this.deps.scheduled && next.display !== next.text ? { displayText: next.display } : {}) });
   }
   receive(id: string, msg: Outbound): void {
     const r = this.records.get(id);
@@ -648,6 +674,10 @@ export class ThreadManager {
     // from an unused steering message or continue painting stream deltas.
     if (r.interruptAsked && msg.t === 'event' &&
         (msg.name === 'steer_unused' || msg.name === 'stream_token' || msg.name === 'thinking')) return;
+    if (this.deps.scheduled && r.interruptAsked && msg.t === 'request') {
+      r.engine.sendFromRenderer({ t: 'interrupt' });
+      return;
+    }
     if (msg.t === 'health' || (msg.t === 'event' && (
       msg.name === 'stream_token' || msg.name === 'stream_discard' || msg.name === 'tool_progress'
       || msg.name === 'thinking' || msg.name === 'thinking_clear' || msg.name === 'run_checkpoint_changed'
@@ -655,6 +685,11 @@ export class ThreadManager {
       // Keep live text available to the chat. Health and checkpoint delivery also bypass history saves and list updates.
       r.state = engineReducer(r.state, { type: 'outbound', msg });
       this.deps.message(id, msg);
+      if (this.deps.scheduled && msg.t === 'event' && (msg.name === 'stream_discard'
+        || (msg.name === 'stream_token' && (!r.lastStreamSave || Date.now() - r.lastStreamSave >= 1000)))) {
+        r.lastStreamSave = Date.now();
+        this.persist(r);
+      }
       return;
     }
     if (this.swallowQuietResume(r, msg)) return;
@@ -693,7 +728,7 @@ export class ThreadManager {
     r.state = engineReducer(r.state, { type: 'outbound', msg });
     if (msg.t === 'event') this.trackSession(r, msg);
     const finishedTurn = this.settleIfIdle(r, msg);
-    if (msg.t === 'event' && msg.name === 'review_update' && r.summary.origin === 'project'
+    if (!this.deps.scheduled && msg.t === 'event' && msg.name === 'review_update' && r.summary.origin === 'project'
       && r.summary.status === 'working') this.persist(r, true);
     if (matchingResume && msg.t === 'event') {
       const changed = beforeRestore !== r.state.items;
@@ -708,9 +743,15 @@ export class ThreadManager {
       r.turnStartedAt = undefined;
       this.deps.finished?.(id, tookMs);
     }
+    // Never authorize another dispatch from an uncommitted settlement.
+    const durable = this.deps.scheduled && (finishedTurn || msg.t === 'event' &&
+      (msg.name === 'review_update' || msg.name === 'steer_unused' || msg.name === 'tool_call_result'
+        || msg.name === 'message' && (msg.args[0] as { role?: string })?.role === 'assistant'));
+    if (!this.persist(r, finishedTurn || durable, durable) && durable) {
+      this.pauseForStorage(r);
+      return;
+    }
     this.restartIfWanted(r);
-    // Save the settled turn before letting a waiting project reclaim its idle engine.
-    this.persist(r, finishedTurn);
     if (r.ready && r.summary.status === 'idle') this.resumeWaiting();
   }
 
@@ -899,7 +940,7 @@ export class ThreadManager {
         r.resumeDeadline?.(); r.resumeDeadline = undefined;
         this.drain(r, dead);
       }
-      this.persist(r);
+      if (!this.persist(r, this.deps.scheduled, this.deps.scheduled)) this.pauseForStorage(r);
     }
   }
 
@@ -910,10 +951,13 @@ export class ThreadManager {
   }
   continueRecordedRun(id: string, runId: string): boolean {
     const r = this.records.get(id);
-    if (!r || r.draining || r.continuingRun || this.folderTaken(r) || r.inputs.length
+    if (!r || r.draining || r.continuingRun || r.holdInputs || this.folderTaken(r)
+      || (r.reviewBeforeDispatch ? r.inputs.some(input => input.state === 'sent') : r.inputs.length)
       || r.summary.lastInputId !== runId || !['stopped', 'idle'].includes(r.summary.status)) return false;
     const entry = r.state.items.find(item => item.kind === 'msg' && item.msg.role === 'user' && item.msg.id === `input-${runId}`);
     if (entry?.kind !== 'msg') return false;
+    if (r.storageBlocked && !this.persist(r, true, true)) return false;
+    r.storageBlocked = false;
     r.continuingRun = { id: runId, original: entry.msg.content };
     this.resumeWaiting();
     this.deps.changed();
@@ -977,7 +1021,7 @@ export class ThreadManager {
     // A renderer-supplied frame cannot choose a tool scope or replace the displayed text.
     const { toolScope: _scope, displayText: _display, ...safe } = msg;
     r.engine?.sendFromRenderer(safe);
-    this.persist(r);
+    this.persist(r, this.deps.scheduled && msg.t === 'interrupt');
   }
 
   /**
@@ -989,6 +1033,9 @@ export class ThreadManager {
     const pending = r.pending.get(msg.id);
     if (!pending || msg.approvalToken !== pending.token) throw new Error('That approval has expired');
     if (!validApprovalChoice(pending.request, msg.value)) throw new Error('Invalid approval choice');
+    if (this.deps.scheduled && msg.id !== RESUME_CHOICE_ID && !this.persist(r, true, true)) {
+      throw new Error('Could not save this turn. Check available storage and retry the decision, or press Stop.');
+    }
     r.pending.delete(msg.id);
     this.dropRequest(r);
     if (msg.id === RESUME_CHOICE_ID) {
@@ -1124,6 +1171,7 @@ export class ThreadManager {
    */
   private recoverInputs(r: LiveThread, why: string, show: boolean): void {
     const interrupted = r.inputs.filter((input) => input.state === 'sent');
+    if (interrupted.length && this.deps.scheduled && this.deps.interruptedEffects?.(r.summary)) r.reviewBeforeDispatch = true;
     r.inputs = r.inputs.filter((input) => input.state === 'queued');
     for (const input of interrupted) {
       // What the cut-off turn had already done, from the undo journal and checked on disk now (F6), so neither the
@@ -1133,12 +1181,15 @@ export class ThreadManager {
       const listed = made.slice(0, 12).map((m) => `${m.title}${m.inPlace === false ? ' (not in place now)' : m.inPlace === null ? ' (could not check)' : ''}`);
       const more = made.length > listed.length ? `; and ${made.length - listed.length} more` : '';
       const done = made.length ? ` Before it stopped it had already made ${made.length} change${made.length === 1 ? '' : 's'}: ${listed.join('; ')}${more}.` : '';
-      this.appendNote(r, `This message was being worked on when ${why}, so it may have partly run. It was not sent again: ${quoted(input.display)}.${done} Send it again if it still needs doing.`, 'warning', show);
+      this.appendNote(r, `This message was being worked on when ${why}, so it may have partly run. It was not sent again: ${quoted(input.display)}.${done}${r.reviewBeforeDispatch ? '' : ' Send it again if it still needs doing.'}`, 'warning', show);
       if (made.length) {
         (r.recovered ??= []).push(`the request ${quoted(input.display)} was cut off when ${why}, and before that it had already made these changes (checked on disk just now): ${listed.join('; ')}${more}`);
       }
     }
-    if (r.inputs.length && why === 'Bimax closed') {
+    if (interrupted.length && r.reviewBeforeDispatch) {
+      this.appendNote(r, 'This run may have changed files. Inspect Tool calls and the current changes before retrying. Queued messages will wait until you send a new message.', 'warning', show);
+    }
+    if (!r.reviewBeforeDispatch && r.inputs.length && why === 'Bimax closed') {
       const n = r.inputs.length;
       this.appendNote(r, `Kept ${n} message${n === 1 ? '' : 's'} that had not been sent when Bimax closed. ${n === 1 ? 'It is' : 'They are'} sent when this task resumes.`, 'info', show);
     }
@@ -1185,6 +1236,7 @@ export class ThreadManager {
     }
     summary.queued = queued;
     if (r.storageBlocked) summary.waiting = 'storage';
+    else if (r.reviewBeforeDispatch) summary.waiting = 'resume';
     else if (!r.engine) summary.waiting = this.wantsEngine(r) ? (this.folderTaken(r) ? 'folder' : 'memory') : 'resume';
     else if (r.draining || !r.ready) summary.waiting = 'engine';
     else if (this.folderTaken(r)) summary.waiting = 'folder';
@@ -1236,7 +1288,8 @@ export class ThreadManager {
   /** The engines that can be handed back right now without costing the user work (see thread.budget.ts). */
   private reclaimableEngines(now: number, ttlMs: number): LiveThread[] {
     const onScreen = [this.activeId, ...(this.deps.onScreen?.() ?? [])];
-    return reclaimableEngines(this.records.values(), { now, ttlMs, onScreen });
+    return reclaimableEngines(this.records.values(), { now, ttlMs, onScreen })
+      .filter(r => !this.deps.hasJobs?.(r.summary.id));
   }
 
   /** Threads in the order they may start work: high priority first, then normal, then low, each in creation order (F7). */
@@ -1402,7 +1455,20 @@ export class ThreadManager {
     this.reapCancel?.(); this.reapCancel = undefined;
     for (const id of this.records.keys()) this.stop(id, { keepInputs: true });
   }
-  /** Keep an unexecuted message visible, but do not mistake a deferred retry for dispatch admission. */
+  private pauseForStorage(r: LiveThread): void {
+    if (r.storageBlocked) return;
+    r.storageBlocked = true;
+    r.reviewBeforeDispatch = true;
+    if (r.summary.status === 'working' || r.summary.status === 'needs-you') {
+      r.interruptAsked = true;
+      r.pending.clear();
+      this.dropRequest(r);
+      r.engine?.sendFromRenderer({ t: 'interrupt' });
+    }
+    this.appendNote(r, 'Bimax could not save this turn. Queued messages are paused. Free disk space, inspect the changes, then send a message to resume the queue.', 'warning', true);
+    this.persist(r);
+  }
+
   private blockForStorage(r: LiveThread): void {
     r.storageBlocked = true;
     this.appendNote(r, `Your message has not been sent because Bimax could not save it. ${r.storageError ? `${r.storageError.slice(0, 240)} ` : ''}It is kept in this open conversation, but may not survive quitting. Resolve the saving problem, then send a message to retry the queue, or Stop to discard it.`, 'warning', true);
@@ -1414,12 +1480,12 @@ export class ThreadManager {
     // saving on each one rewrote every live thread's file every 3s and kept bumping `updatedAt`, which also
     // floated idle threads up the list. The reducer returns the same state object for such events, so only
     // a real change — a new state or a changed summary — is written.
-    const summary = JSON.stringify({ ...r.summary, updatedAt: 0, inputs: r.inputs });
+    const summary = JSON.stringify({ ...r.summary, updatedAt: 0, inputs: r.inputs, reviewBeforeDispatch: r.reviewBeforeDispatch });
     // A prior coalesced save is not a durable acknowledgement. Urgent admission always writes.
     if (!now && r.state === r.savedState && summary === r.savedSummary) return true;
     if (rejectOnFailure && !this.deps.saveNow) return false;
     r.summary.updatedAt = Date.now();
-    const value: SavedThread = { summary: r.summary, state: r.state, inputs: r.inputs.map((input) => ({ ...input })) };
+    const value: SavedThread = { summary: r.summary, state: r.state, reviewBeforeDispatch: r.reviewBeforeDispatch, inputs: r.inputs.map((input) => ({ ...input })) };
     if (now && this.deps.saveNow) {
       try {
         this.deps.saveNow(value);

@@ -33,6 +33,7 @@ export interface RunStep {
   path?: string;
   hash?: string;
   edits?: Array<{ path: string; hash: string }>;
+  before?: Array<{ path: string; hash?: string }>;
   rejectedEdits?: Array<{ path: string; fingerprint: string }>;
   /** Matching before/after fingerprints for an edit that failed validation before writing. */
   rejectedEditFingerprint?: string;
@@ -62,7 +63,25 @@ export interface RunVerification {
   passes?: number;
   files?: string[];
 }
+export interface RunOwner { thread: string; directory: string; instruction: string }
+
+export function runOwner(thread: string, root: string, instruction: string): RunOwner {
+  const stat = fs.statSync(root, { bigint: true });
+  if (!stat.isDirectory() || !ID.test(thread)) throw new Error('Invalid Thread folder or identity.');
+  return { thread, directory: `${stat.dev}:${stat.ino}`, instruction: createHash('sha256').update(instruction).digest('hex') };
+}
+
+function validateBinding(file: string, value: RunCheckpoint): void {
+  const owner = value.owner;
+  if (owner === undefined) return; // Existing v1 snapshots remain readable.
+  if (!owner || !HASH.test(owner.instruction) || path.basename(file) !== owner.thread + '.json'
+    || runOwner(owner.thread, value.root, '').directory !== owner.directory) {
+    throw new RunReplayRefusal('The saved run belongs to a different Thread or folder. Inspect the project before continuing.');
+  }
+}
+
 export interface RunCheckpoint {
+  owner?: RunOwner;
   version: 1;
   id: string;
   root: string;
@@ -141,11 +160,24 @@ export function readRunCheckpoint(file: string, root: string): RunCheckpoint | n
       || !validRequestedChecks(value) || (value.pendingCheck !== undefined && !requestedChecks(value).includes(value.pendingCheck))) {
       throw new Error('Invalid run checkpoint contents');
     }
+    validateBinding(file, value);
+    if (value.owner) {
+      const ids = new Set<string>();
+      for (const step of value.steps) {
+        if (!step || typeof step.id !== 'string' || !ID.test(step.id) || ids.has(step.id)
+          || !['edit', 'command', 'other', 'read'].includes(step.kind)
+          || !['started', 'finished', 'failed', 'interrupted'].includes(step.state)
+          || step.job && (step.kind !== 'command' || step.job.id !== step.id || !Number.isSafeInteger(step.job.deadline)
+            || !['prepared', 'launching'].includes(step.job.phase ?? ''))) throw new Error('Invalid saved operation identity.');
+        ids.add(step.id);
+      }
+    }
     return value;
   } finally { fs.closeSync(input); }
 }
 
 export function writeRunCheckpoint(file: string, checkpoint: RunCheckpoint): void {
+  validateBinding(file, checkpoint);
   const contents = JSON.stringify(checkpoint);
   if (Buffer.byteLength(contents) > MAX_BYTES) throw new CheckpointLimitError('The run checkpoint reached its storage limit.');
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -395,7 +427,14 @@ export class RunRecorder {
     if (!deferUntilEffect) this.save();
   }
   within<T>(fn: () => T): T { return context.run(this, fn); }
+  validateOwner(): void {
+    if (this.blocked) throw new Error('The run checkpoint could not be saved. Check available storage before continuing.');
+    validateBinding(this.file, this.value);
+  }
   private save(): void {
+    // A failed publication may have left a started operation on disk.
+    // Never flush the uncommitted mutation later from settle() or a callback.
+    if (this.blocked && this.value.owner) this.validateOwner();
     try { writeRunCheckpoint(this.file, this.value); }
     catch (error) { this.blocked = true; throw error; }
     this.persisted = true;
@@ -469,13 +508,14 @@ export class RunRecorder {
     const command = tool === 'BashTool' && args.background !== true && typeof args.command === 'string'
       ? normalizeVerificationCommand(args.command) : '';
     const check = !!command && (checkpointVerificationCommand(command) || isEvidenceCommand(command));
-    if (!this.persisted && !this.blocked && !edit && !check) return undefined;
+    if (!this.value.owner && !this.persisted && !this.blocked && !edit && !check) return undefined;
     if (edit) this.value.repair = true;
     if (edit || check) this.value.verify = true;
     return this.begin(tool, args);
   }
 
   private assertReady(): void {
+    if (this.value.owner) this.validateOwner();
     if (this.blocked) throw new Error('The run checkpoint could not be saved. No further tools were started.');
     if (this.stalePlan) throw new RunReplayRefusal('Review a new plan before making more changes.');
     if (this.awaitingPlanApproval) throw new RunReplayRefusal('Approve the repair plan before starting tools.');
@@ -537,6 +577,7 @@ export class RunRecorder {
       ...(kind === 'command' && args.background === true ? { background: true } : {}),
       ...(kind === 'edit' && location ? { path: location.slice(0, 4096) } : {}),
     };
+    if (this.value.owner && editStart.length) step.before = editStart.map(({ path, hash }) => ({ path, hash }));
     this.value.steps.push(step);
     if (editStart.length) this.editStarts.set(step, editStart);
     // A new effect can invalidate a check. Even a command with an unknown result may have written files.
@@ -768,6 +809,7 @@ export async function checkFile(root: string, relative: string, expected: string
 export async function recoverVerification(file: string, checkpoint: RunCheckpoint, bootId?: string): Promise<
   'finished' | 'interrupted' | 'unconfirmed-after-restart' | undefined
 > {
+  validateBinding(file, checkpoint);
   const step = checkpoint.steps.filter(step => step.kind !== 'read').at(-1);
   if (!step?.job || step.state !== 'started' || step.kind !== 'command' || step.job.id !== step.id) return undefined;
   const general = savedGeneralCheck(checkpoint, step);
@@ -829,6 +871,12 @@ function independentExit(step: RunStep): boolean {
 export async function reconcileRun(checkpoint: RunCheckpoint): Promise<{
   complete: boolean; note: string; resumable?: boolean; retry?: VerificationRetry; restored?: RunStep[];
 }> {
+  if (checkpoint.owner) {
+    try {
+      if (runOwner(checkpoint.owner.thread, checkpoint.root, '').directory !== checkpoint.owner.directory)
+        return { complete: false, note: 'The project folder was replaced. Review the files before continuing.' };
+    } catch { return { complete: false, note: 'The original project folder is unavailable.' }; }
+  }
   if (checkpoint.obligation && checkpoint.obligation.status !== 'passed')
     return {complete:false, note:checkpoint.obligation.reason || 'The repair was interrupted before verification.'};
   if (checkpoint.behaviorGap) return { complete: false, note: findingText[checkpoint.behaviorGap] };

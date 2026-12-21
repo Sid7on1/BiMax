@@ -1,6 +1,7 @@
+import { scheduledJob, type IndexHandoff } from '../engine/job.client';
 import { tokenize } from './bm25';
 import { stateDir } from '../utils/state.dir';
-import { reportCapability } from '../core/capability.status';
+import type { reportCapability } from '../core/capability.status';
 /**
  * The semantic code index — retrieval over the repository's own source.
  *
@@ -32,7 +33,8 @@ import { reportCapability } from '../core/capability.status';
 
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
+import { openSqlite } from '../core/sqlite';
 import { fileEvidence, versionOfBytes, type EvidenceSpan } from '../context/evidence';
 import { readEvidenceFile } from '../core/workflow.evidence';
 import { loadCompiler } from '../utils/compiler';
@@ -40,7 +42,7 @@ import type { VectorDocument } from './vector.store';
 import { SqliteCodeVectorStore } from './sqlite.code.store';
 import type { EmbeddingBackend } from './embeddings';
 import type { Reranker } from './rerank';
-import { Logger } from '../utils';
+import { Logger } from '../utils/logger';
 
 /** Directories never worth indexing. Matched by basename anywhere in the tree. */
 const IGNORED_DIRS = new Set([
@@ -106,6 +108,13 @@ const CHUNK_OVERLAP_LINES = 10;
 
 export interface CodeIndexOptions {
   root?: string;
+  report?: typeof reportCapability;
+  /** A service reader may only adopt published snapshots, never sync or repair them. */
+  snapshotOnly?: boolean;
+  /** Serialize local syncs across Thread workers that already use the same store. */
+  coordinateWrites?: boolean;
+  /** Join an overlapping scan of the primary desktop checkout, under the same scheduler. */
+  shareIndex?: boolean;
   /** SQLite index file. One path below the memory dir keeps everything in .breakglass together. */
   storePath?: string;
   maxVectors?: number;
@@ -242,9 +251,13 @@ function calledSibling(file: string, text: string, lo: number, hi: number,
 }
 
 export class CodeIndex {
+  private readonly report?: typeof reportCapability;
+  private readonly snapshotOnly: boolean;
+  private readerIdentity?: string;
   private readonly root: string;
   private readonly store: SqliteCodeVectorStore;
-  close(): void { this.store.close(); }
+  private closed = false;
+  close(): void { this.closed = true; this.store.close(); }
   private readonly contextualHeaders: boolean;
   // Version per file so interrupted migrations resume under the normal sync budget.
   private get layout(): string { return this.contextualHeaders ? '2-header' : '2-plain'; }
@@ -252,6 +265,11 @@ export class CodeIndex {
   private readonly excludePath?: (relativePath: string) => boolean;
   private readonly sliceBudgetMs: number;
   private readonly manifestPath: string;
+  private readonly storePath: string;
+  private readonly writerPath?: string;
+  private readonly shareIndex: boolean;
+  private manifestVersion?: string;
+  private readonly invalidated = new Set<string>();
   private manifest: Manifest | null = null;
   private inventory?: { root: string; paths: Set<string> };
   private syncFlight: Promise<{ indexed: number; removed: number; pending: number }> | null = null;
@@ -264,7 +282,7 @@ export class CodeIndex {
   private focus = '';
   private partial: { indexed: number; total: number } | null = null;
   private reportIndex(reason: string, ready = false): void {
-    reportCapability({ id: `code-index:${this.root}`, label: 'Code index', state: ready ? 'ready' : 'degraded',
+    this.report?.({ id: `code-index:${this.root}`, label: 'Code index', state: ready ? 'ready' : 'degraded',
       reason, impact: ready ? 'Index coverage is current.' : 'Search results are incomplete; absence from results does not prove absence from the project.',
       action: ready ? '' : 'Use file search for exact tokens. Further searches retry indexing.' });
   }
@@ -273,6 +291,14 @@ export class CodeIndex {
   }
 
   constructor(embeddings: EmbeddingBackend | null, reranker: Reranker | null = null, options: CodeIndexOptions = {}) {
+    this.snapshotOnly = !!options.snapshotOnly;
+    if (!this.snapshotOnly) {
+      // Standalone indexes need their original notices, but a snapshot reader
+      // must never initialize the Thread event bus. The offline evaluator
+      // installs tsx/cjs, which only resolves TypeScript through require.
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      this.report = options.report ?? (require('../core/capability.status') as typeof import('../core/capability.status')).reportCapability;
+    }
     this.root = path.resolve(options.root ?? process.cwd());
     this.contextualHeaders = options.contextualHeaders ?? true;
     this.expandHit = options.expandHit;
@@ -283,12 +309,17 @@ export class CodeIndex {
     // Per-STORE manifest: deriving it from the directory would make two indexes over the same
     // root (a benchmark's lexical/hybrid pair, or a future second space) share one manifest and
     // silently skip each other's files.
+    this.storePath = storePath;
     this.manifestPath = `${storePath}.manifest.json`;
+    // Remote embedding requests must never hold the local writer reservation.
+    if (options.coordinateWrites && !embeddings) this.writerPath = storePath + '.writer';
+    this.shareIndex = !!(this.writerPath && options.shareIndex && !reranker && !options.storePath && !options.excludePath);
     // SQLite-backed: texts in FTS5, int8 vectors in BLOBs, ~100 resident bytes per document.
     // The JSON VectorStore keeps every text and float vector in RAM — right for 500 memories,
     // wrong for a codebase (see sqlite.code.store.ts for the full ledger).
     this.store = new SqliteCodeVectorStore(embeddings, reranker, {
       storePath,
+      deferOpen: !!this.writerPath || this.snapshotOnly,
       maxVectors: options.maxVectors ?? 150_000,
       maxIndexBytes: options.maxIndexBytes,
       minDenseScore: options.minDenseScore,
@@ -344,17 +375,153 @@ export class CodeIndex {
     return [...picked];
   }
 
-  async sync(budgetFiles: number = 200): Promise<{ indexed: number; removed: number; pending: number }> {
+  async sync(budgetFiles: number = 200, signal?: AbortSignal): Promise<{ indexed: number; removed: number; pending: number }> {
+    if (this.closed || this.snapshotOnly) throw new Error('Code index cannot sync');
     if (this.syncFlight) return this.syncFlight;
-    this.syncFlight = this.performSync(budgetFiles, this.focus).finally(() => { this.syncFlight = null; });
+    const focus = this.focus;
+    const handoff: IndexHandoff | undefined = this.shareIndex ? {} : undefined;
+    this.syncFlight = scheduledJob('index', async () => {
+      if (handoff?.revision && !this.invalidated.size && await this.openRevision(handoff.revision).catch(() => false)) {
+        return { indexed: 0, removed: 0, pending: 0 };
+      }
+      signal?.throwIfAborted();
+      return this.performSync(budgetFiles, focus, signal, handoff);
+    }, signal, handoff).finally(() => { this.syncFlight = null; });
     return this.syncFlight;
   }
 
-  private async performSync(budgetFiles: number, focus: string): Promise<{ indexed: number; removed: number; pending: number }> {
+  // A separate, empty SQLite file provides an OS-backed lock across worker heaps. Never
+  // hold a transaction on the search database across awaits. Closing the handle (including
+  // on worker exit) releases the reservation without stale pid files or lease stealing.
+  private async reserveWriter(file: string) {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const lock = openSqlite(file);
+    if (!lock) throw new Error('Code index writer reservation unavailable');
     try {
+      lock.exec('PRAGMA busy_timeout = 0');
+      const start = performance.now();
+      const deadline = start + 10_000;
+      for (;;) {
+        if (this.closed) throw new Error('Code index closed');
+        try {
+          lock.exec('BEGIN IMMEDIATE');
+          return lock;
+        } catch (err) {
+          const now = performance.now();
+          if (!/database is locked|SQLITE_BUSY/i.test(String(err)) || now >= deadline) throw err;
+          // Simultaneous boots used to wake in lockstep at 10, 30, 70, 150, 310...
+          // ms. Jitter short handoffs and back off only for a long-running sync.
+          const interval = now - start < 1000 ? 8 : 80;
+          const wait = Math.min(deadline - now, interval * (1 + Math.random()));
+          await new Promise(resolve => setTimeout(resolve, wait));
+        }
+      }
+    } catch (err) {
+      lock.close();
+      throw err;
+    }
+  }
+
+  private async manifestStamp(): Promise<string | undefined> {
+    const stat = await fs.stat(this.manifestPath, { bigint: true }).catch(() => undefined);
+    return stat && [stat.dev, stat.ino, stat.ctimeNs, stat.size].join('/');
+  }
+
+  // Only complete primary-root lexical indexes participate. Include the directory
+  // and database identities so replacing a checkout at the same path revokes it.
+  private async snapshotIdentity(): Promise<string> {
+    const db = this.storePath;
+    const [root, store, stamp] = await Promise.all([
+      fs.stat(this.root, { bigint: true }), fs.lstat(db, { bigint: true }), this.manifestStamp(),
+    ]);
+    if (!stamp || !store.isFile() || store.nlink !== 1n || await fs.realpath(db) !== db) throw Error('Unsafe snapshot');
+    await Promise.all(['-wal', '-shm', '-journal'].map(async suffix => {
+      const sidecar = await fs.lstat(db + suffix).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+      if (sidecar && (!sidecar.isFile() || sidecar.nlink !== 1)) throw Error('Unsafe snapshot sidecar');
+    }));
+    return [this.root, root.dev, root.ino, store.dev, store.ino, stamp].join('\0');
+  }
+
+  async publishedRevision(): Promise<string | null> {
+    return this.syncFlight ? null : this.completeRevision();
+  }
+
+  private async completeRevision(): Promise<string | null> {
+    const manifest = this.manifest;
+    if (this.closed || !manifest || this.invalidated.size || this.pendingFiles !== 0 || this.partial ||
+        !this.inventory || this.inventory.paths.size !== Object.keys(manifest).length ||
+        !this.manifestVersion || this.manifestVersion !== await this.manifestStamp()) return null;
+    const identity = await this.snapshotIdentity();
+    return createHash('sha256').update(identity).update(JSON.stringify(manifest)).digest('hex');
+  }
+
+  async adoptRevision(revision: string): Promise<boolean> {
+    if (this.closed || this.syncFlight || this.invalidated.size || (!this.snapshotOnly && !this.writerPath)) return false;
+    // The writer's own first search may be waiting on its warmup. Closing
+    // the last writer here would checkpoint the WAL while peers open it.
+    if (!this.snapshotOnly && this.store.available() && !this.readerIdentity &&
+        await this.publishedRevision() === revision) return !this.closed && !this.syncFlight;
+    return this.openRevision(revision);
+  }
+
+  private async openRevision(revision: string): Promise<boolean> {
+    const flight = this.syncFlight;
+    const identity = await this.snapshotIdentity();
+    const bytes = await readEvidenceFile(this.manifestPath, undefined, 16 * 1024 * 1024, { requireCanonicalPath: true });
+    if (createHash('sha256').update(identity).update(bytes).digest('hex') !== revision) return false;
+    const manifest: Manifest = JSON.parse(bytes.toString('utf8'));
+    const paths = Object.keys(manifest);
+    if ((this.maxFiles && paths.length > this.maxFiles) || paths.some(rel =>
+      manifest[rel].layout !== this.layout || !manifest[rel].h || !Array.isArray(manifest[rel].i))) return false;
+    const stamp = await this.manifestStamp();
+    if (!stamp || identity !== await this.snapshotIdentity() || this.closed || this.syncFlight !== flight || this.invalidated.size) return false;
+    if (this.readerIdentity !== identity) this.store.close();
+    this.store.openReader();
+    this.readerIdentity = identity;
+    this.manifest = manifest;
+    this.manifestVersion = stamp;
+    this.inventory = { root: this.root, paths: new Set(paths) };
+    this.oversized = 0;
+    this.partial = null;
+    this.pendingFiles = 0;
+    this.reportIndex('Index synchronization completed.', true);
+    return true;
+  }
+
+  /** A concurrent SQLite commit, manifest publication or stale source invalidates the comparison. */
+  async compareRevision(revision: string, query: string, limit: number, prefix?: string): Promise<CodeHit[] | null> {
+    if (!this.snapshotOnly || !await this.adoptRevision(revision)) return null;
+    const version = this.store.dataVersion();
+    const hits = await this.search(query, limit, prefix, 'lexical');
+    if (this.readerIdentity !== await this.snapshotIdentity() || version !== this.store.dataVersion() ||
+        hits.some(hit => hit.evidence?.sourceVersion !== 'sha256:' + this.manifest?.[hit.path]?.h)) return null;
+    return hits;
+  }
+
+  private async performSync(budgetFiles: number, focus: string, signal?: AbortSignal, handoff?: IndexHandoff): Promise<{ indexed: number; removed: number; pending: number }> {
+    let writer;
+    try {
+      if (this.writerPath) {
+        writer = await this.reserveWriter(this.writerPath);
+        // Switching journal mode and creating the FTS tables are writes too.
+        if (this.closed) throw new Error('Code index closed');
+        this.readerIdentity = undefined;
+        this.store.open();
+        this.store.fillWords();
+      }
       if (!this.store.available()) throw new Error('Code index storage unavailable');
+      if (writer) {
+        // Another Thread may have published while we waited. Keep the in-memory
+        // manifest on the normal single-Thread path when the file is unchanged.
+        const version = await this.manifestStamp();
+        if (!version || version !== this.manifestVersion) this.manifest = await this.readManifest();
+        this.manifestVersion = version;
+      }
       await this.loadManifest();
       const root = await fs.realpath(this.root);
+      if (handoff?.publish) handoff.scanStart = process.hrtime.bigint();
       let files = await this.walkSources(root);
 
       // Too many files to index in one engine without starving its heartbeat (a 39,476-file repo
@@ -383,6 +550,7 @@ export class CodeIndex {
       // Deleted/renamed files first: their chunks are pure noise in every future search.
       const known = new Set(files.map((f) => f.rel));
       this.inventory = { root, paths: known };
+      for (const rel of this.invalidated) if (!known.has(rel)) this.invalidated.delete(rel);
       for (const rel of Object.keys(this.manifest!)) {
         if (!known.has(rel)) {
           await this.store.deleteWhere((d) => d.tags.includes(fileTag(rel)));
@@ -402,7 +570,7 @@ export class CodeIndex {
       let manifestTouched = false;
       let hashSliceStart = Date.now();
       for (const f of files) {
-        const prev = this.manifest![f.rel];
+        const prev = this.invalidated.has(f.rel) ? undefined : this.manifest![f.rel];
         if (!prev || prev.layout !== this.layout || prev.m !== f.mtimeMs || prev.s !== f.size) { changed.push(f); continue; }
         if (prev.h && prev.c === f.ctimeMs && prev.i) continue;
         let bytes: Buffer;
@@ -464,6 +632,7 @@ export class CodeIndex {
         };
 
         for (const file of batch) {
+          signal?.throwIfAborted();
           try {
             const bytes = await readSource(root, file.rel);
             const source = bytes.toString('utf-8');
@@ -490,6 +659,7 @@ export class CodeIndex {
             d.tags.includes('code') && d.tags.some((t) => rescanned.has(t)) && !currentIds.has(d.id)
           ));
           Object.assign(this.manifest!, nextManifest);
+          for (const rel of Object.keys(nextManifest)) this.invalidated.delete(rel);
           indexed = Object.keys(nextManifest).length;
           await this.saveManifest();
           manifestTouched = false;
@@ -520,11 +690,16 @@ export class CodeIndex {
       if (indexed || removed || pending) {
         Logger.info(`[CodeIndex] ${indexed} file(s) indexed, ${removed} removed, ${pending} pending.`);
       }
+      // Publish only a complete snapshot, while the original writer lock
+      // still protects both the database and manifest from another sync.
+      if (handoff?.publish && !signal?.aborted) handoff.revision = await this.completeRevision().catch(() => null) ?? undefined;
       return { indexed, removed, pending };
     } catch (error) {
       this.pendingFiles = null;
       this.reportIndex('Index synchronization failed; coverage could not be established.');
       throw error;
+    } finally {
+      writer?.close();
     }
   }
 
@@ -539,12 +714,14 @@ export class CodeIndex {
     limit = 5,
     pathPrefix?: string,
     mode: 'hybrid' | 'lexical' | 'dense' = 'hybrid',
+    signal?: AbortSignal,
   ): Promise<CodeHit[]> {
+    if (this.writerPath && !this.store.available()) await this.sync(undefined, signal);
     await this.loadManifest();
     if (this.partial && query !== this.focus) {
       this.focus = query.slice(0, 2048);
       if (this.syncFlight) await this.syncFlight;
-      await this.sync();
+      await this.sync(undefined, signal);
     }
     const scope = pathPrefix?.replace(/^(\.\/)+/, '').replace(/^\/+|\/+$/g, '');
     const scopeTag = scope ? fileTag(scope) : '';
@@ -552,11 +729,13 @@ export class CodeIndex {
       ? (tags: readonly string[]) => tags.some((t) => t === scopeTag || t.startsWith(`${scopeTag}/`))
       : undefined;
     const retrieve = async (): Promise<CodeHit[]> => {
-      const docs = await this.store.semanticSearch(query, limit, 0.05, { tags: ['code'], mode, where, sources: this.manifest ?? undefined });
+      const docs = await scheduledJob('search', () => this.store.semanticSearch(query, limit, 0.05,
+        { tags: ['code'], mode, where, sources: this.manifest ?? undefined }), signal);
       const found: CodeHit[] = [];
       for (const doc of docs) {
         const hit = docToHit(doc);
         if (!hit) continue;
+        if (this.readerIdentity && !this.inventory?.paths.has(hit.path)) continue;
         found.push(hit);
         if (found.length >= limit) break;
       }
@@ -570,11 +749,12 @@ export class CodeIndex {
     let admission = await this.admitHits(hits);
     let dropped = 0;
     if (admission.stale.size) {
+      if (this.snapshotOnly) throw new Error('Stale read-only snapshot');
       // A manifest can call a file current while its rows are not — one written by a build that adopted hashes
-      // without re-indexing (audit 51, U01) — and then no sync would ever re-index it. Forget those entries so
-      // this sync does. A file that is gone keeps its entry, which is how sync finds and removes its rows.
-      await this.forgetEntries(admission.readable);
-      await this.sync().catch(() => undefined);
+      // without re-indexing (audit 51, U01). Keep repair requests separate from the manifest so
+      // another writer's publication cannot erase them. A deleted file is handled by the normal sweep.
+      for (const rel of admission.readable) this.invalidated.add(rel);
+      await this.sync(undefined, signal).catch(() => undefined);
       hits = await retrieve();
       admission = await this.admitHits(hits);
       const retrieved = hits.length;
@@ -958,29 +1138,31 @@ export class CodeIndex {
     return signal?.aborted || inventory !== this.inventory ? [] : edges;
   }
 
-  /** Drop manifest entries so the next sync re-indexes those files. Saved by that sync, not here. */
-  private async forgetEntries(rels: Set<string>): Promise<void> {
-    if (!rels.size) return;
-    await this.loadManifest();
-    for (const rel of rels) delete this.manifest![rel];
+  private async readManifest(): Promise<Manifest> {
+    try {
+      return JSON.parse(await fs.readFile(this.manifestPath, 'utf-8')) as Manifest;
+    } catch {
+      return {};
+    }
   }
 
   private async loadManifest(): Promise<void> {
     if (this.manifest) return;
-    try {
-      this.manifest = JSON.parse(await fs.readFile(this.manifestPath, 'utf-8')) as Manifest;
-    } catch {
-      this.manifest = {};
-    }
+    const loaded = await this.readManifest();
+    this.manifest ??= loaded;
   }
 
   private async saveManifest(): Promise<void> {
+    const temporary = this.manifestPath + '.' + randomUUID() + '.tmp';
     try {
       await fs.mkdir(path.dirname(this.manifestPath), { recursive: true });
-      await fs.writeFile(this.manifestPath, JSON.stringify(this.manifest), 'utf-8');
-      reportCapability({ id: 'index-manifest', label: 'Index persistence', state: 'ready', reason: 'The manifest was saved.', impact: '', action: '' });
+      await fs.writeFile(temporary, JSON.stringify(this.manifest), { flag: 'wx', mode: 0o600 });
+      await fs.rename(temporary, this.manifestPath);
+      if (this.writerPath) this.manifestVersion = await this.manifestStamp();
+      this.report?.({ id: 'index-manifest', label: 'Index persistence', state: 'ready', reason: 'The manifest was saved.', impact: '', action: '' });
     } catch {
-      reportCapability({ id: 'index-manifest', label: 'Index persistence', state: 'degraded',
+      await fs.unlink(temporary).catch(() => undefined);
+      this.report?.({ id: 'index-manifest', label: 'Index persistence', state: 'degraded',
         reason: 'The index manifest could not be saved.', impact: 'The next session may need to rebuild the index.',
         action: 'Check free disk space and project permissions.' });
     }

@@ -1,4 +1,5 @@
 import type { Message } from '../core/llm.provider';
+import { decodeReadPaths } from '../tools/read.arguments';
 import { evidenceLimits as policy } from './evidence.limits';
 import { groupedListing } from './report.inventory';
 import { sourceExcerpt } from '../memory/recall';
@@ -19,7 +20,7 @@ const excerpts = new WeakMap<Message, {
 export function readPaths(args: string): string[] {
   try {
     const a = JSON.parse(args);
-    const files = a.paths ?? [a.path, ...(a.relatedPaths ?? [])];
+    const files = 'paths' in a ? decodeReadPaths(a.paths) : [a.path, ...(a.relatedPaths ?? [])];
     return Array.isArray(files) ? files.filter(p => typeof p === 'string') : [];
   } catch { return []; }
 }

@@ -182,7 +182,9 @@ const TOOL_VERBS: Array<[RegExp, string]> = [
   [/graph|related|impact|map|symbol/i, 'Analysed'],
 ];
 
-function toolVerb(name: string): string {
+function toolVerb(call: ToolCallEntry): string {
+  const name = call.toolName;
+  if (name === 'ReadFileTool' && call.listedDirectories?.length) return readPaths(call).length ? 'Explored' : 'Listed';
   if (name === 'BimaxCuTool') return toolDisplayName(name);
   for (const [pattern, verb] of TOOL_VERBS) if (pattern.test(name)) return verb;
   return name.replace(/Tool$/, '');
@@ -191,7 +193,7 @@ function toolVerb(name: string): string {
 /** The one argument worth reading: a path, a command, or a query. */
 function toolSubject(call: ToolCallEntry): string {
   if (call.toolName === 'BimaxCuTool') return computerUseActivity(call.input || '');
-  const paths = readPaths(call);
+  const paths = readPaths(call, true);
   if (paths.length) return paths.length === 1 ? paths[0] : paths[0] + ' + ' + (paths.length - 1) + ' more';
   const raw = call.input || '';
   let parsed: Record<string, unknown> | null;
@@ -994,7 +996,7 @@ const ActivityGroup = memo(function ActivityGroup({ kindOf, entries }: { kindOf:
   const failed = groupProblem(calls);
   const background = calls.filter(c => c.commandRunning).length;
   const active = calls.find(c => c.status === 'running');
-  const files = new Set(calls.flatMap(c => c.toolName === 'ReadFileTool' ? readPaths(c) : [fileOf(c.input)]).filter(Boolean));
+  const files = new Set(calls.flatMap(c => c.toolName === 'ReadFileTool' ? readPaths(c, true) : [fileOf(c.input)]).filter(Boolean));
   const locations = files.size || calls.length;
   const nested = kindOf !== 'turn' && !!calls[0].parentId;
   const settled = useJustFinished(running);
@@ -1003,12 +1005,17 @@ const ActivityGroup = memo(function ActivityGroup({ kindOf, entries }: { kindOf:
   let label = `${calls.length} tool calls`;
   if (kindOf === 'command') label = allSucceeded ? `Ran ${calls.length} commands` : `${calls.length} commands`;
   if (allSucceeded && kindOf === 'edit') label = `Edited ${locations} file${locations === 1 ? '' : 's'} · ${calls.length} edits`;
-  if (allSucceeded && kindOf === 'explore') label = `Explored ${locations} ${files.size ? 'file' : 'location'}${locations === 1 ? '' : 's'}`;
+  if (allSucceeded && kindOf === 'explore') {
+    const noun = files.size && !calls.some(c => c.listedDirectories?.length) ? 'file' : 'location';
+    label = `Explored ${locations} ${noun}${locations === 1 ? '' : 's'}`;
+  }
   if (kindOf === 'turn') label = calls.length === 1 ? '1 tool call' : label;
   else if (calls.length === 1) {
     const [call] = calls;
-    label = `${allSucceeded ? toolVerb(call.toolName) : toolDisplayName(call.toolName)} ${toolSubject(call)}`.trim();
+    label = `${allSucceeded ? toolVerb(call) : toolDisplayName(call.toolName)} ${toolSubject(call)}`.trim();
   } else if (active) label = `${calls.length - runningCount}/${calls.length} · ${toolDisplayName(active.toolName)} ${toolSubject(active)}`.trim();
+  if (allSucceeded && kindOf === 'explore' && calls.every(call => call.reviewRead))
+    label = `Loaded ${locations} file${locations === 1 ? '' : 's'} for review`;
 
   return (
     <div data-tool-activity className={cn('reading-column mx-auto', nested && 'pl-[22px]')}>
@@ -1116,7 +1123,7 @@ export function ToolCard({ call, inGroup, initialOpen = false }: { call: ToolCal
     : null;
   const subject = toolSubject(call);
   const label = call.recovered ? issue + ' · Passed on retry' : issue ? `${toolDisplayName(call.toolName)} · ${issue}`
-    : call.commandRunning ? 'Background' : call.status === 'success' ? toolVerb(call.toolName) : toolDisplayName(call.toolName);
+    : call.commandRunning ? 'Background' : call.status === 'success' ? toolVerb(call) : toolDisplayName(call.toolName);
   return (
     <div className={cn(inGroup && 'mb-1.5', !inGroup && 'reading-column mx-auto', !inGroup && call.parentId && 'pl-[22px]')}>
       <button

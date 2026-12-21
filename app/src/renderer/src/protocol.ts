@@ -84,6 +84,8 @@ export interface ToolCallEntry {
   parts?: import('../../../../src/protocol/protocol').PresentationPart[];
   id: string;
   activityId?: string;
+  reviewRead?: true;
+  listedDirectories?: string[];
   toolName: string;
   input: string;
   output: string;

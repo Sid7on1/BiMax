@@ -16,6 +16,8 @@ import { stateDir } from '../utils/state.dir';
 import { EventBus } from './event.bus';
 import { Logger } from '../utils/logger';
 import { engineEvents } from '../engine/events';
+import { reportCapability } from './capability.status';
+import { ProjectClient } from '../engine/project.service.client';
 import { GraphStore } from '../graph/graph.store';
 import { CodebaseIndexer } from '../graph/indexer';
 import { StaticAnalyzer } from '../graph/static.analyzer';
@@ -98,7 +100,14 @@ import { buildKeyPool } from '../engine/provider';
 
 let shutdownWired = false;
 
-export async function createContainer(config?: Partial<EngineConfig>): Promise<{
+interface ContainerBindings {
+  projectControl?: import('node:worker_threads').MessagePort;
+  session?: import('./session.context').SessionContext;
+  coordinateIndex?: boolean;
+  shareIndex?: boolean;
+}
+
+export async function createContainer(config?: Partial<EngineConfig>, bindings: ContainerBindings = {}): Promise<{
   governor: Governor;
   toolRegistry: ToolRegistry;
   graphStore: GraphStore;
@@ -107,17 +116,20 @@ export async function createContainer(config?: Partial<EngineConfig>): Promise<{
   taskPipeline: TaskPipeline;
 }> {
   const cfg = config || {};
+  const { session } = bindings;
+  const projectRoot = session?.project.root ?? process.cwd();
+  const events = session?.events ?? engineEvents;
 
   // Goal Manager — persistent cross-session goals. Init first so system prompt can include them.
-  const goalManager = initGoalManager(process.cwd());
+  const goalManager = initGoalManager(projectRoot);
   await goalManager.init();
 
   // Plan Manager — VCS-backed structured plans in .bimax/plans/.
-  initPlanManager(process.cwd());
+  initPlanManager(projectRoot);
 
   // Multi-repo workspace — manifest refresh + sibling-clone scan on session start (PR1,
   // docs/UPGRADE_2026_RESEARCH.md). Best-effort: a broken manifest must not block boot.
-  try { initWorkspace(process.cwd()); } catch (e: any) { Logger.warn(`[Workspace] init failed: ${e?.message ?? e}`); }
+  try { initWorkspace(projectRoot); } catch (e: any) { Logger.warn(`[Workspace] init failed: ${e?.message ?? e}`); }
 
   // Core Events
   const eventBus = new EventBus();
@@ -147,7 +159,10 @@ export async function createContainer(config?: Partial<EngineConfig>): Promise<{
   // Never in tests; the unref'd poll timer never holds the process open.
   {
     const { powerMonitor, powerAwarenessEnabled } = await import('../governor/power.monitor');
-    if (process.env.NODE_ENV !== 'test' && powerAwarenessEnabled()) powerMonitor.start();
+    if (process.env.NODE_ENV !== 'test' && powerAwarenessEnabled()) {
+      powerMonitor.start();
+      session?.onClose(() => powerMonitor.stop());
+    }
   }
 
   // NOTE: the Grok-ported startup update check was removed. Normal startup performs NO network
@@ -155,19 +170,19 @@ export async function createContainer(config?: Partial<EngineConfig>): Promise<{
   // fetches the update manifest, and its cache lives in the user cache directory.
 
   // Graph Engine — operates on the directory the CLI was launched from.
-  const projectRoot = process.cwd();
   // SQLite-backed when node:sqlite exists (atomic saves, per-file staleness → incremental
   // reindex); legacy JSON store otherwise. Same IGraphStore either way (v2 §3.9).
   const { createGraphStore } = await import('../graph/sqlite.graph.store');
   const { reportBootPhase } = await import('../protocol/boot.status');
   reportBootPhase('loading_graph');
   const graphStore = createGraphStore(projectRoot);
+  if ('close' in graphStore && typeof graphStore.close === 'function') session?.onClose(graphStore.close.bind(graphStore));
   const { isCodebase } = await import('../graph/graph.summary');
   if (isCodebase(projectRoot)) {
     const loadGraph = graphStore.loadFromDisk().then(() => {
       // A deferred provider load becomes visible as soon as it settles. The initial snapshot either
       // sees the populated graph or this event schedules the next one; no polling is required.
-      engineEvents.emit('graph_changed');
+      events.emit('graph_changed');
     }).catch((err: any) => {
       Logger.warn(`[Graph] persisted graph load failed; continuing with an empty graph: ${err?.message || err}`);
     });
@@ -184,6 +199,7 @@ export async function createContainer(config?: Partial<EngineConfig>): Promise<{
   // from a tool that was never REGISTERED. Only the interactive container does this — worker and
   // proof registries are throwaway and must not overwrite it.
   setActiveToolRegistry(toolRegistry);
+  session?.onClose(() => setActiveToolRegistry(null));
   // Index-gated tools (GraphQueryTool/GraphContextTool) stay disabled until the repo is indexed, then
   // are promoted + preferred. The check is lazy so it reflects a graph built mid-session (after /index)
   // OR the baked-in codebase-memory engine coming online (its own 158-language index + semantic search).
@@ -323,39 +339,44 @@ export async function createContainer(config?: Partial<EngineConfig>): Promise<{
     // nothing, so when it is on, code search reranks either way.
     const codeReranker = remoteCodeEmbeddings ? reranker : localReranker ? new ChainedReranker(null, localReranker, 'reranking-code') : null;
     const budget = parseInt(process.env.BIMAX_CODE_INDEX_BUDGET || '', 10) || 200;
-    const codeIndexes = new Map<string, InstanceType<typeof CodeIndex>>();
-    process.once('exit', () => {
-      for (const index of codeIndexes.values()) index.close();
-      codeIndexes.clear();
+    const coordinateWrites = !!bindings.coordinateIndex && !remoteCodeEmbeddings;
+    // Only the normal desktop project profile has a connection. Custom index
+    // policies, redirects, rerankers and narrower cwd bindings stay local.
+    const shareable = coordinateWrites && !codeReranker && !process.env.BIMAX_STATE_DIR && !process.env.BIMAX_CODE_INDEX_MAX_FILES;
+    const service = session && bindings.projectControl && shareable
+      ? new ProjectClient(bindings.projectControl, session.signal) : undefined;
+    const createIndex = (root: string) => new CodeIndex(
+      remoteCodeEmbeddings ? embeddings : null, codeReranker,
+      { root, coordinateWrites, report: reportCapability, expandHit: root === projectRoot ? expandHit : undefined,
+        shareIndex: !!session && !service && shareable && bindings.shareIndex && root === projectRoot },
+    );
+    const legacy = session ? undefined : new Map<string, InstanceType<typeof CodeIndex>>();
+    if (legacy) process.once('exit', () => {
+      for (const index of legacy.values()) index.close();
+      legacy.clear();
     });
-    const indexFor = async (cwd: string): Promise<InstanceType<typeof CodeIndex>> => {
-      const root = path.resolve(cwd);
-      let index = codeIndexes.get(root);
-      if (!index) {
-        index = new CodeIndex(
-          remoteCodeEmbeddings ? embeddings : null,
-          codeReranker,
-          { root, expandHit: root === projectRoot ? expandHit : undefined },
-        );
-        codeIndexes.set(root, index);
-      }
+    const bindIndex = (root: string) => {
+      if (session) return session.project.indexFor(root, createIndex);
+      const index = legacy!.get(root) ?? createIndex(root);
+      legacy!.set(root, index);
       setActiveCodeIndex(index);
-      // This is bounded and idempotent. It makes ChangeDirectoryTool switch retrieval ownership
-      // instead of continuing to search the repository that happened to launch the process.
-      await index.sync(budget);
       return index;
     };
-    const codeIndex = new CodeIndex(
-      remoteCodeEmbeddings ? embeddings : null,
-      codeReranker,
-      { root: projectRoot, expandHit },
-    );
-    codeIndexes.set(projectRoot, codeIndex);
-    setActiveCodeIndex(codeIndex);
+    const codeIndex = bindIndex(projectRoot);
+    const indexFor = async (cwd: string, signal?: AbortSignal) => {
+      const index = bindIndex(path.resolve(cwd));
+      if (service && index === codeIndex) {
+        const revision = await service.sync(index, budget, false, signal);
+        return { index, revision, service };
+      }
+      await (signal ? index.sync(budget, signal) : index.sync(budget));
+      return index;
+    };
     toolRegistry.register(createCodeSearchTool(governor, codeIndex, indexFor));
     // Fire-and-forget: the tool is useful BM25-only from the first seconds, and gains vectors
     // as batches land. Subsequent syncs (cd, /retrieval, future watchers) drain the backlog.
-    void codeIndex.sync(budget).catch((e) => {
+    const warmup = service ? service.sync(codeIndex, budget, true) : codeIndex.sync(budget);
+    void warmup.catch((e) => {
       Logger.warn(`[CodeIndex] initial sync failed (tool stays available, BM25-only): ${e?.message ?? e}`);
     });
   }
@@ -389,14 +410,17 @@ export async function createContainer(config?: Partial<EngineConfig>): Promise<{
   // compatibility work while it starts. Give the protocol host + first heartbeat a head start so
   // optional integration boot can never masquerade as an engine that never became interactive.
   const backgroundDelayMs = Number(process.env.BIMAX_MCP_BOOT_DELAY_MS ?? (process.env.BIMAX_HEADLESS === '1' ? 30_000 : 0));
-  setTimeout(() => {
+  const skillsTimer = setTimeout(() => {
+    if (session?.signal.aborted) return;
     try {
       globalSkillService.load(projectRoot);
-      engineEvents.emit('skills_changed');
+      events.emit('skills_changed');
     } catch (e: any) {
       Logger.warn(`[Skills] background discovery failed: ${e?.message ?? e}`);
     }
-  }, Math.max(0, backgroundDelayMs)).unref?.();
+  }, Math.max(0, backgroundDelayMs));
+  skillsTimer.unref?.();
+  session?.onClose(() => clearTimeout(skillsTimer));
   toolRegistry.register(createSkillTool(governor, globalSkillService));
   toolRegistry.register(createSkillInstallTool(governor, globalSkillService));
   toolRegistry.register(createSkillAuthorTool(governor, globalSkillService));
@@ -410,7 +434,14 @@ export async function createContainer(config?: Partial<EngineConfig>): Promise<{
   toolRegistry.register(createToolSearchTool(governor, toolRegistry));
   toolRegistry.register(createToolWorkflowTool(governor, toolRegistry));
   toolRegistry.register(createWebSearchTool(governor));
-  if (!shutdownWired) {
+  if (session) {
+    session.onClose(() => shutdownTracer());
+    session.onClose(async () => {
+      globalMcpManager.stopWatchdog();
+      const servers = new Set([...globalMcpManager.getPendingServers(), ...globalMcpManager.list().map(conn => conn.name)]);
+      await Promise.allSettled([...servers].map(name => globalMcpManager.disconnect(name, toolRegistry)));
+    });
+  } else if (!shutdownWired) {
     shutdownWired = true;
     engineEvents.once('shutdown', () => {
       void shutdownTracer();
@@ -430,25 +461,32 @@ export async function createContainer(config?: Partial<EngineConfig>): Promise<{
   // synchronous transport discovery before connectAll reaches its first await; invoking it here
   // can therefore hold the container open and prevent the headless host from ever emitting ready.
   // The next event-loop turn runs after createContainer resolves and the protocol host is attached.
-  setTimeout(() => {
+  const backgroundTimer = setTimeout(() => {
+    if (session?.signal.aborted) return;
     globalMcpManager
-      .connectAll(toolRegistry, governor, projectRoot)
-      .then(() => globalMcpManager.startWatchdog(toolRegistry, governor))
+      .connectAll(toolRegistry, governor, projectRoot, session?.signal)
+      .then(() => { if (!session?.signal.aborted) globalMcpManager.startWatchdog(toolRegistry, governor); })
       .catch(e => Logger.warn(`[MCP] background connect failed: ${e?.message || e}`));
     // Keep optional dynamic module evaluation behind the same ready-path boundary. Bun's compiled
     // runtime may evaluate an import synchronously even when its promise is not awaited.
-    import('../telemetry/metrics.export').then(m => m.startMetricsExporter()).catch(() => {});
+    import('../telemetry/metrics.export').then(m => {
+      if (session?.signal.aborted) return;
+      m.startMetricsExporter();
+      session?.onClose(m.stopMetricsExporter);
+    }).catch(() => {});
 
     // Crash recovery: if a previous session died mid-swarm, its agent-tree checkpoint names the
     // sub-agents that were still running. Surface them; '/subagents resume' respawns the tree.
     import('./agent.checkpoint').then(m => {
+      if (session?.signal.aborted) return;
       const n = m.detectCrashedTree();
       if (n > 0) {
-        engineEvents.emit('status', `${n} interrupted assignment(s) found — checking safe recovery…`);
-        engineEvents.emit('agent_recovery_available', { count: n });
+        events.emit('status', `${n} interrupted assignment(s) found — checking safe recovery…`);
+        events.emit('agent_recovery_available', { count: n });
       }
     }).catch(() => {});
   }, Math.max(0, backgroundDelayMs));
+  session?.onClose(() => clearTimeout(backgroundTimer));
   reportBootPhase('loading_tools', 'background services scheduled');
 
   const semanticAugmenter = new SemanticAugmenter(graphStore, llmAdapter, projectRoot);

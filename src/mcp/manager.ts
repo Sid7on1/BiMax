@@ -199,7 +199,7 @@ export class McpManager {
    * project-local one (<projectRoot>/.bimax/mcp.json) — project entries override globals of the
    * same name. Best-effort. Used at boot.
    */
-  public async connectAll(registry: ToolRegistry, governor: IGovernor, projectRoot?: string): Promise<number> {
+  public async connectAll(registry: ToolRegistry, governor: IGovernor, projectRoot?: string, signal?: AbortSignal): Promise<number> {
     const byName = new Map<string, McpServerSpec>();
     // Host capabilities are reserved by the embedding app. A project MCP config must never replace
     // `bimax-mac` with a same-named third-party process after the trusted provider connected.
@@ -207,6 +207,7 @@ export class McpManager {
     const reservedHostNames = new Set(host.map(spec => spec.name));
     for (const s of host) byName.set(s.name, s);
     for (const s of await optionalBuiltinServers()) byName.set(s.name, s);
+    if (signal?.aborted) return 0;
     for (const s of loadMcpServers(os.homedir())) {
       if (!reservedHostNames.has(s.name)) byName.set(s.name, s);
     }

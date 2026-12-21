@@ -76,10 +76,9 @@ export class FileStateCache {
   }
 
   /** The stat fields a cache lookup needs (see statStamp). Returns null if stat fails. */
-  async getStat(absPath: string): Promise<{ mtimeMs: number; size: number; ctimeMs: number } | null> {
+  async getStat(absPath: string) {
     try {
-      const s = await fs.stat(absPath);
-      return { mtimeMs: s.mtimeMs, size: s.size, ctimeMs: s.ctimeMs };
+      return await fs.stat(absPath);
     } catch {
       return null;
     }

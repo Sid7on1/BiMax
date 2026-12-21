@@ -32,7 +32,8 @@ const longHistory = [
   message('auth', 'system', '⚠ Provider rejected the API key (fixture: unauthorized).', 'error'),
 ];
 const chat = (id, title, extra = {}) => ({
-  id, title, root: PROJECT, updatedAt: Date.parse(date), status: 'idle', peers: [], origin: 'project', ...extra,
+  id, title, root: PROJECT, updatedAt: Date.parse(date), lastMessageAt: extra.empty ? undefined : Date.parse(date),
+  status: 'idle', peers: [], origin: 'project', ...extra,
 });
 const legacy = (id, title, messageCount, extra = {}) => ({
   id, title, cwd: PROJECT, startedAt: date, messageCount, ...extra,

@@ -31,6 +31,7 @@ export class WorkerReads {
     if (parts.length !== paths.length || (paths.length > 1 &&
         parts.some((part, i) => !part.startsWith('--- ' + paths[i] + ' ---\n')))) return;
     for (const [i, path] of paths.entries()) {
+      if (call.listedDirectories?.includes(path)) continue;
       const safe = redactLedgerText(teamText(parts[i], 16000));
       const label = redactLedgerText(teamText(path, 180));
       if (!safe.trim() || !label) continue;

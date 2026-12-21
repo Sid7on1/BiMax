@@ -126,6 +126,7 @@ async function readThreadSnapshotAsync(file: string, id: string): Promise<SavedT
  * coalesced save still in flight cannot undo a message `saveNow` just recorded.
  */
 export interface ThreadStorageOptions {
+  durable?: boolean;
   /** Told the error when a write fails, and null once everything that failed has been written. */
   onFailure?: (message: string | null) => void;
   /** Schedules a retry. Defaults to the process timer. */
@@ -380,7 +381,7 @@ export class ThreadStorage {
   }
 
   private copy(value: SavedThread): SavedThread {
-    return { summary: { ...value.summary }, state: value.state, ...(value.inputs ? { inputs: value.inputs.map((input) => ({ ...input })) } : {}) };
+    return { summary: { ...value.summary }, state: value.state, reviewBeforeDispatch: value.reviewBeforeDispatch, ...(value.inputs ? { inputs: value.inputs.map((input) => ({ ...input })) } : {}) };
   }
 
   private text(value: SavedThread): string {
@@ -401,7 +402,7 @@ export class ThreadStorage {
     // Even a byte-identical logical rewrite must invalidate a previously published delta.
     // Swapping the keys gives it a different digest without adding bytes at the history limit.
     if (delta && digest(text) === delta.base) {
-      return JSON.stringify({ state: { ...value.state, request: null }, summary: value.summary, inputs: value.inputs });
+      return JSON.stringify({ state: { ...value.state, request: null }, summary: value.summary, inputs: value.inputs, reviewBeforeDispatch: value.reviewBeforeDispatch });
     }
     return text;
   }
@@ -451,7 +452,7 @@ export class ThreadStorage {
     const write = this.prepare(this.copy(value), file);
     const temporary = `${write.file}.${generation}.tmp`;
     try {
-      fs.writeFileSync(temporary, write.text, { mode: 0o600 });
+      fs.writeFileSync(temporary, write.text, { mode: 0o600, flush: this.options.durable });
       this.commit(value.summary.id, generation, temporary, write);
     } finally {
       fs.rmSync(temporary, { force: true });
@@ -477,7 +478,7 @@ export class ThreadStorage {
           const write = this.prepare(value, file);
           temporary = `${write.file}.${generation}.tmp`;
           await fsp.mkdir(this.dir, { recursive: true, mode: 0o700 });
-          await fsp.writeFile(temporary, write.text, { mode: 0o600 });
+          await fsp.writeFile(temporary, write.text, { mode: 0o600, flush: this.options.durable });
           // A newer saveNow may have landed while this was being written: never replace it with older state.
           if ((this.written.get(id) ?? 0) > generation) { await fsp.rm(temporary, { force: true }); continue; }
           // The generation check and replacement must share one main-event-loop turn. An async

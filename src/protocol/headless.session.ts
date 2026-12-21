@@ -1,3 +1,5 @@
+import { desktopJobs } from '../engine/job.client';
+import { checkRunOwner, desktopCheckpoint } from './headless.recovery';
 import { saveSolution } from '../mind/solution.receipt';
 import { engineEvents, MessageEntry } from '../engine/events';
 import { taskGrants } from '../governor/task.grants';
@@ -39,8 +41,6 @@ import { getOutcomeManager } from '../outcome/outcome.manager';
 
 interface TurnOptions { autonomous?: boolean; toolScope?: TurnToolScope; displayText?: string; inputId?: string; run?: RunRecorder; recoveredFiles?: string[]; restored?: RunStep[]; retry?: VerificationRetry; projectCheckpoint?: string }
 
-const notifyCheckpointSaved = (id: string): void => { engineEvents.emit('run_checkpoint_changed', id); };
-
 /**
  * Confidence-in-margin (turn-end form): from the epistemic-ledger delta across a turn, decide what
  * to say about its verification posture. `verified` = claims confirmed by a build/test run that named
@@ -80,6 +80,7 @@ function undecorate(opt: any): any {
 }
 
 export interface HeadlessDeps {
+  context?: import('../core/session.context').SessionContext;
   personas: Record<string, AgentPersona>;
   options: any;           // the same `options` bag FullScreen receives (governor, llmAdapter, toolRegistry, …)
   graphStore: IGraphStore;
@@ -111,17 +112,29 @@ export class HeadlessSession {
   private menus = new Map<string, { options: any[]; onSelect?: (opt: any) => void }>();
   private menuSeq = 0;
 
+  private readonly events: typeof engineEvents;
+  private stopped = false;
+  private readonly notifyCheckpointSaved = (id: string): void => { this.events.emit('run_checkpoint_changed', id); };
+
   constructor(private deps: HeadlessDeps) {
+    this.events = deps.context?.events ?? engineEvents;
+    this.events.on('set_tier', this.onTier);
+    const signal = deps.context?.signal;
+    if (signal?.aborted) this.shutdown();
+    else signal?.addEventListener('abort', this.onAbort, { once: true });
+  }
+
+  private readonly onAbort = () => { void this.shutdown(); };
+
+  private readonly onTier = (t: 'auto' | 'lite' | 'heavy') => {
     // /tier auto|lite|heavy emits set_tier; apply the pin and reflect it in the footer, exactly as
     // FullScreen.handleSetTier does for Ink. (set_tier is also forwarded to the front-end verbatim.)
-    engineEvents.on('set_tier', (t: 'auto' | 'lite' | 'heavy') => {
-      this.pinnedTier = t === 'auto' ? null : t;
-      engineEvents.emit('model_tier', { tier: this.pinnedTier ?? 'lite', pinned: this.pinnedTier });
-      engineEvents.emit('status', this.pinnedTier === null
-        ? 'Routing → auto (lite decides, escalates as needed)'
-        : `Routing pinned → ${this.pinnedTier} model`);
-    });
-  }
+    this.pinnedTier = t === 'auto' ? null : t;
+    this.events.emit('model_tier', { tier: this.pinnedTier ?? 'lite', pinned: this.pinnedTier });
+    this.events.emit('status', this.pinnedTier === null
+      ? 'Routing → auto (lite decides, escalates as needed)'
+      : `Routing pinned → ${this.pinnedTier} model`);
+  };
 
   /** Whether a turn is executing right now — the heartbeat's `activeTurn` signal. */
   get isBusy(): boolean {
@@ -143,13 +156,14 @@ export class HeadlessSession {
       }
       applyAgentMode(nextMode, governor);
       if (autonomy === 'plan' && governor) governor.mode = 'plan';
-      engineEvents.emit('config_changed');
+      this.events.emit('config_changed');
     }
-    if (tier) engineEvents.emit('set_tier', tier);
+    if (tier) this.events.emit('set_tier', tier);
   }
 
   /** A submitted line: a slash command or a user turn. */
   async dispatch(text: string, toolScope?: TurnToolScope, displayText?: string, inputId?: string): Promise<void> {
+    if (this.stopped) return;
     const query = (text || '').trim();
     if (!query) return;
     if (toolScope) {
@@ -166,12 +180,13 @@ export class HeadlessSession {
       return;
     }
     if (this.clearing) await this.clearing;
+    if (this.stopped) return;
     if (query.startsWith('/bimax-resume-run ')) {
       await this.continueRun(query.slice('/bimax-resume-run '.length), displayText ?? '');
       return;
     }
     if (query.startsWith('/')) { await this.runCommand(query); return; }
-    const checkpointFile = process.env.BIMAX_DESKTOP_RUN_CHECKPOINT;
+    const checkpointFile = desktopCheckpoint();
     const projectCheckpoint = inputId && this.deps.options.governor?.mode !== 'plan' ? checkpointFile : undefined;
     if (!projectCheckpoint || !inputId) {
       await this.runTurn(query, { displayText, inputId });
@@ -180,21 +195,32 @@ export class HeadlessSession {
     if (this.busy) return;
     const instruction = displayText ?? query;
     const commands = requestedVerificationCommands(instruction);
+    let owner;
+    try {
+      if (desktopJobs?.binding) owner = checkRunOwner(projectCheckpoint, process.cwd(), inputId, instruction, desktopJobs.binding);
+    } catch (error) {
+      this.events.emit('turn_failure', { kind: 'error' });
+      this.events.emit('message', this.msg('system', (error as Error).message, 'error'));
+      this.events.emit('spinner_state', 'idle', 'Ready');
+      return;
+    }
     const run = new RunRecorder(projectCheckpoint, {
+      ...(owner && { owner }),
       version: 1, id: inputId, root: process.cwd(), title: redactForLedger(instruction).slice(0, 120),
       status: 'running', repair: false, verify: !!commands.length, verificationCommand: commands[0],
       ...(commands.length > 1 && { verificationCommands: commands }), steps: [],
-    }, false, undefined, notifyCheckpointSaved, true);
+    }, false, undefined, this.notifyCheckpointSaved, true);
     await run.within(() => this.runTurn(query, { displayText, inputId, run, projectCheckpoint }));
   }
 
   private async continueRun(id: string, original: string): Promise<void> {
     try {
-      const file = process.env.BIMAX_DESKTOP_RUN_CHECKPOINT;
+      const file = desktopCheckpoint();
       if (this.busy || !file || !original) throw new Error('The original instruction could not be restored.');
       const checkpoint = readRunCheckpoint(file, process.cwd());
       if (!checkpoint || checkpoint.id !== id || !['interrupted', 'failed', 'running'].includes(checkpoint.status))
         throw new Error('The saved checkpoint cannot safely dispatch more work.');
+      if (desktopJobs?.binding) checkRunOwner(file, process.cwd(), id, original, desktopJobs.binding, checkpoint);
       if (checkpoint.planApproval === 'approved' && !checkpoint.planRevision)
         throw new Error('The saved plan has no approved workspace revision. Review a fresh plan before resuming.');
       const beforeRecovery = JSON.stringify(checkpoint);
@@ -214,14 +240,14 @@ export class HeadlessSession {
         : checkpoint.verificationCommands ? [files.length && 'Saved edits match the files on disk. Do not repeat them.', recovery.note].filter(Boolean).join(' ')
         : files.length ? `Saved edits match the files on disk: ${files.join(', ')}. Do not repeat those edits. No current verification was confirmed. ${checkpoint.verificationCommand ? 'The requested check is pending.' : 'Continue any unfinished work from the request.'}`
         : 'No completed edits were recorded. Continue the original request.';
-      const run = new RunRecorder(file, { ...checkpoint, status: 'running' }, true, recovery.retry, notifyCheckpointSaved);
+      const run = new RunRecorder(file, { ...checkpoint, status: 'running' }, true, recovery.retry, this.notifyCheckpointSaved);
       const plan = checkpoint.planApproval === 'approved' && checkpoint.stages ? `\n\nApproved repair plan\n${repairStageLines(checkpoint.stages)}` : '';
       await run.within(() => this.runTurn(`Continue the interrupted run. ${summary}${plan}\n\nThe original request follows.\n\n${original}`,
         { displayText: original, run, recoveredFiles: files, restored: recovery.restored, retry: recovery.retry }));
     } catch (error) {
-      engineEvents.emit('turn_failure', { kind: 'error' });
-      engineEvents.emit('message', this.msg('system', (error as Error).message, 'error'));
-      engineEvents.emit('spinner_state', 'idle', 'Ready');
+      this.events.emit('turn_failure', { kind: 'error' });
+      this.events.emit('message', this.msg('system', (error as Error).message, 'error'));
+      this.events.emit('spinner_state', 'idle', 'Ready');
     }
   }
 
@@ -231,11 +257,11 @@ export class HeadlessSession {
    */
   steer(text: string, displayText?: string, inputId?: string): void {
     const trimmed = (text || '').trim();
-    if (!trimmed) return;
+    if (this.stopped || !trimmed) return;
     if (!this.busy || trimmed.startsWith('/')) { void this.dispatch(trimmed, undefined, displayText, inputId); return; }
     pushSteer(trimmed, inputId, displayText);
-    engineEvents.emit('steer_queued', { text: trimmed });
-    engineEvents.emit('status', 'Your message reaches the running task at its next step.');
+    this.events.emit('steer_queued', { text: trimmed });
+    this.events.emit('status', 'Your message reaches the running task at its next step.');
   }
 
   /** Engine-owned continuation turn. It uses the coordinator without fabricating user chat. */
@@ -253,6 +279,12 @@ export class HeadlessSession {
   /** Record the stop before the host detaches. The normal turn cleanup may
    * still recover a check result or confirm that an approval never ran. */
   shutdown(): Promise<void> {
+    if (this.stopped) return this.turnFinished;
+    this.stopped = true;
+    cancelPendingEvaluation();
+    this.events.off('set_tier', this.onTier);
+    this.deps.context?.signal.removeEventListener('abort', this.onAbort);
+    this.menus.clear();
     const finished = this.turnFinished;
     if (this.busy) {
       try { this.activeRun?.markInterrupted(); }
@@ -266,10 +298,11 @@ export class HeadlessSession {
     if (!this.busy || !this.turnAbort || this.turnAbort.signal.aborted) return;
     clearSteer();
     this.turnAbort.abort();
-    engineEvents.emit('status', 'Interrupting…');
+    this.events.emit('status', 'Interrupting…');
   }
 
   private runTurn(query: string, opts: TurnOptions = {}): Promise<'completed' | 'busy' | 'failed' | 'interrupted'> {
+    if (this.stopped) return Promise.resolve('interrupted');
     const id = opts.run?.id ?? opts.inputId ?? randomUUID();
     const execute = () => inRunBudget(activeRunBudget() ?? createRunBudget(), () => this.executeTurn(query, opts));
     return withTokenRun(id, () => opts.run ? withTokenPhase(opts.recoveredFiles ? 'resume' : 'repair', execute) : execute());
@@ -277,7 +310,7 @@ export class HeadlessSession {
 
   private async executeTurn(query: string, opts: TurnOptions): Promise<'completed' | 'busy' | 'failed' | 'interrupted'> {
     if (this.busy) {
-      if (!opts.autonomous) engineEvents.emit('status', 'Busy — finish the current turn before sending another.');
+      if (!opts.autonomous) this.events.emit('status', 'Busy — finish the current turn before sending another.');
       return 'busy';
     }
     cancelPendingEvaluation();
@@ -305,11 +338,11 @@ export class HeadlessSession {
     if (!opts.autonomous && !opts.recoveredFiles) {
       const message = this.msg('user', opts.displayText ?? query);
       if (opts.inputId) message.id = `input-${opts.inputId}`;
-      engineEvents.emit('message', message);
+      this.events.emit('message', message);
     }
     // Show activity IMMEDIATELY — @-mention expansion below can take a moment, during which the
     // front-end would otherwise sit silent after the user's message. (Routing itself is local now.)
-    engineEvents.emit('spinner_state', 'thinking', 'Thinking…');
+    this.events.emit('spinner_state', 'thinking', 'Thinking…');
 
     const active = (conversational || opts.projectCheckpoint || opts.autonomous || opts.toolScope)
       ? this.deps.personas.bimax
@@ -329,14 +362,14 @@ export class HeadlessSession {
       const at = position();
       totalChars += token.length;
       streamed += token;
-      engineEvents.emit('stream_token', token, at);
+      this.events.emit('stream_token', token, at);
     };
     const settleText = (kind: AssistantSegmentKind, text?: string): void => {
       const at = position();
-      if (text) engineEvents.emit('message', {
+      if (text) this.events.emit('message', {
         ...this.msg('assistant', text), id: at.itemId, turnId, sequence, segment: kind,
       } satisfies MessageEntry);
-      else if (streamed) engineEvents.emit('stream_discard', at);
+      else if (streamed) this.events.emit('stream_discard', at);
       streamed = '';
       sequence++;
     };
@@ -349,11 +382,11 @@ export class HeadlessSession {
     let result: 'completed' | 'failed' | 'interrupted' = 'failed';
     let nightFinish = false;
     const onNightFinish = () => { nightFinish = true; };
-    if (process.env.BIMAX_UNATTENDED === '1') engineEvents.on('night_shift_finish_requested', onNightFinish);
+    if (process.env.BIMAX_UNATTENDED === '1') this.events.on('night_shift_finish_requested', onNightFinish);
     let pendingCheck: string | undefined;
     const evidence = trackTurnEvidence(Date.now(), opts.recoveredFiles, commands, opts.restored?.map(step => ({
       command: step.label, ok: true, workspaceRevision: step.workspaceRevision ?? undefined, passes: step.passedTests, executionGaps: step.executionGaps,
-    })), opts.run?.id);
+    })), opts.run?.id, this.events);
     const enforceEvidence = !conversational && !opts.autonomous && !opts.toolScope && this.deps.options.governor?.mode !== 'plan';
     const onCheck = (event: { command: string; ok: boolean; passes?: number; backgroundRunId?: string; wrapped?: boolean }) => {
       // A background job cannot certify a different foreground checkpoint step.
@@ -362,19 +395,19 @@ export class HeadlessSession {
     const onReport = (event: { command: string; passes: number; reportedCoverageFiles?: string[] }) =>
       opts.run?.verification(event.command, true, event.passes, event.reportedCoverageFiles);
     if (opts.run) {
-      engineEvents.on('review_evidence', onCheck);
-      engineEvents.on('review_test_report', onReport);
+      this.events.on('review_evidence', onCheck);
+      this.events.on('review_test_report', onReport);
     }
     try {
       if (opts.retry) {
         const { toolRegistry: tools, llmAdapter: llm } = this.deps.options;
-        engineEvents.emit('spinner_state', 'thinking', 'Retrying verification…');
+        this.events.emit('spinner_state', 'thinking', 'Retrying verification…');
         const check = await retrySavedVerification({ tools, llm, messages: active.messages }, opts.retry,
           this.turnAbort.signal, getSessionRecorder()?.currentId() || undefined);
         if (check.isError && !opts.run?.verificationInterrupted && !this.turnAbort.signal.aborted)
-          engineEvents.emit('message', this.msg('system', 'The saved check could not finish. See the verification tool result for details.', 'error'));
+          this.events.emit('message', this.msg('system', 'The saved check could not finish. See the verification tool result for details.', 'error'));
       } else if (conversational) {
-        engineEvents.emit('model_tier', { tier: useQuickReplyModel ? 'lite' : 'heavy', pinned: this.pinnedTier });
+        this.events.emit('model_tier', { tier: useQuickReplyModel ? 'lite' : 'heavy', pinned: this.pinnedTier });
         markRouted();
         markAssembled();
         try {
@@ -429,26 +462,26 @@ export class HeadlessSession {
           const instruction = opts.displayText ?? query;
           const run = opts.run;
           if (!run.requestRepairPlan()) {
-            engineEvents.emit('message', this.msg('system', 'Work is already recorded in this turn. Start a separate turn to review a new repair plan.', 'info'));
+            this.events.emit('message', this.msg('system', 'Work is already recorded in this turn. Start a separate turn to review a new repair plan.', 'info'));
             result = 'interrupted';
             return result;
           }
-          engineEvents.emit('spinner_state', 'thinking', 'Preparing a repair plan…');
+          this.events.emit('spinner_state', 'thinking', 'Preparing a repair plan…');
           const revision = await captureWorkspaceRevision(process.cwd(), signal);
           const stages = revision && await withTokenPhase('planning', () =>
             discoverRepairStages(this.deps.options.llmAdapter, process.cwd(), instruction, signal, requestedRepair, requestedCheck));
           if (!stages || (requestedCheck && !stages.some(stage => stage.command === requestedCheck)) || evidence.hasSteering || signal.aborted) {
-            engineEvents.emit('turn_failure', { kind: 'incomplete' });
+            this.events.emit('turn_failure', { kind: 'incomplete' });
             const detail = 'Bimax could not confirm a repair plan for this request. This repair made no changes.';
             if (!signal.aborted) active.messages.push({ role: 'assistant', content: detail });
-            engineEvents.emit('message', this.msg('system', detail, 'warn'));
+            this.events.emit('message', this.msg('system', detail, 'warn'));
             result = 'interrupted';
             return result;
           }
           const requireReviewedRevision = async () => {
             if (await captureWorkspaceRevision(process.cwd(), signal) === revision) return true;
-            engineEvents.emit('turn_failure', { kind: 'incomplete' });
-            engineEvents.emit('message', this.msg('system', 'The workspace changed during plan review. Review a fresh plan before executing.', 'warn'));
+            this.events.emit('turn_failure', { kind: 'incomplete' });
+            this.events.emit('message', this.msg('system', 'The workspace changed during plan review. Review a fresh plan before executing.', 'warn'));
             return false;
           };
           if (!await requireReviewedRevision()) { result = 'interrupted'; return result; }
@@ -457,8 +490,8 @@ export class HeadlessSession {
             body: `${plan}\n\nWorkspace revision ${revision.slice(0, 12)}. Edits and commands still follow the usual approval rules.`,
           });
           if (selection !== 'Approve plan' || signal.aborted || evidence.hasSteering) {
-            engineEvents.emit('turn_failure', { kind: 'incomplete' });
-            engineEvents.emit('message', this.msg('system', 'Repair cancelled before any edits or checks.', 'info'));
+            this.events.emit('turn_failure', { kind: 'incomplete' });
+            this.events.emit('message', this.msg('system', 'Repair cancelled before any edits or checks.', 'info'));
             result = 'interrupted';
             return result;
           }
@@ -471,8 +504,8 @@ export class HeadlessSession {
       }
 
       if (opts.run?.verificationInterrupted) {
-        engineEvents.emit('turn_failure', { kind: 'incomplete' });
-        engineEvents.emit('message', this.msg('system', opts.run.staged
+        this.events.emit('turn_failure', { kind: 'incomplete' });
+        this.events.emit('message', this.msg('system', opts.run.staged
           ? 'A staged verification stopped before finishing. Open Tool calls to inspect its last recorded effect.'
           : 'The verification process stopped before finishing. Choose Resume to retry the saved check.', 'warn'));
         result = 'interrupted';
@@ -514,25 +547,25 @@ export class HeadlessSession {
         warning ? [warning, report?.text].filter(Boolean).join('\n\n') : content);
       const access = process.env.BIMAX_DESKTOP_ONE_MODEL === '1' ? evidence.providerAccess : undefined;
       if (access && !this.turnAbort.signal.aborted) {
-        engineEvents.emit('message', { ...this.msg('system', providerAccessMessage(access), 'error'),
+        this.events.emit('message', { ...this.msg('system', providerAccessMessage(access), 'error'),
           uiComponent: 'provider-access' });
       }
       // A turn that ends with NOTHING is the worst failure mode there is: the UI returns to Ready and
       // the user cannot tell whether the agent ignored them, crashed, or is still working. Every path
       // that produces no text and no error must still say something actionable.
       else if (!content && !evidence.loopStopped && !this.turnAbort.signal.aborted) {
-        engineEvents.emit('message', this.msg('system',
+        this.events.emit('message', this.msg('system',
           '⚠ The model returned an empty response. Retry or choose a supported chat model in Settings → Models.', 'error'));
       }
-      engineEvents.emit('cost_update', totalChars);
+      this.events.emit('cost_update', totalChars);
       // Whatever partial work streamed before the interrupt is kept; tell the user it stopped early.
-      if (this.turnAbort.signal.aborted) engineEvents.emit('message', this.msg('system', '⏹ Turn interrupted.'));
+      if (this.turnAbort.signal.aborted) this.events.emit('message', this.msg('system', '⏹ Turn interrupted.'));
       // A delivered analysis can include a failed diagnostic. Keep its
       // receipt and never let it override edits, requested checks or gates.
       const analysisDelivered = !!observedText.trim() && !staged && !requestedCheck && evidence.diagnosticOnly;
       const incomplete = !content || (report?.incomplete && !analysisDelivered) || !!warning;
       if (incomplete && !evidence.failed && !this.turnAbort.signal.aborted) {
-        engineEvents.emit('turn_failure', { kind: 'incomplete' });
+        this.events.emit('turn_failure', { kind: 'incomplete' });
       }
       result = this.turnAbort.signal.aborted || evidence.limited || (evidence.providerInterrupted && !!finalText) ? 'interrupted'
         : evidence.failed || incomplete ? 'failed' : 'completed';
@@ -542,31 +575,31 @@ export class HeadlessSession {
       const detail = String(e?.message ?? e).replace(/^GOVERNOR_VETO:\s*/, '');
       if (this.turnAbort.signal.aborted || e?.name === 'AbortError' || /^Request cancel(?:l)?ed[.!]?$/i.test(detail)) {
         result = 'interrupted';
-        engineEvents.emit('message', this.msg('system', 'Turn interrupted.'));
+        this.events.emit('message', this.msg('system', 'Turn interrupted.'));
       } else if (partialReply && conversational) {
         result = 'interrupted';
-        engineEvents.emit('message', this.msg('system', 'Reply interrupted. The partial response was kept.', 'warn'));
+        this.events.emit('message', this.msg('system', 'Reply interrupted. The partial response was kept.', 'warn'));
       } else {
         // A governor veto (budget cap, denied permission, plan mode) otherwise looked like a silent
         // "no response" — only a dim log line. Surface it as a visible system message with the fix.
         if (e?.name === 'GovernorVetoError' || /budget|veto|plan mode/i.test(detail)) {
-          engineEvents.emit('message', this.msg('system', `⚠ ${detail}`, 'error'));
+          this.events.emit('message', this.msg('system', `⚠ ${detail}`, 'error'));
         } else if (/No API keys configured/i.test(detail)) {
           // First-run / dismissed onboarding: a keyless turn must say so in the transcript, not die
           // into the hidden log view. Name the exact next step.
           const strictKimiK3 = /kimi-k3/i.test(String(process.env.BIMAX_DESKTOP_STRICT_MODEL || ''));
-          engineEvents.emit('message', this.msg('system', strictKimiK3
+          this.events.emit('message', this.msg('system', strictKimiK3
             ? '⚠ Kimi K3 needs an NVIDIA provider key. Open Bimax Settings → Models → Providers and add or select NVIDIA.'
             : '⚠ No API key configured. Open Bimax Settings → Models → Providers and add a key for the selected provider.', 'error'));
         } else if (/rejected the API key|unauthorized/i.test(detail)) {
           // Auth-dead pool (expired key): the adapter fails fast now; make the failure actionable.
-          engineEvents.emit('message', this.msg('system', `⚠ ${detail}`, 'error'));
+          this.events.emit('message', this.msg('system', `⚠ ${detail}`, 'error'));
         } else if (/is not served by provider|model.{0,20}(not found|not available|does not exist)/i.test(detail)) {
           // A stale model pin. The adapter already writes the actionable form of this ("run /model to
           // pick an id <provider> serves"), but it only reached the hidden log view, so the turn looked
           // like an unexplained silence. This is THE failure the user actually hits after a provider
           // rotates its catalog — it belongs in the transcript.
-          engineEvents.emit('message', this.msg('system', `⚠ ${detail}`, 'error'));
+          this.events.emit('message', this.msg('system', `⚠ ${detail}`, 'error'));
           // Startup healing trusts /models, which can list an id the provider then 404s. THIS is the
           // moment we learn the truth, so re-heal now that the adapter has marked the id unservable.
           // The turn is not replayed: it may already have run tools, and re-running those to recover
@@ -575,21 +608,21 @@ export class HeadlessSession {
         } else {
           // Anything else still ends the turn with no reply. Surface a short form rather than leaving
           // the transcript blank; the full text stays in the log line emitted below.
-          engineEvents.emit('message', this.msg('system', `⚠ Turn failed: ${detail}`, 'error'));
+          this.events.emit('message', this.msg('system', `⚠ Turn failed: ${detail}`, 'error'));
         }
-        engineEvents.emit('log', { id: Date.now(), level: 'error', text: `Agent error: ${detail}`, timestamp: new Date() });
+        this.events.emit('log', { id: Date.now(), level: 'error', text: `Agent error: ${detail}`, timestamp: new Date() });
       }
     } finally {
-      engineEvents.off('night_shift_finish_requested', onNightFinish);
+      this.events.off('night_shift_finish_requested', onNightFinish);
       if (nightFinish && result === 'completed' && !this.turnAbort.signal.aborted && !evidence.failed) {
         const outcome = getOutcomeManager().snapshot();
-        if (outcome?.phase === 'verified' && outcome.canComplete) engineEvents.emit('night_shift_verified');
+        if (outcome?.phase === 'verified' && outcome.canComplete) this.events.emit('night_shift_verified');
       }
       if (streamed) settleText('interrupted', this.cleanTurnText(streamed));
       evidence.dispose();
       if (opts.run) {
-        engineEvents.off('review_evidence', onCheck);
-        engineEvents.off('review_test_report', onReport);
+        this.events.off('review_evidence', onCheck);
+        this.events.off('review_test_report', onReport);
         try {
           if (enforceEvidence && requestedCheck && result !== 'completed')
             pendingCheck = evidence.report()?.pendingCheck;
@@ -600,8 +633,8 @@ export class HeadlessSession {
           if (completed) void saveSolution(completed).catch(() => {});
         }
         catch {
-          engineEvents.emit('turn_failure', { kind: 'error' });
-          engineEvents.emit('message', this.msg('system', 'The final checkpoint could not be saved. Review the recorded work before continuing.', 'error'));
+          this.events.emit('turn_failure', { kind: 'error' });
+          this.events.emit('message', this.msg('system', 'The final checkpoint could not be saved. Check available storage and inspect the recorded work before continuing.', 'error'));
         }
       }
       this.activeRun = undefined;
@@ -609,7 +642,7 @@ export class HeadlessSession {
       this.turnAbort = null;
       recordTurn({ firstTokenMs, totalMs: Date.now() - turnStart, streamedChars: totalChars });
       endTurnTimeline(); // close the phase timeline (persists the secret-free record for /perf)
-      engineEvents.emit('thinking_clear');
+      this.events.emit('thinking_clear');
       // Confidence-in-margin (turn-end form): report whether this turn's edits were checked. The
       // ledger delta tells us how many claims opened (edits) vs confirmed (a successful check named the
       // touched files) during the turn. Silent when the turn changed nothing — it only speaks to
@@ -617,20 +650,20 @@ export class HeadlessSession {
       if (beforeLedger) {
         try {
           const sum = ledgerTurnSummary(beforeLedger, getEpistemicLedger().turnCounts());
-          if (sum) engineEvents.emit('message', this.msg('system', sum.text, sum.level));
+          if (sum) this.events.emit('message', this.msg('system', sum.text, sum.level));
         } catch { /* ledger best-effort */ }
       }
       // Steering the turn never took — it arrived after the loop's last step, or the turn never ran the loop — goes back
       // to the front-end, which queues it as the next message, before idle settles this turn (F7).
       const unused = drainSteerInputs();
-      if (unused.length) engineEvents.emit('steer_unused', {
+      if (unused.length) this.events.emit('steer_unused', {
         texts: unused.map(input => input.text),
         ...(unused.some(input => input.inputId) ? { inputIds: unused.map(input => input.inputId ?? null) } : {}),
       });
-      engineEvents.emit('spinner_state', 'idle', 'Ready');
+      this.events.emit('spinner_state', 'idle', 'Ready');
       this.finishTurn?.();
       this.finishTurn = null;
-      if (!opts.autonomous && !this.clearing) scheduleIdleEvaluation();
+      if (!this.stopped && !opts.autonomous && !this.clearing) scheduleIdleEvaluation();
     }
     return result;
   }
@@ -657,9 +690,9 @@ export class HeadlessSession {
       // user chose. See the note in headless.entry.ts — persisting this is what made an explicit
       // pick silently revert to the top-ranked candidate on every later launch.
       const lines = healed.map(h => `  • ${h.slot}: "${h.from}" → ${h.to ? `"${h.to}"` : 'the Work model'}`);
-      engineEvents.emit('message', this.msg('system',
+      this.events.emit('message', this.msg('system',
         `Switched to a model your provider actually serves — send that again:\n${lines.join('\n')}`, 'info'));
-      engineEvents.emit('config_changed');
+      this.events.emit('config_changed');
     } catch { /* self-repair is best-effort */ }
   }
 
@@ -681,20 +714,21 @@ export class HeadlessSession {
       const decision = await tierPromise;
       const tier = forceHeavy ? 'heavy' as const : decision.tier;
       useLite = tier === 'lite';
-      engineEvents.emit('model_tier', { tier, pinned: this.pinnedTier });
+      this.events.emit('model_tier', { tier, pinned: this.pinnedTier });
     } catch { /* routing is best-effort; fall back to lite (or heavy when forced) */ }
     markRouted();
 
     // Pictures the person attached (N5) go to the model as images; one that cannot be sent is named, never dropped silently.
     const pictures = attachedPictures(query);
     if (pictures.skipped.length) {
-      engineEvents.emit('message', this.msg('system',
+      this.events.emit('message', this.msg('system',
         `Not sent as a picture (missing, not an image, over ${MAX_PICTURE_BYTES / 1024 / 1024} MB, or more than ${MAX_TURN_PICTURES}): ${pictures.skipped.map((p) => path.basename(p)).join(', ')}`, 'warn'));
     }
 
-    engineEvents.emit('spinner_state', 'thinking', 'Thinking…');
+    this.events.emit('spinner_state', 'thinking', 'Thinking…');
     markAssembled();
     await active.execute(agentQuery, onToken, {
+      project: this.deps.context?.project.reader,
       toolNames: toolScope?.names,
       requireTool: toolScope?.required,
       verificationContinuation,
@@ -713,7 +747,9 @@ export class HeadlessSession {
   }
 
   private async runCommand(query: string): Promise<void> {
+    if (this.stopped) return;
     const context: any = {
+      project: this.deps.context?.project.reader,
       cwd: process.cwd(),
       sessionId: getSessionRecorder()?.currentId() || undefined,
       options: this.deps.options,
@@ -721,7 +757,7 @@ export class HeadlessSession {
       graphStore: this.deps.graphStore,
       saveConfig: this.deps.saveConfig ?? (() => {}),
       addSystemMessage: (level: string, msg: string) =>
-        engineEvents.emit('message', this.msg('system', msg, level)),
+        this.events.emit('message', this.msg('system', msg, level)),
       // Menus / prompts are forwarded as messages carrying a uiComponent + payload; the front-end
       // renders them and replies via the protocol's menuSelect / reply channel.
       setActiveMenu: (menu: any) => this.emitMenu(menu),
@@ -731,7 +767,7 @@ export class HeadlessSession {
       // masked by contract. setActivePrompt(null) is the Ink "dismiss" — a no-op over the wire.
       setActivePrompt: (prompt: any) => {
         if (!prompt || !prompt.title) return;
-        engineEvents.emit('input_prompt', prompt.title, (val: string) => prompt.onResolve?.(val), { masked: !!prompt.isMasked });
+        this.events.emit('input_prompt', prompt.title, (val: string) => prompt.onResolve?.(val), { masked: !!prompt.isMasked });
       },
       executeCommand: (cmd: string) => { void this.dispatch(cmd); },
       // Contract: receives LLM-ready Message[] (already through messageEntriesToLLM — raw UI
@@ -739,7 +775,7 @@ export class HeadlessSession {
       restoreMessages: (msgs: any[]): boolean => {
         // Refuse to swap the history array while a turn is running — the agent loop is mutating it,
         // and replacing it mid-flight corrupts the conversation. Same guard as runTurn().
-        if (this.busy) { engineEvents.emit('status', 'Busy — finish the current turn before loading a session.'); return false; }
+        if (this.busy) { this.events.emit('status', 'Busy — finish the current turn before loading a session.'); return false; }
         const active = this.deps.personas.bimax;
         if (Array.isArray(msgs)) {
           for (const persona of new Set(Object.values(this.deps.personas))) {
@@ -770,17 +806,17 @@ export class HeadlessSession {
     try {
       const result = await globalCommandRegistry.execute(query, context);
       if (!result) return;
-      if (result.type === 'message') engineEvents.emit('message', this.msg('system', result.content, result.level));
+      if (result.type === 'message') this.events.emit('message', this.msg('system', result.content, result.level));
       else if (result.type === 'menu') this.emitMenu(result);
       else if (result.type === 'prompt') {
         // Free-form text prompt: bridge its onResolve callback through the request/reply channel.
         const r: any = result;
-        engineEvents.emit('input_prompt', r.title, (val: string) => r.onResolve?.(val), { masked: !!r.isMasked });
+        this.events.emit('input_prompt', r.title, (val: string) => r.onResolve?.(val), { masked: !!r.isMasked });
       } else if (result.type === 'redirect') void this.dispatch(result.command);
-      else if (result.type === 'dashboard') engineEvents.emit('message', this.uiMsg(result.uiComponent, result.payload));
+      else if (result.type === 'dashboard') this.events.emit('message', this.uiMsg(result.uiComponent, result.payload));
     } catch (err: any) {
       if (!String(err?.message).includes('Unknown command')) {
-        engineEvents.emit('message', this.msg('system', err?.message ?? String(err), 'error'));
+        this.events.emit('message', this.msg('system', err?.message ?? String(err), 'error'));
       }
     }
   }
@@ -802,7 +838,7 @@ export class HeadlessSession {
     // message's id (the desktop app does; the TUI reads payload.id) then hits the real entry — with
     // two different ids, every `onSelect` menu fell through to `dispatch(value)` and options whose
     // value is not a command (a model id, a rule index, `__custom__`) silently did nothing.
-    engineEvents.emit('message', {
+    this.events.emit('message', {
       ...this.uiMsg('menu', {
         id,
         title: menu.title,
@@ -816,12 +852,13 @@ export class HeadlessSession {
 
   /** Run a menu option's onSelect (or dispatch its value as a command if the menu had none). */
   selectMenu(id: string, value: string): void {
+    if (this.stopped) return;
     const entry = this.menus.get(id);
     if (entry?.onSelect) {
       const opt = entry.options.find((o: any) => o?.value === value) ?? { value, label: value };
       this.menus.delete(id);
       try { entry.onSelect(opt); } catch (e: any) {
-        engineEvents.emit('message', this.msg('system', `Menu action failed: ${e?.message ?? e}`, 'error'));
+        this.events.emit('message', this.msg('system', `Menu action failed: ${e?.message ?? e}`, 'error'));
       }
       return;
     }

@@ -69,6 +69,12 @@ for (const name of ['appExecutable', 'projectFiles', 'voice', 'intents']) {
 const engineBytes = statSync(files.engine).size;
 if (engineBytes < 1_000_000) fail(`engine bundle looks truncated: ${engineBytes} bytes at ${files.engine}`);
 const engineDir = path.dirname(files.engine);
+for (const name of ['package.json', 'typescript.cjs', 'project.service.worker.js', 'transport.sdk.cjs',
+  'docx.writer.js', 'pdf.writer.js', 'pptx.writer.js', 'xlsx.writer.js']) {
+  const target = path.join(engineDir, name);
+  const info = statSync(target, { throwIfNoEntry: false });
+  if (!info?.isFile() || !info.size) fail('missing engine module ' + name);
+}
 const wasm = readdirSync(engineDir).filter((f) => f.endsWith('.wasm'));
 if (!wasm.length) fail(`engine bundle ships no .wasm assets; tree-sitter will not load: ${engineDir}`);
 

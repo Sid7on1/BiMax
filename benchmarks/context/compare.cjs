@@ -50,6 +50,9 @@ function evaluate(arm) {
   }
   const ctx = one(arm+'-context');
   const retrieval = json(arm+'-retrieval.json');
+  assert.equal(retrieval.suite,'engine');
+  assert.equal(retrieval.version,2);
+  assert.equal(retrieval.questionsHash,hash(require('./retrieval.v2.json').engine.map(([query,file]) => ({query,file}))));
   assert.equal(retrieval.network,0);
   assert.equal(retrieval.passes.length,2);
   for (const pass of retrieval.passes) {
@@ -70,7 +73,7 @@ function evaluate(arm) {
       estimatedOutput:sum(repairs.tasks,'totalCompletionTokens')},
     context: {passed:ctx.summary.passed,graded:ctx.summary.graded,measured:ctx.summary.measured,
       outcomes:hash(ctx.cases.map(c => [c.id,c.outcome]))},
-    questions: retrieval.questionsHash,
+    suiteVersion: retrieval.version, questions: retrieval.questionsHash,
     searches: retrieval.passes.map(({rows,phase,top1,top3,top5,p50,p95}) => ({
       duplicates:rows.reduce((n,r) => n + r.top.length - new Set(r.top).size,0),
       phase,top1,top3,top5,p50Ms:round(p50),p95Ms:round(p95),rankingHash:hash(rows.map(r => r.top)),
@@ -127,7 +130,7 @@ function metrics(rows,stats) {
 const report = {
   scope:'Offline scripted repairs, lexical search and synthetic history. Timings include a local stand-in only.',
   node:process.version, packageLock:digest(fs.readFileSync(path.join(__dirname,'../../package-lock.json'))),
-  tools:Object.fromEntries(['paired-history.cjs','retrieval.cjs','compare.cjs','../autonomy/package-repairs.cjs','../autonomy/run.ts']
+  tools:Object.fromEntries(['paired-history.cjs','retrieval.cjs','retrieval.v2.json','compare.cjs','../autonomy/package-repairs.cjs','../autonomy/run.ts']
     .map(f => [f,digest(fs.readFileSync(path.join(__dirname,f)))])),
   taskHash:tree('suite/benchmarks/autonomy/tasks'), base,candidate,
   history:{fixtureHash:pair.fixtureHash,controlPairs:control.comparison.pairedSuccessN,

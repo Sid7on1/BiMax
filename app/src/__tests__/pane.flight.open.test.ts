@@ -80,7 +80,24 @@ test('opening starts at zero, passes through an intermediate width and removes t
   expect(parseFloat(group.props.get('--flight-inspector')!)).toBeLessThan(401);
   expect(parseFloat(group.props.get('--flight-start-inspector')!)).toBeCloseTo(400.52);
   advance(200);
+  expect(group.hasAttribute('data-flight-inspector')).toBe(true);
+  expect(parseFloat(group.props.get('--flight-inspector')!)).toBeCloseTo(400.52);
+  advance(217);
   expect(group.hasAttribute('data-flight-inspector')).toBe(false);
+});
+
+test('a delayed paint reaches the closed edge before unmount and can still be cancelled', () => {
+  const { group, el } = makeGroup(250);
+  const finish = jest.fn();
+  const cancel = slidePane(el, registered, 'inspector', false, 250, false, finish);
+  advance(0);
+  advance(70);
+  advance(240);
+  expect(group.props.get('--flight-inspector')).toBe('0px');
+  expect(finish).not.toHaveBeenCalled();
+  cancel();
+  advance(260);
+  expect(finish).not.toHaveBeenCalled();
 });
 
 test('closing keeps the live width until the slide ends, and reversal cancels the close', () => {
@@ -99,6 +116,7 @@ test('closing keeps the live width until the slide ends, and reversal cancels th
   expect(group.props.get('--flight-inspector')).toBe(halfway + 'px');
   advance(65);
   advance(265);
+  advance(282);
   expect(finish).not.toHaveBeenCalled();
   expect(group.hasAttribute('data-flight-inspector')).toBe(false);
 });

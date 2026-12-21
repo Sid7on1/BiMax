@@ -86,6 +86,8 @@ export interface ToolProgress {
 }
 
 export const TOOL_PROGRESS_LIMIT = 16_384;
+/** Coverage remains on screen until the next review stage or the end of the turn. */
+export const REVIEW_STATUS_PREFIX = 'Review · ';
 
 export function assistantStreamPosition(value: unknown): AssistantStreamPosition | undefined {
   if (!value || typeof value !== 'object') return undefined;

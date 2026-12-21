@@ -6,7 +6,12 @@ import { stem } from '../../memory/sufficiency';
 import type { CodeIndex } from '../../memory/code.index';
 import { reportEditExcerpt, type EditEvidenceSink } from '../edit.evidence';
 
-export type CodeIndexResolver = (cwd: string) => Promise<CodeIndex>;
+interface ComparedIndex {
+  index: CodeIndex;
+  revision?: string;
+  service: Pick<import('../../engine/project.service.client').ProjectClient, 'compare'>;
+}
+export type CodeIndexResolver = (cwd: string, signal?: AbortSignal) => Promise<CodeIndex | ComparedIndex>;
 
 // Keep the same excerpt budget, but include the matching source instead
 // of spending it on the preceding declaration or a long import block.
@@ -66,11 +71,20 @@ Prefer GrepTool when you know the exact token (error code, identifier, string li
     },
     isDestructive: false,
     isConcurrencySafe: true,
-    execute: async (args: { query: string; limit?: number; pathPrefix?: string }, context?: { cwd?: string } & EditEvidenceSink) => {
-      const activeIndex = await resolveIndex(context?.cwd || process.cwd());
+    execute: async (args: { query: string; limit?: number; pathPrefix?: string }, context?: { cwd?: string; signal?: AbortSignal } & EditEvidenceSink) => {
+      const cwd = context?.cwd || process.cwd();
+      const resolved = context?.signal ? await resolveIndex(cwd, context.signal) : await resolveIndex(cwd);
+      const activeIndex = 'index' in resolved ? resolved.index : resolved;
+      context?.signal?.throwIfAborted();
       let hits;
-      try { hits = await activeIndex.search(args.query, args.limit || 5, args.pathPrefix); }
+      try {
+        hits = await (context?.signal ? activeIndex.search(args.query, args.limit || 5, args.pathPrefix, 'hybrid', context.signal)
+          : activeIndex.search(args.query, args.limit || 5, args.pathPrefix));
+      }
       catch { return outcomeError('io', 'Code search failed. No conclusion about matching files can be drawn; use GrepTool or inspect index storage.'); }
+      if ('service' in resolved && resolved.revision) {
+        resolved.service.compare(resolved.revision, hits, args.query, args.limit || 5, args.pathPrefix, context?.signal);
+      }
       // Results whose files changed and could not be re-verified are left out; say so rather than present the rest as all.
       const dropped = typeof activeIndex.lastDroppedStale === 'number' ? activeIndex.lastDroppedStale : 0;
       const droppedNote = dropped

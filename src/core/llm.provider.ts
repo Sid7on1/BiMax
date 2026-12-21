@@ -9,6 +9,7 @@ export interface Message {
   /** Set by live worker projection only, never parsed from worker output. */
   workerReport?: 'reported' | 'unconfirmed';
   observationFailed?: boolean;
+  listedDirectories?: string[];
   commandResult?: {
     exitCode?: number; running?: boolean; failedToStart?: boolean;
     verificationProblem?: 'failed' | 'empty' | 'missing' | 'changed'; unexercisedFiles?: number; stale?: boolean;
@@ -29,7 +30,7 @@ export interface Message {
 }
 
 export interface ChatOptions {
-  /** Opaque identity shared only by tool rounds of this execution. Never sent to the provider. */
+  /** Opaque identity shared by retries and tool rounds of one turn. Never sent to the provider. */
   toolTurn?: object;
   /** Opaque session identity for endpoint-local prefix reuse, separate from retry state. */
   prefixScope?: object;
@@ -39,6 +40,10 @@ export interface ChatOptions {
   tools?: any[]; // We'll pass the JSON Schema tool definitions here
   temperature?: number;
   maxTokens?: number;
+  /** Bounded evidence extraction only. Ordinary turns and final synthesis keep their reasoning settings. */
+  reviewNotes?: boolean;
+  /** A complete, approved project description is already in the request. */
+  directOverview?: boolean;
   reasoningEffort?: string; // 'low' | 'medium' | 'high' — when set, sent as reasoning_effort
   signal?: AbortSignal;
   /** Local projection labels for performance diagnostics. Excluded from the wire and replay hash. */

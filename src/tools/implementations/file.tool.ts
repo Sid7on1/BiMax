@@ -5,6 +5,7 @@ import * as path from 'path';
 import { evidenceLimits } from '../../context/evidence.limits';
 import { createReadStream } from 'node:fs';
 import { resolvePath, workspaceWriteBlock } from '../path.util';
+import { DEFAULT_IGNORE_DIRS } from '../../utils/fsWalk';
 import * as crypto from 'crypto';
 import { IGovernor } from '../../core/interfaces';
 import { buildTool } from '../tool.factory';
@@ -186,9 +187,35 @@ export function missingReadHint(file: string, previous: Iterable<string>): strin
     : ' List the parent directory or search by filename before retrying.';
 }
 
+// A folder selected while exploring needs only immediate names. Bound
+// enumeration as well as output, even for huge or mostly ignored folders.
+// Never follow child links, cache this as source or issue edit evidence.
+async function directoryPreview(folder: string, cwd: string, signal?: AbortSignal) {
+  const root = path.relative(cwd, folder) || '.';
+  const names: string[] = [];
+  let scanned = 0, remaining = 1600, partial = false;
+  signal?.throwIfAborted();
+  for await (const entry of await fs.opendir(folder)) {
+    signal?.throwIfAborted();
+    if (++scanned > 192 || names.length >= 64) { partial = true; break; }
+    if ((!entry.isFile() && !entry.isDirectory()) ||
+        (entry.isDirectory() && DEFAULT_IGNORE_DIRS.has(entry.name)) || entry.name === '.DS_Store') continue;
+    const name = path.join(root, entry.name) + (entry.isDirectory() ? '/' : '');
+    const line = /[\r\n]/.test(name) ? JSON.stringify(name) : name;
+    remaining -= line.length + 1;
+    if (remaining < 0) { partial = true; break; }
+    names.push(line);
+  }
+  const header = '[Directory ' + JSON.stringify(root) + '. Immediate names only. No file contents read.]';
+  names.sort();
+  if (partial) names.push('[Partial listing. Use GlobTool to narrow the search.]');
+  else if (!names.length) names.push(scanned ? '[No visible files or folders.]' : '[Empty directory.]');
+  return [header, ...names].join('\n');
+}
+
 const singleFileReader = (governor: IGovernor) => buildTool({
   name: 'ReadFileTool',
-  description: 'Read up to four small files together. A range applies to each. Omit bounds for the start or end, subject to preview limits. Prefer original source to generated output.',
+  description: 'Read up to four small files together. A range applies to each. Omit bounds for the start or end, subject to preview limits. Prefer original source to generated output. Use GlobTool to explore folders.',
   isDestructive: false, // Read-only
   workflowReadOnly: true,
   isConcurrencySafe: true,
@@ -196,7 +223,7 @@ const singleFileReader = (governor: IGovernor) => buildTool({
     type: 'object',
     properties: {
       path: {
-        type: 'string',
+        type: 'string', minLength: 1,
         description: 'Absolute path or relative to the working directory.'
       },
       relatedPaths: {
@@ -217,7 +244,12 @@ const singleFileReader = (governor: IGovernor) => buildTool({
   execute: async (args: any, context?: any) => {
     try {
       const currentCwd = context?.cwd || process.cwd();
+      if (typeof args?.path !== 'string' || !args.path.trim()) return outcomeError('invalid_args', 'A file path is required.');
       const fullPath = resolvePath(args.path, currentCwd);
+
+      // Only the engine's repository review supplies this reader. Each file
+      // still goes through the ordinary thread scope, governor and hooks.
+      if (context?.reviewSnapshot) return outcomeOk(await context.reviewSnapshot(fullPath));
 
       if (context?.workflowEvidence) {
         // Evidence must describe the returned bytes, not an mtime-cache entry from an older read.
@@ -234,6 +266,12 @@ const singleFileReader = (governor: IGovernor) => buildTool({
       // a rewrite that put the old mtime back is not served from the cache (record 47, A01).
       const fileStat = await fileStateCache.getStat(fullPath);
       if (fileStat === null) return outcomeError('not_found', `Error: File not found at ${args.path}.${missingReadHint(args.path, context?.listedPaths?.() ?? [])}`);
+      if (fileStat.isDirectory()) {
+        if (args.startLine !== undefined || args.endLine !== undefined || context?.generatedRead || context?.workflowReuse)
+          return outcomeError('invalid_args', 'A file is required for this read. Use GlobTool to list the directory.');
+        const text = await directoryPreview(fullPath, currentCwd, context?.signal);
+        return outcomeOk(text, { listedDirectories: [args.path] });
+      }
       if (context?.generatedRead) {
         const route = context.generatedRead;
         const stamp = statStamp(fileStat);
@@ -407,6 +445,7 @@ export function createReadFileTool(governor: IGovernor) {
           else if (limited && visible && excerpt.text.startsWith(visible)) context?.reportEditEvidence?.({ ...excerpt, text: visible });
         }
         if (!limited) return header + shown;
+        if (result.outcome?.listedDirectories) return header + shown + '\n[Partial directory listing.]';
         const preview = !ranged && shown.startsWith('[Large file:') ? shown.slice(shown.indexOf('\n\n') + 2) : shown;
         const next = (startLine ?? 1) + preview.split('\n').length - 1;
         return header + shown + '\n[Preview only. Last line may be partial. Continue at line ' + next + '.]';
@@ -415,6 +454,8 @@ export function createReadFileTool(governor: IGovernor) {
         const missing = results.flatMap((r, i) => r?.outcome?.errorClass === 'not_found' ? [files[i]] : []);
         return '[Partial read. Missing: ' + missing.join(', ') + '. Other results follow.]\n' + sections;
       }
+      const listedDirectories = results.flatMap(r => r?.outcome?.listedDirectories ?? []);
+      if (!failure && listedDirectories.length) context?.reportOutcome?.(outcomeOk(sections, { listedDirectories }));
       return sections;
     },
   };

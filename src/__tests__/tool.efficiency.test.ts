@@ -1240,7 +1240,132 @@ test('one list-shaped selection preserves wire history, per-file approvals, rang
   expect(readFileSync(second,'utf8')).toBe('const b = 2;\nconst c = 3;');
 });
 
-test.each([{paths:[]},{paths:['one','two'],path:'one'},{paths:['one',2]},{paths:['one','two'],startLine:0},
+test('a bracketed README and two folder reads finish in one round with accurate activity', async () => {
+  const file = put('README.md', 'readme-sentinel');
+  put('apps/mobile/src/hidden.ts', 'nested-sentinel');
+  put('apps/mobile/package.json', 'manifest-sentinel');
+  put('packages/core/index.ts', 'nested-sentinel');
+  const calls: import('../engine/events').ToolCallEntry[] = [];
+  const record = (call: import('../engine/events').ToolCallEntry) => { calls.push(call); };
+  engineEvents.on('tool_call_result', record);
+  try {
+    const [readme, mobile, packages] = await scriptedTurn([[
+      ['ReadFileTool', { paths: '[' + file + ']' }],
+      ['ReadFileTool', { path: 'apps/mobile' }],
+      ['ReadFileTool', { path: 'packages' }],
+    ]]);
+    expect(readme).toContain('readme-sentinel');
+    expect(mobile).toContain('apps/mobile/src/');
+    expect(mobile).toContain('apps/mobile/package.json');
+    expect(packages).toContain('packages/core/');
+    expect(mobile + packages).not.toMatch(/hidden.ts|index.ts|sentinel/);
+    expect(calls.map(c => c.status)).toEqual(['success', 'success', 'success']);
+    expect(calls.find(c => c.id === '1')?.input).toBe(JSON.stringify({path:file}));
+    expect(calls.find(c => c.id === '1-1')).toMatchObject({listedDirectories:['apps/mobile']});
+    expect(calls.find(c => c.id === '1-2')).toMatchObject({listedDirectories:['packages']});
+  } finally { engineEvents.off('tool_call_result', record); }
+});
+
+test('serialized arrays keep literal commas, ordering and the requested range', async () => {
+  put('one,two', 'skip\nfirst-sentinel');
+  put('three', 'skip\nsecond-sentinel');
+  const [result] = await scriptedTurn([['ReadFileTool', { paths: JSON.stringify(['one,two', 'three']), startLine: 2 }]]);
+  expect(result).toMatch(/first-sentinel[\s\S]*second-sentinel/);
+  expect(result).not.toContain('skip');
+});
+
+test('equivalent read spellings share a parallel slot, never a range or a write barrier', async () => {
+  const file = put('README.md', 'old content\nsecond');
+  const results = await scriptedTurn([[
+    ['ReadFileTool', {paths: '[' + file + ']'}],
+    ['ReadFileTool', {path: './README.md'}],
+    ['ReadFileTool', {paths: ['README.md']}],
+    ['ReadFileTool', {path: 'README.md', endLine: 1}],
+    ['ReadFileTool', {endLine: 1, paths: [file]}],
+    ['WriteFileTool', {path: 'README.md', content: 'new content'}],
+    ['ReadFileTool', {paths: [file]}],
+  ]]);
+  expect(results).toHaveLength(4);
+  expect(results[0]).toContain('old content\nsecond');
+  expect(results[1]).toContain('1: old content');
+  expect(results[1]).not.toContain('second');
+  expect(results[3]).toContain('new content');
+});
+
+test('the desktop projects aliases once but restores a later copy if the original leaves context', async () => {
+  const text = 'a line of source\n'.repeat(50);
+  const file = put('README.md', text);
+  const tools = new ToolRegistry();
+  tools.register(read);
+  let step = 0;
+  const llm = { userModel:'fixture', applyConfig() {}, async *chat(messages: Message[]) {
+    if (step === 2) {
+      expect(messages.find(m => m.tool_call_id === 'r0')?.content).toContain('1: a line of source');
+      expect(messages.find(m => m.tool_call_id === 'r1')?.content).not.toContain('a line of source');
+      messages.find(m => m.tool_call_id === 'r0')!.content = '[removed]';
+    }
+    if (step === 3) {
+      expect(messages.find(m => m.tool_call_id === 'r1')?.content).toContain('1: a line of source');
+      put('README.md', 'changed\n' + text);
+    }
+    if (step === 4) expect(messages.at(-1)?.content).toContain('1: changed');
+    if (step < 4) yield {type:'tool_call', id:'r' + step, name:'ReadFileTool',
+      args:JSON.stringify(step === 0 ? {paths:'[' + file + ']'} : {path:step === 1 ? 'README.md' : './README.md'})};
+    else yield {type:'token',text:'Done.'};
+    step++;
+    yield {type:'done'};
+  }} as unknown as LLMProvider;
+  const loop = new AgentLoop(llm, tools);
+  for await (const token of loop.execute([{role:'user',content:'Check the file'}], 'sys',
+    {maxIterations:6, onTextBoundary() {}}, {cwd})) void token;
+  expect(step).toBe(5);
+  expect(loop.messages.find(m => m.tool_call_id === 'r1')?.content).toContain('1: a line of source');
+});
+
+test('folder listings stay shallow, bounded, fresh and separate from grouped file evidence', async () => {
+  const file = put('README.md', 'real evidence');
+  mkdirSync(path.join(cwd, 'packages'));
+  const reportEditEvidence = jest.fn(), reportOutcome = jest.fn();
+  const context = { cwd, reportEditEvidence, reportOutcome };
+  expect(await read.execute({path:'packages'}, context)).toContain('Empty directory');
+  put('packages/core/index.ts', 'child contents');
+  put('packages/node_modules/ignored', 'hidden');
+  const group = await read.execute({path:'packages',relatedPaths:['README.md']}, context);
+  expect(group).toContain('packages/core/');
+  expect(group).not.toMatch(/index.ts|child contents|node_modules/);
+  expect(reportOutcome).toHaveBeenLastCalledWith(expect.objectContaining({status:'ok',listedDirectories:['packages']}));
+  expect(reportEditEvidence.mock.calls).toEqual([[expect.objectContaining({file, text:'real evidence'})]]);
+  for (let i = 0; i < 80; i++) put('packages/item-' + i, 'hidden');
+  const listing = await read.execute({path:'packages'}, context);
+  expect(listing).toContain('Partial listing');
+  expect(listing.split('\n').length).toBeLessThanOrEqual(66);
+  expect(listing).not.toContain('hidden');
+  expect(reportEditEvidence).toHaveBeenCalledTimes(1);
+  await read.execute({path:'packages', startLine:1}, context);
+  expect(reportOutcome).toHaveBeenLastCalledWith(expect.objectContaining({status:'error',errorClass:'invalid_args'}));
+});
+
+test('folder reads and repaired paths cannot escape the Thread through a symlink', async () => {
+  const original = process.env;
+  const parent = cwd;
+  const root = path.join(cwd, 'root');
+  put('root/README.md', 'allowed');
+  put('other/private.ts', 'outside content');
+  await io.symlink(path.join(cwd, 'other'), path.join(root, 'link'));
+  try {
+    process.env = {...original, BIMAX_THREAD_ROOT:root};
+    cwd = root;
+    const [folder, file] = await scriptedTurn([['ReadFileTool',{path:'link'}], ['ReadFileTool',{paths:'[link/private.ts]'}]]);
+    expect(folder).toContain('outside it');
+    expect(file).toContain('outside it');
+    expect(folder).not.toContain('private.ts');
+    expect(file).not.toContain('outside content');
+  } finally { process.env = original; cwd = parent; }
+});
+
+test.each([{paths:'[one,two]'},{paths:'[one'},{paths:'["one",2]'},{paths:'[one]',path:'one'},
+  {paths:'[one]',relatedPaths:['two']},{paths:'[[one]]'},{paths:'[one\ntwo]'},{paths:'[one,]'},
+  {paths:[]},{paths:['one','two'],path:'one'},{paths:['one',2]},{paths:['one','two'],startLine:0},
   {paths:['one',...Array.from({length:12},(_,i)=>String(i))]}])('invalid lists never act on a subset %j', async args => {
   put('one','private content');
   const results = await scriptedTurn([['ReadFileTool',args]]);
@@ -1992,7 +2117,7 @@ test('six requested files share one ordered result across bounded batches', asyn
 test('duplicate provider paths return the requested bytes once', async () => {
   put('first','first-value');
   put('second','second-value');
-  const results = await scriptedTurn([['ReadFileTool',{paths:['first','second','first']}]]);
+  const results = await scriptedTurn([['ReadFileTool',{paths:['first','second','first','./first',path.join(cwd,'second')]}]]);
   expect(results[0].match(/first-value/g)).toHaveLength(1);
   expect(results[0]).toContain('second-value');
 });

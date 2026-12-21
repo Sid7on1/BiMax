@@ -3,7 +3,7 @@ import { privateArguments, PRIVATE_REFUSAL } from '../security/outbound.argument
 import { claimWrite } from './file.claims';
 import { isApprovalReadOnlyShellCommand } from '../tools/shell.readonly';
 import { redactLedgerText } from './execution.ledger';
-import { spawn } from 'child_process';
+import { spawnCommand } from './command.owner';
 import { isShellCheck, offlineBrowserIssue, traceExecutedChecks, type ShellCheck } from '../tools/shell.checks';
 import { StringDecoder } from 'string_decoder';
 import { testReportProblem } from '../utils/test.report';
@@ -31,7 +31,7 @@ export interface ShellTaskResult {
 
 // Wait for a known sibling check, never an unknown writer. This is a
 // scheduling hint only. Admission still requires the normal write claim.
-const activeChecks = new Map<string, ReturnType<typeof spawn>>();
+const activeChecks = new Map<string, ReturnType<typeof spawnCommand>>();
 export async function waitForSiblingCheck(command: string, cwd: string, signal?: AbortSignal): Promise<void> {
   const child = activeChecks.get(process.env.BIMAX_THREAD_ROOT || cwd);
   if (!child || !isShellCheck(command) || signal?.aborted) return;
@@ -54,6 +54,7 @@ const CANCEL_GRACE_MS = 1000;
 export function startShellTask(command: string, opts: {
   cwd?: string; title?: string; timeoutMs?: number; learningOrigin?: SpanContext;
   offline?: boolean; signal?: AbortSignal;
+  onClose?: () => void;
   workspace?: import('../sandbox/check.workspace').CheckWorkspace;
   onChecks?: (checks: ShellCheck[], problem: boolean) => Promise<void>;
 } = {}): ShellTaskResult {
@@ -70,7 +71,7 @@ export function startShellTask(command: string, opts: {
   let scratch: ReturnType<typeof commandScratch>;
   let cache: ReturnType<typeof checkCache>;
   let release: (() => void) | undefined;
-  let child: ReturnType<typeof spawn>;
+  let child: ReturnType<typeof spawnCommand>;
   let spawned = false;
   let trace: ReturnType<typeof traceExecutedChecks>;
   try {
@@ -93,13 +94,14 @@ export function startShellTask(command: string, opts: {
       if (process.env.BIMAX_WRITE_OWNER) throw new Error('Background writes must run in the parent session.');
       release = claimWrite(process.env.BIMAX_THREAD_ROOT || cwd,['**']);
     }
-    child = spawn(bin, argv ?? ['-c', launch], {
+    child = spawnCommand(bin, argv ?? ['-c', launch], {
       cwd: opts.workspace?.work ?? cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe', ...(trace ? ['pipe' as const] : [])],
       env: { ...((floorRoot() || process.env.BIMAX_THREAD_ROOT) ? floorChildEnv() : process.env),
         ...opts.workspace?.env, ...scratch?.env, ...cache?.env,
         ...(opts.offline && { npm_config_offline: 'true' }),
         NO_COLOR: '1', FORCE_COLOR: '0', CLICOLOR: '0', CLICOLOR_FORCE: '0' },
     });
+    if (opts.onClose) child.once('close', opts.onClose);
     spawned = true;
     const root = process.env.BIMAX_THREAD_ROOT || cwd;
     if (release && (trace || isShellCheck(command))) activeChecks.set(root, child);

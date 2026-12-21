@@ -3,6 +3,7 @@
 import { installEgressPerimeter } from '../security/egress.perimeter';
 installEgressPerimeter();
 import { engineEvents } from '../engine/events';
+import { globalWatcherManager } from '../engine/watchers';
 import { goalEvents } from '../memory/goal.manager';
 import { buildPersonas } from '../engine/personas/factory';
 import { HeadlessSession } from './headless.session';
@@ -37,10 +38,13 @@ import '../engine/commands';
 export interface HeadlessTransport {
   /** The port the app handed this engine worker. The app closing its end shuts the engine down. */
   port: EnginePortLike;
+  context?: import('../core/session.context').SessionContext;
 }
 
 export async function startHeadless(container: any, config: any, transport: HeadlessTransport): Promise<void> {
   const { toolRegistry, llmAdapter, governor, graphStore, codebaseIndexer } = container;
+  const { context } = transport;
+  const events = context?.events ?? engineEvents;
 
   // The agent gates the user saved — diff approval, the blast-radius gate, self-critic and the rest —
   // are in force from the first message. Only their slash commands used to set them, so a choice made
@@ -55,8 +59,11 @@ export async function startHeadless(container: any, config: any, transport: Head
     const verify = require('../sandbox/verify.loop') as typeof import('../sandbox/verify.loop');
     const autoCommit = require('../tools/git.autocommit') as typeof import('../tools/git.autocommit');
     verify.registerVerifyGraphStore(graphStore ?? null);
-    registerPostHook(verify.VERIFY_TOOLS, verify.verifyHook);
-    registerPostHook(autoCommit.GIT_AUTOCOMMIT_TOOLS, autoCommit.gitAutoCommitHook);
+    const stopVerify = registerPostHook(verify.VERIFY_TOOLS, verify.verifyHook);
+    const stopCommit = registerPostHook(autoCommit.GIT_AUTOCOMMIT_TOOLS, autoCommit.gitAutoCommitHook);
+    context?.onClose(stopVerify);
+    context?.onClose(stopCommit);
+    context?.onClose(() => verify.registerVerifyGraphStore(null));
   }
 
   // User-defined slash commands: `.bimax/commands/<name>.md` in the project (winning) then
@@ -97,7 +104,8 @@ export async function startHeadless(container: any, config: any, transport: Head
   const sessionRecorder = startSessionRecorder();
   // Recents names a session by what it is for, from its first reply (engine/session.summary.ts). After
   // the recorder, so the session it names already exists when the first message arrives.
-  require('../engine/session.summary').startSessionSummaries(llmAdapter);
+  const stopSummaries = require('../engine/session.summary').startSessionSummaries(llmAdapter);
+  context?.onClose(stopSummaries);
 
   // Review domain: fold approvals / attributed changes / verification evidence / checkpoints into
   // the per-thread review file and publish `review_update` snapshots. Rides the same thread
@@ -111,12 +119,16 @@ export async function startHeadless(container: any, config: any, transport: Head
   const { startOutcomeManager } = require('../outcome/outcome.manager');
   const outcomeManager = startOutcomeManager();
   // Task grants (N13) end with the task: a new task in this engine, or a switch to another saved one.
-  require('../governor/task.grants').endGrantsWithTask(engineEvents);
+  const { endGrantsWithTask, taskGrants } = require('../governor/task.grants');
+  endGrantsWithTask(events);
+  context?.onClose(() => taskGrants.clear());
+  context?.onClose(() => globalWatcherManager.stopAll());
   // Completion checks (F3): per session, like the outcome contract, so they follow session_changed too.
   require('../outcome/completion.check').startCompletionChecks();
 
   const personas = buildPersonas(toolRegistry, llmAdapter);
   const session = new HeadlessSession({
+    context,
     personas,
     options,
     graphStore,
@@ -151,7 +163,7 @@ export async function startHeadless(container: any, config: any, transport: Head
 
   // What the engine does with each message the app sends (headless.handlers.ts).
   const handlers = buildHostHandlers({ session, graphStore, llmAdapter, toolRegistry, governor });
-  const dispose = startPortHost({ emitter: engineEvents, port: transport.port, onClose: () => engineEvents.emit('shutdown'), ...handlers });
+  const dispose = startPortHost({ emitter: events, port: transport.port, onClose: () => events.emit('shutdown'), ...handlers });
 
   // Liveness heartbeat for the supervisor's hang watchdog, on the host's queue (headless.heartbeat.ts).
   const stopHeartbeat = startHeartbeat((msg) => dispose.send(msg), () => session.isBusy);
@@ -162,7 +174,7 @@ export async function startHeadless(container: any, config: any, transport: Head
   registerDiffApprover(
     (summary: string, diff: string) =>
       new Promise<boolean>((resolve) => {
-        engineEvents.emit('diff_prompt', summary, diff, (answer: string) =>
+        events.emit('diff_prompt', summary, diff, (answer: string) =>
           resolve(/^(a|y|approve|accept)/i.test(answer)),
         );
       }),
@@ -171,7 +183,7 @@ export async function startHeadless(container: any, config: any, transport: Head
   // Goal mutations land on a separate emitter; FullScreen bridges it to engineEvents for Ink, so the
   // headless path must too — otherwise the footer goal counter (refreshed by ui_snapshot on
   // goals_changed) never updates out-of-process.
-  const onGoals = () => engineEvents.emit('goals_changed');
+  const onGoals = () => events.emit('goals_changed');
   goalEvents.on('goals_changed', onGoals);
 
   // The approval gates as the engine will apply them — the composer's permission pill shows this, not
@@ -183,7 +195,13 @@ export async function startHeadless(container: any, config: any, transport: Head
     unattended: governor?.mode === 'bypass' || governor?.mode === 'unattended',
   }));
   // Push footer + map-panel + token-meter state the Go front-end can't read from engine singletons.
-  startUiSnapshot(graphStore, toolRegistry);
+  const stopSnapshot = startUiSnapshot(graphStore, toolRegistry, events);
+  context?.onClose(stopSnapshot);
+  context?.onClose(() => {
+    setTokensBaseline(undefined);
+    setApprovalsReader(undefined);
+    registerDiffApprover(null);
+  });
 
   // Boot chores, each best-effort (headless.boot.ts): open provider setup when there is no key, a quick drives check,
   // report background tasks the last shutdown interrupted, and heal a model pin that cannot run here.
@@ -200,6 +218,7 @@ export async function startHeadless(container: any, config: any, transport: Head
     const shutdown = () => {
       if (done) return;
       done = true;
+      context?.cancel();
       stopHeartbeat();
       stopRecovery();
       stopContinuation();
@@ -225,6 +244,6 @@ export async function startHeadless(container: any, config: any, transport: Head
     };
     // The app closing the port emits 'shutdown' (port.host.ts). There is no stdin to watch and no signal to catch: a
     // worker thread receives no signals, so SIGINT/SIGTERM listeners here never ran once the engine became a worker.
-    engineEvents.once('shutdown', shutdown);
+    events.once('shutdown', shutdown);
   });
 }

@@ -85,7 +85,9 @@ import type { WindowChromeState } from '../shared/window.chrome';
 import { EngineSupervisor } from './supervisor/supervisor';
 import { CrashJournal } from './supervisor/journal';
 import { SupervisorStatus } from './supervisor/types';
-import { availableBytes, type SystemMemorySample } from './supervisor/resources';
+import { desktopJobs } from './job.scheduler';
+import { ENGINE_BUDGET_BYTES } from './thread.budget';
+import { availableMemoryBytes } from './supervisor/resources';
 import { watchProject, ProjectWatch } from './files';
 import { killAllPtys } from './pty';
 import { registerWorkspaceIpc } from './workspace.ipc';
@@ -1304,20 +1306,6 @@ async function openTaskLink(raw: string): Promise<void> {
   }
 }
 
-/**
- * Available system memory, counting the page cache macOS will hand back — see availableBytes() in
- * supervisor/resources.ts for the measurement that made this necessary. Falls back to os.freemem()
- * where `process.getSystemMemoryInfo` is absent (it exists in Electron, not in a bare jest run), so
- * the fallback is under-reporting rather than nothing.
- */
-function availableMemoryBytes(): number {
-  try {
-    const sample = (process as unknown as { getSystemMemoryInfo?: () => SystemMemorySample }).getSystemMemoryInfo;
-    if (typeof sample === 'function') return availableBytes(sample.call(process));
-  } catch { /* fall through to the conservative reading */ }
-  return os.freemem();
-}
-
 function currentRuntimeSignals(): RuntimeSignals {
   const totalMb = os.totalmem() / (1024 * 1024);
   const availableMemoryMb = Math.max(0, Math.round(availableMemoryBytes() / (1024 * 1024)));
@@ -1580,7 +1568,7 @@ function createSupervisor(threadId?: string): EngineSupervisor {
           ...threadCapabilityEnvironment(threads.get(threadId).summary.origin),
           ...threadIndexEnvironment(threads.get(threadId).summary.origin),
           ...threadStateEnvironment(app.getPath('userData'), project, threads.get(threadId).summary.origin),
-          ...(threads.get(threadId).summary.origin === 'project' ? { BIMAX_DESKTOP_RUN_CHECKPOINT: checkpointPath(threadId) } : {}),
+          ...(desktopJobs || threads.get(threadId).summary.origin === 'project' ? { BIMAX_DESKTOP_RUN_CHECKPOINT: checkpointPath(threadId) } : {}),
           ...rulesEnvironment(loadSettings().folderRules?.[project]),
           ...outcomeEnvironment(loadOutcomes()[project]),
           ...threadVoiceEnvironment(threads.talkState(threadId).voice),
@@ -1881,6 +1869,7 @@ app.whenReady().then(async () => {
   }
   let storageNoticeShown = false;
   threadStorage = new ThreadStorage(path.join(app.getPath('userData'), 'threads'), {
+    durable: !!desktopJobs,
     // A thread that cannot be saved is said out loud once, not left to be discovered after a restart (backlog F12).
     onFailure: (message) => {
       threadChanged();
@@ -1893,14 +1882,23 @@ app.whenReady().then(async () => {
     },
   });
   binRecovery = new ThreadBinRecovery(path.join(app.getPath('userData'), 'threads'), macBin, Date.now, id => threadStorage.noteRecoveryBackup(id));
+  if (desktopJobs) desktopJobs.startingBytes = () => threads.memoryBudget().starting * ENGINE_BUDGET_BYTES;
   threads = new ThreadManager({
+    scheduled: !!desktopJobs,
+    hasJobs: id => desktopJobs?.busy(id) ?? false,
+    interruptedEffects: summary => {
+      try {
+        const checkpoint = matchingCheckpoint(summary);
+        return !!checkpoint && checkpoint.status !== 'completed' && hasRecordedRunWork(checkpoint);
+      } catch { return true; } // An unreadable journal cannot rule out a write.
+    },
     engine: id => createSupervisor(id), changed: threadChanged,
     wakesChanged: () => wakes?.sync(threads.wakeEntries()),
     // F6: what a turn cut off by a crash or quit had already done, from the thread's undo journal, checked on disk.
     madeSince: (summary, since) => changesSince(threadStateRoot(app.getPath('userData'), summary.root, summary.origin), since, summary.id),
     // The live-engine budget reads the same corrected availability the capability ladder does, so
     // the two memory decisions in this app cannot disagree about how much room the machine has.
-    memory: () => ({ freeBytes: availableMemoryBytes() }),
+    memory: () => ({ freeBytes: availableMemoryBytes(), jobGrowth: desktopJobs?.reservedBytes }),
     // The ⌘2 bar's thread is not `activeId`, so the idle reaper has to be told about it.
     onScreen: () => [quickThreadId],
     selected: value => { broadcast('threads:selected', threadHistoryPages.select(value)); },

@@ -1,3 +1,4 @@
+import { REVIEW_STATUS_PREFIX } from '../protocol';
 import React, { useEffect, useRef, useState } from 'react';
 import { THINKING_VERBS, isDegenerate, nextVerb, reasoningTail } from '../thinking.model';
 import { isQuietRendering, prefersReducedMotion } from './ui/motion';
@@ -42,24 +43,31 @@ export function ThinkingIndicator({ thinking, status, reduceMotion = prefersRedu
   const [elapsed, setElapsed] = useState(0);
   const [verb, setVerb] = useState<string>(() => THINKING_VERBS[Math.floor(Math.random() * THINKING_VERBS.length)]);
   const [open, setOpen] = useState(true);
-  const shown = useDecodingWord(verb, reduceMotion);
+  const reviewing = status?.startsWith(REVIEW_STATUS_PREFIX) === true;
+  const shown = useDecodingWord(verb, reduceMotion || reviewing);
 
   useEffect(() => {
     // The elapsed counter is information — how long this turn has been running — so it keeps ticking
     // under quiet rendering. The rotating verb is decoration, and stops (WP-2, record 57).
     const clock = window.setInterval(() => setElapsed(Math.floor((Date.now() - startedAt.current) / 1000)), 1000);
-    if (reduceMotion || isQuietRendering()) return () => window.clearInterval(clock);
+    if (reviewing || reduceMotion || isQuietRendering()) return () => window.clearInterval(clock);
     const words = window.setInterval(() => setVerb((current) => nextVerb(current)), VERB_MS);
     return () => { window.clearInterval(clock); window.clearInterval(words); };
-  }, [reduceMotion]);
+  }, [reduceMotion, reviewing]);
 
   const degenerate = thinking ? isDegenerate(thinking) : false;
   return (
     <div className="reading-column mx-auto mb-3.5 text-xs text-faint">
       <div className="flex items-center gap-2">
         <span className="progress-dot inline-block size-1.5 animate-soft-blink rounded-full bg-ember" aria-hidden />
-        <span role="status" className="sr-only">Bimax is working</span>
-        <span className="thinking-verb font-medium" aria-hidden>{shown}…</span>
+        {reviewing ? (
+          <span role="status" className="thinking-status text-dim tabular-nums">{status.slice(REVIEW_STATUS_PREFIX.length)}</span>
+        ) : (
+          <>
+            <span role="status" className="sr-only">Bimax is working</span>
+            <span className="thinking-verb font-medium" aria-hidden>{shown}…</span>
+          </>
+        )}
         <span className="tabular-nums" aria-hidden>{elapsed}s</span>
         {thinking ? (
           <button
@@ -73,7 +81,7 @@ export function ThinkingIndicator({ thinking, status, reduceMotion = prefersRedu
       </div>
       {/* Why the turn is waiting, when the engine says: a provider retry, a rate-limit wait, a
           fallback model. Without it a 45-second provider stall looked exactly like a hang. */}
-      {status ? <p className="thinking-status mt-1 pl-3.5 text-dim" aria-live="polite">{status}</p> : null}
+      {status && !reviewing ? <p className="thinking-status mt-1 pl-3.5 text-dim" aria-live="polite">{status}</p> : null}
       {thinking && open ? (
         degenerate ? (
           <p className="mt-1 pl-3.5 italic">The reasoning started repeating itself, so it is hidden here. The answer will still arrive.</p>

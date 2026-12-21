@@ -44,6 +44,8 @@ export interface PortHostOptions extends HostHandlers {
   emitter: EventEmitter;
   port: EnginePortLike;
   windowBytes?: number;
+  sequenced?: boolean;
+  onFailure?: (message: string) => void;
   maxQueuedBytes?: number;
   bulkHighWaterBytes?: number;
   bulkLowWaterBytes?: number;
@@ -59,7 +61,7 @@ export type PortHostHandle = (() => void) & {
 };
 
 /** Bytes posted on a port before its host existed; the host starts its window from them. */
-const postedBeforeHost = new WeakMap<EnginePortLike, number>();
+const postedBeforeHost = new WeakMap<EnginePortLike, string[]>();
 /** The live host's queue for a port, once there is one. */
 const liveHostSend = new WeakMap<EnginePortLike, (msg: Outbound) => void>();
 
@@ -74,28 +76,68 @@ export function postLifecycle(port: EnginePortLike, msg: Outbound): void {
   if (send) { send(msg); return; }
   const frame = JSON.stringify(msg);
   port.postMessage(frame);
-  postedBeforeHost.set(port, (postedBeforeHost.get(port) ?? 0) + frame.length);
+  const frames = postedBeforeHost.get(port) ?? [];
+  frames.push(frame);
+  postedBeforeHost.set(port, frames);
 }
 
 export function startPortHost(opts: PortHostOptions): PortHostHandle {
   const { port } = opts;
   const windowBytes = opts.windowBytes ?? DEFAULT_PORT_WINDOW_BYTES;
-  let inFlight = postedBeforeHost.get(port) ?? 0;
+  const sequenced = opts.sequenced ?? (!isMainThread && !!workerData?.bimaxJobsPort);
+  const bytes = (frame: string) => sequenced ? Buffer.byteLength(frame) : frame.length;
+  const ledger = (postedBeforeHost.get(port) ?? []).map(frame => ({ bytes: bytes(frame), priority: false }));
+  let inFlight = ledger.reduce((sum, entry) => sum + entry.bytes, 0);
+  let acknowledged = 0;
+  let priorityBytes = 0;
+  let deadline: NodeJS.Timeout | undefined;
+  let failed = false;
+  const fail = (reason: string) => {
+    if (failed) return;
+    failed = true;
+    clearTimeout(deadline);
+    if (opts.onFailure) opts.onFailure(reason);
+    // A broken critical channel must reach the supervisor. An apparently
+    // healthy worker with no way to deliver an answer cannot keep working.
+    else if (!isMainThread) process.exit(1);
+  };
+  const watch = () => {
+    if (!sequenced || !ledger.length || failed) return;
+    deadline = setTimeout(() => fail('No output acknowledgement for 30 seconds.'), 30_000).unref();
+  };
+  watch();
+  const writable = () => !failed && inFlight - priorityBytes < windowBytes && (!sequenced || ledger.length < 256);
+  const post = (chunk: string, priority: boolean) => {
+    if (failed) return false;
+    const size = bytes(chunk);
+    // Bound the control lane outside the ordinary window. A close must
+    // always follow its corresponding request, even during a log flood.
+    if (priority && (ledger.length >= 320 || priorityBytes + size > DEFAULT_PORT_WINDOW_BYTES)) {
+      fail('Approval and heartbeat window exhausted.');
+      return false;
+    }
+    port.postMessage(chunk);
+    inFlight += size;
+    if (sequenced) {
+      ledger.push({ bytes: size, priority });
+      if (priority) priorityBytes += size;
+      if (ledger.length === 1) watch();
+    }
+    return writable();
+  };
   postedBeforeHost.delete(port);
   const drainListeners = new Set<() => void>();
 
   const { host, dispose: disposeHost, stats, send } = createQueuedHost({
-    write: (chunk) => {
-      port.postMessage(chunk);
-      inFlight += chunk.length;
-      return inFlight < windowBytes;
-    },
+    write: chunk => post(chunk, false),
+    priority: sequenced ? chunk => { post(chunk, true); } : undefined,
     onDrain: (listener) => {
       drainListeners.add(listener);
       return () => { drainListeners.delete(listener); };
     },
     reportOverflow: (text) => {
       try { process.stderr.write(`[port.host] ${text}\n`); } catch { /* nothing left to report on */ }
+      if (sequenced && !text.startsWith('disposed')) fail(text);
     },
   }, opts, (msg: Outbound) => JSON.stringify(msg));
 
@@ -104,11 +146,26 @@ export function startPortHost(opts: PortHostOptions): PortHostHandle {
       try { process.stderr.write(`[port.host] dropped a non-object message (${typeof value})\n`); } catch { /* ignore */ }
       return;
     }
-    const message = value as { t?: unknown; bytes?: unknown };
+    const message = value as Partial<PortAck>;
     if (message.t === PORT_ACK) {
       const bytes = typeof message.bytes === 'number' && message.bytes > 0 ? message.bytes : 0;
+      if (sequenced) {
+        const count = (message.sequence ?? 0) - acknowledged;
+        if (!Number.isSafeInteger(count) || count < 1 || count > ledger.length) return;
+        let sum = 0, priority = 0;
+        for (let i = 0; i < count; i++) {
+          sum += ledger[i].bytes;
+          if (ledger[i].priority) priority += ledger[i].bytes;
+        }
+        if (sum !== bytes) return;
+        ledger.splice(0, count);
+        acknowledged += count;
+        priorityBytes -= priority;
+        clearTimeout(deadline);
+        watch();
+      }
       inFlight = Math.max(0, inFlight - bytes);
-      if (inFlight < windowBytes) for (const listener of [...drainListeners]) listener();
+      if (writable()) for (const listener of [...drainListeners]) listener();
       return;
     }
     if (typeof message.t !== 'string') {
@@ -117,7 +174,7 @@ export function startPortHost(opts: PortHostOptions): PortHostHandle {
     }
     host.ingest(value as Inbound);
   };
-  const onClose = (): void => { opts.onClose?.(); };
+  const onClose = (): void => { clearTimeout(deadline); opts.onClose?.(); };
 
   port.on('message', onMessage);
   port.on('close', onClose);
@@ -131,6 +188,7 @@ export function startPortHost(opts: PortHostOptions): PortHostHandle {
     port.off('close', onClose);
     drainListeners.clear();
     disposeHost();
+    clearTimeout(deadline);
   };
   return Object.assign(dispose, { stats, inFlightBytes: () => inFlight, send });
 }

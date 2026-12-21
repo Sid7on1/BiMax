@@ -1,3 +1,4 @@
+import { desktopJobs } from '../engine/job.client';
 import { MAX_COMMAND_OUTPUT_CHARS } from '../utils/command.output';
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -212,7 +213,7 @@ const CARETAKER = `
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
-const [id, result, stop, timeout, bin, ...args] = process.argv.slice(1);
+const [id, result, stop, timeout, owned, bin, ...args] = process.argv.slice(1);
 delete process.env.ELECTRON_RUN_AS_NODE;
 const child = spawn(bin, args, {detached:true,stdio:['ignore','pipe','pipe'],env:process.env});
 const max = ${MAX_COMMAND_OUTPUT_CHARS};
@@ -243,6 +244,7 @@ process.on('SIGTERM', () => {
   send('SIGTERM');
   killTimer = setTimeout(() => send('SIGKILL'), 500);
 });
+if (owned === '1') process.stdin.once('end', () => cancel('stopped')).once('error', () => cancel('stopped')).resume();
 const timer = setTimeout(() => cancel('timeout'), Number(timeout));
 const watcher = setInterval(() => { if (fs.existsSync(stop)) cancel('stopped'); }, 100);
 function groupExited() {
@@ -252,7 +254,9 @@ function groupExited() {
 }
 function complete(code, reason, launchError) {
   if (done) return;
+  if (cancelled) send('SIGKILL');
   done = true;
+  if (owned === '1') process.stdin.destroy();
   clearTimeout(timer);
   clearTimeout(killTimer);
   clearInterval(watcher);
@@ -288,17 +292,31 @@ export async function runCheckpointVerification(
   const stop = jobFile(checkpoint, job, 'stop');
   fs.mkdirSync(path.dirname(receipt), { recursive: true, mode: 0o700 });
   options.signal?.throwIfAborted();
-  const child = spawn(process.execPath, ['-e', CARETAKER, job.id, receipt, stop, String(options.timeout || 30_000), bin, ...args], {
-    cwd: options.cwd, detached: true, stdio: 'ignore', env: { ...options.env, ELECTRON_RUN_AS_NODE: '1' },
+  const child = spawn(process.execPath, ['-e', CARETAKER, job.id, receipt, stop, String(options.timeout || 30_000), desktopJobs ? '1' : '0', bin, ...args], {
+    cwd: options.cwd, detached: true, stdio: desktopJobs ? ['pipe', 'ignore', 'ignore'] : 'ignore', env: { ...options.env, ELECTRON_RUN_AS_NODE: '1' },
   });
   const startupFailure = new AbortController();
   child.once('error', error => startupFailure.abort(error));
   let exited = false;
   child.once('exit', () => { exited = true; });
   child.unref();
-  const cancel = () => { try { cancelVerification(checkpoint, job); } catch { /* the job has a hard deadline */ } };
+  const cancel = () => {
+    child.stdin?.end();
+    try { cancelVerification(checkpoint, job); } catch { /* the job has a hard deadline */ } };
   options.signal?.addEventListener('abort', cancel, { once: true });
   try {
     return await awaitVerification(checkpoint, job, AbortSignal.any([startupFailure.signal, ...(options.signal ? [options.signal] : [])]), true, () => exited);
-  } finally { options.signal?.removeEventListener('abort', cancel); }
+  } finally {
+    options.signal?.removeEventListener('abort', cancel);
+    if (desktopJobs && !exited) {
+      // Keep the permit through cancellation, including disk-full failures
+      // writing the stop file. EOF is independent of storage.
+      child.stdin?.end();
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(() => { child.removeListener('exit', done); resolve(); }, 2000);
+        function done() { clearTimeout(timer); resolve(); }
+        child.once('exit', done);
+      });
+    }
+  }
 }

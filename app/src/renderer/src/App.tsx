@@ -203,12 +203,10 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
   const [requestedTab, setRequestedTab] = useState<WorkbenchTab | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [startSettingsAtSupport, setStartSettingsAtSupport] = useState(false);
   const [startSettingsAtUsage, setStartSettingsAtUsage] = useState(false);
   const closeSettings = (): void => {
     setSettingsOpen(false);
     setStartSettingsAtUsage(false);
-    setStartSettingsAtSupport(false);
   };
   const [workspaceSheet, setWorkspaceSheet] = useState<WorkspaceSheetTab | null>(null);
   const [appearance, setAppearance] = useState<Appearance>(savedAppearance);
@@ -696,19 +694,6 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
       { duration: 250, easing: 'cubic-bezier(.24, .72, .3, 1)' });
     return () => motion.cancel();
   }, [centerComposer, composerOwner, openingChat, view]);
-  const latestProblem = state.diagnostics.at(-1);
-  const problemText = latestProblem?.text.replace(/engine/gi, 'Bimax').replace(/supervisor/gi, 'app');
-  const [dismissed, setDismissed] = useState<string>();
-  const problemId = latestProblem?.id;
-  const problemAt = Date.parse(latestProblem?.timestamp ?? '');
-  const showProblem = latestProblem?.level === 'error' && dismissed !== problemId &&
-    !/^(?:Agent error:\s*)?Request cancel(?:l)?ed[.!]?$/i.test(latestProblem.text.trim()) &&
-    Date.now() - problemAt < 15_000;
-  useEffect(() => {
-    if (!showProblem) return undefined;
-    const timeout = window.setTimeout(() => setDismissed(problemId), Math.max(0, problemAt + 15_000 - Date.now()));
-    return () => window.clearTimeout(timeout);
-  }, [showProblem, problemId, problemAt]);
   const sidebarInLayout = hasProject && (sidebarPinned || sidebarMounted);
   const inspectorInLayout = (hasProject || activeTab?.kind === 'lane' && activeTab.id === 'outputs') && (inspectorOpen || inspectorMounted);
   // One panel registry for the lifetime of the workspace. A resize in progress
@@ -848,19 +833,6 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
                 onArtifacts={wide ? undefined : openArtifacts}
               />
               {chatOpenError && <p role="alert" className="mx-4 my-1 text-xs text-rust">{chatOpenError}</p>}
-              {hasProject && state.engine.state !== 'exited' && showProblem && latestProblem && (
-                <div role="status" className="workspace-problem flex shrink-0 items-center gap-2 border-b border-amber/25 px-4 py-1.5 text-[12px] text-amber">
-                  <span title={problemText} className="line-clamp-2 min-w-0 flex-1 [overflow-wrap:anywhere]">
-                    {problemText}
-                  </span>
-                  <button onClick={() => { setDismissed(problemId); setStartSettingsAtSupport(true); setSettingsOpen(true); }}
-                    className="shrink-0 cursor-pointer rounded-md px-2 py-1 text-[11px] font-medium hover:bg-amber/10 focus-visible:outline-2 focus-visible:outline-ember">
-                    Open support
-                  </button>
-                  <button type="button" aria-label="Dismiss error" className="size-6 shrink-0 cursor-pointer rounded-md hover:bg-amber/10"
-                    onClick={() => setDismissed(problemId)}>×</button>
-                </div>
-              )}
               {view === 'workspace' ? (
                 <WorkspaceView list={threadList} hasProject={hasProject} onOpen={openWorkspaceRun} onOpenProject={() => { void window.bimax.pickFolder(); }}
                   onOpenArtifacts={() => openInspector('outputs')} artifactsOpen={artifactsOpen}
@@ -1015,7 +987,6 @@ function WorkspaceApp({ user }: { user: AccountUser }): React.ReactElement {
           capabilityNotices={Object.values(state.capabilities)}
           open={settingsOpen}
           startAtUsage={startSettingsAtUsage}
-          startAtSupport={startSettingsAtSupport}
           onClose={closeSettings}
           onOpenModels={() => openModelSettings(true)}
           onOpenProviders={() => openModelSettings('providers')}

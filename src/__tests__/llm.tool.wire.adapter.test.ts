@@ -12,8 +12,8 @@ function streamOf(chunks: any[]) {
   return { [Symbol.asyncIterator]: async function* () { for (const c of chunks) yield c; } };
 }
 
-function adapterFor(provider: string, model: string, respond: (req: any) => any[] | Error) {
-  const manager = new ApiKeyManager([{ keyStr: 'test-key-abcdefghijk', provider, model }], { store: new MemoryKeyUsageStore() });
+function adapterFor(provider: string, model: string, respond: (req: any) => any[] | Error, baseURL?: string) {
+  const manager = new ApiKeyManager([{ keyStr: 'test-key-abcdefghijk', provider, model, baseURL }], { store: new MemoryKeyUsageStore() });
   const adapter = new LlmAdapter(manager);
   adapter.applyConfig({ model });
   const requests: any[] = [];
@@ -44,6 +44,19 @@ const toolCallChunk = (name: string, args: string, extra?: unknown) => ({
   choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_1', function: { name, arguments: args }, ...(extra ? { extra_content: extra } : {}) }] }, finish_reason: null }],
 });
 const stop = { choices: [{ delta: {}, finish_reason: 'tool_calls' }] };
+
+it('reserves Super VL output for text only on internal, tool-free review calls', async () => {
+  const { adapter, requests } = adapterFor('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+    () => [{ choices: [{ delta: { content: 'note' }, finish_reason: 'stop' }] }]);
+  const input = [{ role: 'user' as const, content: 'read' }];
+  await collect(adapter.chat(input, { reviewNotes: true }));
+  await collect(adapter.chat(input, {}));
+  await collect(adapter.chat(input, { reviewNotes: true, tools: [{ name: 'read', input_schema: { type: 'object' } }] }));
+  expect(requests[0].chat_template_kwargs).toEqual({ enable_thinking: false });
+  expect(requests[1]?.chat_template_kwargs?.enable_thinking).not.toBe(false);
+  expect(requests[2]?.chat_template_kwargs?.enable_thinking).not.toBe(false);
+  expect(requests).toHaveLength(3);
+});
 
 describe('Nemotron coding tool continuity', () => {
   const model = 'nvidia/nemotron-3-ultra-550b-a55b';
@@ -169,4 +182,26 @@ test('a serialized request that does not fit reports the measured excess without
   const error = events.find(e => e.type === 'error');
   expect(error).toMatchObject({ kind: 'context', recoverable: true });
   expect(error?.excessTokens).toBeGreaterThan(2000);
+});
+
+it('uses direct answers only for hosted Lightning overview synthesis with automatic reasoning', async () => {
+  const model = 'nvidia/nemotron-3.5-lightning-30b-a3b';
+  const input = [{ role: 'user' as const, content: 'What is this project?' }];
+  const respond = () => [{ choices: [{ delta: { content: 'A project overview.' }, finish_reason: 'stop' }] }];
+  const { adapter, requests } = adapterFor('nvidia', model, respond);
+  adapter.applyConfig({ reasoningEffort: '' });
+  await collect(adapter.chat(input, { directOverview: true }));
+  await collect(adapter.chat(input, {}));
+  await collect(adapter.chat(input, { directOverview: true, reasoningEffort: 'high' }));
+  await collect(adapter.chat(input, { directOverview: true, tools: [{ name: 'read', input_schema: { type: 'object' } }] }));
+  adapter.applyConfig({ reasoningEffort: 'medium' });
+  await collect(adapter.chat(input, { directOverview: true }));
+  expect(requests).toHaveLength(5);
+  expect(requests[0].chat_template_kwargs).toEqual({ enable_thinking: false });
+  for (const request of requests.slice(1)) expect(request).not.toHaveProperty('chat_template_kwargs');
+  for (const [provider, id, url] of [['openrouter', model], ['nvidia', 'other'], ['nvidia', model, 'http://localhost:1234/v1']]) {
+    const other = adapterFor(provider, id, respond, url);
+    await collect(other.adapter.chat(input, { directOverview: true }));
+    expect(other.requests[0]).not.toHaveProperty('chat_template_kwargs');
+  }
 });

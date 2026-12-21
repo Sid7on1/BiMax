@@ -40,19 +40,19 @@ export function sqliteFlavor(): SqliteFlavor {
 }
 
 /** Open (creating if needed) a SQLite database, or null if this runtime has no SQLite at all. */
-export function openSqlite(dbPath: string): SqliteDB | null {
+export function openSqlite(dbPath: string, readOnly = false): SqliteDB | null {
   // node:sqlite first — DatabaseSync already IS the SqliteDB surface (exec / prepare→{get,all,run} / close).
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { DatabaseSync } = require('node:sqlite');
-    return new DatabaseSync(dbPath) as SqliteDB;
+    return new DatabaseSync(dbPath, { readOnly }) as SqliteDB;
   } catch { /* fall through to bun */ }
 
   // bun:sqlite — wrap Bun's Database so callers see the identical node:sqlite-shaped surface.
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { Database } = require('bun:sqlite');
-    const db = new Database(dbPath);
+    const db = new Database(dbPath, readOnly ? { readonly: true, create: false } : undefined);
     return {
       exec: (sql: string) => { db.exec(sql); },
       prepare: (sql: string): SqliteStatement => {

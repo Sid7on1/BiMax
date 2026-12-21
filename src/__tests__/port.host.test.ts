@@ -170,3 +170,66 @@ test('positioned bursts flush in order before discard, across gaps and at the ne
     })).toEqual([['A', 0], ['🌿B', 1], ['C', 8], ['D', 9], 'stream_discard', ['E', 0], ['FG', 1]]);
   } finally { c.close(); }
 });
+
+test('a stalled sequenced consumer gets approval, heartbeat and stop during a UTF-8 flood, then one final answer', async () => {
+  const onInterrupt = jest.fn();
+  const c = open({ windowBytes: 256, handlers: { sequenced: true, maxQueuedBytes: 65536, onInterrupt } });
+  try {
+    for (let i = 0; i < 1000; i++) c.emitter.emit('stream_token', '界'.repeat(4096));
+    c.handle.send({ t: 'request', id: 1, kind: 'prompt', question: 'Proceed?', options: ['Allow'] });
+    c.handle.send({ t: 'health', activeTurn: true, phase: 'ready', uptimeMs: 10, heapMb: 1, rssMb: 2, eventLoopDelayMs: 3 });
+    c.emitter.emit('message', { id: 'final', role: 'assistant', segment: 'response', content: 'Done' });
+    c.emitter.emit('spinner_state', 'idle', 'Ready');
+    await tick();
+    expect(c.parsed().slice(-2).map(m => m.t)).toEqual(['request', 'health']);
+    expect(c.handle.stats().refusedBulk).toBeGreaterThan(900);
+    expect(c.handle.stats().peakQueuedBytes).toBeLessThanOrEqual(65536);
+    const first = c.received.length;
+    const bytes = c.received.reduce((n, frame) => n + Buffer.byteLength(frame), 0);
+    expect(c.handle.inFlightBytes()).toBe(bytes);
+    c.app.postMessage({ t: PORT_ACK, bytes: bytes + 1, sequence: first });
+    c.app.postMessage({ t: PORT_ACK, bytes, sequence: first + 1 });
+    c.app.postMessage({ t: 'interrupt' });
+    await tick();
+    expect(onInterrupt).toHaveBeenCalledTimes(1);
+    expect(c.received).toHaveLength(first);
+    const ack = { t: PORT_ACK, bytes, sequence: first };
+    c.app.postMessage(ack); c.app.postMessage(ack);
+    let count = first;
+    for (let i = 0; i < 5; i++) {
+      await tick();
+      const sent = c.received.slice(count).reduce((n, frame) => n + Buffer.byteLength(frame), 0);
+      expect(c.handle.inFlightBytes()).toBe(sent);
+      if (!sent) break;
+      count = c.received.length;
+      c.app.postMessage({ t: PORT_ACK, bytes: sent, sequence: count });
+    }
+    const events = c.parsed().map(m => m.name).filter(name => name === 'message' || name === 'spinner_state');
+    expect(events).toEqual(['message', 'spinner_state']);
+    expect(c.handle.inFlightBytes()).toBe(0);
+  } finally { c.close(); }
+});
+
+test('a failed critical channel reports failure once for supervisor recovery', () => {
+  const onFailure = jest.fn();
+  const c = open({ windowBytes: 10, handlers: { sequenced: true, onFailure, maxQueuedBytes: 1024 } });
+  try {
+    for (let i = 0; i < 20; i++) c.emitter.emit('message', { role: 'assistant', content: 'x'.repeat(2000) });
+    expect(onFailure).toHaveBeenCalledTimes(1);
+    expect(c.handle.stats().overflowed).toBe(true);
+  } finally { c.close(); }
+});
+
+test('a large tool result travels by verified archive reference', async () => {
+  const { readArchivedOutput } = await import('../context/output.archive');
+  const c = open({ handlers: { sequenced: true } });
+  try {
+    const output = 'one line of evidence\n'.repeat(16000);
+    c.emitter.emit('tool_call_result', { id: 'tool', status: 'success', output });
+    await tick();
+    const frame = c.received.find(chunk => chunk.includes('tool_call_result'))!;
+    expect(Buffer.byteLength(frame)).toBeLessThan(1024);
+    const handle = frame.match(/archive:[0-9a-f]{32}/)?.[0];
+    expect(readArchivedOutput(handle!)).toMatchObject({ ok: true, text: output });
+  } finally { c.close(); }
+});

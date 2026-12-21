@@ -14,11 +14,17 @@
 
 // ─── the worker contract (the monolith's channel, M1 + M3) ─────────────────────────────────────────────────────────
 
+export type JobKind = 'command' | 'index' | 'search';
+
 /**
  * What the app hands an engine worker thread as `workerData`. The port's type is structural on purpose: this file is
  * also compiled for the window, which has no Node types.
  */
 export interface EngineWorkerData {
+  bimaxJobOwner?: { thread: string; directory: string; checkpoint?: string };
+  bimaxJobsPort?: { postMessage(value: unknown): void };
+  /** Desktop-only connection for an optional read-only search comparison. */
+  bimaxProjectControl?: { postMessage(value: unknown): void };
   /** The engine's working folder; a worker cannot chdir (src/engine/worker.folder.ts). */
   bimaxEngineRoot: string;
   /** Private app-owned capabilities, transferred at worker creation; never sourced from MCP/project config. */
@@ -30,9 +36,9 @@ export interface EngineWorkerData {
 
 /** The acknowledgement the app posts for engine output it has handled. Not a protocol message: the engine consumes it. */
 export const PORT_ACK = '__ack';
-export interface PortAck { t: typeof PORT_ACK; bytes: number }
+export interface PortAck { t: typeof PORT_ACK; bytes: number; sequence?: number }
 
-/** Unacknowledged engine output allowed in flight, in bytes (UTF-16 code units, as the engine's queue counts them). */
+/** Unacknowledged engine output allowed in flight, in bytes (legacy workers count UTF-16 units). */
 export const DEFAULT_PORT_WINDOW_BYTES = 1024 * 1024;
 
 // ─── shared definitions the app also needs ─────────────────────────────────────────────────────────────────────────

@@ -25,7 +25,7 @@ export interface Checkpoint {
  * object database (never on a branch), so history stays clean.
  */
 export class CheckpointManager {
-  private readonly root = process.cwd();
+  readonly root = process.cwd();
   private readonly dir = stateDir('.breakglass', this.root);
   private readonly metaFile = path.join(this.dir, 'checkpoints.json');
   private readonly tmpIndex = path.join(this.dir, 'checkpoint-index-' + randomUUID());

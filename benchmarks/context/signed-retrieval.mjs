@@ -8,17 +8,26 @@ import { clearTimeout, setTimeout } from 'node:timers';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { setTimeout as delay } from 'node:timers/promises';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { MessageChannel, Worker } from 'node:worker_threads';
 
+const sessionContext = process.env.BIMAX_SESSION_CONTEXT === '1';
+const comparison = process.env.BIMAX_PROJECT_SERVICE === 'compare';
+const require = createRequire(import.meta.url);
+require('tsx/cjs');
+const { ProjectServices } = require('../../app/src/main/project.services.ts');
+const services = new ProjectServices();
+let matched = 0;
 const app = resolve(process.argv[2]);
 execFileSync('codesign', ['--verify', '--deep', '--strict', app]);
 const entry = join(app, 'Contents/Resources/engine/index.js');
 const engine = createHash('sha256').update(readFileSync(entry)).digest('hex');
-const home = mkdtempSync(join(tmpdir(), 'bimax-retrieval-trial-'));
+const home = realpathSync(mkdtempSync(join(tmpdir(), 'bimax-retrieval-trial-')));
 const cfg = join(home, 'config');
 const model = 'minimaxai/minimax-m3.1-flash';
 const server = createServer();
@@ -43,10 +52,11 @@ async function run(batch) {
     BIMAX_KEY_RPM: '0',
     BIMAX_DESKTOP_ONE_MODEL: '1',
     BIMAX_KEY_LEDGER_PATH: 'memory',
-    BIMAX_STATE_DIR: home,
+    ...(comparison ? { BIMAX_PROJECT_SERVICE: 'compare', BIMAX_THREAD_ORIGIN: 'project' }
+      : { BIMAX_STATE_DIR: home, BIMAX_ISOLATED_PROJECT: '1' }),
     BIMAX_CWD: root,
     BIMAX_THREAD_ROOT: root,
-    BIMAX_ISOLATED_PROJECT: '1',
+    BIMAX_SESSION_CONTEXT: sessionContext ? '1' : '0',
     BIMAX_HEADLESS: '1',
     BIMAX_ENGINE_MODULE: entry,
     BIMAX_BREAKGLASS_DIR: cfg,
@@ -61,21 +71,24 @@ async function run(batch) {
     BGW_BASE_URL: url,
     NVIDIA_API_KEY: 'loopback-only',
   };
+  const link = services.attach(root, env, entry);
+  assert.equal(!!link, comparison);
   const worker = new Worker(entry, {
     env,
-    workerData: { bimaxEngineRoot: root, bimaxEnginePort: port2 },
-    transferList: [port2],
+    workerData: { bimaxEngineRoot: root, bimaxEnginePort: port2, ...link?.data },
+    transferList: [port2, ...(link ? [link.port] : [])],
     stdout: true,
     stderr: true,
   });
   worker.stdout.resume();
-  worker.stderr.resume();
-  let timer;
+  let log = '';
+  worker.stderr.setEncoding('utf8').on('data', data => { log += data; });
+  let timer, scoped = false;
   let calls = 0,
     tools = 0;
   let sent = false;
   try {
-    return await new Promise((done, reject) => {
+    await new Promise((done, reject) => {
       timer = setTimeout(() => reject(Error('Timeout on ' + text)), 60000);
       worker.on('error', reject);
       worker.on('exit', (code) => reject(Error('Worker closed ' + code)));
@@ -140,7 +153,9 @@ async function run(batch) {
         try {
           port.postMessage({ t: '__ack', bytes: typeof frame === 'string' ? Buffer.byteLength(frame) : 0 });
           const m = typeof frame === 'string' ? JSON.parse(frame) : frame;
+          if (m.t === 'boot' && m.detail === 'Thread session initialized') scoped = true;
           if (m.t === 'ready') {
+            assert.equal(scoped, sessionContext, 'Unexpected session binding');
             sent = true;
             port.postMessage({ t: 'input', inputId: randomUUID(), text });
           }
@@ -183,7 +198,15 @@ async function run(batch) {
         }
       });
     });
+    const outcomes = () => [...log.matchAll(/\[ProjectService\] (match|different|invalidated|unavailable|fallback)/g)].map(m => m[1]);
+    if (comparison) {
+      const deadline = Date.now() + 3000;
+      while (outcomes().length < batch.length && Date.now() < deadline) await delay(10);
+      assert.deepEqual(outcomes(), batch.map(() => 'match'));
+      matched += batch.length;
+    } else assert.deepEqual(outcomes(), []);
   } finally {
+    link?.close();
     clearTimeout(timer);
     server.removeAllListeners('request');
     port.close();
@@ -212,6 +235,8 @@ try {
     JSON.stringify({
       engine,
       transport: 'loopback',
+      sessionContext,
+      ...(comparison ? { matched } : {}),
       questionsHash: baseline.questionsHash,
       top1: score(1),
       top3: score(3),

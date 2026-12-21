@@ -9,7 +9,9 @@ import type { LLMProvider, Message } from './llm.provider';
 import { GeneratedSourceNavigator } from './generated.source';
 import { ComponentNavigation } from './component.navigation';
 import type { EditEvidence } from '../tools/edit.evidence';
+import { decodeReadPaths } from '../tools/read.arguments';
 import { isHumanRequest } from '../context/history';
+import { numberSourceLines } from '../tools/read.preview';
 
 /**
  * The bookkeeping of one AgentLoop run: its limits, and the counters and flags that bound every retry and nudge so no
@@ -20,6 +22,7 @@ import { isHumanRequest } from '../context/history';
  * memory budget (AGENTS.md).
  */
 export class RunState {
+  overview?: import('../context/repository.overview').Overview;
   readonly reportInventory = new ReportInventory();
   readonly backgroundResults = new BackgroundResults();
   // Preserve each still-offered tool's position across discovery. Reuse
@@ -208,22 +211,37 @@ export class RunState {
       if (!args) continue;
       const ranged = args.startLine !== undefined || args.endLine !== undefined;
       if (parts.some(p => !!p.firstLine !== ranged)) continue;
-      const paths = Array.isArray(args.paths) ? args.paths
+      const paths = args.paths !== undefined ? decodeReadPaths(args.paths)
         : Array.isArray(args.relatedPaths) ? [args.path, ...args.relatedPaths] : [args.path];
+      if (!paths || paths.length !== parts.length) continue;
       const grouped = paths.length > 1 || Array.isArray(args.relatedPaths);
-      if (paths.length !== parts.length) continue;
       const headers = paths.map((file: string) => grouped ? '--- ' + file + ' ---\n' : '');
       const sections = parts.map(p => p.firstLine
         ? p.text.split('\n').map((line, i) => (p.firstLine! + i) + ': ' + line).join('\n') : p.text);
-      const full = sections.map((section, i) => headers[i] + section).join('\n\n');
+      let full = sections.map((section, i) => headers[i] + section).join('\n\n');
       // Never shorten a partial read, a diagnostic, or a navigation hint.
-      if (!m.content.startsWith('<untrusted source="') || m.content.slice(m.content.indexOf('\n')) !== '\n' + full + '\n</untrusted>') continue;
-      const shortened = parts.map((p, i) => {
+      if (!m.content.startsWith('<untrusted source="') || !m.content.endsWith('\n</untrusted>')) continue;
+      const body = m.content.slice(m.content.indexOf('\n') + 1, -'\n</untrusted>'.length);
+      // The desktop numbers complete single files for navigation. Verify
+      // that exact rendering before sharing with a group or a path alias.
+      // Keep the original evidence and the on-disk revision untouched.
+      let displayed = parts;
+      const matches = (text: string) => body === text || body.startsWith(text + '\n\n[Same excerpt at this revision returned ') &&
+        /^\n\n\[Same excerpt at this revision returned \d+ times this turn\.\]$/.test(body.slice(text.length));
+      if (body !== full && !grouped && !ranged && parts.length === 1) {
+        const numbered = numberSourceLines(parts[0].text);
+        if (numbered && matches(numbered)) {
+          sections[0] = full = numbered;
+          displayed = [{ ...parts[0], firstLine: 1 }];
+        }
+      }
+      if (!matches(full)) continue;
+      const shortened = displayed.map((p, i) => {
         const prior = seen.get(p.file);
         let note: string | undefined;
         // An explicitly requested numbered view is new navigation evidence
         // if only unnumbered text was seen before.
-        if (prior?.hash === p.hash && (!p.firstLine || prior.firstLine)) {
+        if (prior?.hash === p.hash && (!ranged || prior.firstLine)) {
           // A complete read and a numbered excerpt can carry the same
           // bytes. Keep offsets absolute, including for grouped windows
           // that extend an earlier range. Only omit exact whole lines.
@@ -320,16 +338,8 @@ export class RunState {
   documentDraftPending = false;
   /** Clarifications already answered in this user run; never an input approval cache. */
   readonly answeredQuestions = new Map<string, string>();
-  /** Bounds the regenerate-on-empty correction to one retry, so a model that keeps emitting pure filler can't spin. */
-  pureFillerRetried = false;
-  /**
-   * Bounds the recovery for a turn that produced NOTHING — no text and no tool call (a reasoning model that streamed
-   * only `reasoning_content` then ended empty, or one that went silent right after a tool result). Without it the loop
-   * would end on the empty turn and the user would see a stopped spinner and no answer.
-   */
-  emptyTurnRetried = false;
-  /** Bounds the re-ask for a reply that was only a stray fragment (isStrayFragment) to one per run. */
-  strayFragmentRetried = false;
+  /** One shared correction for a missing answer. Only the next dispatch gets the hint. */
+  answerRetry?: 'empty' | 'filler' | 'fragment' | 'spent';
   /** Re-asks spent on transient errors, counted CONSECUTIVELY: a clean round resets it. */
   transientRetries = 0;
   // Per exchange. A rotated key does not grant another full header wait.
@@ -388,7 +398,8 @@ export class RunState {
   /** Hard-loop rounds without abandoning the offending pattern; circuit breaker stops immediately. */
   hardLoopRounds = 0;
 
-  constructor(llm: LLMProvider, maxIterations: number | undefined, env: NodeJS.ProcessEnv = process.env, session?: object) {
+  constructor(llm: LLMProvider, maxIterations: number | undefined, env: NodeJS.ProcessEnv = process.env,
+    session?: object, readonly project?: import('./project.context').ProjectReader) {
     this.checkExamples = session ? CheckExamples.forTurn(session) : new CheckExamples();
     this.maxIter = maxIterations ?? (parseInt(env.BIMAX_MAX_ITERATIONS || '', 10) || 500);
     this.MAX_TRANSIENT_RETRIES = String(env.BIMAX_DESKTOP_STRICT_MODEL || '').trim() ? 0 : 2;

@@ -107,7 +107,15 @@ int main(int argc, char **argv) {
             }
         }
         if (atexit(cleanup)) fail();
+#ifdef __linux__
+        // Ubuntu 22.04 predates glibc's arc4random. Keep exclusive creation
+        // and fail closed if the kernel cannot supply a random suffix.
+        unsigned int suffix;
+        if (getentropy(&suffix, sizeof suffix) != 0) fail();
+        snprintf(staging, sizeof staging, ".bimax-save-%ld-%u", (long)getpid(), suffix);
+#else
         snprintf(staging, sizeof staging, ".bimax-save-%ld-%u", (long)getpid(), arc4random());
+#endif
         int temp = openat(parent, staging, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600);
         if (temp < 0) fail();
         parent_fd = parent;

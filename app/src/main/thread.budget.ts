@@ -34,8 +34,8 @@ export const RESERVE_BYTES = 512 * 1024 * 1024;
  * This is an admission estimate. V8's per-worker heap limit and the operating system govern usage
  * after launch. availableBytes() in supervisor/resources.ts supplies free and reclaimable memory.
  */
-export function maxLiveEngines(availableBytes: number, resident = 0): number {
-  const affordable = Math.max(0, Math.floor((availableBytes - RESERVE_BYTES) / ENGINE_BUDGET_BYTES));
+export function maxLiveEngines(availableBytes: number, resident = 0, jobGrowth = 0): number {
+  const affordable = Math.max(0, Math.floor((availableBytes - jobGrowth - RESERVE_BYTES) / ENGINE_BUDGET_BYTES));
   // Never below 1: refusing to start any thread at all is worse than starting one and letting the
   // supervisor shed capabilities or restart it. The floor is what keeps this a budget, not a gate.
   return Math.max(1, Math.min(MAX_LIVE_ENGINES, resident + affordable));
@@ -75,6 +75,8 @@ export interface EngineHolder {
   lastSelectedAt?: number;
 }
 
+const lastUsedAt = (r: EngineHolder): number => Math.max(r.summary.updatedAt, r.lastSelectedAt ?? 0);
+
 /**
  * The engines that can be handed back right now without costing the user work, least recently
  * used first.
@@ -92,6 +94,9 @@ export function reclaimableEngines<T extends EngineHolder>(
   threads: Iterable<T>,
   { now, ttlMs, onScreen }: { now: number; ttlMs: number; onScreen: ReadonlyArray<string | null> },
 ): T[] {
+  // Internal rollback affects ordering only. A recent selection still protects the idle grace period.
+  const rankTime = process.env.BIMAX_SELECTION_LRU === '0'
+    ? (r: EngineHolder) => r.summary.updatedAt : lastUsedAt;
   return [...threads]
     .filter((r) =>
       !!r.engine
@@ -101,7 +106,7 @@ export function reclaimableEngines<T extends EngineHolder>(
       && !r.pending.size                         // no approval waiting on the user
       && !r.continuingRun                        // no saved Resume waiting to dispatch
       && !r.draining                             // its previous engine is not still draining
-      && now - Math.max(r.summary.updatedAt, r.lastSelectedAt ?? 0) >= ttlMs)
+      && now - lastUsedAt(r) >= ttlMs)
     // A low-priority task is stopped first and a high-priority one last (F7); least recently used within each.
-    .sort((a, b) => (priorityRank(a.summary) - priorityRank(b.summary)) || (a.summary.updatedAt - b.summary.updatedAt));
+    .sort((a, b) => (priorityRank(a.summary) - priorityRank(b.summary)) || (rankTime(a) - rankTime(b)));
 }

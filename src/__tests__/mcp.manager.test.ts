@@ -15,6 +15,18 @@ describe('McpManager config persistence', () => {
   beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bgw-mcpmgr-')); });
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
+  it('cancellation while optional server discovery is pending prevents a late connection', async () => {
+    const mgr = new McpManager();
+    mgr.addToConfig({ name: 'delayed', command: 'node', args: [FIXTURE] }, dir);
+    const connect = jest.spyOn(mgr, 'connectSpec').mockResolvedValue(null);
+    const lifetime = new AbortController();
+    const starting = mgr.connectAll(new ToolRegistry(), governor, dir, lifetime.signal);
+    lifetime.abort();
+    await expect(starting).resolves.toBe(0);
+    expect(connect).not.toHaveBeenCalled();
+    expect(mgr.getPendingServers()).toEqual([]);
+  });
+
   it('missingPathArgs flags non-existent path args but ignores flags/packages and real paths', () => {
     const real = fs.mkdtempSync(path.join(os.tmpdir(), 'bgw-real-'));
     try {

@@ -1,3 +1,10 @@
+export function numberSourceLines(text: string): string | undefined {
+  if (!text.includes('\n') || text.includes('\0')) return undefined;
+  const lines = text.split('\n');
+  if (lines.length > 600) return undefined;
+  return lines.map((line, i) => !line && i === lines.length - 1 ? '' : (i + 1) + ': ' + line).join('\n');
+}
+
 // Choose only from an already authorized complete snapshot. Keep ranges separate
 // so an omitted span can never become edit evidence by joining its neighbours.
 function identifiers(text: string) {

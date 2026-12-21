@@ -1,4 +1,5 @@
 import { KeyConfig } from '../credits/api.key.manager';
+import { DEFAULT_CODING_MODEL } from './models';
 
 export interface LlmProvider {
   name: string;
@@ -44,11 +45,8 @@ const PROVIDERS: LlmProvider[] = [
   { name: 'vllm', label: 'vLLM (local/LAN)', baseURL: 'http://127.0.0.1:8000/v1', apiKeyEnv: 'VLLM_API_KEY', defaultModel: 'Qwen/Qwen2.5-Coder-7B-Instruct', isLocal: true, keyless: true },
   { name: 'lmstudio', label: 'LM Studio (local)', baseURL: 'http://127.0.0.1:1234/v1', apiKeyEnv: 'LMSTUDIO_API_KEY', defaultModel: 'qwen2.5-coder-7b-instruct', isLocal: true, keyless: true },
   { name: 'llamacpp', label: 'llama.cpp server (local)', baseURL: 'http://127.0.0.1:8080/v1', apiKeyEnv: 'LLAMACPP_API_KEY', defaultModel: 'local-model', isLocal: true, keyless: true },
-  // --- Hosted providers. Default models re-read from each provider's own model list 2026-09-28
-  // (docs/product-reset/competitive/08_SOURCE_LEDGER.md); the old defaults named retired models.
-  // NVIDIA's free API catalog allows 40 requests a minute per model for an ACCOUNT, so several keys
-  // only add capacity when they come from different accounts.
-  { name: 'nvidia', baseURL: 'https://integrate.api.nvidia.com/v1', apiKeyEnv: 'NVIDIA_API_KEY', defaultModel: 'moonshotai/kimi-k3', defaultRpm: 40 },
+  // Hosted providers. Several keys can share a quota. A pacing limit does not guarantee capacity.
+  { name: 'nvidia', baseURL: 'https://integrate.api.nvidia.com/v1', apiKeyEnv: 'NVIDIA_API_KEY', defaultModel: DEFAULT_CODING_MODEL, defaultRpm: 40 },
   { name: 'openai', baseURL: 'https://api.openai.com/v1', apiKeyEnv: 'OPENAI_API_KEY', defaultModel: 'gpt-6-sol' },
   { name: 'anthropic', baseURL: 'https://api.anthropic.com/v1', apiKeyEnv: 'ANTHROPIC_API_KEY', defaultModel: 'claude-sonnet-5' },
   { name: 'openrouter', baseURL: 'https://openrouter.ai/api/v1', apiKeyEnv: 'OPENROUTER_API_KEY', defaultModel: 'anthropic/claude-sonnet-5' },

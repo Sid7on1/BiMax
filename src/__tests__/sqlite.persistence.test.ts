@@ -1,6 +1,9 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { Worker } from 'node:worker_threads';
+import { once } from 'node:events';
+import { CodeIndex } from '../memory/code.index';
 import { openSqlite, sqliteFlavor } from '../core/sqlite';
 import { createGraphStore } from '../graph/sqlite.graph.store';
 import { GraphNode, GraphData } from '../graph/models';
@@ -11,6 +14,31 @@ import { EventLedger } from '../mind/event.ledger';
 // jest runs under) that persistence round-trips a "restart": write, drop the handle, reopen.
 
 describe('openSqlite adapter', () => {
+  it('hands a local index reservation back when the owning worker dies', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bimax-writer-'));
+    const storePath = path.join(root, 'local.db');
+    const index = new CodeIndex(null, null, { root, storePath, coordinateWrites: true });
+    const holder = new Worker(`
+      const { parentPort, workerData } = require('node:worker_threads');
+      const { DatabaseSync } = require('node:sqlite');
+      const db = new DatabaseSync(workerData);
+      db.exec('BEGIN IMMEDIATE');
+      parentPort.postMessage('locked');
+      parentPort.on('message', () => db.close());
+    `, { eval: true, workerData: storePath + '.writer' });
+    try {
+      await once(holder, 'message');
+      fs.writeFileSync(path.join(root, 'parcel.ts'), 'export const parcel = 1;');
+      const waiting = index.sync();
+      await holder.terminate();
+      expect(await waiting).toMatchObject({ indexed: 1, pending: 0 });
+    } finally {
+      await holder.terminate();
+      index.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('resolves a real SQLite backend in this (Node) runtime', () => {
     expect(sqliteFlavor()).toBe('node'); // jest runs on Node ≥22 → node:sqlite
   });

@@ -246,6 +246,12 @@ const RULES: CapabilityRule[] = [
     match: ['nemotron-3-ultra-550b-a55b'],
     caps: { nativeToolContinuation: true },
   },
+  // NVIDIA's hosted Super VL streams reasoning separately from text and tool calls.
+  // https://build.nvidia.com/nvidia/nemotron-3.5-super-vl-120b-a12b/apireference
+  {
+    match: ['nemotron-3.5-super-vl-120b-a12b'],
+    caps: { nativeThinking: true, visionInput: true, parallelToolCalls: false },
+  },
   // --- Nemotron 3.5 Lightning: text-only long-running agent with optional reasoning and 1M
   //     context. Its hosted parameter contract is model-specific, so generic structured-output
   //     and parallel-tool flags stay conservative. ---

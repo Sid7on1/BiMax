@@ -1,7 +1,7 @@
 import { assistantStreamPosition, presentationParts, TOOL_PROGRESS_LIMIT, type AssistantStreamPosition, type EngineNotice, type ToolProgress } from '../../../../src/protocol/protocol';
 import {
   Outbound, RequestMsg, CompletionItem, MessageEntry, ToolCallEntry, UiSnapshot, SubAgentClaim,
-  ReviewSnapshot,
+  ReviewSnapshot, REVIEW_STATUS_PREFIX,
 } from './protocol';
 import { supportsProtocolMajor } from '../../shared/protocol.compat';
 import { withoutTalkHint } from '../../shared/talk';
@@ -436,7 +436,10 @@ function onEvent(state: EngineUiState, name: string, args: any[]): EngineUiState
       return { ...state, thinking: '' };
     case 'spinner_state': {
       const spinner = { state: String(args[0] ?? 'idle'), message: String(args[1] ?? '') };
-      return { ...state, spinner, ...(spinner.state === 'idle' ? { streaming: '', streamPosition: undefined, thinking: '' } : {}) };
+      return { ...state, spinner, ...(spinner.state === 'idle' ? {
+        streaming: '', streamPosition: undefined, thinking: '',
+        status: state.status.startsWith(REVIEW_STATUS_PREFIX) ? '' : state.status,
+      } : {}) };
     }
     case 'engine_notice': {
       const notice = args[0] as unknown as EngineNotice;

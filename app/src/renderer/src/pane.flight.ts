@@ -92,12 +92,16 @@ export function slidePane(
       frame = requestAnimationFrame(step);
       return;
     }
-    if (!open) {
-      onClosed();
-      return;
-    }
-    if (group.hasAttribute(`data-flight-${other}`)) group.style.setProperty(`--hold-${pane}`, `${target}px`);
-    release(group, pane);
+    // Let the browser paint the exact endpoint before handing sizing back to
+    // the layout. A skipped frame must not unmount a still-visible pane.
+    frame = requestAnimationFrame(() => {
+      if (!open) {
+        onClosed();
+        return;
+      }
+      if (group.hasAttribute(`data-flight-${other}`)) group.style.setProperty(`--hold-${pane}`, `${target}px`);
+      release(group, pane);
+    });
   });
   return () => cancelAnimationFrame(frame);
 }

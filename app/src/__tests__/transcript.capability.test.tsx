@@ -1,10 +1,20 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { buildRows, workerActivity, WorkerActivityList } from '../renderer/src/components/Transcript';
+import { buildRows, ToolCard, workerActivity, WorkerActivityList } from '../renderer/src/components/Transcript';
 import { EngineStore } from '../renderer/src/engine.store';
 import type { Outbound } from '../renderer/src/protocol';
 import type { TranscriptItem } from '../renderer/src/engine.state';
 import type {} from '../renderer/src/global';
+
+test('read activity distinguishes a listing, a mixed selection and a file with listing-like text', () => {
+  const card = (input: object, listedDirectories?: string[]) => renderToStaticMarkup(<ToolCard call={{
+    id:'read', toolName:'ReadFileTool', status:'success', startTime:new Date().toISOString(),
+    input:JSON.stringify(input), listedDirectories, output:'[Directory "apps/mobile". Immediate names only.]',
+  }} />);
+  expect(card({path:'apps/mobile'}, ['apps/mobile'])).toContain('>Listed<');
+  expect(card({path:'apps/mobile',relatedPaths:['README.md']}, ['apps/mobile'])).toContain('>Explored<');
+  expect(card({path:'README.md'})).toContain('>Read<');
+});
 
 /**
  * Opening any folder printed "Code index: degraded. Indexing 1 changed or new files. Search results are

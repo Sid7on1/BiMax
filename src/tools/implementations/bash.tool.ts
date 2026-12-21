@@ -1,3 +1,4 @@
+import { desktopJobs } from '../../engine/job.client';
 import { workspaceRunner } from '../workspace.runner';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -12,7 +13,8 @@ import { prepareTestLoopback } from '../../sandbox/test.loopback';
 import { commandPreview } from '../../utils/command.output';
 import { currentRun, RunReplayRefusal, type RunStep } from '../../core/run.checkpoint';
 import { checkpointVerificationCommand, javascriptRepairCheck, packageRepairDirectory, runCheckpointVerification, verificationBootId } from '../../core/run.verification';
-import { spawn, type ChildProcess } from 'child_process';
+import type { ChildProcess } from 'child_process';
+import { spawnCommand } from '../../core/command.owner';
 import * as os from 'os';
 import { IGovernor, OFFLINE_CHECK } from '../../core/interfaces';
 import { buildTool } from '../tool.factory';
@@ -112,7 +114,7 @@ async function runForeground(command: string, sandbox: string[] | null,
   signal?.throwIfAborted();
   const grouped = process.platform !== 'win32';
   const [bin, ...argv] = sandbox ?? (grouped ? ['/bin/sh', '-c', command] : [command]);
-  const child = spawn(bin, argv, { cwd, env, detached: grouped, shell: !grouped && !sandbox, stdio: ['ignore', 'pipe', 'pipe', ...(trace ? ['pipe' as const] : [])] });
+  const child = spawnCommand(bin, argv, { cwd, env, detached: grouped, shell: !grouped && !sandbox, stdio: ['ignore', 'pipe', 'pipe', ...(trace ? ['pipe' as const] : [])] });
   const { stdout: outPipe, stderr: errPipe } = child;
   if (!outPipe || !errPipe) throw new Error('Missing foreground output pipes');
   trace?.attach(child);
@@ -275,6 +277,7 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
     const timeoutMs = foregroundTimeout(args.timeout, offline && needsCheckWorkspace(args.command));
     let scratch: ReturnType<typeof commandScratch>;
     let cache: ReturnType<typeof checkCache>;
+    let releaseJob: (() => void) | undefined;
     let workspace: CheckWorkspace | undefined;
     let coverage: Awaited<ReturnType<typeof startCheckCoverage>>;
     let loopback: ReturnType<typeof prepareTestLoopback>;
@@ -308,6 +311,17 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       // isolation we cannot demonstrate.
       const sovereignBlocked = sovereignShellBlockedReason();
       if (sovereignBlocked) throw classifiedError(`Command blocked: ${sovereignBlocked}`, 'permission', 'blocked');
+      if (desktopJobs) {
+        try {
+          context = { ...context, signal: desktopJobs.signal(context?.signal) };
+          releaseJob = await desktopJobs.acquire('command', context.signal);
+          context?.signal?.throwIfAborted();
+          recorder?.validateOwner();
+        } catch (error) {
+          context?.reportToolNotRun?.();
+          throw error;
+        }
+      }
       // Background promotion: long-running work becomes a tracked task workspace instead of a
       // blocking foreground exec (task registry + execution ledger; honest pause via SIGSTOP).
       // startShellTask applies the same OS isolation, including direct calls and retries.
@@ -344,7 +358,7 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
         const revision = tracked && (workspace?.revision ?? await captureWorkspaceRevision(currentCwd, context?.signal));
         context?.signal?.throwIfAborted();
         const unchanged = workspace?.unchanged;
-        const { task, summary, notStarted } = startShellTask(cmd, { cwd: currentCwd, offline, workspace, signal: context?.signal,
+        const { task, summary, notStarted } = startShellTask(cmd, { onClose: releaseJob, cwd: currentCwd, offline, workspace, signal: context?.signal,
           onChecks: tracked ? async (checks, problem) => {
             if (!revision || !(unchanged ? await unchanged() : revision === await captureWorkspaceRevision(currentCwd)) || reviewGeneration() !== generation ||
               session !== getSessionRecorder()?.currentId() || currentCwd !== process.env.BIMAX_THREAD_ROOT) return;
@@ -356,6 +370,7 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
             }
           } : undefined,
           timeoutMs: args.timeout === undefined ? 0 : timeoutMs, learningOrigin: context?.learningTrace });
+        if (!notStarted) releaseJob = undefined;
         workspace = undefined; // The background task owns cleanup, including spawn failure.
         if (notStarted) context?.reportToolNotRun?.();
         if (task.state === 'failed-resumable') throw classifiedError(summary, 'external');
@@ -529,6 +544,7 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       wrapped.cause = e;
       throw wrapped;
     } finally {
+      releaseJob?.();
       scratch?.dispose(); cache?.dispose();
       await workspace?.dispose();
       await coverage?.dispose();

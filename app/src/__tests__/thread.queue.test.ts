@@ -13,7 +13,7 @@ import { ThreadStorage } from '../main/thread.storage';
  * worked on when the engine went away may have partly run, so it is reported and never sent again on its own.
  */
 
-function fixture(saved: SavedThread[] = [], admit?: (value: SavedThread) => void) {
+function fixture(saved: SavedThread[] = [], admit?: (value: SavedThread) => void, scheduled = false, uncertain = false) {
   const engines = new Map<string, { sendFromRenderer: jest.Mock; dispose: jest.Mock; openProject: jest.Mock }>();
   /** What is on disk: the last snapshot written, deep-copied as storage would. */
   const disk = new Map<string, SavedThread>();
@@ -23,6 +23,7 @@ function fixture(saved: SavedThread[] = [], admit?: (value: SavedThread) => void
     view = engineReducer(view, { type: 'outbound', msg });
   });
   const manager = new ThreadManager({
+    scheduled, interruptedEffects: () => uncertain,
     engine: (id) => { const e = { sendFromRenderer: jest.fn(), dispose: jest.fn(), openProject: jest.fn() }; engines.set(id, e); return e; },
     save: (value) => { disk.set(value.summary.id, JSON.parse(JSON.stringify(value))); },
     saveNow: (value) => { admit?.(value); urgentWrites++; disk.set(value.summary.id, JSON.parse(JSON.stringify(value))); },
@@ -355,4 +356,87 @@ test.each([true, false])('automatic restart holds the queue for the original ses
   expect(f.manager.get(id).summary.sessionId).toBe('saved');
   expect(sent.filter(([m]) => m.t === 'input').map(([m]) => m.text)).toEqual(success ? ['running', 'pending'] : ['running']);
   f.manager.dispose();
+});
+
+describe('scheduled desktop', () => {
+  test('failed sent or settled saves pause the queue and cannot silently dispatch or duplicate work', () => {
+    let full = false;
+    const f = fixture([], () => { if (full) throw new Error('ENOSPC'); }, true);
+    const id = f.manager.create('/fixture/scheduled', 'First', 'project');
+    const send = f.engines.get(id)!.sendFromRenderer;
+    full = true;
+    f.ready(id);
+    expect(send).not.toHaveBeenCalled();
+    expect(inputs(f.disk.get(id)!)).toEqual([['First', 'queued']]);
+    full = false;
+    f.manager.submit(id, 'Second', 'Second', true, 'second');
+    expect(send).toHaveBeenCalledTimes(1);
+    full = true;
+    f.idle(id);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(f.notes(id)).toContain('Queued messages are paused');
+    full = false;
+    f.manager.submit(id, 'Third', 'Third', true, 'third');
+    f.manager.submit(id, 'Third', 'Third', true, 'third');
+    f.idle(id);
+    expect(send.mock.calls.map(([msg]) => msg.text)).toEqual(['First', 'Second', 'Third']);
+    f.manager.dispose();
+  });
+
+  test('an interrupted approval expires and a partial response survives without replaying a dispatched input', () => {
+    const f = fixture([], undefined, true);
+    const id = f.manager.create('/fixture/interrupted', 'First', 'project');
+    f.ready(id);
+    const at = { itemId: 'answer', turnId: 'turn', offset: 0, sequence: 0, timestamp: new Date().toISOString() };
+    f.manager.receive(id, { t: 'event', name: 'stream_token', args: ['Partial', at] } as any);
+    const request: Outbound = { t: 'request', id: 3, kind: 'prompt', question: 'Create file?', options: ['Allow', 'Deny'] };
+    f.manager.receive(id, request);
+    const approvalToken = f.manager.approvals()[0].token;
+    const restarted = fixture([f.disk.get(id)!], undefined, true);
+    const record = restarted.manager.get(id);
+    expect(record.inputs).toEqual([]);
+    expect(record.state.items).toContainEqual(expect.objectContaining({ msg: expect.objectContaining({ content: 'Partial', segment: 'interrupted' }) }));
+    expect(record.state.request).toBeNull();
+    f.manager.lifecycle(id, 'restarting', 'fixture failure');
+    f.ready(id);
+    f.manager.receive(id, request);
+    expect(() => f.manager.send(id, { t: 'reply', id: 3, value: 'Allow', approvalToken })).toThrow(/expired/);
+    expect(f.manager.approvals()[0].token).not.toEqual(approvalToken);
+    f.manager.dispose(); restarted.manager.dispose();
+  });
+
+  test('queued inputs wait for review after an uncertain write, including a second app restart', () => {
+    const f = fixture([], undefined, true, true);
+    const id = f.manager.create('/fixture/paused', 'First', 'project');
+    f.ready(id);
+    f.manager.submit(id, 'Second');
+    f.manager.lifecycle(id, 'restarting', 'interrupted');
+    f.ready(id);
+    expect(f.engines.get(id)!.sendFromRenderer).toHaveBeenCalledTimes(1);
+    expect(inputs(f.disk.get(id)!)).toEqual([['Second', 'queued']]);
+    const next = fixture([f.disk.get(id)!], undefined, true, true);
+    next.manager.start(id); next.ready(id);
+    const sends = next.engines.get(id)!.sendFromRenderer;
+    expect(sends).not.toHaveBeenCalled();
+    next.manager.submit(id, 'Third');
+    expect(sends).toHaveBeenCalledWith(expect.objectContaining({ text: 'Second' }));
+    f.manager.dispose(); next.manager.dispose();
+  });
+
+  test('Resume must be saved before sending, even on an already running engine', () => {
+    let full = false;
+    const f = fixture([], () => { if (full) throw new Error('ENOSPC'); }, true);
+    const id = f.manager.create('/fixture/resume', 'First', 'project');
+    f.ready(id); f.idle(id);
+    const run = f.manager.get(id).summary.lastInputId!;
+    full = true;
+    f.manager.continueRecordedRun(id, run);
+    expect(f.engines.get(id)!.sendFromRenderer).toHaveBeenCalledTimes(1);
+    expect(f.notes(id)).toContain('Could not save Resume');
+    full = false;
+    f.manager.continueRecordedRun(id, run);
+    expect(inputs(f.disk.get(id)!)).toEqual([['First', 'sent']]);
+    expect(f.engines.get(id)!.sendFromRenderer).toHaveBeenCalledTimes(2);
+    f.manager.dispose();
+  });
 });

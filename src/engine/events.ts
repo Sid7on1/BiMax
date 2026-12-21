@@ -3,13 +3,31 @@ import { appStore } from '../state/app.state';
 import { recordToolCall } from './toolHistory';
 import { isReplayActive } from '../core/replay.scope';
 
-class AppEventEmitter extends EventEmitter {
+/** The normal worker owns its app bridge. An isolated session can supply a bus without one. */
+export class EngineEvents extends EventEmitter {
+  private chars = 0;
+  private closed = false;
+
+  constructor(private readonly appBridge = false) {
+    super();
+    this.setMaxListeners(50);
+  }
+
+  get tokenEstimate(): number { return Math.round(this.chars / 4); }
+
+  close(): void {
+    this.closed = true;
+    this.removeAllListeners();
+  }
+
   emit(event: string | symbol, ...args: any[]): boolean {
     // The lab's recorded calls are evaluation data. Delivering them here also writes them to the
     // live session recorder, review state and UI, so suppress the entire live event seam in replay.
-    if (isReplayActive()) return false;
+    if (this.closed || isReplayActive()) return false;
     const result = super.emit(event, ...args);
     
+    if (event === 'cost_update' && typeof args[0] === 'number' && args[0] > 0) this.chars += args[0];
+    if (!this.appBridge) return result;
     // Bridge to new appStore state
     try {
       if (event === 'log') {
@@ -62,19 +80,11 @@ class AppEventEmitter extends EventEmitter {
   }
 }
 
-export const engineEvents = new AppEventEmitter();
-// Several components subscribe per-render/per-turn; raise the cap so Node
-// doesn't print MaxListenersExceededWarning during long sessions.
-engineEvents.setMaxListeners(50);
+// One module instance per engine worker. Keep the existing binding for tools and command registrations.
+export const engineEvents = new EngineEvents(true);
 
-// Central session-usage accumulator. `cost_update` fires the streamed-char count at the end of
-// every turn; the Footer renders the live rate, but commands (e.g. /cost) need the running total
-// too — so we accumulate it once here instead of locking the number inside one component.
-let _sessionChars = 0;
-engineEvents.on('cost_update', (chars: number) => { if (typeof chars === 'number' && chars > 0) _sessionChars += chars; });
-/** Rough running token estimate for the session (≈ chars/4). 0 before any output streams. */
 export function getSessionTokenEstimate(): number {
-  return Math.round(_sessionChars / 4);
+  return engineEvents.tokenEstimate;
 }
 
 export type AgentState = 'idle' | 'thinking' | 'decomposing' | 'executing' | 'vetoing' | 'blocked' | 'responding';
@@ -98,6 +108,9 @@ export interface ToolCallEntry {
   parts?: import('../protocol/presentation').PresentationPart[];
   id: string;
   activityId?: string;
+  /** A snapshot loaded for review. Model coverage is tracked separately. */
+  reviewRead?: true;
+  listedDirectories?: string[];
   toolName: string;
   input: string;
   output: string;

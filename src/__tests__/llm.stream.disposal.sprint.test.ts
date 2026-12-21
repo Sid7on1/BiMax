@@ -32,9 +32,47 @@ test('quiet EOF cannot authorize a buffered tool or report successful delivery',
     yield { choices: [{ delta: { content: 'fragment' } }] };
     yield { choices: [{ delta: { tool_calls: [{ index: 0, function: { name: 'edit', arguments: '{}' } }] } }] };
   };
-  (adapter as any).createClient = () => ({ chat: { completions: { create: stream } } });
+  Object.assign(adapter, { implicitThink: false, createClient: () => ({ chat: { completions: { create: async () => stream() } } }) });
   const events = [];
   for await (const e of adapter.chat([{role: 'user', content: 'hello'}], {})) events.push(e);
-  expect(events.at(-1)).toMatchObject({type:'error', recoverable:true});
+  // Prove the stream opened. A malformed SDK mock can otherwise pass this
+  // test by failing before the reader sees a single frame.
+  expect(events).toContainEqual({ type: 'token', text: 'fragment' });
+  expect(events.at(-1)).toMatchObject({ type: 'error', status: 502, recoverable: true,
+    message: expect.stringContaining('before the completion signal') });
+  expect(events.some(e => e.type === 'tool_call' || e.type === 'done')).toBe(false);
+});
+
+test('a reasoning-only stop completes once without exposing private text or retrying the stream', async () => {
+  const keys = new ApiKeyManager([{ keyStr: 'fixture-key-abcdefghijkl', provider: 'nvidia' }], { store: new MemoryKeyUsageStore() });
+  const adapter = new LlmAdapter(keys);
+  adapter.applyConfig({ model: 'nvidia/nemotron-3.5-lightning-30b-a3b' });
+  const stream = async function* () {
+    yield { choices: [{ delta: { reasoning_content: 'fixture' } }] };
+    yield { choices: [{ delta: {}, finish_reason: 'stop' }] };
+  };
+  const create = jest.fn(async () => stream());
+  Object.assign(adapter, { createClient: () => ({ chat: { completions: { create } } }) });
+  const events = [];
+  for await (const event of adapter.chat([{ role: 'user', content: 'hello' }], {})) events.push(event.type);
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(events).toEqual(['thinking', 'done']);
+});
+
+test.each(['content_filter', 'refusal'])('never retries a %s or releases the buffered action', async reason => {
+  const keys = new ApiKeyManager([{ keyStr: 'fixture-key-abcdefghijkl', provider: 'nvidia' }], { store: new MemoryKeyUsageStore() });
+  const adapter = new LlmAdapter(keys);
+  adapter.applyConfig({ model: 'nvidia/nemotron-3.5-lightning-30b-a3b' });
+  const stream = async function* () {
+    yield { choices: [{ delta: { tool_calls: [{ index: 0, function: { name: 'edit', arguments: '{}' } }] } }] };
+    if (reason === 'refusal') yield { choices: [{ delta: { refusal: 'refused' } }] };
+    yield { choices: [{ delta: {}, finish_reason: reason === 'refusal' ? 'stop' : reason }] };
+  };
+  const create = jest.fn(async () => stream());
+  Object.assign(adapter, { createClient: () => ({ chat: { completions: { create } } }) });
+  const events = [];
+  for await (const event of adapter.chat([{ role: 'user', content: 'hello' }], {})) events.push(event);
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(events.at(-1)).toMatchObject({ type: 'error', recoverable: false });
   expect(events.some(e => e.type === 'tool_call' || e.type === 'done')).toBe(false);
 });

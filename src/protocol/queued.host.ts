@@ -1,3 +1,4 @@
+import { archiveOutput } from '../context/output.archive';
 import { EventEmitter } from 'events';
 import { ProtocolHost, HostHandlers } from './host';
 import { AssistantStreamPosition, EventMsg, Outbound } from './protocol';
@@ -23,6 +24,7 @@ export interface QueuedHostOptions extends HostHandlers {
 export interface QueuedHostSink {
   /** Hand one serialized message to the transport. False: stop until `onDrain` fires. */
   write: (chunk: string) => boolean;
+  priority?: (chunk: string) => void;
   onDrain: (listener: () => void) => () => void;
   /** The queue overflowed, so nothing more can be said on the sink; say it wherever the transport still can. */
   reportOverflow: (text: string) => void;
@@ -96,6 +98,11 @@ export function createQueuedHost(sink: QueuedHostSink, opts: QueuedHostOptions, 
 
   const enqueue = (msg: Outbound): void => {
     if (transportBroken) return;
+    if (sink.priority && (msg.t === 'request' || msg.t === 'health' || msg.t === 'pong'
+      || msg.t === 'event' && msg.name === 'request_closed')) {
+      sink.priority(serialize(msg));
+      return;
+    }
     if (msg.t === 'event' && msg.name === 'session_restore') {
       const payload = msg.args[0];
       if (payload && typeof payload === 'object' && !Array.isArray(payload) && Array.isArray(payload.entries)) {
@@ -126,7 +133,22 @@ export function createQueuedHost(sink: QueuedHostSink, opts: QueuedHostOptions, 
         }
       }
     }
-    queue.enqueue(serialize(msg), outboundClass(msg));
+    if (sink.priority && msg.t === 'event' && msg.name === 'tool_call_result') {
+      const call = msg.args[0];
+      if (call && typeof call === 'object' && !Array.isArray(call) && typeof call.output === 'string'
+        && Buffer.byteLength(call.output) > 256 * 1024) {
+        const saved = archiveOutput(call.output);
+        const output = saved ? `Large tool result saved as ${saved.handle} (${saved.bytes} bytes).`
+          : 'Large tool result could not be archived. Check available storage and inspect the workspace before retrying.';
+        queue.enqueue(serialize({ ...msg, args: [{ ...call, output }] }), 'critical');
+        return;
+      }
+    }
+    // Settlement must follow commentary and final text. Keep it in the
+    // ordered queue, but never discard it with disposable display deltas.
+    const ordered = sink.priority && msg.t === 'event' &&
+      ['spinner_state', 'turn_failure', 'turn_limit', 'steer_unused', 'message', 'tool_call', 'tool_call_result', 'review_update', 'run_checkpoint_changed'].includes(msg.name);
+    queue.enqueue(serialize(msg), ordered ? 'critical' : outboundClass(msg));
   };
 
   // A single network read can deliver many tiny deltas. Post the first immediately,

@@ -47,7 +47,7 @@ export const CODE_EVAL_CASES: CodeEvalCase[] = [
   { query: 'hash strings into stable buckets for similarity', file: 'mind/embedder.ts' },
   { query: 'grade retrieval quality against labelled cases', file: 'memory/eval.ts' },
   { query: 'the probe command proving embeddings are live', file: 'engine/commands/retrieval.ts' },
-  { query: 'compare app names ignoring case and suffixes', file: 'computer/desktop.runtime.ts' },
+  { query: 'where are the character limits for source evidence and report excerpts set', file: 'context/evidence.limits.ts' },
   { query: 'spawn and track child agents doing delegated work', file: 'core/subagent.manager.ts' },
   { query: 'give a task its own checkout so edits stay isolated', file: 'core/worktree.manager.ts' },
 ];

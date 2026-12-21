@@ -1,5 +1,6 @@
 /** Keep the renderer and the public activity summary on the same receipt semantics. */
 export interface ActivityResult {
+  listedDirectories?: string[];
   toolName: string;
   input: string;
   status: 'running' | 'success' | 'error';
@@ -29,11 +30,12 @@ export function groupProblem(calls: readonly (ActivityResult & { recovered?: boo
   return [failed && failed + ' failed', blocked && blocked + ' not run'].filter(Boolean).join(' · ');
 }
 
-export function readPaths(call: ActivityResult): string[] {
+export function readPaths(call: ActivityResult, includeDirectories = false): string[] {
   if (call.toolName !== 'ReadFileTool') return [];
   try {
     const input = JSON.parse(call.input);
     return [input.path, ...(Array.isArray(input.relatedPaths) ? input.relatedPaths : [])]
-      .filter((path): path is string => typeof path === 'string' && !!path);
+      .filter((path): path is string => typeof path === 'string' && !!path &&
+        (includeDirectories || !call.listedDirectories?.includes(path)));
   } catch { return []; }
 }

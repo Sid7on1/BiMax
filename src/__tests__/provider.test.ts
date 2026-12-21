@@ -45,12 +45,12 @@ describe('buildKeyPool — single active provider', () => {
     expect(buildKeyPool()).toHaveLength(0);
   });
 
-  it('uses Kimi K3 as the NVIDIA provider default', () => {
+  it('uses Nemotron 3.5 Super VL as the NVIDIA provider default', () => {
     const { buildKeyPool } = freshProvider({ NVIDIA_API_KEY: 'nv-secret', BGW_PROVIDER: 'nvidia' });
     expect(buildKeyPool()).toEqual([expect.objectContaining({
       keyStr: 'nv-secret',
       provider: 'nvidia',
-      model: 'moonshotai/kimi-k3',
+      model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
     })]);
   });
 

@@ -59,7 +59,9 @@ function sharedImplementation(leaders: Hit[], files: SourceFiles, hits: Map<stri
   let best = 0;
   for (const [dep, direct] of candidates) {
     const hit = hits.get(dep)!;
-    const votes = direct.size + (indirect.has(dep) ? 0.5 : 0);
+    // The diversity slot can corroborate the three passage leaders, but a
+    // dependency picked by the graph should not cast a full vote of its own.
+    const votes = direct.size - (direct.has(roots[3]) ? 0.5 : 0) + (indirect.has(dep) ? 0.5 : 0);
     if (votes <= 1 || votes / hit.callers <= 1 / roots.length) continue;
     const value = scores.get(hit)! * votes / hit.callers;
     if (value > best) { winner = hit; best = value; }
@@ -70,26 +72,68 @@ function sharedImplementation(leaders: Hit[], files: SourceFiles, hits: Map<stri
 // Check the two diversity slots against the original passage ranking.
 // A relevant caller can explain how a matching dependency is used, and a
 // shared helper may delegate most of its vocabulary to those callers.
-function balanceShortlist(leaders: Hit[], ranked: Hit[], files: SourceFiles, scores: Map<Hit, number>) {
+function balanceShortlist(
+  leaders: Hit[], ranked: Hit[], files: SourceFiles, scores: Map<Hit, number>,
+  terms: string[], specialist: Hit | undefined,
+) {
   if (leaders.length < 5) return;
   const slot = scores.get(leaders[3])! < scores.get(leaders[4])! ? 3 : 4;
   const weakest = leaders[slot];
   const retained = leaders.slice(0, 5).filter(h => h !== weakest);
   const imports = retained.map(h => new Set(files[pathOf(h)].i));
+  const votes = (hit: Hit) => imports.filter(deps => deps.has(pathOf(hit))).length;
+  let replacement: Hit | undefined;
   for (const [index, hit] of ranked.entries()) {
     if (scores.get(hit)! <= scores.get(weakest)!) break;
-    if (!hit.named || leaders.includes(hit)) continue;
+    if (leaders.slice(0, 5).includes(hit)) continue;
     const path = pathOf(hit);
+    if (index < 5 && hit.terms.size >= 2) {
+      // Keep a near-complete implementation reached from the best passage.
+      // Also recognize verb → implementation names (parse/parser, collect/collector).
+      const direct = files[pathOf(ranked[0])].i?.includes(path) && hit.terms.size >= terms.length - 1;
+      const parts = path.toLowerCase().split(/[./_-]/);
+      const role = terms.some(t => t.length >= 4 && parts.some(p => p === t + 'or' || p === t + 'er' || t.endsWith('e') && p === t + 'r'));
+      if (direct || role) { replacement = hit; break; }
+    }
+    if (!hit.named) continue;
     const caller = index < 5 && hit.terms.size > weakest.terms.size &&
       retained.some(other => files[path].i?.includes(pathOf(other)));
-    // A single-term match requires agreement from all of its importers.
-    // Never let a lone caller or a filename-only match supply that signal.
-    const shared = hit.callers >= 2 && hit.callers <= retained.length &&
-      imports.filter(deps => deps.has(path)).length === hit.callers;
-    if (!caller && !shared) continue;
-    leaders[slot] = hit;
+    const shared = hit.callers >= 2 && hit.callers <= retained.length && votes(hit) === hit.callers;
+    if (caller || shared) { replacement = hit; break; }
+  }
+  // Repeated evidence for the rarest word can rescue a specialist, unless
+  // multiple retained callers already corroborate the current suggestion.
+  if (!replacement && specialist && votes(weakest) < 2 && !leaders.slice(0, 5).includes(specialist) &&
+      scores.get(specialist)! > scores.get(weakest)!) {
+    replacement = specialist;
+  }
+  // A caller just outside the passage slots may corroborate a narrower
+  // dependency. Do not promote a common utility over a more specific file.
+  if (!replacement && !weakest.named) {
+    const near = ranked.slice(0, 5).filter(h => !retained.includes(h));
+    replacement = ranked.find(hit => scores.get(hit)! > scores.get(weakest)! && !retained.includes(hit) &&
+      hit.terms.size >= 3 && hit.callers < weakest.callers && hit.matches === hit.callers && votes(hit) > 0 &&
+      near.some(other => files[pathOf(other)].i?.includes(pathOf(hit))));
+  }
+  // IPC and worker entry points often lack an import edge. A compound
+  // implementation name can connect them to the leading passage. Require
+  // both a query term and a distinct shared component in the basename,
+  // plus stronger local evidence than the unnamed graph suggestion.
+  if (!replacement) {
+    const stem = (hit: Hit) => pathOf(hit).split('/').pop()!.replace(/\.[^.]+$/, '')
+      .replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/);
+    if (stem(weakest).some(part => weakest.terms.has(part))) return;
+    const leading = new Set(stem(leaders[0]).filter(part => part.length >= 4));
+    replacement = ranked.find(hit => {
+      if (!hit.named || hit.terms.size < 2 || leaders.includes(hit) || scores.get(hit)! <= scores.get(weakest)!) return false;
+      const name = stem(hit);
+      return name.some(part => hit.terms.has(part) && !leading.has(part)) &&
+        name.some(part => leading.has(part) && (!terms.includes(part) || files[pathOf(hit)].i?.includes(pathOf(leaders[0]))));
+    });
+  }
+  if (replacement) {
+    leaders[slot] = replacement;
     leaders.splice(5, 0, weakest);
-    break;
   }
 }
 
@@ -312,6 +356,11 @@ export function rankSourceFiles(
     leaders.unshift(best);
   }
   preferImplementation(leaders, files, confidence, terms.length);
-  balanceShortlist(leaders, ranked, files, scores);
+  // Require a repeated anchor and at least one independently repeated term.
+  // A common utility or a file repeating one keyword does not qualify.
+  const rarest = Math.min(...frequencies.values());
+  const repeated = specialist && [...specialist.terms].filter(([, v]) => v.count > 1);
+  const anchored = repeated && repeated.length >= 2 && repeated.some(([t]) => frequencies.get(t) === rarest);
+  balanceShortlist(leaders, ranked, files, scores, terms, anchored ? specialist : undefined);
   return [...new Set([...leaders.map(h => h.id), ...ranked.slice(0, depth).map((h) => h.id), ...ids])].slice(0, depth);
 }

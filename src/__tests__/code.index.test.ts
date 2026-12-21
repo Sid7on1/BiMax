@@ -757,3 +757,94 @@ test('separate SQLite clients share the cap and see each other’s writes and de
     expect(await writer.semanticSearch('quartz')).toHaveLength(0);
   } finally { writer.close(); peer.close(); }
 });
+
+describe('local project index writers', () => {
+  const open = (storePath: string) => new CodeIndex(null, null, { root: tmp, storePath, coordinateWrites: true });
+
+  test('four live clients index each change once and independently return fresh evidence', async () => {
+    const file = path.join(tmp, 'parcel.ts');
+    const store = path.join(tmp, 'project.db');
+    const clients = Array.from({ length: 4 }, () => open(store));
+    const sync = async () => {
+      const results = await Promise.all(clients.map(index => index.sync()));
+      expect(results.every(result => result.pending === 0)).toBe(true);
+      return results.reduce((n, r) => n + r.indexed + r.removed, 0);
+    };
+    try {
+      for (const marker of ['firstparcel', 'secondparcel']) {
+        fs.writeFileSync(file, `export const ${marker} = 1;`);
+        expect(await sync()).toBe(1);
+        for (const index of clients) {
+          const [hit] = await index.search(marker);
+          expect(hit.evidence?.text).toContain(marker);
+        }
+        expect(await sync()).toBe(0);
+      }
+      fs.unlinkSync(file);
+      expect(await sync()).toBe(1);
+      for (const index of clients) expect(await index.search('secondparcel')).toHaveLength(0);
+    } finally {
+      clients.forEach(index => index.close());
+    }
+  });
+
+  test('a waiting writer yields to other stores', async () => {
+    fs.writeFileSync('parcel.ts', 'export const parcel = 1;');
+    const store = path.join(tmp, 'one.db');
+    const waiting = open(store);
+    const other = open(path.join(tmp, 'two.db'));
+    const lock = openSqlite(store + '.writer')!;
+    try {
+      lock.exec('BEGIN IMMEDIATE');
+      const pending = waiting.sync();
+      try {
+        expect(await other.sync()).toMatchObject({ indexed: 1 });
+        expect(waiting.coverage().syncing).toBe(true);
+        expect(fs.existsSync(store)).toBe(false); // Even schema setup waits for the writer.
+        expect(fs.existsSync(store + '.manifest.json')).toBe(false);
+      } finally {
+        lock.exec('ROLLBACK');
+        await pending;
+      }
+      expect((await waiting.search('parcel'))[0].path).toBe('parcel.ts');
+    } finally {
+      lock.close();
+      other.close();
+      waiting.close();
+    }
+  });
+
+  test('closing a queued client prevents it from opening the database later', async () => {
+    const store = path.join(tmp, 'closed.db');
+    const waiting = open(store);
+    const lock = openSqlite(store + '.writer')!;
+    try {
+      lock.exec('BEGIN IMMEDIATE');
+      const pending = waiting.sync();
+      waiting.close();
+      await expect(pending).rejects.toThrow('Code index closed');
+      expect(fs.existsSync(store)).toBe(false);
+    } finally {
+      lock.close();
+    }
+  });
+
+  test('a stale hit still forces repair when the next writer reloads a newer manifest', async () => {
+    const store = path.join(tmp, 'stale.db');
+    const client = open(store);
+    const peer = open(path.join(tmp, 'peer.db'));
+    try {
+      fs.writeFileSync('parcel.ts', 'export const oldparcel = 1;');
+      await client.sync();
+      fs.writeFileSync('parcel.ts', 'export const newparcel = 1;');
+      await peer.sync();
+      // Reproduce a published manifest that describes the new source over old rows.
+      fs.renameSync(path.join(tmp, 'peer.db.manifest.json'), store + '.manifest.json');
+      expect(await client.search('oldparcel')).toEqual([]);
+      expect((await client.search('newparcel'))[0].evidence?.text).toContain('newparcel');
+    } finally {
+      client.close();
+      peer.close();
+    }
+  });
+});

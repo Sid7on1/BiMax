@@ -209,3 +209,17 @@ test('progress-enabled work does not simultaneously prohibit interleaved updates
   expect(active).toContain('relevant findings');
   expect(active).not.toContain('SpawnSubagentTool');
 });
+
+test('overview synthesis keeps security, project rules and user obligations without discovery instructions', () => {
+  const parts = persona()['splitPrompt']({
+    security: 'security', projectGuide: 'guide', folderRules: 'rules', voiceMode: 'voice',
+    goals: 'goals', workspace: 'workspace', agentMode: 'mode', plan: 'plan', todos: 'tasks',
+    userModel: 'preferences', outcome: 'outcome', completionCheck: 'checks',
+    folder: 'folder-glance', triage: 'triage', engineering: 'engineering', tools: 'catalog',
+  });
+  for (const policy of ['security', 'guide', 'rules', 'voice', 'goals', 'workspace', 'mode', 'plan',
+    'tasks', 'preferences', 'outcome', 'checks']) expect(parts.overviewPrompt).toContain(policy);
+  expect(parts.overviewPrompt).not.toMatch(/triage|engineering|catalog|folder-glance/);
+  expect(parts.turnContext).toContain('folder-glance');
+  expect(parts.staticPrefix).toContain('triage');
+});

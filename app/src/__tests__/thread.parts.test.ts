@@ -27,14 +27,37 @@ describe('reclaimableEngines: only an engine that costs the user nothing to stop
       holder('ok'),
       holder('no-engine', { engine: undefined }),
       holder('on-screen'),
+      holder('bar'),
       holder('working', { summary: { status: 'working' } }),
       holder('starting', { summary: { status: 'starting' } }),
+      holder('waiting', { summary: { status: 'needs-you' } }),
       holder('queued', { inputs: [{}] }),
       holder('asking', { pending: new Map([[1, {}]]) }),
+      holder('resume', { continuingRun: {} }),
       holder('draining', { draining: Promise.resolve() }),
-      holder('fresh', { summary: { updatedAt: NOW - TTL + 1 } }),
     ];
-    expect(ids(reclaimableEngines(threads, { now: NOW, ttlMs: TTL, onScreen: [null, 'on-screen'] }))).toEqual(['ok']);
+    for (const ttlMs of [0, TTL]) {
+      expect(ids(reclaimableEngines(threads, { now: NOW, ttlMs, onScreen: ['on-screen', 'bar'] }))).toEqual(['ok']);
+    }
+  });
+
+  test('both the idle grace period and admission order use the later of selection and update', () => {
+    const threads = [
+      holder('just-read', { summary: { updatedAt: 1 }, lastSelectedAt: NOW - 1 }),
+      holder('just-updated', { summary: { updatedAt: NOW }, lastSelectedAt: 2 }),
+      holder('read-at-boundary', { summary: { updatedAt: 3 }, lastSelectedAt: NOW - TTL }),
+      holder('old', { summary: { updatedAt: 4 } }),
+    ];
+    const victims = (ttlMs: number) => ids(reclaimableEngines(threads, { now: NOW, ttlMs, onScreen: [] }));
+    expect(victims(TTL)).toEqual(['old', 'read-at-boundary']);
+    expect(victims(0)).toEqual(['old', 'read-at-boundary', 'just-read', 'just-updated']);
+    const rollback = jest.replaceProperty(process, 'env', { ...process.env, BIMAX_SELECTION_LRU: '0' });
+    try {
+      expect(victims(TTL)).toEqual(['read-at-boundary', 'old']);
+      expect(victims(0)).toEqual(['just-read', 'read-at-boundary', 'old', 'just-updated']);
+    } finally {
+      rollback.restore();
+    }
   });
 
   test('low priority goes first and high last; least recently used first within a priority', () => {
@@ -83,6 +106,33 @@ describe('approval replies: the token and the choice are checked before anything
     return { threads, id, engine, message, approval: approvals[0] };
   }
   const reply = (token: string, value: string) => ({ t: 'reply', id: 7, value, approvalToken: token });
+
+  test('two Threads on one checkout keep matching request IDs, history and cancellation separate', () => {
+    const send = jest.fn();
+    const threads = new ThreadManager({
+      engine: id => ({ openProject: jest.fn(), sendFromRenderer: msg => send(id, msg), dispose: jest.fn() }),
+      changed: jest.fn(), selected: jest.fn(), message: jest.fn(), save: jest.fn(), approval: jest.fn(),
+    });
+    const open = (text: string) => {
+      const id = threads.openProject('/fixture/shared');
+      threads.receive(id, { t: 'ready', protocol: 3 } as any);
+      threads.submit(id, text);
+      threads.receive(id, { t: 'request', id: 7, kind: 'prompt', question: 'Go?', options: ['Yes', 'No'] });
+      return threads.approvals().find(pending => pending.threadId === id)!;
+    };
+    const a = open('ambertoken');
+    const b = open('indigotoken');
+    expect(threads.search('ambertoken')).toEqual([a.threadId]);
+    expect(threads.search('indigotoken')).toEqual([b.threadId]);
+    send.mockClear();
+    expect(() => threads.send(b.threadId, reply(a.token, 'Yes'))).toThrow('That approval has expired');
+    expect(send).not.toHaveBeenCalled();
+    threads.send(a.threadId, { t: 'interrupt' });
+    expect(threads.approvals()).toEqual([b]);
+    expect(() => threads.send(a.threadId, reply(a.token, 'Yes'))).toThrow('That approval has expired');
+    threads.send(b.threadId, reply(b.token, 'No'));
+    expect(send.mock.calls).toEqual([[a.threadId, { t: 'interrupt' }], [b.threadId, reply(b.token, 'No')]]);
+  });
 
   test('the request reaches the window carrying the token its reply must quote, and the thread waits on the user', () => {
     const { threads, id, message, approval } = held({});

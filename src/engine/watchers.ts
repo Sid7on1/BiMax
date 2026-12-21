@@ -124,3 +124,18 @@ export class WatcherManager {
 }
 
 export const globalWatcherManager = new WatcherManager();
+
+/** Invalidate a search comparison on source churn. This observer cannot run
+ * actions. Missing or dropped events never replace the byte checks on hits. */
+export function watchProjectSources(root: string, invalidate: (lost?: boolean) => void): (() => void) | undefined {
+  try {
+    const watcher = fs.watch(root, { recursive: true, persistent: false }, (_event, filename) => {
+      if (!filename || !/(^|[/\\])(?:\.breakglass|\.bimax|node_modules)([/\\]|$)/.test(String(filename))) invalidate();
+    });
+    watcher.on('error', () => { invalidate(true); watcher.close(); });
+    return () => watcher.close();
+  } catch {
+    // No observation means a search cannot join an already running scan.
+    return undefined;
+  }
+}

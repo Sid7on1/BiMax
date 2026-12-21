@@ -133,12 +133,11 @@ const SEARCH_TERMS: Partial<Record<PageId, string>> = {
 export function SettingsDialog({
   open, onClose, onOpenModels, onOpenProviders, phase9, configGet, configSet, catalogGet,
   appearance, onAppearance, account, quickShortcut, quickShortcutAvailable = true,
-  notices = [], capabilityNotices = [], engineAvailable = true, startAtUsage = false, startAtSupport = false, projectRoot = '',
+  notices = [], capabilityNotices = [], engineAvailable = true, startAtUsage = false, projectRoot = '',
 }: {
   projectRoot?: string;
   engineAvailable?: boolean;
   startAtUsage?: boolean;
-  startAtSupport?: boolean;
   account?: AccountUser;
   quickShortcut?: string;
   quickShortcutAvailable?: boolean;
@@ -181,13 +180,13 @@ export function SettingsDialog({
   }, [projectRoot, engineAvailable]);
 
   useLayoutEffect(() => {
-    if (open && (startAtUsage || startAtSupport)) {
-      setPage(startAtSupport ? 'support' : 'usage');
+    if (open && startAtUsage) {
+      setPage('usage');
       setSearch('');
       setShowMedia(false);
       setTarget(undefined);
     }
-  }, [open, startAtUsage, startAtSupport]);
+  }, [open, startAtUsage]);
 
   useLayoutEffect(() => {
     if (!target) return;

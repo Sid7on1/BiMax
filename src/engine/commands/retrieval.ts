@@ -58,7 +58,7 @@ globalCommandRegistry.register({
   aliases: ['/embeddings'],
   category: 'Session & Context',
   description: 'Prove semantic search is live — one real embedding call, with the margin it produced',
-  execute: async () => {
+  execute: async (_args, context) => {
     const out: string[] = ['**Retrieval**', ''];
 
     const settings = resolveMemorySettings();
@@ -206,7 +206,7 @@ globalCommandRegistry.register({
     // exactly like the memory backfill above. With embeddings just proven live, this is where a
     // cold codebase gains its vectors.
     try {
-      const codeIndex = getActiveCodeIndex();
+      const codeIndex = context?.project ? context.project.currentIndex(context.cwd) : getActiveCodeIndex();
       if (codeIndex) {
         const before = codeIndex.stats();
         out.push('');

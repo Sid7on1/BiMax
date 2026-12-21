@@ -1,7 +1,7 @@
 import { AgentPersona } from '../engine/personas/base.persona';
 import { ToolRegistry } from '../tools/tool.registry';
 import { LlmAdapter } from '../core/llm.adapter';
-import { ChatEvent } from '../core/llm.provider';
+import { ChatEvent, ChatOptions, Message } from '../core/llm.provider';
 
 // The conversation lane ("hi", "thanks", simple meta questions) bypasses the full harness. Its
 // contract with the caller is: EITHER produce text, OR throw so the caller can fall back to the
@@ -49,6 +49,71 @@ describe('AgentPersona.converse — the lite conversation lane', () => {
   it('returns the streamed text on a normal reply', async () => {
     const p = personaOver([{ type: 'token', text: 'Hey ' }, { type: 'token', text: 'there.' }]);
     await expect(p.converse('hi')).resolves.toBe('Hey there.');
+  });
+
+  describe('provider throttling', () => {
+    const limited = { type: 'error', status: 429, kind: 'transient', recoverable: true,
+      message: '429 Too Many Requests', retryAfterSecs: 2 } as const;
+
+    function attempts(...responses: ChatEvent[][]) {
+      const chat = jest.fn(async function* (_messages: Message[], _opts: ChatOptions) {
+        yield* responses.shift()!;
+      });
+      const persona = new TestPersona({ name: 'test', allowedTools: [] } as any, new ToolRegistry(), { chat } as any);
+      return { chat, persona };
+    }
+
+    beforeEach(() => { jest.useFakeTimers(); });
+    afterEach(() => { jest.useRealTimers(); });
+
+    it('waits for Retry-After, keeps the same rotation and saves the exchange only once', async () => {
+      const { chat, persona } = attempts([{ ...limited, poolRetries: 4 }], [{ type: 'token', text: 'Hi!' }]);
+      const reply = persona.converse('hi', undefined, { useLite: true });
+      await jest.advanceTimersByTimeAsync(1999);
+      expect(chat).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(1);
+      await expect(reply).resolves.toBe('Hi!');
+      expect(chat).toHaveBeenCalledTimes(2);
+      const [first, second] = chat.mock.calls;
+      expect(first[1].toolTurn).toBeDefined();
+      expect(second[1].toolTurn).toBe(first[1].toolTurn);
+      expect(second[1].tools).toBeUndefined();
+      expect(second[1].lite).toBe(true);
+      expect(second[0]).toEqual(first[0]);
+      expect(persona.messages.map(m => m.content)).toEqual(['hi', 'Hi!']);
+    });
+
+    it('honors all five slots and stops when the pool is exhausted', async () => {
+      const { chat, persona } = attempts(...Array(4).fill([{ ...limited, poolRetries: 4 }]),
+        [{ ...limited, poolExhausted: true }]);
+      const failure = expect(persona.converse('hi')).rejects.toThrow(/choose another model/);
+      await jest.advanceTimersByTimeAsync(8000);
+      await failure;
+      expect(chat).toHaveBeenCalledTimes(5);
+      expect(persona.messages).toEqual([]);
+    });
+
+    it('never retries a partial stream or shortens a long provider deadline', async () => {
+      const { chat, persona } = attempts([{ type: 'token', text: 'Partial' }, limited],
+        [{ ...limited, retryAfterSecs: 70 }]);
+      await expect(persona.converse('hi')).rejects.toThrow('429');
+      await expect(persona.converse('hi')).rejects.toThrow('70 seconds');
+      expect(chat).toHaveBeenCalledTimes(2);
+      expect(persona.messages).toEqual([]);
+    });
+
+    it('cancels the backoff without issuing another request', async () => {
+      const { chat, persona } = attempts([limited]);
+      const controller = new AbortController();
+      const failure = expect(persona.converse('hi', undefined, { signal: controller.signal }))
+        .rejects.toHaveProperty('name', 'AbortError');
+      await jest.advanceTimersByTimeAsync(1000);
+      controller.abort();
+      await failure;
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(chat).toHaveBeenCalledTimes(1);
+      expect(persona.messages).toEqual([]);
+    });
   });
 
   it('throws on a RECOVERABLE error that produced no text', async () => {

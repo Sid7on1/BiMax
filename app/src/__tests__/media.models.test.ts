@@ -12,3 +12,12 @@ it('puts recognized generators in media settings and retains multimodal chat mod
   expect(isChatModel('nvidia/cosmos-reason2-8b')).toBe(true);
   expect(isChatModel('nvidia/nemotron-3.5-super-vl-120b-a12b')).toBe(true);
 });
+
+it('keeps specialized NVIDIA endpoints out of the chat menu', () => {
+  for (const id of [
+    'nvidia/nemotron-3.5-decision-8b', 'perplexity-ai/pplx-decider-v1.3', 'fastino/gliner2-pii',
+    'nvidia/riva-translate-4b-instruct-v2', 'nvidia/ising-calibration-1.5-31b', 'nvidia/nvclip',
+  ]) expect(isChatModel(id)).toBe(false);
+  expect(isChatModel('thinkingmachines/inkling-2-mini')).toBe(true);
+  expect(isChatModel('poolside/laguna-xs-2.1')).toBe(true);
+});

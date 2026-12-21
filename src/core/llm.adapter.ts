@@ -13,7 +13,7 @@ import { capabilitiesFor, ModelCapabilities, anthropicBetaHeaders } from './capa
 import { contentToText } from './multimodal';
 import { globalTelemetry } from '../telemetry/telemetry';
 import { engineEvents } from '../engine/events';
-import { autoSelectCandidates } from '../engine/models';
+import { autoSelectCandidates, DEFAULT_CODING_MODEL } from '../engine/models';
 
 // Streaming & response-parsing helpers now live in ./llm.stream (extracted to keep this file
 // focused on the adapter class). Imported for internal use and re-exported so existing importers
@@ -69,7 +69,7 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 export class LlmAdapter implements LLMProvider {
   public readonly strictModel = String(process.env.BIMAX_DESKTOP_STRICT_MODEL || '').trim();
   private readonly oneModel = process.env.BIMAX_DESKTOP_ONE_MODEL === '1';
-  public defaultModel = process.env.BGW_MODEL || 'moonshotai/kimi-k3';
+  public defaultModel = process.env.BGW_MODEL || DEFAULT_CODING_MODEL;
   public requestTimeout = parseInt(process.env.BGW_TIMEOUT || String(DEFAULT_REQUEST_TIMEOUT_MS), 10);
   /** Logged once per engine: a tool list over the per-request cap (tool.wire.ts). */
   private warnedToolCap = false;
@@ -828,7 +828,7 @@ export class LlmAdapter implements LLMProvider {
     let attemptedModel: string | undefined;
     const request = this.buildChatRequest(kr, messages, options, picked => { attemptedModel = picked; });
     const outputTokens = Number(request.requestOptions.max_tokens ?? request.requestOptions.max_completion_tokens ?? options.maxTokens ?? this.maxTokens);
-    const nativeTurn = request.requestOptions.chat_template_kwargs ? options.toolTurn : undefined;
+    const nativeTurn = request.requestOptions.chat_template_kwargs?.enable_thinking ? options.toolTurn : undefined;
     const previous = nativeTurn && this.continuations.get(nativeTurn);
     const wire: Message[] = request.requestOptions.messages;
     // The byte count already used for admission upper-bounds byte-pair tokens.
@@ -976,6 +976,12 @@ export class LlmAdapter implements LLMProvider {
         yield receipt.event;
         options.signal?.throwIfAborted();
       }
+      // A provider refusal is terminal, never an invitation to regenerate
+      // a blank answer or release a partially assembled tool call.
+      if (reader.refused) {
+        yield { type: 'error', message: 'The provider declined this response.', recoverable: false };
+        return;
+      }
       // A socket EOF is not an end-of-turn signal. Do not release any
       // accumulated tool call until the provider has closed the choice.
       if (!reader.finishReason) {
@@ -1077,6 +1083,7 @@ export class LlmAdapter implements LLMProvider {
       delete payload.commandResult;
       delete payload.workerReport;
       delete payload.observationFailed;
+      delete payload.listedDirectories;
       return payload;
     });
     let finalMessages: any[] = options.system
@@ -1132,6 +1139,16 @@ export class LlmAdapter implements LLMProvider {
     if (!caps.fixedSampling) {
       requestOptions.temperature = sampling.temperature;
       requestOptions.top_p = sampling.top_p;
+    }
+
+    // Only the tested hosted templates accept these direct-answer settings.
+    // Explicit reasoning preferences and ordinary coding turns stay intact.
+    const direct = options.directOverview && model === 'nvidia/nemotron-3.5-lightning-30b-a3b' &&
+      !options.reasoningEffort && !this.reasoningEffort;
+    const notes = options.reviewNotes && model === 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+    if ((direct || notes) && !options.tools?.length && kr.provider === 'nvidia' &&
+        (!kr.baseURL || kr.baseURL.replace(/\/$/, '') === 'https://integrate.api.nvidia.com/v1')) {
+      requestOptions.chat_template_kwargs = { enable_thinking: false };
     }
 
     // Wire-name map for this request's tools; identity when no tool name needed rewriting.

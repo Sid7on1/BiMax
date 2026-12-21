@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
 import {
   EngineConfig, EngineCatalog,
-  ControlsMsg,
+  ControlsMsg, REVIEW_STATUS_PREFIX,
 } from './protocol';
 import { EngineStore } from './engine.store';
 import { useEngineDomain } from './useEngineDomain';
@@ -107,12 +107,13 @@ export function useEngine() {
     };
   }, []);
 
-  // Footer statuses are ephemeral (TUI parity): self-clear ~10s after the last update.
+  // Keep review coverage visible while the model works through a batch.
+  const reviewing = state.status.startsWith(REVIEW_STATUS_PREFIX) && state.spinner.state !== 'idle';
   useEffect(() => {
-    if (!state.status) return undefined;
+    if (!state.status || reviewing) return undefined;
     const id = setTimeout(() => dispatch({ type: 'statusClear' }), 10000);
     return () => clearTimeout(id);
-  }, [state.status]);
+  }, [state.status, reviewing]);
 
   const submit = useCallback(async (threadId: string | undefined, inputId: string, text: string, engineText: string) => {
     const trimmed = text.trim();

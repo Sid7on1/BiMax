@@ -15,6 +15,7 @@ export type CommandResult =
   | { type: 'none' }; // Handled externally
 
 export interface CommandContext {
+  project?: import('../../core/project.context').ProjectReader;
   cwd: string;
   options: any; // The global cli options
   codebaseIndexer?: any; // To support /index commands

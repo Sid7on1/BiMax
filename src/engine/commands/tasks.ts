@@ -1,3 +1,4 @@
+import { desktopJobs } from '../job.client';
 import { globalCommandRegistry } from './registry';
 
 // /tasks — the task-workspace control surface (task.registry.ts + execution.ledger.ts).
@@ -92,6 +93,8 @@ globalCommandRegistry.register({
     if (sub === 'close') return msg(reg.close(id));
 
     if (sub === 'retry') {
+      // The ledger alone cannot prove ownership, current grants or lack of effects.
+      if (desktopJobs) return msg('Inspect the previous command and its effects first. Request a fresh command in this Thread to review permissions.', 'error');
       // Live failed-resumable task, or an interrupted task from a previous process (ledger).
       const live = reg.find(id);
       const record = live

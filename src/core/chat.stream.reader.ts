@@ -21,6 +21,7 @@ import { stateDir } from '../utils/state.dir';
 export class ChatStreamReader {
   /** The provider's stop reason; the last non-null value is authoritative (`length` = cut off at the token ceiling). */
   finishReason: string | null = null;
+  refused = false;
   /** True when this model is known to reason (table or earlier behaviour); the adapter sizes its first-token wait on it. */
   readonly knownReasoner: boolean;
 
@@ -71,6 +72,7 @@ export class ChatStreamReader {
   *read(chunk: any): Generator<ChatEvent> {
     const { model, caps, reasoners, wireNames } = this.opts;
     if (chunk.choices?.[0]?.finish_reason) this.finishReason = chunk.choices[0].finish_reason;
+    if (this.finishReason === 'content_filter' || chunk.choices?.[0]?.delta?.refusal) this.refused = true;
 
     if (this.debug) {
       const delta = chunk.choices?.[0]?.delta;

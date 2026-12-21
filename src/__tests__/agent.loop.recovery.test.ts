@@ -197,8 +197,11 @@ describe('AgentLoop — recovers from a silent empty turn', () => {
 
   it('nudges once when a turn is completely empty, then completes', async () => {
     let call = 0;
+    const systems: string[] = [];
     const mockLlm: LLMProvider = {
-      async *chat(): AsyncGenerator<ChatEvent> {
+      async *chat(messages, options): AsyncGenerator<ChatEvent> {
+        expect(messages.map(m => m.content)).toEqual(['do it']);
+        systems.push(options?.system ?? '');
         call++;
         if (call === 1) {
           // Only reasoning, no visible content, no tool call — collapses to empty.
@@ -219,8 +222,57 @@ describe('AgentLoop — recovers from a silent empty turn', () => {
 
     expect(call).toBe(2); // nudged exactly once
     expect(out).toContain('Here is the actual answer.');
-    // The nudge was injected as a user message so the model re-answers.
-    expect(loop.messages.some(m => m.role === 'user' && typeof m.content === 'string' && m.content.includes('empty response'))).toBe(true);
+    expect(systems[0]).not.toContain('empty response');
+    expect(systems[1]).toContain('empty response');
+    expect(loop.messages.map(m => m.content)).toEqual(['do it', 'Here is the actual answer.']);
+  });
+
+  it.each([
+    ['I will now call the search tool.', ''],
+    ['', 'I will now call the search tool.'],
+    ['Thead', ''],
+    ['   ', '   '],
+  ])('shares a single recovery attempt for %j then %j', async (first, second) => {
+    let calls = 0;
+    const loop = new AgentLoop({ async *chat() {
+      const text = [first, second][calls++];
+      if (text) yield { type: 'token', text };
+      yield { type: 'done' };
+    } }, new ToolRegistry());
+    let output = '';
+    for await (const token of loop.execute([{ role: 'user', content: 'inspect' }], 'sys', { maxIterations: 6 })) output += token;
+    expect(calls).toBe(2);
+    expect(output).toContain('No response was produced');
+    expect(loop.messages.map(m => m.content)).toEqual(['inspect']);
+  });
+
+  it('reports an empty stop directly if there is no round left for recovery', async () => {
+    let calls = 0;
+    const loop = new AgentLoop({ async *chat() {
+      calls++;
+      yield { type: 'done' };
+    } }, new ToolRegistry());
+    let output = '';
+    for await (const token of loop.execute([{ role: 'user', content: 'inspect' }], 'sys', { maxIterations: 1 })) output += token;
+    expect(calls).toBe(1);
+    expect(output).toContain('No response was produced');
+    expect(loop.messages).toHaveLength(1);
+  });
+
+  it('expires recovery guidance after the next dispatch, even when it produces a tool call', async () => {
+    const tools = new ToolRegistry();
+    tools.register({ name: 'InspectTool', description: 'inspect', schema: {}, isDestructive: false,
+      isConcurrencySafe: true, execute: async () => 'inspected' });
+    const prompts: string[] = [];
+    const loop = new AgentLoop({ async *chat(_messages, options) {
+      prompts.push(options?.system ?? '');
+      if (prompts.length === 2) yield { type: 'tool_call', name: 'InspectTool', id: 'inspect', args: '{}' };
+      if (prompts.length === 3) yield { type: 'token', text: 'Inspection complete.' };
+      yield { type: 'done' };
+    } }, tools);
+    for await (const token of loop.execute([{ role: 'user', content: 'inspect' }], 'sys', { maxIterations: 4 })) void token;
+    expect(prompts.map(p => p.includes('empty response'))).toEqual([false, true, false]);
+    expect(loop.messages.map(m => m.role)).toEqual(['user', 'assistant', 'tool', 'assistant']);
   });
 
   it('surfaces a visible note rather than dead silence if it stays empty', async () => {

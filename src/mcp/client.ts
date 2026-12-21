@@ -23,13 +23,10 @@ import { mcpSettingsRevision } from './settings.contract';
 import { redactSecrets } from '../security/secret.scan';
 import { publicMcpFetch } from './public.transport';
 
-// The MCP SDK ships package "exports" maps that our classic TS moduleResolution can't follow
-// for types; the dual-published CJS build resolves fine at runtime, so we require() it at the
-// boundary and keep the SDK objects loosely typed inside this module only.
-/* eslint-disable @typescript-eslint/no-require-imports */
-const { Client, StreamableHTTPClientTransport, SSEClientTransport, UnauthorizedError } = require('@modelcontextprotocol/client');
-const { StdioClientTransport } = require('@modelcontextprotocol/client/stdio');
-/* eslint-enable @typescript-eslint/no-require-imports */
+// Most Threads never open an extension transport. Load the bundled SDK on
+// the first connection and keep its constructors in this worker's module cache.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const transportSdk = (): typeof import('./transport.sdk') => require('./transport.sdk');
 
 // Baseline env a spawned server needs to function as a process — nothing secret in it.
 // v2 threat model, cut #4: a stdio MCP server used to inherit the FULL parent env, so every
@@ -98,6 +95,7 @@ function safeMcpText(text: string, secrets: McpSecrets | undefined): string {
  * command-line paths, which a pasted config from a README usually leaves as placeholders.
  */
 function newClient(root: string): any {
+  const { Client } = transportSdk();
   const client = new Client({ name: 'bimax', version: '1.0.0' }, {
     capabilities: { roots: { listChanged: false } }, listMaxPages: 32,
   });
@@ -129,6 +127,7 @@ export function connectTimeoutMs(spec: McpServerSpec, env: NodeJS.ProcessEnv = p
 }
 
 function isUnauthorized(e: any): boolean {
+  const { UnauthorizedError } = transportSdk();
   return e instanceof UnauthorizedError || e?.name === 'UnauthorizedError' || e?.code === 401 || e?.status === 401
     || /\b401\b|unauthori[sz]ed/i.test(String(e?.message || ''));
 }
@@ -167,6 +166,7 @@ export async function openClient(rawSpec: McpServerSpec, options: OpenOptions = 
   // `stderr: 'pipe'` is critical: the SDK default is 'inherit', which dumps the child server's
   // stderr straight into our Ink TUI (corrupting the display). Piping keeps it off the terminal,
   // and we drain it into the logger — and into the failure reason when a server exits on startup.
+  const { StdioClientTransport } = transportSdk();
   const transport = ownTransportClose(new StdioClientTransport({
     command: launch?.command ?? spec.command,
     args: launch?.args ?? spec.args ?? [],
@@ -220,6 +220,7 @@ async function openRemote(spec: McpServerSpec, root: string, timeoutMs: number, 
     ...(spec.registry ? { fetch: publicMcpFetch } : isDesktopExtensionWorker()
       ? { fetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, { ...init, redirect: 'error' }) } : {}),
   };
+  const { SSEClientTransport, StreamableHTTPClientTransport } = transportSdk();
   const makeTransport = (kind: 'http' | 'sse') => ownTransportClose(kind === 'sse'
     ? new SSEClientTransport(url, transportOptions)
     : new StreamableHTTPClientTransport(url, transportOptions));

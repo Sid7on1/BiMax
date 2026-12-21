@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { engineEvents } from '../engine/events';
 import { IGraphStore } from '../graph/models';
 import { summarizeGraph, isCodebase } from '../graph/graph.summary';
@@ -204,13 +206,55 @@ export interface UiSnapshot {
 /** Lazily-computed baseline (system prompt + tool schemas). Set by headless.entry, which has the
  *  personas + tool registry; ui.snapshot only sees the graph store. */
 let baselineFn: (() => number) | undefined;
-export function setTokensBaseline(fn: () => number): void { baselineFn = fn; }
+export function setTokensBaseline(fn?: () => number): void { baselineFn = fn; }
 
 /** The live approval gates. Set by headless.entry, which holds the governor; ui.snapshot does not. */
 let approvalsFn: (() => UiSnapshotApprovals) | undefined;
-export function setApprovalsReader(fn: () => UiSnapshotApprovals): void { approvalsFn = fn; }
+export function setApprovalsReader(fn?: () => UiSnapshotApprovals): void { approvalsFn = fn; }
 
-export function buildUiSnapshot(graphStore?: IGraphStore, toolRegistry?: ToolRegistry): UiSnapshot {
+type RepositoryState = Pick<UiSnapshot, 'git' | 'checkpoints'>;
+
+// One read-only Git process supplies branch, tracking counts and both sides
+// of the worktree. NUL records keep paths with newlines and rename pairs intact.
+export function parseSnapshotStatus(output: string): UiSnapshotGit | undefined {
+  let branch = '', ahead = 0, behind = 0, dirty = 0;
+  const entries = output.split('\0');
+  for (let i = 0; i < entries.length; i++) {
+    const line = entries[i];
+    if (line === '# branch.oid (initial)') return undefined;
+    if (line.startsWith('# branch.head ')) branch = line.slice('# branch.head '.length);
+    if (line.startsWith('# branch.ab ')) {
+      const counts = /^# branch\.ab \+(\d+) -(\d+)$/.exec(line);
+      if (counts) { ahead = Number(counts[1]); behind = Number(counts[2]); }
+    }
+    if (/^[12u?] /.test(line)) dirty++;
+    if (line.startsWith('2 ')) i++;
+  }
+  return branch ? { branch: branch === '(detached)' ? 'HEAD' : branch, dirty, ahead, behind } : undefined;
+}
+
+const runGit = promisify(execFile);
+export async function readRepository(cwd: string, signal: AbortSignal): Promise<RepositoryState> {
+  const options = { cwd, signal, timeout: 3000, maxBuffer: 4 * 1024 * 1024,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } };
+  const status = await runGit('git', ['status', '--porcelain=v2', '--branch', '--ahead-behind', '-z'], options)
+    .then(result => result.stdout, () => undefined);
+  const git = status ? parseSnapshotStatus(status) : undefined;
+  signal.throwIfAborted();
+  const { globalCheckpointManager: manager } = require('../sandbox/checkpoint.manager') as typeof import('../sandbox/checkpoint.manager');
+  // Checkpoints stay bound to the original project even after a cd. A
+  // failed status (e.g. oversized output) must not hide saved checkpoints.
+  const repo = (status !== undefined && manager.root === cwd) ||
+    await runGit('git', ['rev-parse', '--is-inside-work-tree'], { ...options, cwd: manager.root })
+      .then(result => result.stdout.trim() === 'true', () => false);
+  const checkpoints = repo ? manager.list().slice(0, 15).map(c => ({
+    id: c.id, label: c.label, ts: c.timestamp, auto: !!c.auto,
+  })) : undefined;
+  signal.throwIfAborted();
+  return { git, checkpoints };
+}
+
+export function buildUiSnapshot(graphStore?: IGraphStore, toolRegistry?: ToolRegistry, repository: RepositoryState = {}): UiSnapshot {
   let models: { coding: string; lite: string; vision?: string } = { coding: '', lite: '' };
   let goalCount = 0;
   let contextWindow = 0;
@@ -325,29 +369,7 @@ export function buildUiSnapshot(graphStore?: IGraphStore, toolRegistry?: ToolReg
     }));
   } catch { /* session meta best-effort */ }
 
-  let checkpoints: UiSnapshotCheckpoint[] | undefined;
-  try {
-    const { globalCheckpointManager } = require('../sandbox/checkpoint.manager');
-    if (globalCheckpointManager.isGitRepo()) {
-      checkpoints = (globalCheckpointManager.list() as any[]).slice(0, 15).map((c) => ({
-        id: c.id, label: c.label, ts: c.timestamp, auto: !!c.auto,
-      }));
-    }
-  } catch { /* checkpoints best-effort */ }
-
-  let git: UiSnapshotGit | undefined;
-  try {
-    const { getGitStatus } = require('../engine/git');
-    const s = getGitStatus(process.cwd());
-    if (s) {
-      git = {
-        branch: s.branch,
-        dirty: s.added.length + s.modified.length + s.deleted.length + s.untracked.length,
-        ahead: s.ahead,
-        behind: s.behind,
-      };
-    }
-  } catch { /* git best-effort */ }
+  const { git, checkpoints } = repository;
 
   let composer: UiSnapshotComposer | undefined;
   try {
@@ -406,41 +428,77 @@ export function buildUiSnapshot(graphStore?: IGraphStore, toolRegistry?: ToolReg
 }
 
 /** Begin emitting `ui_snapshot` (immediately + on config/goal/graph changes). Call after the host attaches. */
-export function startUiSnapshot(graphStore?: IGraphStore, toolRegistry?: ToolRegistry): void {
-  // First snapshot is synchronous (the front-end needs footer state with the `ready` handshake);
-  // afterwards a trailing 80ms debounce coalesces change bursts — a /beast step can fire
-  // config+goals+graph+mind together, and each snapshot walks the whole graph summary.
-  engineEvents.emit('ui_snapshot', buildUiSnapshot(graphStore, toolRegistry));
+export function startUiSnapshot(graphStore?: IGraphStore, toolRegistry?: ToolRegistry, events = engineEvents): () => void {
+  // Publish live approval, session and model state immediately. Keep Git
+  // off the turn path, with one outstanding read and one trailing refresh.
+  const lifetime = new AbortController();
+  let folder = process.cwd();
+  let repository: RepositoryState = {};
+  let reading = false, again = false;
+  const send = () => events.emit('ui_snapshot', buildUiSnapshot(graphStore, toolRegistry, repository));
+  const refresh = async () => {
+    if (reading) { again = true; return; }
+    reading = true;
+    try {
+      do {
+        again = false;
+        const cwd = folder;
+        const next = await readRepository(cwd, lifetime.signal).catch(() => ({}));
+        if (lifetime.signal.aborted) return;
+        if (cwd !== folder || cwd !== process.cwd()) continue;
+        if (JSON.stringify(next) !== JSON.stringify(repository)) {
+          repository = next;
+          send();
+        }
+      } while (again);
+    } finally { reading = false; }
+  };
+  const publish = () => {
+    if (folder !== process.cwd()) { folder = process.cwd(); repository = {}; }
+    send();
+    void refresh();
+  };
+  publish();
   let timer: ReturnType<typeof setTimeout> | null = null;
   const emit = () => {
     if (timer) return;
     timer = setTimeout(() => {
       timer = null;
-      engineEvents.emit('ui_snapshot', buildUiSnapshot(graphStore, toolRegistry));
+      publish();
     }, 80);
     timer.unref?.();
   };
-  engineEvents.on('config_changed', emit);
-  engineEvents.on('goals_changed', emit);
-  engineEvents.on('graph_changed', emit);
+  const subscriptions: string[] = [];
+  const watch = (name: string) => {
+    events.on(name, emit);
+    subscriptions.push(name);
+  };
+  watch('config_changed');
+  watch('goals_changed');
+  watch('graph_changed');
   // Context-token refresh (compression/compaction changed the estimate). Deliberately its own
   // event: it refreshes the footer meter WITHOUT the TUI printing "code graph updated".
-  engineEvents.on('context_changed', emit);
-  engineEvents.on('mcp_changed', emit);
-  engineEvents.on('tools_changed', emit);
+  watch('context_changed');
+  watch('mcp_changed');
+  watch('tools_changed');
   // Mind layer: re-snapshot when self-model / drives / habits change so the footer's 🧠 strip
   // stays live.
-  engineEvents.on('mind_changed', emit);
+  watch('mind_changed');
   // Workspace: repo registered / scoped / ignored → status-bar repo chip updates.
-  engineEvents.on('workspace_changed', emit);
+  watch('workspace_changed');
   // v2: checkpoint created / rewound → History strip updates; clear/resume → session list updates.
-  engineEvents.on('timemachine_changed', emit);
-  engineEvents.on('clear', emit);
+  watch('timemachine_changed');
+  watch('clear');
   // Session recorder: thread created / titled / rotated / resumed → sidebar session list updates.
-  engineEvents.on('session_changed', emit);
+  watch('session_changed');
   // Task workspaces: create / transition / output activity → task panel updates.
-  engineEvents.on('tasks_changed', emit);
+  watch('tasks_changed');
   // Composer: a drop finished ingesting → the corpus chip updates without waiting for a config or
   // graph event that may never come during a document-only session.
-  engineEvents.on('composer_changed', emit);
+  watch('composer_changed');
+  return () => {
+    lifetime.abort();
+    if (timer) clearTimeout(timer);
+    for (const name of subscriptions) events.off(name, emit);
+  };
 }

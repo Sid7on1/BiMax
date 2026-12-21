@@ -44,6 +44,16 @@ import { loadGlobalEnv } from './engine/env.loader';
 // Recorded evaluations run in a fresh isolate. They must not load the user's
 // environment, the project's .env, the live host port or the provider container.
 const offlineLab = !isMainThread && workerData?.bimaxOfflineLab === true;
+// The desktop chooses the worker's bindings. A checkout's .env must not
+// opt into a different session lifetime or disable index coordination.
+const launch = {
+  useSession: process.env.BIMAX_SESSION_CONTEXT === '1',
+  threadId: process.env.BIMAX_THREAD_ID,
+  threadRoot: process.env.BIMAX_THREAD_ROOT,
+  coordinateIndex: !!process.env.BIMAX_THREAD_ROOT && process.env.BIMAX_INDEX_WRITER !== '0',
+  shareIndex: !!workerData?.bimaxJobsPort && process.env.BIMAX_THREAD_ORIGIN === 'project' &&
+    !process.env.BIMAX_STATE_DIR && process.env.BIMAX_ISOLATED_PROJECT !== '1' && process.env.BIMAX_UNATTENDED !== '1',
+};
 if (!offlineLab) {
   loadGlobalEnv();
   dotenv.config();
@@ -57,6 +67,9 @@ import { createContainer } from './core/container';
 import { loadConfig } from './engine/config';
 import { setCustomRoutingRules } from './engine/agentRouter';
 import { engineEvents } from './engine/events';
+import { randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
+import { SessionContext } from './core/session.context';
 import { setGlobalPatternStore, GenomePatternStore } from './genome/pattern.store';
 import { setGlobalRecipeLoader, RecipeLoader } from './recipes/recipe.loader';
 import { setContextManagerGraphStore } from './memory/context.manager';
@@ -156,17 +169,49 @@ async function main() {
     try { process.chdir(process.env.BIMAX_CWD); } catch { /* keep current cwd on failure */ }
   }
 
+  // The worker bootstrap, never a model argument or a command, supplies the binding.
+  const context = launch.useSession
+    ? new SessionContext(launch.threadId || randomUUID(), workerData.bimaxEngineRoot, engineEvents)
+    : undefined;
+  const cancel = () => context?.cancel();
+  if (context) port.on('close', cancel);
+  try {
+    if (context && [process.cwd(), launch.threadRoot].some(root =>
+      root && realpathSync(root) !== realpathSync(context.project.root))) {
+      throw new Error('Engine and Thread folders disagree');
+    }
+    await boot(port, context);
+  } finally {
+    if (context) {
+      port.off('close', cancel);
+      // The protocol allows 1.5s for settlement. Leave headroom inside the
+      // supervisor's 3s stop deadline even if a connector never disconnects.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([context.close(), new Promise<void>(resolve => {
+        timer = setTimeout(resolve, 800);
+      })]).finally(() => clearTimeout(timer));
+    }
+  }
+  process.exit(0);
+}
+
+async function boot(port: import('./protocol/port.host').EnginePortLike, context?: SessionContext) {
   // Supervised launches see real startup phases on stdout instead of silence until `ready`.
   const { reportBootPhase } = await import('./protocol/boot.status');
   reportBootPhase('booting');
 
-  reportBootPhase('loading_storage');
+  reportBootPhase('loading_storage', context ? 'Thread session initialized' : undefined);
   const config = await loadConfig();
   if (config.customRoutingRules.length > 0) {
     setCustomRoutingRules(config.customRoutingRules);
   }
 
-  const container = await createContainer(config);
+  if (context?.signal.aborted) return;
+  const container = await createContainer(config, {
+    session: context, coordinateIndex: launch.coordinateIndex, shareIndex: launch.shareIndex,
+    projectControl: workerData.bimaxProjectControl,
+  });
+  if (context?.signal.aborted) return;
   const { governor, graphStore } = container;
   // A night shift (FL5) runs unattended: set by the Bimax app for that task only, in its isolated checkout.
   governor.mode = config.dangerouslySkipPermissions ? 'bypass' : process.env.BIMAX_UNATTENDED === '1' ? 'unattended' : 'interactive';
@@ -182,8 +227,7 @@ async function main() {
   const { startHeadless } = await import('./protocol/headless.entry');
   // One entry file, one boot, one place a fix lands: a second entry for a second host is how desktop.runtime.ts and
   // the two env builders once drifted, with the copy nobody ran quietly losing features the other had.
-  await startHeadless(container, config, { port });
-  process.exit(0);
+  if (!context?.signal.aborted) await startHeadless(container, config, { port, context });
 }
 
 main().catch((e) => {

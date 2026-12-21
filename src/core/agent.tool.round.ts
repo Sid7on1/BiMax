@@ -1,5 +1,5 @@
 import { getCompletionChecks } from '../outcome/completion.check';
-import { previewTerms } from '../tools/read.preview';
+import { numberSourceLines, previewTerms } from '../tools/read.preview';
 import { outboundTool, PRIVATE_ARGUMENTS, PRIVATE_REFUSAL, privateArguments } from '../security/outbound.arguments';
 import { outcomeBlocked as blockedPrivateCall } from '../tools/outcome';
 import path from 'node:path';
@@ -21,6 +21,7 @@ import { getTracer } from '../telemetry/trace';
 import { getContextManagerGraphStore } from '../memory/context.manager';
 import { type ScreenshotObservationContext, screenshotFromToolResult, buildScreenshotObservation, appendScreenshotObservation, pruneScreenshotObservations } from './multimodal';
 import { checkToolArgs, argsViolationMessage } from '../tools/args.validate';
+import { decodeReadPaths, distinctReadPaths } from '../tools/read.arguments';
 import { canonicalToolArgs, describeJsonError, type CanonicalToolArgsOptions } from './tool.args';
 import { batchSlots, planToolBatches, runWithConcurrencyLimit, maxParallelToolCalls } from './tool.schedule';
 import { canonicalArgs, LoopDetector, LoopSignal } from './loop-detector';
@@ -249,7 +250,7 @@ async function executeToolCall(
   host: ToolRoundHost, st: RunState, tc: { id: string, name: string, args: string, truncated?: boolean }, options: AgentLoopOptions | undefined,
   context: any, signal: AbortSignal | undefined, rootSpan: ReturnType<ReturnType<typeof getTracer>['startSpan']>,
   strike: string | null = null, roundEdits?: RoundEdits,
-): Promise<{ id: string; result: string; isError: boolean; rejected?: boolean; observedCheck?: boolean; diagnostic?: { revision?: string }; progressRevision?: string; numberedRead?: boolean; preciseEdit?: boolean; scopeRevision?: string; gapReview?: RunState['gapReview']; modelResult?: string; redirected?: boolean; commandResult?: Message['commandResult'] }> {
+): Promise<{ id: string; result: string; isError: boolean; rejected?: boolean; observedCheck?: boolean; diagnostic?: { revision?: string }; progressRevision?: string; listedDirectories?: string[]; numberedRead?: boolean; preciseEdit?: boolean; scopeRevision?: string; gapReview?: RunState['gapReview']; modelResult?: string; redirected?: boolean; commandResult?: Message['commandResult'] }> {
   if (privateArguments(tc.name,tc.args)) tc.args=PRIVATE_ARGUMENTS;
   const tracer = getTracer();
   if (options?.requireTool && tc.name === options.requireTool) {
@@ -263,6 +264,7 @@ async function executeToolCall(
   const entry: ToolCallEntry = {
     id: tc.id,
     ...(options?.onTextBoundary || options?.streamToolActivity ? { activityId: randomUUID() } : {}),
+    ...(context?.reviewSnapshot && tc.name === 'ReadFileTool' ? { reviewRead: true as const } : {}),
     toolName: tc.name,
     input: tc.args || '{}',
     output: '',
@@ -319,6 +321,7 @@ async function executeToolCall(
       ...entry,
       output: result,
       ...(recoveredActivityIds && { recoveredActivityIds }),
+      ...(typed?.listedDirectories && { listedDirectories: typed.listedDirectories }),
       status: isError ? 'error' : 'success',
       endTime,
       // Additive typed-outcome fields — the TUI ignores unknown JSON keys.
@@ -340,7 +343,7 @@ async function executeToolCall(
     } : undefined;
     const observedCheck = typed?.status === 'ok' && Number.isInteger(typed.exitCode) &&
       !!(typed.shellChecks?.length || typed.verificationProblem);
-    return { id: tc.id, result, isError, commandResult, observedCheck };
+    return { id: tc.id, result, isError, commandResult, observedCheck, listedDirectories: typed?.listedDirectories };
   };
 
   let argsObj: any;
@@ -397,7 +400,7 @@ async function executeToolCall(
 
   if (tc.name === 'ReadFileTool' && tool.schema?.properties?.relatedPaths &&
       argsObj && Object.prototype.hasOwnProperty.call(argsObj, 'paths')) {
-    return { ...finish('ReadFileTool was not executed. A non-empty list of paths is required. Use either paths or path with relatedPaths, never both.', true), rejected: true };
+    return { ...finish('ReadFileTool was not executed. A non-empty JSON array of file paths is required. Example {"paths":["README.md"]}. Omit path and relatedPaths when using paths.', true), rejected: true };
   }
   // Validate the call against the tool's OWN declared schema before it runs. Without this a
   // near-miss (a missing required property, `"12"` where a number is declared) reached the
@@ -621,11 +624,8 @@ async function executeToolCall(
       if (options?.onTextBoundary && !context?.workflowEvidence && !isReplayActive() &&
           tool.name === 'ReadFileTool' && !argsObj.relatedPaths && argsObj.startLine == null &&
           argsObj.endLine == null && excerpts.length === 1 && excerpts[0].text === resultStr &&
-          !excerpts[0].firstLine && resultStr.includes('\n') && !resultStr.includes('\0')) {
-        const lines = resultStr.split('\n');
-        if (lines.length <= 600) {
-          presentation = lines.map((text, i) => !text && i === lines.length - 1 ? '' : (i + 1) + ': ' + text).join('\n');
-        }
+          !excerpts[0].firstLine) {
+        presentation = numberSourceLines(resultStr) ?? resultStr;
       }
       let repeated = false;
       let contained = false;
@@ -995,16 +995,16 @@ export async function runToolRound(
     if (tc.name !== 'ReadFileTool' || tc.truncated || !host.tools.getTool(tc.name)?.schema?.properties?.relatedPaths) continue;
     const args = canonicalToolArgs(tc.args)?.value;
     if (!args || !('paths' in args)) continue;
-    const { paths, ...rest } = args;
-    if ('path' in rest || 'relatedPaths' in rest || !Array.isArray(paths) ||
-        !paths.length || paths.some(p => typeof p !== 'string' || !p.trim())) {
+    const { paths: supplied, ...rest } = args;
+    const paths = decodeReadPaths(supplied);
+    if ('path' in rest || 'relatedPaths' in rest || !paths) {
       // Preserve invalid arguments for diagnostics. Reject before execution
       // even if the object also supplied an individually valid path.
       continue;
     }
-    // Exact duplicates in a single range request carry no additional evidence.
-    // Leave oversized inputs intact for schema rejection. Never merge distinct paths.
-    const unique = paths.length <= 12 ? [...new Set(paths)] : paths;
+    const unique = isReplayActive() || context?.workflowEvidence || context?.reviewSnapshot
+      ? paths.length <= 12 ? [...new Set(paths)] : paths
+      : distinctReadPaths(paths, context?.cwd || process.cwd());
     tc.args = JSON.stringify({ path: unique[0], ...(unique.length > 1 && { relatedPaths: unique.slice(1) }), ...rest });
   }
 
@@ -1160,6 +1160,7 @@ export async function runToolRound(
       visible = fenceUntrusted(tc.name, tc.args || '{}', visible, host.tools.getTool(tc.name)?.outputSource);
     }
     const message: Message = { role: 'tool', tool_call_id: tc.id, commandResult: ran?.commandResult, content: visible,
+      ...(ran?.listedDirectories && { listedDirectories: ran.listedDirectories }),
       ...(ran?.isError && !ran.commandResult ? { observationFailed:true } : {}) };
     if (tc.name === 'SpawnSubagentTool' && !isReplayActive()) {
       st.backgroundResults.bindWorker(message, activeHumanMessages(host.messages)[0]);

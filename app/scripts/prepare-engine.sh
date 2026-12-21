@@ -40,10 +40,23 @@ command -v bun >/dev/null 2>&1 || {
 out="$(pwd)/engine"
 rm -rf "$out"
 mkdir -p "$out"
-( cd "$repo" && bun build src/index.ts --target=node --external typescript --outdir "$out" )
+# Keep the folder shim first and the engine's cyclic graph together. Only
+# standalone, already lazy features get separate entries. No project imports.
+(
+  cd "$repo"
+  bun build src/index.ts src/engine/project.service.worker.ts --root src --target=node --external typescript \
+    --external '../../documents/*.writer' --external '*transport.sdk' --outdir "$out"
+  bun build src/documents/*.writer.ts --root src/documents --target=node --outdir "$out"
+  bun build src/mcp/transport.sdk.ts --target=node --format=cjs --outfile "$out/transport.sdk.cjs"
+)
+# Avoid detecting and reparsing the large engine as ESM on each worker boot.
+printf '%s\n' '{"type":"module"}' > "$out/package.json"
+mv "$out/engine/project.service.worker.js" "$out/project.service.worker.js"
+rmdir "$out/engine"
 
 [ -f "$out/index.js" ] || { echo "error: engine bundle missing at $out/index.js" >&2; exit 1; }
-node scripts/relocate-engine-paths.mjs "$out/index.js" "$repo"
+node scripts/relocate-engine-paths.mjs "$out" "$repo"
+node scripts/verify-engine-modules.mjs "$out"
 
 # The bundled OCR backend resolves its local Vision source relative to
 # src/documents inside the packaged engine.

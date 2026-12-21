@@ -26,21 +26,30 @@ export interface ModelEntry {
   avoidAutoSelect?: boolean;
 }
 
-// Recommendations combine the authenticated NVIDIA `/models` inventory with explicit evidence.
-// Presence in `/models` means selectable, not qualified: current but unmeasured candidates remain
-// opt-in (`avoidAutoSelect`), and the picker still appends every other live provider id as unvetted.
-// The 2026-08-29 refresh removed every retired/unserved static NVIDIA id and made the owner-selected
-// Kimi K3 route the Work/Vision default. See `npm run benchmark:models` for task-shaped probes.
+// Single source for the NVIDIA route used by fresh configs, the adapter and the key pool.
+// Saved model choices take precedence. A listed model can still reject live requests.
+export const DEFAULT_CODING_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+export const DEFAULT_LITE_MODEL = 'mistralai/mistral-7b-instruct-v0.3';
+export const LEGACY_SAFE_LITE_MODEL = DEFAULT_LITE_MODEL;
+
 export const MODEL_CATALOG: ModelEntry[] = [
   // The live `/models` endpoint supplies availability only. These rows supply the slot membership,
   // ordering and metadata NVIDIA's hosted endpoint does not return. One unique row can recommend a
   // model in several slots; Browse all still appends every other live id as unvetted.
   {
+    label: 'Nemotron 3.5 Super VL',
+    value: DEFAULT_CODING_MODEL,
+    tier: 'coding',
+    recommendedFor: ['coding', 'vision'],
+    desc: 'NVIDIA default for chat, coding and image input',
+    tags: ['coding', 'vision', 'tools', 'reasoning'],
+  },
+  {
     label: 'Kimi K3',
     value: 'moonshotai/kimi-k3',
     tier: 'coding',
     recommendedFor: ['coding', 'vision'],
-    desc: 'Default Work and Vision route · native multimodal agent with tools and 1M context; Bimax latency revalidation pending',
+    desc: 'Multimodal agent with tools for providers that serve Kimi K3',
     tags: ['coding', 'agentic', 'vision', 'tools', 'reasoning'],
     parameters: '2.8T · 104B active',
     releaseDate: '2026-08-20',
@@ -492,20 +501,6 @@ export const MODEL_CATALOG: ModelEntry[] = [
     tags: ['coding', 'agentic', 'tools'],
   },
 ];
-
-/**
- * Slot defaults. These MUST equal `DEFAULTS` in engine/config.ts and MUST NOT be `avoidAutoSelect` —
- * both are enforced by `src/__tests__/models.test.ts`, because the two files drifted apart once
- * already: the catalog kept calling mistral-nemotron the default long after config.ts had moved
- * away from it for declaring no Function Calling, and the failover path reads the catalog.
- *
- * Kimi K3 is the owner-selected Work default and is currently served by NVIDIA. That is a routing
- * fact, not a Product-ready performance claim: re-measure with `npm run benchmark:models` before
- * upgrading its latency/reliability status.
- */
-export const DEFAULT_CODING_MODEL = 'moonshotai/kimi-k3';
-export const DEFAULT_LITE_MODEL = 'mistralai/mistral-7b-instruct-v0.3';
-export const LEGACY_SAFE_LITE_MODEL = DEFAULT_LITE_MODEL;
 
 export type RecommendationTier = 'coding' | 'vision' | 'lite';
 

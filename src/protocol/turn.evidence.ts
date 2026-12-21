@@ -7,6 +7,7 @@ import { isEvidenceCommand } from '../mind/epistemic.ledger';
 import { hasUncertainPipelineExit } from '../tools/shell.readonly';
 import type { CheckSnapshot } from '../outcome/completion.check';
 import type { ProviderAccessStatus } from './provider.access';
+import { readPaths } from './tool.activity';
 
 interface Verification {
   backgroundRunId?: string;
@@ -31,7 +32,8 @@ function literal(value: string): string {
 }
 
 /** Collect the engine's own evidence for the current turn, in event order. */
-export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = [], requested?: string | readonly string[], restored: Verification[] = [], runId?: string) {
+export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = [], requested?: string | readonly string[], restored: Verification[] = [], runId?: string,
+  events = engineEvents) {
   const required = typeof requested === 'string' ? [requested] : requested ?? [];
   const files = new Set(recoveredFiles);
   const checks = new Map<string, Verification>();
@@ -93,7 +95,8 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
   };
   const onTool = (call: ToolCallEntry) => {
     sawTool = true;
-    if (!call.parentId && call.status === 'success' && call.toolName === 'ReadFileTool') inspected = true;
+    if (!call.parentId && call.status === 'success' && call.toolName === 'ReadFileTool' &&
+        (!call.listedDirectories || readPaths(call).length)) inspected = true;
     if (call?.toolName !== 'BashTool' || call.parentId) return;
     if (call.verificationProblem === 'changed' && !call.commandRunning) {
       // A changed test entry is a negative receipt in its own right. Drop
@@ -170,16 +173,16 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
     }
   };
   for (const check of restored) onEvidence(check);
-  engineEvents.on('tool_call_result', onTool);
-  engineEvents.on('verification_started', onStart);
-  engineEvents.on('verification_retry_blocked', onRetryBlocked);
-  engineEvents.on('steer_queued', onSteer);
-  engineEvents.on('turn_failure', onFailure);
-  engineEvents.on('turn_limit', onLimit);
-  engineEvents.on('review_change', onChange);
-  engineEvents.on('review_evidence', onEvidence);
-  engineEvents.on('review_test_report', onReport);
-  engineEvents.on('completion_check', onCompletion);
+  events.on('tool_call_result', onTool);
+  events.on('verification_started', onStart);
+  events.on('verification_retry_blocked', onRetryBlocked);
+  events.on('steer_queued', onSteer);
+  events.on('turn_failure', onFailure);
+  events.on('turn_limit', onLimit);
+  events.on('review_change', onChange);
+  events.on('review_evidence', onEvidence);
+  events.on('review_test_report', onReport);
+  events.on('completion_check', onCompletion);
 
   return {
     hasOpenFailure(): boolean {
@@ -285,16 +288,16 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
         '. No current result was recorded. If permitted, complete the missing checks without repeating finished work. Otherwise explain what prevented it.';
     },
     dispose() {
-      engineEvents.off('tool_call_result', onTool);
-      engineEvents.off('verification_started', onStart);
-      engineEvents.off('verification_retry_blocked', onRetryBlocked);
-      engineEvents.off('steer_queued', onSteer);
-      engineEvents.off('turn_failure', onFailure);
-      engineEvents.off('turn_limit', onLimit);
-      engineEvents.off('review_change', onChange);
-      engineEvents.off('review_evidence', onEvidence);
-      engineEvents.off('review_test_report', onReport);
-      engineEvents.off('completion_check', onCompletion);
+      events.off('tool_call_result', onTool);
+      events.off('verification_started', onStart);
+      events.off('verification_retry_blocked', onRetryBlocked);
+      events.off('steer_queued', onSteer);
+      events.off('turn_failure', onFailure);
+      events.off('turn_limit', onLimit);
+      events.off('review_change', onChange);
+      events.off('review_evidence', onEvidence);
+      events.off('review_test_report', onReport);
+      events.off('completion_check', onCompletion);
     },
     report(): { text: string; incomplete: boolean; pendingCheck?: string; coverageNote?: string; commandNote?: string } | undefined {
       if (!required.length && !files.size && !checks.size && !refusedRetries.size) return undefined;

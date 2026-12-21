@@ -108,6 +108,11 @@ async function inventory(root: string, includeGenerated: boolean, binary = 'git'
   return { head, files, generated };
 }
 
+/** Same tracked and non-ignored inputs as Review, without reading their contents. */
+export async function workspaceInputPaths(root: string): Promise<string[]> {
+  return (await inventory(root, false)).files;
+}
+
 export interface WorkspaceEditProof { path: string; before: string; after: string; mode: number }
 
 // One buffer per in-flight reader. A fresh stream for every small file otherwise

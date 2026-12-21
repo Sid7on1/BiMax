@@ -411,6 +411,7 @@ export class ReportInventory {
         const parts = paths.length > 1 ? body.split(/\n(?=--- [^\n]+ ---\n)/) : [body];
         if (parts.length !== paths.length) continue;
         for (const [i, file] of paths.entries()) {
+          if (item.listedDirectories?.includes(file)) continue;
           const header = '--- ' + file + ' ---\n';
           if (paths.length > 1 && !parts[i].startsWith(header)) continue;
           const part = (paths.length > 1 ? parts[i].slice(header.length) : parts[i]).trim();
@@ -470,7 +471,7 @@ export class ReportInventory {
 // Only use this turn's observations as retrieval terms. Source reads require
 // exact membership in the live index. Stack frames are line hints only.
 export async function moduleEvidence(history: Message[], cwd: string, signal?: AbortSignal,
-  inventory = new ReportInventory()): Promise<Message | undefined> {
+  inventory = new ReportInventory(), project?: import('../core/project.context').ProjectReader): Promise<Message | undefined> {
   const start = history.indexOf(activeHumanMessages(history)[0]);
   if (start < 0 || signal?.aborted) return undefined;
   const mentioned = new Set<string>();
@@ -497,8 +498,9 @@ export async function moduleEvidence(history: Message[], cwd: string, signal?: A
     if (mentioned.size >= 2048) break;
   }
   if (!listed.size && !locations.size && (!mentioned.size || (mentioned.size < 2 && !identifiers.size))) return undefined;
-  const { getActiveCodeIndex } = await import('../memory/code.index');
-  const index = getActiveCodeIndex();
+  // A scoped miss must stay a miss even if an older container has a live index.
+  const current = project ? () => project.currentIndex(cwd) : (await import('../memory/code.index')).getActiveCodeIndex;
+  const index = current();
   if (!index) return undefined;
   // A failure location may have survived after an inventory was truncated.
   // It can select a verified local code sample, never a Git tracking claim.
@@ -511,7 +513,7 @@ export async function moduleEvidence(history: Message[], cwd: string, signal?: A
   ]);
   const git = sources ? await gitInventory(cwd, listed, signal) : undefined;
   const versionControl = git && { ...git.summary, workingSources: await index.reportDifferences(cwd, git.blobs, signal) };
-  if (signal?.aborted || index !== getActiveCodeIndex() ||
+  if (signal?.aborted || index !== current() ||
       (!facts.length && !literals.length && !bindings.length && !sources?.samples.length && !versionControl)) return undefined;
   const forwarding = new Map<string, number>();
   for (const {path} of facts) {
@@ -675,7 +677,9 @@ export function reportEvidence(view: Message[]): Message[] {
         ...(source === 'GlobTool' ? { basis: 'file names only' } : {}),
         ...(inventory ? { inventoryScope: 'Names on disk only. Git tracking unknown from a listing. Only explicit Git metadata establishes version control status.' } : {}),
         ...(source === 'GrepTool' ? { basis: 'only the exact search pattern and included paths, not other spellings or subpaths' } : {}),
-        ...(source === 'ReadFileTool' ? { basis: 'only the returned lines, possibly partial' } : {}),
+        ...(source === 'ReadFileTool' ? { basis: message.listedDirectories?.length
+          ? 'Directory entries show names only. Only file excerpts establish contents.'
+          : 'only the returned lines, possibly partial' } : {}),
         ...(source === 'TodoWriteTool' || source === 'OutcomeTool' ? { basis: 'planning state, not source evidence' } : {}),
         ...(source === 'SpawnSubagentTool' ? { basis: 'worker observations only, partial reads are not a completed assessment' } : {}),
         ...(overlap.length ? { matchingNamesOnly: overlap,

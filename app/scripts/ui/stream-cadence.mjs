@@ -111,6 +111,21 @@ try {
     const complete = (tool, output) => ({ ...tool, output, status: 'success', endTime: timestamp });
     const feed = (name, ...args) => page.evaluate(({ name, args }) => window.replayStream(name, ...args), { name, args });
     await feed('spinner_state', 'idle', 'Ready');
+    await feed('spinner_state', 'executing', 'Working');
+    await feed('status', 'Review · 0 of 279 files reviewed · Analyzing 2 files');
+    for (const read of [a, b]) {
+      const entry = { ...read, reviewRead: true };
+      await feed('tool_call', entry);
+      await feed('tool_call_result', complete(entry, 'Fixture'));
+    }
+    await page.waitForFunction(() =>
+      document.querySelector('[data-tool-activity] button')?.textContent.includes('Loaded 2 files for review')
+      && document.querySelector('.thinking-status')?.textContent.includes('0 of 279 files reviewed'), { timeout: 4000 });
+    assert.equal(await page.$('.thinking-verb'), null);
+    await feed('status', 'Review · 2 of 279 files reviewed');
+    await page.waitForFunction(() => document.querySelector('.thinking-status')?.textContent === '2 of 279 files reviewed');
+    await feed('spinner_state', 'idle', 'Ready');
+    await page.waitForSelector('.thinking-status', { hidden: true });
     // Keep this whole turn on screen so a virtualized row scrolling away
     // cannot be mistaken for a premature fold.
     await page.setViewport({ ...WINDOW_SIZES[1], deviceScaleFactor: 2 });
@@ -222,14 +237,13 @@ try {
     await page.waitForFunction(() => document.querySelector('#inspector')?.textContent.includes('Exit 2')
       && document.querySelector('[data-chat-transcript]')?.textContent.includes('Exit 2'));
     const diagnostic = text => feed('log', { id: text, text, level: 'error', timestamp: new Date().toISOString() });
-    await diagnostic('Agent error: Request cancelled.');
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    assert.equal(await page.$('[aria-label="Dismiss error"]'), null);
-    await diagnostic('A recoverable failure.');
-    await page.waitForSelector('[aria-label="Dismiss error"]', { visible: true });
-    assert.equal(await page.$eval('[role="status"] [title="A recoverable failure."]', el => el.textContent), 'A recoverable failure.');
-    await page.click('[aria-label="Dismiss error"]');
-    await page.waitForSelector('[aria-label="Dismiss error"]', { hidden: true });
+    const failure = 'Agent error: 429 Too Many Requests';
+    await diagnostic(failure);
+    await feed('message', { id: 'throttle', role: 'system', level: 'error', content: 'Turn failed: 429 Too Many Requests' });
+    await page.waitForFunction(() => document.querySelector('[data-chat-transcript]')?.textContent.includes('Turn failed: 429'));
+    assert.equal(await page.$('.workspace-problem, [aria-label="Dismiss error"]'), null);
+    assert.equal(await page.evaluate(text => document.body.innerText.includes(text), failure), false);
+    assert.equal(await page.$('[aria-label^="Context mode,"]'), null);
 
     // Toggle the other pane while dragging, then resize the window mid-gesture.
     // The saved pivot and current constraints must still describe the same three panels.

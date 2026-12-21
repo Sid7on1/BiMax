@@ -259,9 +259,9 @@ describe('config scopes — deprecated/legacy value migration', () => {
     const cfg = await loadConfig();
     expect(cfg).toMatchObject({
       provider: 'nvidia',
-      model: 'moonshotai/kimi-k3',
+      model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
       liteModel: 'mistralai/mistral-7b-instruct-v0.3',
-      visionModel: 'moonshotai/kimi-k3',
+      visionModel: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
     });
     expect((await disk()).liteModel).toBe('stepfun-ai/step-3.7-flash'); // disk untouched until the user saves
   });

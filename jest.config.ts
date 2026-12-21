@@ -33,7 +33,13 @@ const config: Config = {
   // build is the same library in a form it can. Used by app/src/main/thread.export.ts (N4).
   moduleNameMapper: { '^react-dom$': '<rootDir>/app/node_modules/react-dom/index.js', '^react$': '<rootDir>/app/node_modules/react/index.js', '^react/(.*)$': '<rootDir>/app/node_modules/react/$1', '^marked$': '<rootDir>/app/node_modules/marked/lib/marked.umd.js', '^streamdown$': '<rootDir>/node_modules/.cache/bimax-jest/streamdown.cjs', '\\.css$': '<rootDir>/scripts/jest-style.cjs' },
   // Node 24 ships FTS5; retrieval suites now run in the normal suite as well as Bun parity.
-  transform: { "^.+\\.[tj]sx?$": "ts-jest" },
+  // Renderer recovery uses Array.findLast. Include its declarations even
+  // when a cached Jest worker has only loaded the ES2022 default libraries.
+  transform: {
+    '^.+\\.[tj]sx?$': ['ts-jest', { tsconfig: {
+      lib: ['ES2022', 'ES2023.Array', 'DOM', 'DOM.Iterable', 'DOM.AsyncIterable', 'WebWorker.ImportScripts', 'ScriptHost'],
+    } }],
+  },
   transformIgnorePatterns: ["/node_modules/(?!@noble)/"],
   testPathIgnorePatterns: [
     '/node_modules/', '<rootDir>/archive/',

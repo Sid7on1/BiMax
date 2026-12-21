@@ -1,3 +1,4 @@
+import { currentRun } from '../core/run.checkpoint';
 import { privateArguments, PRIVATE_REFUSAL } from '../security/outbound.arguments';
 import { leaseToolWrite } from './write.lease';
 import { IGovernor, DEFER_UNDO, OFFLINE_CHECK } from '../core/interfaces';
@@ -221,6 +222,7 @@ export function buildTool(def: ToolDef, governor: IGovernor): BuiltTool {
           let implementationResult;
           try {
             context?.signal?.throwIfAborted();
+            currentRun()?.validateOwner();
             implementationStarted = true;
             implementationResult = reused !== undefined ? reused
               : await (verdict && guard ? guard.withOperation(verdict.operation.id, execute) : execute());

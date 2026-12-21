@@ -18,6 +18,21 @@ if(existsSync(builtHtml)){
  const href=readFileSync(builtHtml,'utf8').match(/href="\.\/(assets\/index-[^"]+\.css)"/);
  if(href)compiledStyles=readFileSync(path.join(app,'out/renderer',href[1]),'utf8').replace(/@font-face\s*\{[^}]*\}/g,'');
 }
+// Source-only linked copies have no built renderer. Compile the same
+// stylesheet in memory so the virtual list has its real scroll viewport.
+if (!compiledStyles) {
+  const [{build: viteBuild}, {default: tailwind}] = await Promise.all([import('vite'),import('@tailwindcss/vite')]);
+  const styles = path.join(app,'src/renderer/src/styles.css');
+  const bundle = await viteBuild({
+    root: path.dirname(styles), configFile:false, envFile:false, publicDir:false,
+    plugins:[tailwind()], logLevel:'error',
+    build:{write:false,rollupOptions:{input:styles}},
+  });
+  compiledStyles = [bundle].flat().flatMap(b=>b.output)
+    .filter(asset=>asset.type==='asset' && asset.fileName.endsWith('.css'))
+    .map(asset=>asset.source).join('\n').replace(/@font-face\s*\{[^}]*\}/g,'');
+  assert.ok(compiledStyles, 'Desktop renderer CSS was not built');
+}
 writeFileSync(path.join(scratch,'desktop-compiled.css'),compiledStyles);
 const theme=artifact.html.match(/<style>([\s\S]*?)<\/style>/)[1];
 writeFileSync(path.join(scratch,'index.html'),`<!doctype html><html class="theme-moonlight"><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>${theme}</style><link rel="stylesheet" href="desktop.css"><link rel="stylesheet" href="desktop-compiled.css"></head><body><div id="root"></div><script src="desktop.js"></script></body></html>`);
@@ -126,11 +141,12 @@ try {
  await render('A [reference][later].\n\n[later]: https://example.com/reference',true);await phone.waitForSelector('a[href="https://example.com/reference"]');check('appending a reference definition re-parses earlier inline tokens correctly',true);
  await phone.evaluate(()=>window.BimaxTranscript.update({key:'bounded-history',messages:Array.from({length:2000},(_,i)=>({id:'bounded-'+i,role:'assistant',content:'Canonical message '+i}))}));
  await phone.waitForSelector('article[data-message-id="bounded-1999"]');
- check('two thousand saved messages mount at most eighty renderer trees',await phone.$$eval('article',nodes=>nodes.length)===80);
+ // Count in the page so Puppeteer does not resolve eighty remote handles at once.
+ check('two thousand saved messages mount at most eighty renderer trees',await phone.evaluate(()=>document.querySelectorAll('article').length)===80);
  await phone.evaluate(()=>[...document.querySelectorAll('button')].find(n=>n.textContent==='Earlier messages').click());await phone.waitForSelector('article[data-message-id="bounded-1840"]');
  await phone.evaluate(()=>window.BimaxTranscript.patch({key:'bounded-history',index:1999,id:'bounded-1999',content:{append:' exact streamed tail'}}));
  check('earlier page remains mounted during a live tail update',!!await phone.$('article[data-message-id="bounded-1840"]'));
  await phone.evaluate(()=>[...document.querySelectorAll('button')].find(n=>n.textContent==='Latest messages').click());await phone.waitForFunction(()=>document.body.textContent.includes('Canonical message 1999 exact streamed tail'));
- check('paging retains the exact canonical streamed tail without another history request',await phone.$$eval('article',nodes=>nodes.length)===80);
+ check('paging retains the exact canonical streamed tail without another history request',await phone.evaluate(()=>document.querySelectorAll('article').length)===80);
  check('no browser exceptions',report.errors.length===0);
 } catch(e){report.failure=String(e);process.exitCode=1;} finally {writeFileSync(path.join(output,'renderer.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));await browser?.close();await new Promise(r=>server.close(r));rmSync(scratch,{recursive:true,force:true});}
