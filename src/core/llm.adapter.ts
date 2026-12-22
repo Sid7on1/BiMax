@@ -1159,11 +1159,13 @@ export class LlmAdapter implements LLMProvider {
 
     // Only the tested hosted templates accept these direct-answer settings.
     // Explicit reasoning preferences and ordinary coding turns stay intact.
-    const direct = (options.directOverview || options.briefConversation) && model === 'nvidia/nemotron-3.5-lightning-30b-a3b' &&
+    const hostedNvidia = kr.provider === 'nvidia' &&
+      (!kr.baseURL || kr.baseURL.replace(/\/$/, '') === 'https://integrate.api.nvidia.com/v1');
+    const automaticLightning = hostedNvidia && model === 'nvidia/nemotron-3.5-lightning-30b-a3b' &&
       !options.reasoningEffort && !this.reasoningEffort;
+    const direct = (options.directOverview || options.briefConversation) && automaticLightning;
     const notes = options.reviewNotes && model === 'nvidia/nemotron-3.5-super-vl-120b-a12b';
-    if ((direct || notes) && !options.tools?.length && kr.provider === 'nvidia' &&
-        (!kr.baseURL || kr.baseURL.replace(/\/$/, '') === 'https://integrate.api.nvidia.com/v1')) {
+    if ((direct || notes) && !options.tools?.length && hostedNvidia) {
       requestOptions.chat_template_kwargs = { enable_thinking: false };
       if (direct) {
         // A brief reply needs neither the reasoning sampling
@@ -1171,6 +1173,15 @@ export class LlmAdapter implements LLMProvider {
         requestOptions.max_tokens = Math.min(requestOptions.max_tokens, 128);
         if (!caps.fixedSampling) requestOptions.temperature = options.temperature ?? this.temperature;
       }
+    }
+
+    // Reserve room for complete edit arguments. A reasoning-only cutoff
+    // otherwise retries the same file with a larger total output limit.
+    // https://docs.api.nvidia.com/nim/reference/nvidia-nemotron-3-5-lightning-30b-a3b-infer
+    if (automaticLightning && options.fileEditStage && requestOptions.max_tokens >= 512 &&
+        (options.tools?.length || options.fileEditStage === 'review')) {
+      requestOptions.reasoning_budget = Math.min(Math.floor(requestOptions.max_tokens / 2),
+        options.fileEditStage === 'edit' ? 768 : 256);
     }
 
     // Wire-name map for this request's tools; identity when no tool name needed rewriting.
@@ -1185,8 +1196,7 @@ export class LlmAdapter implements LLMProvider {
         Logger.warn(`[LlmAdapter] ${options.tools.length} tools exceed the ${wire.defs.length}-per-request limit; left out this turn: ${wire.dropped.slice(0, 8).join(', ')}${wire.dropped.length > 8 ? '…' : ''}`);
       }
       requestOptions.tools = wire.defs;
-      if (caps.nativeToolContinuation && kr.provider === 'nvidia' &&
-        (!kr.baseURL || kr.baseURL.replace(/\/$/, '') === 'https://integrate.api.nvidia.com/v1')) {
+      if (caps.nativeToolContinuation && hostedNvidia) {
         requestOptions.chat_template_kwargs = { enable_thinking: true, force_nonempty_content: true };
       }
       requestOptions.messages = renameHistoryToolCalls(requestOptions.messages, wireNames);

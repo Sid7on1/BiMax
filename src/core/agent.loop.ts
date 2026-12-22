@@ -8,7 +8,7 @@ import { currentRun, type RunStep } from './run.checkpoint';
 import { randomUUID } from 'node:crypto';
 import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
-import { focusedRepairChecks } from './focused.repair';
+import { focusedRepairChecks, singleFileEdit } from './focused.repair';
 import { activeRunBudget, createRunBudget, inRunBudget, reportDue } from './run.budget';
 import { setTimeout as delay } from 'node:timers/promises';
 import { reportCapability } from './capability.status';
@@ -48,7 +48,7 @@ import { LoopDetector } from './loop-detector';
 import { RunState, RoundState } from './agent.run.state';
 import { MAX_TOOLS_PER_REQUEST } from './tool.wire';
 import { TurnProgress } from './turn.progress';
-import { correctionView, parallelCall, PUBLIC_PROGRESS_TOOL, publicProgress, runToolRound, type ToolRoundHost } from './agent.tool.round';
+import { correctionView, fileEditView, parallelCall, PUBLIC_PROGRESS_TOOL, publicProgress, runToolRound, type ToolRoundHost } from './agent.tool.round';
 // Re-exported: tests and callers import these from the loop.
 export { PREPARATORY_MOTION_ACTIONS, terminalCapabilityBlocker, sanitizeToolArgs } from './agent.tool.round';
 import { taskMetrics } from '../telemetry/task.metrics';
@@ -72,6 +72,8 @@ export interface AgentLoopOptions {
   project?: import('./project.context').ProjectReader;
   /** Only for rounds where progress can accompany an action. */
   progressInstructions?: string;
+  /** Includes project instructions and safety policy without general tool guidance. */
+  fileEditPrompt?: string;
   /** The same persona and project policy without the tool discovery catalog. */
   reportPrompt?: string;
   /** Scoped synthesis policy and the exact general hint it replaces on the wire. */
@@ -518,6 +520,10 @@ export class AgentLoop {
     const start = performance.now();
     let firstText: number | undefined;
     let lastText: number | undefined;
+    let firstPayload: number | undefined;
+    let firstTool: number | undefined;
+    let firstThinking: number | undefined;
+    let lastThinking: number | undefined;
     let maxGap = 0;
     let encodedTool = false;
     let tail = '';
@@ -529,9 +535,21 @@ export class AgentLoop {
         if (round.heldFragment) { yield round.heldFragment; round.heldFragment = ''; }
         return 'stop';
       }
+      // Tool-only replies may have no text event. Measure the first
+      // observed output separately from the wait for an actionable call.
+      // Keep timestamps only, never stream contents or arguments.
+      if (event.type === 'thinking' && event.text) {
+        lastThinking = performance.now();
+        firstThinking ??= lastThinking;
+        firstPayload ??= firstThinking;
+      } else if (event.type === 'tool_call_partial' || event.type === 'tool_call') {
+        firstTool ??= performance.now();
+        firstPayload ??= firstTool;
+      }
       if (event.type === 'token') {
         if (event.text) {
           const now = performance.now();
+          firstPayload ??= now;
           firstText ??= now;
           if (lastText !== undefined) maxGap = Math.max(maxGap, now - lastText);
           lastText = now;
@@ -648,6 +666,10 @@ export class AgentLoop {
         }
       }
     }
+    if (firstPayload !== undefined) chatSpan.setAttribute('bimax.chat.first_payload_ms', Math.round(firstPayload - start));
+    if (firstTool !== undefined) chatSpan.setAttribute('bimax.chat.first_tool_event_ms', Math.round(firstTool - start));
+    if (firstThinking !== undefined && lastThinking !== undefined)
+      chatSpan.setAttribute('bimax.chat.reasoning_span_ms', Math.round(lastThinking - firstThinking));
     if (firstText !== undefined && lastText !== undefined) {
       chatSpan.setAttributes({
         'bimax.chat.first_text_ms': Math.round(firstText - start),
@@ -977,7 +999,8 @@ export class AgentLoop {
     const corrections = narrow ? schemaPool.filter(schema =>
       ['EditFileTool', 'MultiEditTool', 'ReadFileTool'].includes(schema.name)) : [];
     const selected = corrections.some(schema => schema.name === 'EditFileTool') ? corrections : schemaPool;
-    const schemas = (st.reporting || st.operationTerminalBlocker || st.investigation.reporting ? [] : selected)
+    const schemas = (st.reporting || st.operationTerminalBlocker || st.investigation.reporting || st.editTarget?.finish ? [] : selected)
+      .filter(schema => !st.editTarget || schema.name === 'EditFileTool' || (st.editTarget.needsRead && schema.name === 'ReadFileTool'))
       .filter(schema => !st.overview || (st.overview === 'lookup' && OVERVIEW_TOOLS.has(schema.name)))
       .filter(schema => !reconcile || (schema.name === 'TodoWriteTool' && todosTouchedThisTurn() && getActiveTodos().length) ||
         (schema.name === 'OutcomeTool' && openGoal))
@@ -986,6 +1009,15 @@ export class AgentLoop {
         // Make the group the ordinary unit of selection. The registered
         // tool, approvals and saved receipts still use path + relatedPaths.
         const props = schema.input_schema?.properties;
+        if (st.editTarget && props?.path) {
+          const path = { type: 'string', enum: [st.editTarget.path] };
+          const properties = schema.name === 'ReadFileTool' ? { path } : { ...props, path,
+            oldString: { ...props.oldString, description: 'Copy the shortest unique text verbatim. For an insertion use one nearby line including indentation.' },
+            newString: { ...props.newString, description: 'Only the replacement for oldString. For an insertion include the anchor line unchanged.' } };
+          return { ...schema, description: schema.name === 'ReadFileTool' ? 'Refresh only if the file changed externally or the source is incomplete.' :
+            'Replace a unique exact string in the target file. Never copy the entire file for a local change.',
+            input_schema: { ...schema.input_schema, properties } };
+        }
         if (schema.name === 'OutcomeTool' && contextMode === 'smart' && !allowedToolNames && !options?.requireTool)
           return outcomeSchema(schema, st.discovery === 'reading');
         if (reconcile && schema.name === 'TodoWriteTool') return statusSchema(schema, getActiveTodos().length);
@@ -1004,7 +1036,7 @@ export class AgentLoop {
     // called `open` once, then narrated "I will type" forever despite repeated textual nudges.
     const forceRequiredTool = !st.operationTerminalBlocker
       && options?.requireTool && (!st.requiredToolUsed || st.forceRequiredToolNextRound);
-    if (!st.progressOnly && !st.overview && !reconcile && !narrow && (options?.onTextBoundary || options?.onWorkerProgress) &&
+    if (!st.progressOnly && !st.editTarget && !st.overview && !reconcile && !narrow && (options?.onTextBoundary || options?.onWorkerProgress) &&
         schemas.length && !forceRequiredTool) schemas.push(PUBLIC_PROGRESS_SCHEMA);
     st.forceRequiredToolNextRound = false;
     if (!isReplayActive()) {
@@ -1085,6 +1117,7 @@ export class AgentLoop {
     const recallDropped = droppedRecall(this.messages, fitted.messages);
     this.messages = fitted.messages;
     st.pruneEditEvidence(this.messages);
+    if (st.editTarget && !st.editEvidence.size) st.editTarget.needsRead = true;
     let messageTokens = fitted.tokens;
     if (recallDropped) {
       // Fitting removed this round's recall block: put it back if there is still room for it (audit 51, U08).
@@ -1350,6 +1383,14 @@ export class AgentLoop {
     // Only project an exact observation after fitting. If it was removed
     // or shortened, re-budget once with lookup tools before sending.
     const overview = st.overview;
+    if (st.editTarget) {
+      const hint = options?.overview?.turnContext;
+      if (hint) messages = messages.filter(m => m.role !== 'system' || m.content !== hint);
+      const focused = await fileEditView(messages, st);
+      if (focused && this.contextManager.requestTokens(focused) <= plan.messageBudget) messages = focused;
+      messageTokens = this.contextManager.requestTokens(messages);
+      fitted.steps.push('focused on the requested file and its edit receipts');
+    }
     if (overview && overview !== 'lookup') {
       const projected = projectOverview(messages, overview);
       if (!projected) return { restoreLookup: true };
@@ -1974,13 +2015,46 @@ export class AgentLoop {
     }
 
     const activityProgress = options?.onTextBoundary ? new TurnProgress() : undefined;
-    const toolOptions = activityProgress ? { ...options, activityProgress } : options;
+    const ordinaryOptions = options;
+    let toolOptions = activityProgress ? { ...options, activityProgress } : options;
     let workRounds = 0;
     let reviewCoverage = '';
     const ordinaryProject = context?.cwd && humanRequest === initialMessages.at(-1) && !isReplayActive() &&
         !options?.onWorkerProgress && !options?.workerEvidence && !options?.toolNames && !options?.requireTool &&
         !options?.focusedRepair && !options?.initialRepairFiles?.length && !context.workflowEvidence &&
         !currentRun()?.staged && this.tools.getTool('ReadFileTool');
+    // Only a self-contained initial instruction can bind the edit tools.
+    // Use the ordinary read path so permission checks, evidence and crash
+    // recovery see the same call as they would for a model-requested read.
+    if (ordinaryProject && options?.fileEditPrompt && options.onTextBoundary && !options.planMode &&
+        contextMode === 'smart' && !context.reviewSnapshot && !context.workflowReuse &&
+        !options.askForCompletionCheck && !currentRun()?.tracksVerification && !options.hasOpenFailure?.() &&
+        !getActiveTodos().length && !getCompletionChecks()?.snapshot().checks.length &&
+        this.contextManager.contextWindow >= 16_000 && !hasSteer() && !signal?.aborted &&
+        humanRequest?.origin === 'human' && typeof humanRequest.content === 'string' &&
+        humanRequest.content === activeRequestText(initialMessages) &&
+        initialMessages.slice(0, -1).every(m => m.role === 'system') &&
+        this.tools.isSent('ReadFileTool', contextMode) && this.tools.isSent('EditFileTool', contextMode)) {
+      const file = singleFileEdit(humanRequest.content, context.cwd);
+      if (file) {
+        const id = `call-${randomUUID()}`;
+        st.editTarget = { path: file, initialRead: id, needsRead: true };
+        options = { ...options, toolNames: ['ReadFileTool', 'EditFileTool'], requestProjectRepair: undefined, skipRepoMap: true };
+        toolOptions = { ...options, activityProgress };
+        const read = new RoundState();
+        read.toolCalls.push({ id, name: 'ReadFileTool', args: JSON.stringify({ path: file }) });
+        if (await runToolRound(this.toolRoundHost(), st, read, toolOptions, context, signal, loopDetector, rootSpan) === 'stop') return;
+        const call = this.messages.at(-2);
+        if (call?.role === 'assistant' && call.tool_calls?.[0]?.id === id) call.origin = 'engine';
+        if (st.checkpointError || signal?.aborted) {
+          if (!signal?.aborted && st.checkpointError) {
+            engineEvents.emit('turn_failure', { kind: 'incomplete' });
+            yield st.checkpointError;
+          }
+          return;
+        }
+      }
+    }
     if (ordinaryProject?.schema?.properties?.relatedPaths && contextMode === 'smart' &&
         this.tools.isSent('ReadFileTool', contextMode) &&
         typeof humanRequest?.content === 'string' && requestsRepositoryOverview(humanRequest.content) &&
@@ -2017,7 +2091,7 @@ export class AgentLoop {
       systemPrompt += scope;
       reportPrompt += scope;
     }
-    if (ordinaryProject && requestsRepositoryReview(activeRequestText(initialMessages))) {
+    if (ordinaryProject && !st.editTarget && requestsRepositoryReview(activeRequestText(initialMessages))) {
       try {
         const review = await this.reviewProject(st, activeRequestText(initialMessages), reportPrompt,
           recordedLlm, toolTurn, context, options, loopDetector, rootSpan);
@@ -2079,6 +2153,11 @@ export class AgentLoop {
       if (signal?.aborted) return;
       // Steering (F7): what the user added while the task worked joins the conversation before the next model call.
       this.takeSteering();
+      if (st.editTarget && latestHumanRequest(this.messages)?.origin === 'steering') {
+        st.editTarget = undefined;
+        options = ordinaryOptions;
+        toolOptions = { ...options, activityProgress };
+      }
       // NOTE: the Grok-ported power-aware 4s backoff between tool iterations was removed. Power
       // policy may constrain NEW background/sub-agent work (see spawn.tool.ts) but must never
       // stall the user's active interactive turn.
@@ -2301,6 +2380,7 @@ export class AgentLoop {
           'Find a specific counterexample that the observed examples would miss. Consider missing logic as well as unexecuted code. ' +
           'If the implementation violates a requirement, correct it now within the approved scope. Choose a discriminating check if useful and permitted. ' +
           'Do not change code just to increase coverage. If no defect is supported, report the evidence and remaining uncertainty.')
+        : st.editTarget && options?.fileEditPrompt ? options.fileEditPrompt + '\n\nTarget path: ' + st.editTarget.path
         : st.overview === 'lookup' ? reportPrompt + OVERVIEW_INSTRUCTIONS + OVERVIEW_LOOKUP
         : st.overview ? (options?.overview?.system ?? reportPrompt) + OVERVIEW_SUMMARY
         : systemPrompt;
@@ -2347,6 +2427,8 @@ export class AgentLoop {
         prefixScope: this.contextManager.prefixScope,
         system: roundPrompt,
         tools: schemas as any,
+        ...(st.editTarget ? { fileEditStage: !st.editTarget.needsRead && prepared.messages.at(-1)?.role === 'tool'
+          ? 'review' as const : 'edit' as const } : {}),
         ...(st.overview && st.overview !== 'lookup' ? { directOverview: true } : {}),
         // Workers are returning scoped observations to the primary author.
         // Keep the user's reasoning preference on exploration and the answer.
@@ -2692,7 +2774,7 @@ export class AgentLoop {
           !hasSteer() && workRounds < st.maxIter;
         // Enforce the read-only selection at dispatch even if the provider
         // proposes an unadvertised action. Steering restores the original scope.
-        const scope = st.overview ? { ...toolOptions, toolNames: schemas.map(schema => schema.name) } : toolOptions;
+        const scope = st.overview || st.editTarget?.finish ? { ...toolOptions, toolNames: schemas.map(schema => schema.name) } : toolOptions;
         const disposition = await runToolRound(this.toolRoundHost(), st, round, scope, context, signal, loopDetector, rootSpan, allowReport);
         const update = activityProgress?.afterRound();
         if (update && !signal?.aborted) options?.onTextBoundary?.('commentary', update);

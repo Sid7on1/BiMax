@@ -425,3 +425,32 @@ it('accepts the recorded paraphrases only when the same statement supports them'
   expect(supportedOverview('A browser interface for map editing functionality.', other)).toBe('');
   expect(supportedOverview('A map interface for experimental editing.', other)).toBe('');
 });
+
+it('accepts a restated project definition without inferring another platform or build technology', () => {
+  const evidence = { projectName: 'bimax-mobile', description: { source: 'README.md',
+    title: '# Bimax mobile and remote-control services',
+    purpose: 'An Expo phone client for standalone AI chat and encrypted control of a desktop agent.' } };
+  const draft = 'This is a mobile and remote-control client for standalone AI chat and encrypted desktop agent control, built as an Expo phone application.';
+  expect(supportedOverview(draft, evidence)).toBe(draft + ' (README.md)');
+  for (const other of ['built as a desktop application', 'built with an Expo phone client',
+    'built as an Expo desktop agent', 'built as an Expo phone', 'built as an Expo phone application for AI processing'])
+    expect(supportedOverview(draft.replace('built as an Expo phone application', other), evidence)).toBe('');
+  const experimental = { description: { source: 'README.md', purpose: 'A small experimental browser client for map editing.' } };
+  expect(supportedOverview('Map editing, built as a small experimental browser app.', experimental)).toContain('(README.md)');
+  expect(supportedOverview('Map editing, built as a small browser app.', experimental)).toBe('');
+});
+
+it('grounds capability wording in the whole documented purpose, including qualifiers', () => {
+  const evidence = { projectName: 'bimax-mobile', description: { source: 'README.md',
+    title: '# Bimax mobile and remote-control services',
+    purpose: 'An Expo phone client for standalone AI chat and encrypted control of a desktop agent.' } };
+  const draft = 'This project is an Expo-based mobile client that provides standalone AI chat capabilities and encrypted remote control of a desktop agent.';
+  expect(supportedOverview(draft, evidence)).toBe(draft + ' (README.md)');
+  for (const phrase of ['AI chat', 'desktop agent', 'encrypted control', 'local AI processing',
+    'standalone AI chat capabilities and desktop agent']) {
+    expect(supportedOverview(draft.replace('standalone AI chat', phrase), evidence)).toBe('');
+  }
+  const other = { description: { source: 'README.md', purpose: 'A browser client for experimental map editing.' } };
+  expect(supportedOverview('It offers experimental map editing capabilities.', other)).toContain('(README.md)');
+  expect(supportedOverview('It provides map editing capabilities.', other)).toBe('');
+});

@@ -5,10 +5,41 @@ import path from 'node:path';
 const readRestriction = /\b(?:avoid|never|do not|don['’]t)\s+(?:read|open|inspect|access|look at)\b/i;
 const nodeCheck = /\b(?:run|rerun|execute)\s+(?:exactly\s+)?`?node\s+(?:(--test)\s+)?((?:\.\/)?[\w.-]+(?:\/[\w.-]+)*\.[cm]?js)(?=$|[\s`,;]|\.(?:\s|$))/i;
 const testFile = /(?:^|[./-])(?:tests?|spec|check)(?=[./-])/i;
-const maxWrapperBytes = 12 * 1024;
+const maxPreloadBytes = 12 * 1024;
 
 export function allowsRepairPreloads(prompt: string): boolean {
   return !readRestriction.test(prompt);
+}
+
+const sourceExtension = /\.(?:[cm]?[jt]sx?|py|go|rs|swift|java|kt|rb|php|cpp|c|h|cs|css|html|vue|svelte)\b/i;
+const fileScope = /\b(?:edit|change|modify|update|touch) (?:only (?:that|this|the) file|(?:that|this|the) file only)\b/i;
+const fileTools = /\b(?:with|using|use) (?:only )?(?:the )?file tools\b/i;
+const skipShell = /\b(?:no|without|do not use|don't use) (?:the )?shell\b/i;
+const skipTests = /\b(?:no tests|skip (?:the )?tests|without running tests|(?:do not|don't|never) (?:use (?:the )?shell(?: commands)? (?:or|and) )?run (?:any )?tests)\b/i;
+
+// A path mention is not a scope. Require an explicit one-file change and
+// file-only execution. Ambiguous requests keep normal discovery and checks.
+export function singleFileEdit(prompt: string, cwd: string): string | undefined {
+  if (prompt.length > 2400 || !allowsRepairPreloads(prompt) ||
+      /\b(?:plan first|before editing|read.only|without (?:editing|reading)|(?:never|do not|don['’]t) (?:edit|change|modify)|review only|other files|previous|saved notes|project memory)\b/i.test(prompt))
+    return undefined;
+  const text = prompt.trim().replace(/’/g, "'").replace(/\s+/g, ' ');
+  if (!skipTests.test(text) || !(fileTools.test(text) || skipShell.test(text))) return undefined;
+  const start = /^(?:please )?(in|edit|change|update|modify|fix) (only )?[`'"]?((?:[\w-]+\/)*[\w-][\w.-]*\.[a-z0-9]+)[`'"]?(?=[,.: ]|$)/i.exec(text);
+  if (!start) return undefined;
+  const [, verb, only, file] = start;
+  if (!only && !fileScope.test(text)) return undefined;
+  if (verb.toLowerCase() === 'in' && !/\b(?:fix|edit|add|change|modify|update|implement|remove|replace|refactor)\b/i.test(text)) return undefined;
+  // Limit preloads to one small source file within this checkout.
+  const rest = text.slice(start[0].length);
+  if (!sourceExtension.test(file.slice(file.lastIndexOf('.'))) || /[/\\]/.test(rest) || sourceExtension.test(rest)) return undefined;
+  const target = projectFile(cwd, file);
+  if (!target) return undefined;
+  try {
+    const stat = statSync(target);
+    if (stat.nlink === 1 && stat.size > 0 && stat.size <= maxPreloadBytes) return file;
+  } catch { /* Changed during selection. */ }
+  return undefined;
 }
 
 function projectFile(root: string, file: string): string | undefined {
@@ -37,10 +68,10 @@ export async function focusedRepairChecks(prompt: string, cwd: string): Promise<
     let source: string;
     try {
       const stat = await handle.stat();
-      if (!stat.isFile() || stat.size > maxWrapperBytes) return [];
-      const bytes = Buffer.alloc(maxWrapperBytes + 1);
+      if (!stat.isFile() || stat.size > maxPreloadBytes) return [];
+      const bytes = Buffer.alloc(maxPreloadBytes + 1);
       const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
-      if (bytesRead > maxWrapperBytes) return [];
+      if (bytesRead > maxPreloadBytes) return [];
       source = bytes.toString('utf8', 0, bytesRead);
     } finally { await handle.close(); }
 

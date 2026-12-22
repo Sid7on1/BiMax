@@ -233,3 +233,35 @@ it('limits brief conversation only on automatic, tool-free hosted Lightning', as
     expect(request.max_tokens).toEqual(4096);
   }
 });
+
+it('reserves output for scoped edits only on automatic hosted Lightning and retains reasoning', async () => {
+  const model = 'nvidia/nemotron-3.5-lightning-30b-a3b';
+  const input = [{ role: 'user' as const, content: 'Update only clock.ts' }];
+  const respond = () => [{ choices: [{ delta: { content: 'Changed.' }, finish_reason: 'stop' }] }];
+  const options = { fileEditStage: 'edit' as const, tools: [{ name: 'EditFileTool', input_schema: { type: 'object' } }] };
+  const { adapter, requests } = adapterFor('nvidia', model, respond);
+  adapter.applyConfig({ reasoningEffort: '', maxTokens: 4096 });
+  await collect(adapter.chat(input, options));
+  await collect(adapter.chat(input, { ...options, fileEditStage: 'review' }));
+  await collect(adapter.chat(input, { ...options, maxTokens: 800 }));
+  await collect(adapter.chat(input, { ...options, reasoningEffort: 'high' }));
+  await collect(adapter.chat(input, { tools: options.tools }));
+  await collect(adapter.chat(input, { fileEditStage: 'edit' }));
+  await collect(adapter.chat(input, { fileEditStage: 'review' }));
+  adapter.applyConfig({ reasoningEffort: 'medium' });
+  await collect(adapter.chat(input, options));
+  expect(requests[0]).toMatchObject({ reasoning_budget: 768, max_tokens: 4096 });
+  expect(requests[1]).toMatchObject({ reasoning_budget: 256, max_tokens: 4096 });
+  expect(requests[2]).toMatchObject({ reasoning_budget: 400, max_tokens: 800 });
+  for (const req of requests) {
+    expect(req.chat_template_kwargs?.enable_thinking).not.toBe(false);
+    expect(req).not.toHaveProperty('fileEditStage');
+  }
+  expect(requests[6].reasoning_budget).toBe(256);
+  for (const i of [3, 4, 5, 7]) expect(requests[i]).not.toHaveProperty('reasoning_budget');
+  for (const [provider, id, url] of [['openrouter', model], ['nvidia', 'other'], ['nvidia', model, 'http://localhost:1234/v1']]) {
+    const other = adapterFor(provider, id, respond, url);
+    await collect(other.adapter.chat(input, options));
+    expect(other.requests[0]).not.toHaveProperty('reasoning_budget');
+  }
+});

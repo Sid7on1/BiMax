@@ -44,6 +44,8 @@ export interface ChatOptions {
   reviewNotes?: boolean;
   /** A complete, approved project description is already in the request. */
   directOverview?: boolean;
+  /** An explicit single-file change, or review of its complete saved revision. */
+  fileEditStage?: 'edit' | 'review';
   /** A short conversational reply with no tools, code generation or evidence review. */
   briefConversation?: boolean;
   reasoningEffort?: string; // 'low' | 'medium' | 'high' — when set, sent as reasoning_effort

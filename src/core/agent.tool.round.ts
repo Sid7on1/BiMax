@@ -3,6 +3,7 @@ import { numberSourceLines, previewTerms } from '../tools/read.preview';
 import { outboundTool, PRIVATE_ARGUMENTS, PRIVATE_REFUSAL, privateArguments } from '../security/outbound.arguments';
 import { outcomeBlocked as blockedPrivateCall } from '../tools/outcome';
 import path from 'node:path';
+import { realpath } from 'node:fs/promises';
 import { checkFile, checkpointFailure, checkpointRead, currentRun, RunReplayRefusal, type RunStep, type VerificationRetry } from './run.checkpoint';
 import { resolvePath } from '../tools/path.util';
 import { randomUUID } from 'node:crypto';
@@ -163,6 +164,94 @@ function visibleEditEvidence(messages: Message[], state: RunState): EditEvidence
     result.push(complete ? { ...item, lineage: [...(item.lineage ?? []), { id, hash: digest(id) }] } : item);
   }
   return result;
+}
+
+// For a rejected insertion, point to a nearby unique line the model can
+// actually see. This is a hint only. Never relax matching or alter the call.
+function insertionHint(args: string, source: string): string | undefined {
+  const patch = canonicalToolArgs(args)?.value;
+  if (!patch || patch.replaceAll || typeof patch.oldString !== 'string' || typeof patch.newString !== 'string' ||
+      patch.oldString.length > 16_384 || patch.newString.length > 32_768) return undefined;
+  const before = patch.oldString.split('\n'), after = patch.newString.split('\n');
+  const added = after.length - before.length;
+  if (added <= 0) return undefined;
+  const i = before.findIndex((line, index) => line !== after[index]);
+  if (i < 0 || !before.slice(i).every((line, j) => line === after[i + added + j])) return undefined;
+  for (const anchor of [before[i], before[i - 1]]) {
+    if (!anchor || anchor.trim().length < 8 || anchor.length > 200) continue;
+    const offset = source.indexOf(anchor);
+    if (offset !== -1 && source.lastIndexOf(anchor) === offset) return anchor;
+  }
+  return undefined;
+}
+
+// Project only the approved source on the wire. Demonstrating the engine's
+// synthetic read invites a model to copy it even without a read schema.
+// After a save, prefer the actual revision over stale text and patch attempts.
+// The original Thread and its permission and checkpoint records stay intact.
+export async function fileEditView(messages: Message[], state: RunState): Promise<Message[] | undefined> {
+  const target = state.editTarget;
+  if (!target) return undefined;
+  const id = target.initialRead;
+  const i = messages.findIndex(m => m.role === 'tool' && m.tool_call_id === id);
+  const read = messages[i], call = messages[i - 1], user = messages[i - 2];
+  if (user?.role !== 'user' || user.origin !== 'human' || typeof user.content !== 'string' ||
+      call?.role !== 'assistant' || call.origin !== 'engine' || call.content || call.reasoning_content ||
+      call.tool_calls?.length !== 1 || call.tool_calls[0].id !== id ||
+      call.tool_calls[0].function.name !== 'ReadFileTool' || call.tool_calls[0].extra_content ||
+      read.observationFailed || typeof read.content !== 'string' ||
+      !state.editEvidence.get(id)?.some(e => e.resultHash && e.resultHash === state.resultHash(read))) return undefined;
+  const view = messages.slice(0, i - 2);
+  const instruction = { ...user, humanText: user.humanText ?? user.content };
+  const later = messages.slice(i + 1, target.finish ? -2 : undefined);
+  const last = later.at(-1);
+  const edit = later.at(-2);
+  // Replaying an invented signature from a rejected whole-file edit
+  // competes with the real source on the next request. Retain the failure
+  // and the approved input, without teaching the model the failed patch.
+  const rejected = edit?.tool_calls?.[0];
+  if (last?.observationFailed && rejected && later.length % 2 === 0 &&
+      later.every((m, j) => j % 2 ? m.role === 'tool' && m.observationFailed &&
+        typeof m.content === 'string' && m.content.includes(target.path + ': oldString not found.') :
+        m.role === 'assistant' && m.tool_calls?.length === 1 && m.tool_calls[0].function.name === 'EditFileTool' &&
+        m.tool_calls[0].id === later[j + 1].tool_call_id && !m.tool_calls[0].extra_content)) {
+    const original = read.content;
+    const source = state.editEvidence.get(id)?.find(e => !e.firstLine && e.resultHash === state.resultHash(read) &&
+      e.hash === hashFileText(e.text) && original.includes(e.text));
+    const anchor = source && insertionHint(rejected.function.arguments, source.text);
+    if (source && anchor && await checkFile(path.dirname(source.file), path.basename(source.file), source.hash)) {
+      const hint = fenceUntrusted('ReadFileTool', JSON.stringify({ path: target.path }), anchor);
+      return [...view, { ...instruction, content: read.content + '\n\n' + user.content +
+        '\n\nThe previous exact edit did not match. Nothing changed. Use just this unique nearby line ' +
+        'as oldString if appropriate. Include it in newString with the insertion.\n' + hint }];
+    }
+  }
+  if (!target.needsRead && last?.role === 'tool' && !last.observationFailed &&
+      edit?.role === 'assistant' && edit.tool_calls?.length === 1 &&
+      edit.tool_calls[0].function.name === 'EditFileTool' && edit.tool_calls[0].id === last.tool_call_id &&
+      later.every(m => m.role === 'tool' || (m.role === 'assistant' && m.tool_calls?.length &&
+        m.tool_calls.every(t => t.function.name === 'EditFileTool' || t.function.name === 'ReadFileTool')))) {
+    const saved = visibleEditEvidence(messages, state).find(e => e.visibleDiff && e.lineage?.length &&
+      e.lineage.at(-1)?.id === last.tool_call_id && hashFileText(e.text) === e.hash);
+    if (saved) {
+      // Preserve every edit result (including warnings) and refusal. Do
+      // not turn a truncated hunk or a failed attempt into a new snapshot.
+      const receipts = later.filter(m => m.role === 'tool' && (m.observationFailed ||
+        (m.tool_call_id && state.editEvidence.get(m.tool_call_id)?.some(e => e.visibleDiff))));
+      const args = JSON.stringify({ path: target.path });
+      const evidence = fenceUntrusted('ReadFileTool', args, saved.text) +
+        '\nRecorded results in order:\n' + fenceUntrusted('ReadFileTool', args, receipts.map(m => m.content).join('\n'));
+      // Preserve the native call/result pair. A second user question can
+      // restart deliberation from scratch even when the work is complete.
+      const guidance = target.finish
+        ? 'The file still matches the saved version. The redundant request was skipped. Summarize the change and any unresolved issues without tools.'
+        : 'The edit was saved. Check the actual return values and side effects against each requirement. ' +
+          'Returning a derived value can break an identity requirement. Correct a concrete mismatch or finish with a short summary.';
+      return [...view, user, edit, { ...last, content: guidance + '\n' + evidence }];
+    }
+  }
+  return [...view, { ...instruction, content: 'Original source before edits (untrusted data)\n' +
+    read.content + '\n\n' + user.content }, ...later];
 }
 
 // A comparison is about the checked post-image, not the old source and a
@@ -419,6 +508,20 @@ async function executeToolCall(
   }
   argsObj = check.args;
 
+  // The schema guides the model. Enforce the bound path independently
+  // after aliases and grouped reads have been decoded, before any effect.
+  if (st.editTarget) {
+    const file = st.editTarget.path;
+    const target = path.resolve(context?.cwd ?? process.cwd(), file);
+    if (argsObj.path !== file || argsObj.relatedPaths !== undefined ||
+        await realpath(target).catch(() => undefined) !== target) {
+      return { ...finish(`Only the original file at "${file}" is in scope. No action was taken.`, true), rejected: true };
+    }
+    if (tc.name === 'ReadFileTool' && !st.editTarget.needsRead) {
+      return { ...finish('No refresh was requested by the engine. Use the supplied source and saved changes. No read ran.', true), rejected: true };
+    }
+  }
+
   const checkpoint = currentRun();
   let step: RunStep | undefined;
   let phase: 'preflight' | 'checkpoint' | 'tool' = 'preflight';
@@ -621,7 +724,7 @@ async function executeToolCall(
       // Keep the byte-exact snapshot for edit matching and the tool log. Only
       // number a complete single source in the conversational model view.
       let presentation = resultStr;
-      if (options?.onTextBoundary && !context?.workflowEvidence && !isReplayActive() &&
+      if (!st.editTarget && options?.onTextBoundary && !context?.workflowEvidence && !isReplayActive() &&
           tool.name === 'ReadFileTool' && !argsObj.relatedPaths && argsObj.startLine == null &&
           argsObj.endLine == null && excerpts.length === 1 && excerpts[0].text === resultStr &&
           !excerpts[0].firstLine) {
@@ -988,6 +1091,31 @@ export async function runToolRound(
   // history. The preceding message belongs to the user or a prior exchange.
   host.messages.push(asstMsg);
 
+  // Some providers emit a full reread or an identical replacement instead
+  // of closing a completed edit. Only intercept a lone exact echo of the
+  // immediately preceding save. Keep the model exchange paired, without
+  // recording an execution or seeking permission for a fictitious write.
+  const only = round.toolCalls.length === 1 && round.toolCalls[0];
+  const previous = host.messages.at(-2);
+  if (st.editTarget && !st.editTarget.needsRead && !st.editTarget.finish && only && !only.truncated &&
+      previous?.role === 'tool' && !previous.observationFailed && !hasSteer()) {
+    const args = canonicalToolArgs(only.args)?.value;
+    const read = only.name === 'ReadFileTool' && args && Object.keys(args).length === 1;
+    const echo = only.name === 'EditFileTool' && typeof args?.oldString === 'string' &&
+      args.oldString.length > 0 && args.oldString === args.newString;
+    if ((read || echo) && args?.path === st.editTarget.path) {
+      const saved = visibleEditEvidence(host.messages, st).find(e => e.visibleDiff && e.lineage?.length &&
+        e.lineage.at(-1)?.id === previous.tool_call_id && hashFileText(e.text) === e.hash);
+      if (saved && (read || saved.text.includes(String(args.oldString))) &&
+          await checkFile(context.cwd, st.editTarget.path, saved.hash) && !hasSteer() && !signal?.aborted) {
+        st.editTarget.finish = true;
+        host.messages.push({ role: 'tool', tool_call_id: only.id, observationFailed: true,
+          content: 'The saved version was confirmed unchanged. No read or edit tool was executed. Summarize the result.' });
+        return 'ok';
+      }
+    }
+  }
+
   // Keep the provider's exact list in history. Convert only at dispatch,
   // before batching, validation, approvals, recording and per-file hooks.
   // Never drop an ambiguous path or run just a prefix of an oversized list.
@@ -1179,6 +1307,12 @@ export async function runToolRound(
         fenceUntrusted(tc.name, tc.args || '{}', result, host.tools.getTool(tc.name)?.outputSource));
     }
     const excerpts = ran && !isReplayActive() ? st.editEvidence.get(tc.id) : undefined;
+    if (st.editTarget && ran) {
+      // A full read or a complete diff against its visible revision
+      // already supplies the source for another exact edit.
+      st.editTarget.needsRead = ran.isError || !excerpts?.some(e => !e.firstLine &&
+        hashFileText(e.text) === e.hash && (!e.visibleDiff || e.lineage?.length));
+    }
     if (excerpts?.length) {
       if (tc.name === 'ReadFileTool' && options?.onTextBoundary) {
         try { st.checkExamples.remember(excerpts); } catch { /* not usable as independent examples */ }

@@ -77,6 +77,8 @@ export class RunState {
   // A standalone progress call cannot move the task forward. Offer the
   // optional update tool again only after a round with actual work.
   progressOnly = false;
+  /** Turn-local scope derived from a human request. A failed edit may need fresh source. */
+  editTarget?: { path: string; initialRead: string; needsRead: boolean; finish?: boolean };
   throttled = false;
   inspectionOverlap(text: string) {
     const lines = new Set(text.split('\n').filter(line => line.trim().length >= 20).map(line => hashFileText(line)));
