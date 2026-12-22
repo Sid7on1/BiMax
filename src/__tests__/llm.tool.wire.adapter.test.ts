@@ -213,3 +213,23 @@ it('uses direct answers only for hosted Lightning overview synthesis with automa
     expect(other.requests[0].max_tokens).toBe(other.adapter.maxTokens);
   }
 });
+
+it('limits brief conversation only on automatic, tool-free hosted Lightning', async () => {
+  const model = 'nvidia/nemotron-3.5-lightning-30b-a3b';
+  const input = [{ role: 'user' as const, content: 'Do you perform audits?' }];
+  const { adapter, requests } = adapterFor('nvidia', model, () => [stop]);
+  const brief = { briefConversation: true };
+  adapter.applyConfig({ reasoningEffort: '', maxTokens: 4096 });
+  await collect(adapter.chat(input, brief));
+  expect(requests[0]).toMatchObject({ max_tokens: 128, chat_template_kwargs: { enable_thinking: false } });
+  expect(requests[0]).not.toHaveProperty('briefConversation');
+  await collect(adapter.chat(input, { ...brief, reasoningEffort: 'high' }));
+  await collect(adapter.chat(input, { ...brief, tools: [{ name: 'edit', input_schema: { type: 'object' } }] }));
+  adapter.applyConfig({ reasoningEffort: 'medium' });
+  await collect(adapter.chat(input, brief));
+  expect(requests).toHaveLength(4);
+  for (const request of requests.slice(1)) {
+    expect(request).not.toHaveProperty('chat_template_kwargs');
+    expect(request.max_tokens).toEqual(4096);
+  }
+});

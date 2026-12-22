@@ -1,4 +1,4 @@
-import { heuristicTier, localTier, decideTier, isConversational, isInlineCodeRequest, isActionStatusQuestion } from '../engine/model.router';
+import { isReviewCapabilityQuestion, heuristicTier, localTier, decideTier, isConversational, isInlineCodeRequest, isActionStatusQuestion } from '../engine/model.router';
 
 describe('model.router — heuristicTier', () => {
   it('short-circuits obvious chat/acks to lite (no LLM)', () => {
@@ -197,4 +197,16 @@ test.each([
   ['Run it and tell me what happened.', false],
 ])('classifies action status for %s', (prompt, expected) => {
   expect(isActionStatusQuestion(prompt)).toBe(expected);
+});
+
+test('only standalone questions about review capabilities can use a short reply', () => {
+  for (const prompt of ['can u do audit ?', 'Can you do a code review?', 'Do you perform security audits?',
+    'Are you able to conduct a dependency review?']) {
+    expect(isReviewCapabilityQuestion(prompt, [])).toBe(true);
+    expect(isReviewCapabilityQuestion(prompt, [{ role: 'tool', content: 'prior work' }])).toBe(false);
+  }
+  for (const prompt of ['Can you do an audit on my project?', 'Audit the renderer', 'Can you do an audit and rate it?',
+    'Can you review this?', 'Do a security audit', 'Can you do a review? Read foo.ts', 'Can you perform a full audit?']) {
+    expect(isReviewCapabilityQuestion(prompt, [])).toBe(false);
+  }
 });

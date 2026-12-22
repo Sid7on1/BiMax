@@ -404,3 +404,24 @@ it('distinguishes archived review scores from current evidence without redirecti
   const other = await run({ prompt: 'Fix billing totals' });
   expect(other.system).not.toContain('prior reports and scores');
 });
+
+it('accepts the recorded paraphrases only when the same statement supports them', () => {
+  const evidence = { projectName: 'bimax-mobile', description: { source: 'README.md',
+    title: '# Bimax mobile and remote-control services',
+    purpose: 'An Expo phone client for standalone AI chat and encrypted control of a desktop agent.' } };
+  for (const text of [
+    'This is a Bimax mobile client that provides a phone interface for standalone AI chat and encrypted control of a desktop agent.',
+    'This project is an Expo-based mobile client that provides standalone AI chat functionality and enables encrypted remote control of a desktop agent.',
+  ]) expect(supportedOverview(text, evidence)).toBe(text + ' (README.md)');
+  for (const text of [
+    'A desktop interface for AI chat.', 'Bimax provides interface functionality.',
+    'Bimax provides desktop interfaces for chat.', 'A phone and interface for control.',
+    'A phone interface and a desktop interface for chat.', 'A client for chat and functionality.',
+    'Bimax provides chat and processing functionality.', 'A phone interface that runs AI models locally.',
+    'A phone interface for chat functionality without encrypted control.',
+  ]) expect(supportedOverview(text, evidence)).toBe('');
+  const other = { description: { source: 'README.rst', purpose: 'A browser client for experimental map editing.' } };
+  expect(supportedOverview('A browser interface for experimental map editing functionality.', other)).toContain('(README.rst)');
+  expect(supportedOverview('A browser interface for map editing functionality.', other)).toBe('');
+  expect(supportedOverview('A map interface for experimental editing.', other)).toBe('');
+});

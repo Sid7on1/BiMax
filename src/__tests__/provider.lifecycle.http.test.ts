@@ -11,7 +11,8 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-async function endpoint(mode: 'preamble' | 'headers' | 'stream' | 'success' | 'hedge') {
+async function endpoint(mode: 'preamble' | 'headers' | 'stream' | 'success' | 'hedge' |
+  'drop-action' | 'drop-trailer' | 'drop-refusal' | 'drop-text-trailer') {
   const started = deferred<void>();
   const closed = deferred<void>();
   const requests: string[] = [];
@@ -24,6 +25,17 @@ async function endpoint(mode: 'preamble' | 'headers' | 'stream' | 'success' | 'h
       started.resolve();
       if (mode === 'headers' || (mode === 'hedge' && req.url!.startsWith('/slow/'))) return;
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+      if (mode.startsWith('drop-')) {
+        const delta = mode === 'drop-text-trailer' ? { content: 'Completed answer.' } : {
+          tool_calls: [{ index: 0, id: 'edit1', type: 'function', function: { name: 'edit', arguments: '{"x":1}' } }],
+        };
+        const finish = mode === 'drop-action' ? null : mode === 'drop-refusal' ? 'content_filter'
+          : mode === 'drop-trailer' ? 'tool_calls' : 'stop';
+        res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] }) + '\n\n');
+        // End the connection without a final [DONE] frame or HTTP terminator.
+        setTimeout(() => res.destroy(), 60);
+        return;
+      }
       if (mode === 'preamble') {
         res.flushHeaders();
         setTimeout(() => res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { role: 'assistant' } }] }) + '\n\n'), 700);
@@ -44,6 +56,29 @@ async function endpoint(mode: 'preamble' | 'headers' | 'stream' | 'success' | 'h
     close: async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); },
   };
 }
+
+test.each(['drop-action', 'drop-trailer', 'drop-refusal', 'drop-text-trailer'] as const)(
+  'real SDK socket reset preserves the completion boundary for %s', async mode => {
+    const f = await endpoint(mode);
+    try {
+      const events = [];
+      for await (const event of f.adapter.chat([], { tools: [{ name: 'edit', input_schema: { type: 'object' } }] }))
+        events.push(event);
+      const calls = events.filter(e => e.type === 'tool_call');
+      expect(calls).toHaveLength(mode === 'drop-trailer' ? 1 : 0);
+      if (mode === 'drop-trailer') expect(calls[0]).toMatchObject({ name: 'edit', args: '{"x":1}' });
+      if (mode === 'drop-text-trailer') expect(events[0]).toEqual({ type: 'token', text: 'Completed answer.' });
+      if (mode === 'drop-action') {
+        expect(events.at(-1)).toMatchObject({ type: 'error', status: 0, recoverable: true, streamInterrupted: 'during_generation' });
+      } else if (mode === 'drop-refusal') {
+        expect(events.at(-1)).toMatchObject({ type: 'error', recoverable: false });
+      } else expect(events.at(-1)).toEqual({ type: 'done' });
+      expect(events.some(e => e.type === 'usage')).toBe(false);
+      expect(f.requests).toHaveLength(1);
+      expect(f.manager.getStates()[0].fail).toBe(0);
+    } finally { await f.close(); }
+  },
+);
 
 test('real SDK header Stop reaches the local server and preserves key health and configuration', async () => {
   const f = await endpoint('headers');

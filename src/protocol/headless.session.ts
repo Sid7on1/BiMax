@@ -8,7 +8,7 @@ import { AgentPersona } from '../engine/personas/base.persona';
 import { routeQuery } from '../engine/agentRouter';
 import { expandAtMentions, expandFileAtMentions } from '../engine/atMention';
 import { globalCommandRegistry } from '../engine/commands/registry';
-import { decideTier, Tier, isConversational, isInlineCodeRequest, isActionStatusQuestion } from '../engine/model.router';
+import { decideTier, Tier, isConversational, isInlineCodeRequest, isActionStatusQuestion, isReviewCapabilityQuestion } from '../engine/model.router';
 import { getEpistemicLedger } from '../mind/epistemic.ledger';
 import {
   recordTurn, beginTurnTimeline, markRouted, markAssembled, markFirstVisibleToken, endTurnTimeline,
@@ -329,7 +329,10 @@ export class HeadlessSession {
     const canReplyDirectly = !requestedCheck && (!opts.run || !!opts.projectCheckpoint) && !opts.toolScope && !opts.autonomous;
     const inlineCode = canReplyDirectly && isInlineCodeRequest(query);
     const actionStatus = canReplyDirectly && isActionStatusQuestion(query);
-    const conversational = canReplyDirectly && (inlineCode || actionStatus || this.pinnedTier !== 'heavy' && isConversational(query));
+    const reviewCapability = canReplyDirectly && this.pinnedTier !== 'heavy' &&
+      isReviewCapabilityQuestion(query, this.deps.personas.bimax.messages);
+    const conversational = canReplyDirectly && (inlineCode || actionStatus || reviewCapability ||
+      this.pinnedTier !== 'heavy' && isConversational(query));
     const useQuickReplyModel = conversational && !inlineCode && !actionStatus;
     const model = this.deps.options.llmAdapter?.userModel || this.deps.options.llmAdapter?.defaultModel;
     beginTurnTimeline(useQuickReplyModel ? 'lite' : 'full', model);
@@ -411,9 +414,9 @@ export class HeadlessSession {
         markRouted();
         markAssembled();
         try {
-          await active.converse(query, onToken, { useLite: useQuickReplyModel, inlineCode, actionStatus, signal: this.turnAbort.signal });
+          await active.converse(query, onToken, { useLite: useQuickReplyModel, inlineCode, actionStatus, reviewCapability, signal: this.turnAbort.signal });
         } catch (error) {
-          if (streamed.trim() || !useQuickReplyModel || this.turnAbort.signal.aborted || error instanceof GovernorVetoError
+          if (reviewCapability || streamed.trim() || !useQuickReplyModel || this.turnAbort.signal.aborted || error instanceof GovernorVetoError
             || process.env.BIMAX_DESKTOP_ONE_MODEL === '1') throw error;
           onTextBoundary('discard'); // the full harness re-runs the turn cleanly
           // forceHeavy: the lite lane just failed, and the router would send this same trivial query

@@ -868,6 +868,7 @@ export class LlmAdapter implements LLMProvider {
     let usageFrame: unknown;
     let reportedTokens: ReturnType<typeof readTokenUsage>;
     let completed = false;
+    let interrupted: 'before_payload' | 'during_generation' | undefined;
     let closeUnfinishedStream: (() => void) | undefined;
     let headerLimitMs = this.requestTimeout;
 
@@ -918,14 +919,27 @@ export class LlmAdapter implements LLMProvider {
           ? this.streamReadTimeoutMs
           : Math.max(1, firstBudgetMs - (Date.now() - requestStartMs));
         const phase = receivedFirstPayload ? 'mid-stream' : 'first token';
-        const result = await nextChunkWithin(iterator, chunkTimeoutMs, () => {
+        const timeout = () => {
           // Never assert "provider cold/slow" without evidence: probe the origin in the background so /perf can
           // attribute this stall (provider-side vs DNS vs network path).
           if (!receivedFirstPayload) attributeSlowWait(kr.baseURL || 'https://integrate.api.nvidia.com/v1', Date.now() - requestStartMs, true);
           // Empty preambles can consume most of the first-response deadline.
           // Report the whole attempt, not just the last iterator wait.
           return new ProviderStallError(model, phase, receivedFirstPayload ? chunkTimeoutMs : Date.now() - requestStartMs);
-        }, () => (stream as any)?.controller?.abort?.(), options.signal);
+        };
+        let result;
+        try {
+          result = await nextChunkWithin(iterator, chunkTimeoutMs, timeout, () => (stream as any)?.controller?.abort?.(), options.signal);
+        } catch (error) {
+          // A socket can close while we wait for the usage trailer. Only
+          // an explicit completed choice (or refusal) survives that loss.
+          // Never infer completion from parseable JSON, timeouts or Stop.
+          if (isUserAbort(error, options.signal) || isRequestTimeout(error) ||
+              (error as {status?: number} | null)?.status != null || !isLocalNetworkError(error)) throw error;
+          if (reader.refused || reader.finishReason === 'stop' || reader.finishReason === 'tool_calls') break;
+          interrupted = receivedFirstPayload ? 'during_generation' : 'before_payload';
+          throw error;
+        }
         if (result.done) { closeUnfinishedStream = undefined; break; }
         const chunk = result.value;
         if (['stop', 'tool_calls'].includes(chunk.choices?.[0]?.finish_reason)) completed = true;
@@ -985,6 +999,7 @@ export class LlmAdapter implements LLMProvider {
       // A socket EOF is not an end-of-turn signal. Do not release any
       // accumulated tool call until the provider has closed the choice.
       if (!reader.finishReason) {
+        interrupted = receivedFirstPayload ? 'during_generation' : 'before_payload';
         throw Object.assign(new Error('Provider stream ended before the completion signal.'), { status: 502 });
       }
       const ids: string[] = [];
@@ -1055,6 +1070,7 @@ export class LlmAdapter implements LLMProvider {
       // but it isn't an HTTP response authorizing a pinned-model retry.
       const observedStatus = status === 500 && e?.status == null ? undefined : status;
       yield { type: 'error', message: e.message, status: observedStatus, recoverable, kind, retryAfterSecs: retryAfterSecs ?? cooldown,
+        ...(interrupted ? { streamInterrupted: interrupted } : {}),
         ...(poolRetries ? { poolRetries } : {}),
         ...(poolRetries === 0 && options.toolTurn && this.apiKeyManager.poolExhausted(options.toolTurn)
           ? { poolExhausted: true } : {}),
@@ -1143,14 +1159,14 @@ export class LlmAdapter implements LLMProvider {
 
     // Only the tested hosted templates accept these direct-answer settings.
     // Explicit reasoning preferences and ordinary coding turns stay intact.
-    const direct = options.directOverview && model === 'nvidia/nemotron-3.5-lightning-30b-a3b' &&
+    const direct = (options.directOverview || options.briefConversation) && model === 'nvidia/nemotron-3.5-lightning-30b-a3b' &&
       !options.reasoningEffort && !this.reasoningEffort;
     const notes = options.reviewNotes && model === 'nvidia/nemotron-3.5-super-vl-120b-a12b';
     if ((direct || notes) && !options.tools?.length && kr.provider === 'nvidia' &&
         (!kr.baseURL || kr.baseURL.replace(/\/$/, '') === 'https://integrate.api.nvidia.com/v1')) {
       requestOptions.chat_template_kwargs = { enable_thinking: false };
       if (direct) {
-        // A single purpose sentence needs neither the reasoning sampling
+        // A brief reply needs neither the reasoning sampling
         // floor nor the full coding allowance. Respect smaller caller caps.
         requestOptions.max_tokens = Math.min(requestOptions.max_tokens, 128);
         if (!caps.fixedSampling) requestOptions.temperature = options.temperature ?? this.temperature;

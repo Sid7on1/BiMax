@@ -44,6 +44,8 @@ export interface ChatOptions {
   reviewNotes?: boolean;
   /** A complete, approved project description is already in the request. */
   directOverview?: boolean;
+  /** A short conversational reply with no tools, code generation or evidence review. */
+  briefConversation?: boolean;
   reasoningEffort?: string; // 'low' | 'medium' | 'high' — when set, sent as reasoning_effort
   signal?: AbortSignal;
   /** Local projection labels for performance diagnostics. Excluded from the wire and replay hash. */
@@ -84,7 +86,8 @@ export type ChatEvent =
   | { type: 'truncated' }
   // `kind` tells the agent loop *how* to recover: 'context' → compact and retry;
   // 'transient' → bounded re-ask (new key / re-sampled output). Absent when fatal.
-  | { type: 'error'; message: string; status?: number; recoverable: boolean; kind?: 'context' | 'transient'; excessTokens?: number; capacityWait?: boolean; breakerWait?: boolean; poolRetries?: number; poolExhausted?: boolean; retryAfterSecs?: number; stallPhase?: StallPhase; headerLimitMs?: number; waitedMs?: number }
+  | { type: 'error'; message: string; status?: number; recoverable: boolean; kind?: 'context' | 'transient'; excessTokens?: number; capacityWait?: boolean; breakerWait?: boolean; poolRetries?: number; poolExhausted?: boolean; retryAfterSecs?: number; stallPhase?: StallPhase; headerLimitMs?: number; waitedMs?: number;
+      streamInterrupted?: 'before_payload' | 'during_generation' }
   | { type: 'done'; replayDiscard?: boolean };
 
 export interface LLMProvider {

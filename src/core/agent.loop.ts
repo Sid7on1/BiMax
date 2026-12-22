@@ -618,9 +618,13 @@ export class AgentLoop {
           'gen_ai.usage.output_tokens': event.completion,
         });
       } else if (event.type === 'error') {
-        // An error ends or discards this round here; show a held opening exactly as it would have been shown
-        // before fragments were held back.
-        if (round.heldFragment) { yield round.heldFragment; round.heldFragment = ''; round.releasedText = true; }
+        // A fragment held at disconnect is not a committed answer. Keep it
+        // private so a safe retry never appends to the broken prefix.
+        if (event.streamInterrupted) {
+          round.heldFragment = '';
+          chatSpan.setAttribute('bimax.chat.interrupted', event.streamInterrupted);
+          chatSpan.setAttribute('bimax.chat.until_disconnect_ms', Math.round(performance.now() - start));
+        } else if (round.heldFragment) { yield round.heldFragment; round.heldFragment = ''; round.releasedText = true; }
         round.chatErrorMsg = event.message;
         if (event.recoverable && event.kind === 'context') {
           if (await this.recoverFromContextOverflow(st, event.message, event.excessTokens)) { round.discardTurn = true; break; }
@@ -830,7 +834,9 @@ export class AgentLoop {
     // A pool-wide pause is bounded by the same cumulative wait budget.
     // Keep strict mode, the provider deadline and other retry budgets intact.
     const poolRetries = event.status === 429 && limit > 0 ? event.poolRetries ?? 0 : 0;
-    const retries = Math.max(limit, event.capacityWait ? 1 : 0, poolRetries,
+    // The server may already have generated and billed an interrupted
+    // response. Retry that exchange once, only if no text must be replayed.
+    const retries = event.streamInterrupted ? (canResume ? 1 : 0) : Math.max(limit, event.capacityWait ? 1 : 0, poolRetries,
       exhausted ? st.transientRetries + 1 : 0);
     // Desktop can retract the draft via onTextBoundary. The failed exchange
     // has dispatched no tools, so retry that exchange once on the same model.
@@ -879,7 +885,7 @@ export class AgentLoop {
     // stalled quick model (gpt-oss-20b in both slots), so the failover changed nothing.
     const llmAny = this.llm as any;
     const failing = options?.useLite ? String(llmAny?.liteModel || llmAny?.userModel || '') : undefined;
-    const fb = await this.fallbackModelFor(failing);
+    const fb = event.streamInterrupted ? undefined : await this.fallbackModelFor(failing);
     if (signal?.aborted) return 'stop';
     if (fb) {
       this.fallbackApplied = true;

@@ -1,4 +1,5 @@
 import { LlmAdapter } from '../core/llm.adapter';
+import type { Message } from '../core/llm.provider';
 
 /**
  * Model-tier routing. Two slots are configured: the QUICK model (fast, cheap — for chat and
@@ -151,6 +152,17 @@ export function isConversational(prompt: string): boolean {
   if (p.length <= 40 && CHATTY.test(p)) return true;
   if (CONVO_META.test(p)) return true;
   return false;
+}
+
+// "Can you do a review?" can refer to a previous request. Only treat it
+// as a capability question in a fresh or purely conversational Thread.
+// An object, constraint or second instruction needs the regular tool path.
+export function isReviewCapabilityQuestion(prompt: string, history: readonly Message[]): boolean {
+  if (prompt.length > 100) return false;
+  const question = prompt.trim().replace(/\s+/g, ' ');
+  if (!/^(?:(?:can|do) (?:you|u)|are you able to) (?:do|perform|conduct) (?:an? )?(?:code |security |dependency )?(?:audits?|reviews?) *\?*$/i.test(question)) return false;
+  return history.every(m => m.role === 'assistant' ? !m.tool_calls?.length
+    : m.role === 'user' && !m.tool_call_id && typeof m.content === 'string' && isConversational(m.content));
 }
 
 const INLINE_CODE_OPENING = /^(?:please +)?(?:(?:can|could|would) you +)?(?:just +)?(?:(?:give|show|send) me|provide|share|paste|return|reply with|output)\b/i;

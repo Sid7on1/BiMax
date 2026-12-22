@@ -725,7 +725,7 @@ export abstract class AgentPersona {
   public async converse(
     prompt: string,
     onToken?: (token: string) => void,
-    options?: { useLite?: boolean; inlineCode?: boolean; actionStatus?: boolean; signal?: AbortSignal },
+    options?: { useLite?: boolean; inlineCode?: boolean; actionStatus?: boolean; reviewCapability?: boolean; signal?: AbortSignal },
   ): Promise<string> {
     this.messages.push({ role: 'user', origin: 'human', humanText: prompt, content: prompt });
     const HISTORY = parseInt(process.env.BIMAX_CONVO_HISTORY || '20', 10);
@@ -735,6 +735,7 @@ export abstract class AgentPersona {
     const count = Number.isSafeInteger(HISTORY) && HISTORY > 0 ? HISTORY : 20;
     const window = options?.actionStatus
       ? reportEvidence(reportExcerpts(retainRecentHistory(this.messages, count), prompt, true))
+      : options?.reviewCapability ? this.messages.slice(-1)
       : this.messages.filter(m => isHumanRequest(m) ||
           (m.role === 'assistant' && !m.tool_calls?.length)).slice(-count);
     let out = '';
@@ -742,11 +743,13 @@ export abstract class AgentPersona {
     // but do not promote a partial response into completed assistant history.
     try {
       const system = options?.actionStatus ? AgentPersona.ACTION_STATUS_SYSTEM
+        : options?.reviewCapability ? AgentPersona.REVIEW_CAPABILITY_SYSTEM
         : options?.inlineCode ? AgentPersona.INLINE_CODE_SYSTEM : AgentPersona.CONVERSATION_SYSTEM;
       // Keep one rotation identity for this reply. A fresh identity on every
       // attempt can put a just-throttled key ahead of an untried sibling.
       const signal = options?.signal ?? new AbortController().signal;
-      const request = { system, lite: options?.useLite, signal, toolTurn: {} };
+      const request = { system, lite: options?.useLite, signal, toolTurn: {},
+        briefConversation: !options?.actionStatus && !options?.inlineCode };
       let waitedMs = 0;
       for (let attempt = 0; ; attempt++) {
         signal.throwIfAborted();
@@ -791,6 +794,10 @@ export abstract class AgentPersona {
     `and no code changes. Reply to the latest message in one or two natural sentences. Do not mention tools, do not narrate ` +
     `steps, and do not claim to be Claude, ChatGPT, Gemini, or any other assistant. If the user then ` +
     `asks you to build, edit, run, fix, or analyze something, just start — you have a full toolset.`;
+
+  private static readonly REVIEW_CAPABILITY_SYSTEM =
+    'You are Bimax, a coding assistant. Briefly answer whether you can help review code. ' +
+    'Ask what to examine. No review has been performed. Do not give findings, scores or guarantees.';
 
   private static readonly INLINE_CODE_SYSTEM =
     'You are Bimax. Answer the latest request in chat. Lead with the requested code in a Markdown code block ' +

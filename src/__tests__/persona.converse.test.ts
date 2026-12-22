@@ -173,3 +173,21 @@ test('quick follow-ups avoid replaying tool payloads and retain bounded observat
   expect(JSON.stringify(requests[1]).length).toBeLessThan(16000);
   expect(p.messages[2].content).toEqual(large);
 });
+
+test('keeps capability replies small without constraining inline code and action receipts', async () => {
+  const calls: Array<{ messages: Message[]; options: ChatOptions }> = [];
+  const llm = { async *chat(messages: Message[], options: ChatOptions) {
+    calls.push({ messages, options });
+    yield { type: 'token', text: 'What should I review?' };
+  } };
+  const p = new TestPersona({ name: 'test', roleDescription: 'test', allowedTools: [] }, new ToolRegistry(), llm as unknown as LlmAdapter);
+  await p.converse('hi');
+  await p.converse('Do you perform audits?', undefined, { reviewCapability: true });
+  expect(calls[1].messages.map(m => m.content)).toEqual(['Do you perform audits?']);
+  expect(calls[1].options.system).toContain('No review has been performed');
+  expect(calls[1].options.tools).toBeUndefined();
+  expect(p.messages).toHaveLength(4);
+  await p.converse('Show me the code', undefined, { inlineCode: true });
+  await p.converse('Did it pass?', undefined, { actionStatus: true });
+  expect(calls.map(c => c.options.briefConversation)).toEqual([true, true, false, false]);
+});

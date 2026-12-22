@@ -90,9 +90,29 @@ function purposeText(paragraph: string): string {
 const framing = new Set(('a an the this that these those its it is are as and or of in on to by at with from for via through about ' +
   'you your user users their can lets let allows allow allowing enables enable enabling provides provide providing offers offer supports support ' +
   'project repository repo app application based designed').split(' '));
+function words(text: string): string[] {
+  return text.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+}
 function terms(text: string): string[] {
-  return (text.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [])
-    .filter(word => !framing.has(word)).map(word => qualifiers.has(word) ? word : stem(word.replace(/([a-z]{4,})ly$/, '$1')));
+  return words(text).filter(word => !framing.has(word))
+    .map(word => qualifiers.has(word) ? word : stem(word.replace(/([a-z]{4,})ly$/, '$1')));
+}
+
+// A paraphrase is local to one documented phrase. For example, a browser
+// client supports "browser interface", not a second component's interface.
+// Neither "interface" nor "functionality" is a general-purpose stop word.
+function supportedPhrase(word: string, claim: string[], statement: string[]): boolean {
+  if (word !== 'functionality' && word !== 'interface') return false;
+  if (!claim.includes(word)) return false;
+  // Match adjacent words before removing prepositions and conjunctions.
+  // Every occurrence must be grounded, even if another one is valid.
+  return claim.every((term, i) => {
+    if (term !== word) return stem(term) !== word;
+    const previous = claim[i - 1];
+    if (!previous || framing.has(previous) || qualifiers.has(previous)) return false;
+    return word === 'functionality' ? statement.includes(previous) :
+      statement.some((value, j) => value === 'client' && statement[j - 1] === previous);
+  });
 }
 
 /** No generated citation or inferred filename can replace the approved read receipt. */
@@ -104,13 +124,17 @@ export function supportedOverview(text: string, { description, projectName }: Ev
   const body = cited ? answer.slice(0, answer.lastIndexOf(citation)).trim() : answer;
   if (!body || body.length > 600 || /[[\]\n\r<>]|https?:|\bREADME\b/i.test(body)) return '';
   const identity = new Set(terms((projectName ?? '') + ' ' + (title ?? '')));
-  const statements = Array.from(sentences.segment(purpose), s => new Set(terms(s.segment)));
+  const statements = Array.from(sentences.segment(purpose), s => ({
+    facts: new Set(terms(s.segment)), phrase: words(s.segment),
+  }));
   for (const { segment } of sentences.segment(body)) {
     const claim = terms(segment);
-    if (!statements.some(facts => {
+    const raw = words(segment);
+    if (!statements.some(({ facts, phrase }) => {
       if (![...facts].every(t => !qualifiers.has(t) || claim.includes(t))) return false;
       if (!claim.some(t => facts.has(t) && !qualifiers.has(t))) return false;
-      return claim.every(t => facts.has(t) || (!qualifiers.has(t) && identity.has(t)));
+      return claim.every(t => facts.has(t) || (!qualifiers.has(t) && identity.has(t)) ||
+        supportedPhrase(t, raw, phrase));
     })) return '';
   }
   return cited ? answer : body + ' ' + citation;

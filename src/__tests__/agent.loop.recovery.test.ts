@@ -739,3 +739,48 @@ it('limits consecutive no-header stalls without retrying on every available key'
     expect(reply).toContain('80s across 2 attempts');
   } finally { env.restore(); }
 });
+
+describe('socket loss during generation', () => {
+  const disconnect = { type: 'error', status: 0, message: 'terminated', recoverable: true, kind: 'transient',
+    retryAfterSecs: 0, streamInterrupted: 'during_generation' } as const;
+
+  it('retries only the unfinished exchange, keeping the earlier tool receipt and dropping its broken draft', async () => {
+    const registry = new ToolRegistry();
+    const execute = jest.fn(async () => 'current value');
+    registry.register({ name: 'Inspect', description: 'Look', schema: {}, isDestructive: false, isConcurrencySafe: true, execute });
+    const turns: Message[][] = [];
+    const loop = new AgentLoop({ async *chat(messages) {
+      turns.push(messages.slice());
+      if (turns.length === 1) yield { type: 'tool_call', id: 'read1', name: 'Inspect', args: '{}' };
+      else if (turns.length === 2) {
+        yield { type: 'token', text: 'Frag' };
+        yield disconnect;
+        return;
+      } else yield { type: 'token', text: 'The final answer.' };
+      yield { type: 'done' };
+    } }, registry);
+    let out = '';
+    for await (const token of loop.execute([{ role: 'user', content: 'Check the setting' }], 'sys', { maxIterations: 2 })) out += token;
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(turns).toHaveLength(3);
+    expect(turns[2]).toEqual(turns[1]);
+    expect(out).toBe('The final answer.');
+  });
+
+  it.each([true, false])('bounds repeats with a retractable draft = %s', async retractable => {
+    const discard = jest.fn();
+    let requests = 0;
+    const loop = new AgentLoop({ async *chat() {
+      requests++;
+      yield { type: 'token', text: 'Already streamed words' };
+      yield disconnect;
+    } }, new ToolRegistry());
+    const run = loop.execute([{ role: 'user', content: 'Check' }], 'sys',
+      { maxIterations: 5, onTextBoundary: retractable ? discard : undefined });
+    let out = '';
+    for await (const token of run) out += token;
+    expect(out).toContain('terminated');
+    expect(requests).toBe(retractable ? 2 : 1);
+    expect(discard).toHaveBeenCalledTimes(retractable ? 1 : 0);
+  });
+});

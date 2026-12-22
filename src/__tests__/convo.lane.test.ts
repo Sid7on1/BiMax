@@ -88,3 +88,31 @@ test('a partial conversation reply stays interrupted without starting a second t
     expect.objectContaining({segment:'interrupted', content:'Partial draft'}),
   ]);
 });
+
+test('a review capability question after a greeting does not start a project investigation', async () => {
+  const persona = makePersona();
+  const session = makeSession(persona);
+  const quick = jest.spyOn(persona, 'converse');
+  await session.dispatch('hi');
+  await session.dispatch('can u do audit ?');
+  expect(quick).toHaveBeenLastCalledWith('can u do audit ?', expect.any(Function),
+    expect.objectContaining({ reviewCapability: true, useLite: true }));
+  expect(persona.calls).toEqual({ converse: 2, execute: 0 });
+  await session.dispatch('Audit the current project');
+  expect(persona.calls.execute).toBe(1);
+});
+
+test('an unsuccessful capability reply cannot start a tool-enabled audit', async () => {
+  const persona = makePersona();
+  const quick = jest.spyOn(persona, 'converse').mockRejectedValue(new Error('Disconnected'));
+  await makeSession(persona).dispatch('Can you do a code review?');
+  expect(quick).toHaveBeenCalledTimes(1);
+  expect(persona.calls.execute).toBe(0);
+});
+
+test('a prior concrete target keeps a short review request on the tool path', async () => {
+  const persona = makePersona();
+  persona.messages.push({ role: 'user', content: 'I need help with the billing module' });
+  await makeSession(persona).dispatch('Can you do an audit?');
+  expect(persona.calls).toEqual({ converse: 0, execute: 1 });
+});
