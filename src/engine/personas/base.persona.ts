@@ -598,7 +598,7 @@ export abstract class AgentPersona {
       'If issuing a tool-only response, include ReportProgress alongside the actual tools for these updates. This sends public text without exposing private reasoning. ' +
       'Report what the evidence changes or what remains uncertain. Avoid listing files or narrating routine calls. ' +
       'Base claims on actual results, keep internal reasoning private, and do not claim a check passed before it ran. ' +
-      'Give the complete answer after the last tool call. Include the requested details even when they appeared in a progress update. Explain the evidence, verification and any remaining issues.' : '';
+      'After the last action, answer directly in text without calling ReportProgress. Include the requested details, verification and remaining issues. Only quote change counts or line numbers you verified.' : '';
     AgentPersona.injectTurnContext(this.messages, parts?.turnContext ?? '');
 
     // F5: the longest one run may take. BIMAX_TASK_MAX_MINUTES overrides the config per engine; 0 means no limit.

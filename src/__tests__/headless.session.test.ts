@@ -815,3 +815,46 @@ it.each([
   expect(replies.join('')).toContain('`npm test` failed.');
   expect(failed.mock.calls.length>0).toBe(incomplete);
 });
+
+test.each(['desktop', 'worker'])('standalone progress needs an action or a direct answer on %s', async surface => {
+  const registry = new ToolRegistry();
+  const inspect = jest.fn(async () => 'verified fixture');
+  registry.register({ name: 'InspectTool', description: 'Read a fixture', isDestructive: false,
+    isConcurrencySafe: true, schema: { type: 'object', properties: {} }, execute: inspect });
+  const updates: string[] = [];
+  const discarded: string[] = [];
+  const offered: string[][] = [];
+  const feedback: string[] = [];
+  let round = 0;
+  const loop = new AgentLoop({ async *chat(messages, options) {
+    offered.push(options.tools?.map(tool => tool.name) ?? []);
+    round++;
+    if (round === 1) {
+      yield { type: 'tool_call', id: 'update', name: 'ReportProgress', args: '{"message":"Task complete."}' };
+    } else if (round === 2) {
+      // Some providers repeat even when the schema is withheld.
+      yield { type: 'tool_call', id: 'again', name: 'ReportProgress', args: '{"message":"Done."}' };
+    } else if (round === 3) {
+      feedback.push(...messages.filter(m => m.role === 'tool').map(m => String(m.content)));
+      yield { type: 'tool_call', id: 'read', name: 'InspectTool', args: '{}' };
+    } else yield { type: 'token', text: 'Verified the fixture.' };
+    yield { type: 'done' };
+  } }, registry);
+  let answer = '';
+  for await (const text of loop.execute([{ role: 'user', content: 'Inspect the fixture' }], '', {
+    toolNames: ['InspectTool'], maxIterations: 5, streamToolActivity: true,
+    ...(surface === 'worker' ? { onWorkerProgress: (message: string) => updates.push(message) }
+      : { onTextBoundary: (kind: string, message?: string) => {
+        if (kind === 'commentary') updates.push(message ?? '');
+        else discarded.push(kind);
+      } }),
+  })) answer += text;
+  expect(offered.map(names => names.includes('ReportProgress'))).toEqual([true, false, false, true]);
+  expect(offered.every(names => names.includes('InspectTool'))).toBe(true);
+  expect(feedback).toHaveLength(2);
+  for (const message of feedback) expect(message).toContain('give the final answer directly');
+  expect(updates).toEqual([]);
+  if (surface === 'desktop') expect(discarded.slice(0, 2)).toEqual(['discard', 'discard']);
+  expect(inspect).toHaveBeenCalledTimes(1);
+  expect(answer.trim()).toBe('Verified the fixture.');
+});

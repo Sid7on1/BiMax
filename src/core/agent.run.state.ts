@@ -74,6 +74,9 @@ export class RunState {
   get hasInspectedSources(): boolean { return this.readCounts.size > 0 || this.inspectionLines.size > 0; }
   repeatedInspections = 0;
   reporting = false;
+  // A standalone progress call cannot move the task forward. Offer the
+  // optional update tool again only after a round with actual work.
+  progressOnly = false;
   throttled = false;
   inspectionOverlap(text: string) {
     const lines = new Set(text.split('\n').filter(line => line.trim().length >= 20).map(line => hashFileText(line)));

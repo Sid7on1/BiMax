@@ -1010,6 +1010,7 @@ export async function runToolRound(
 
   const progressCalls = options?.onTextBoundary || options?.onWorkerProgress ? round.toolCalls.filter(call => call.name === PUBLIC_PROGRESS_TOOL) : [];
   const executableCalls = progressCalls.length ? round.toolCalls.filter(call => call.name !== PUBLIC_PROGRESS_TOOL) : round.toolCalls;
+  st.progressOnly = progressCalls.length > 0 && executableCalls.length === 0;
 
   // Group into MODEL-ORDERED batches: a maximal run of concurrency-safe calls overlaps inside
   // a bounded pool, and every other call is its own barrier. This replaces the old
@@ -1028,8 +1029,15 @@ export async function runToolRound(
   const roundEdits = new RoundEdits();
   const resultById = new Map<string, Omit<Awaited<ReturnType<typeof executeToolCall>>, 'id'>>();
   for (const call of progressCalls) {
+    if (st.progressOnly) {
+      resultById.set(call.id, {
+        result: 'No action accompanied this update. If finished, give the final answer directly in text without tools. Otherwise perform the next necessary action.',
+        isError: true,
+      });
+      continue;
+    }
     const text = publicProgress(call);
-    if (text && executableCalls.length && !signal?.aborted) options?.onWorkerProgress?.(text);
+    if (text && !signal?.aborted) options?.onWorkerProgress?.(text);
     resultById.set(call.id, { result: text ? 'Progress message acknowledged. Continue the task.' : 'Provide a short public message alongside the next real action.', isError: !text });
   }
   let interrupted = false;

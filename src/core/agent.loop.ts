@@ -128,7 +128,7 @@ const REPAIR_REQUEST_TOOL = {
 
 const PUBLIC_PROGRESS_SCHEMA = {
   name: PUBLIC_PROGRESS_TOOL,
-  description: 'Publish one concise, user-facing progress update alongside actual tool calls. Include only a plan, confirmed finding, or blocker. Keep private reasoning out. This tool performs no work.',
+  description: 'Only alongside another tool call, send a short public update on work in progress. Never call alone or to finish. For a completed task, answer directly in text. Keep private reasoning out.',
   parameters: { type: 'object', properties: { message: { type: 'string' } }, required: ['message'], additionalProperties: false },
 };
 
@@ -1004,7 +1004,8 @@ export class AgentLoop {
     // called `open` once, then narrated "I will type" forever despite repeated textual nudges.
     const forceRequiredTool = !st.operationTerminalBlocker
       && options?.requireTool && (!st.requiredToolUsed || st.forceRequiredToolNextRound);
-    if (!st.overview && !reconcile && !narrow && (options?.onTextBoundary || options?.onWorkerProgress) && schemas.length && !forceRequiredTool) schemas.push(PUBLIC_PROGRESS_SCHEMA);
+    if (!st.progressOnly && !st.overview && !reconcile && !narrow && (options?.onTextBoundary || options?.onWorkerProgress) &&
+        schemas.length && !forceRequiredTool) schemas.push(PUBLIC_PROGRESS_SCHEMA);
     st.forceRequiredToolNextRound = false;
     if (!isReplayActive()) {
       // A newly discovered schema must not move the existing core definitions.
@@ -2609,9 +2610,12 @@ export class AgentLoop {
       if (gate === 'continue') { options?.onTextBoundary?.('discard'); continue; }
 
       if (options?.onTextBoundary && round.toolCalls.length && !signal?.aborted) {
-        const fallback = !round.currentContent.trim() && round.toolCalls.map(publicProgress).find(Boolean);
+        // Without an accompanying action this is neither a milestone nor
+        // a final answer. Pair the calls with feedback in runToolRound.
+        const hasAction = round.toolCalls.some(call => call.name !== PUBLIC_PROGRESS_TOOL);
+        const fallback = hasAction && !round.currentContent.trim() && round.toolCalls.map(publicProgress).find(Boolean);
         if (fallback) yield fallback;
-        const commentary = fallback || round.currentContent.trim();
+        const commentary = fallback || (hasAction ? round.currentContent.trim() : '');
         if (commentary.trim()) activityProgress?.reset();
         options.onTextBoundary(commentary ? 'commentary' : 'discard', commentary);
       }
