@@ -4,7 +4,7 @@ import { LLMProvider, Message } from '../core/llm.provider';
 import { contentToText } from '../core/multimodal';
 import { Logger } from '../utils/logger';
 import { fileStateCache, hashFileText } from './file-state-cache';
-import { archivedView, fitLatestResults, latestBatch, resultArchive } from '../context/result.fit';
+import { archivedView, EarlierReadExcerpts, fitLatestResults, latestBatch, resultArchive } from '../context/result.fit';
 import { excerpt, workingSet } from '../context/working.set';
 import { RECALL_PREFIX, sourceExcerpt } from './recall';
 import { redactSecrets } from '../security/secret.scan';
@@ -517,6 +517,11 @@ export class ContextManager {
   // for synthesis on this task only. Never dereference a handle found in text.
   private readonly discoveryBriefs = new WeakMap<Message, { request: Message; view: Message; compact: Message; expanded: Message }>();
   readonly reportRestore = new ReportRestore();
+  private readonly earlierReads = new EarlierReadExcerpts();
+
+  withEarlierReads(messages: Message[], budget: number): Message[] {
+    return this.earlierReads.project(messages, budget, view => this.requestTokens(view), text => this.archive(text));
+  }
 
   withDiscoveryBriefs(messages: Message[]): Message[] {
     const request = activeHumanMessages(messages)[0];
@@ -782,6 +787,7 @@ export class ContextManager {
         }
         const replacement = { ...m, content };
         if (this.countMessageTokens(replacement) >= this.countMessageTokens(m)) return m;
+        if (!manual && archived && !embedded) this.earlierReads.remember(messages, i, replacement, archived);
         cleared++;
         return carryLaunch(m, replacement);
       };
@@ -800,8 +806,9 @@ export class ContextManager {
       // nothing about one.
       // A stub with a handle runs to about 130 characters, so a result shorter than MIN_ARCHIVED_RESULT_CHARS
       // keeps the short stub instead: archiving it would make micro-compaction grow the context it shrinks.
-      const archived = typeof m.content === 'string' && (resultArchive(m)?.handle ?? rawHandleIn(m.content)
-        ?? (manual || m.content.length >= this.MIN_ARCHIVED_RESULT_CHARS ? this.archive(m.content) : null));
+      const embedded = rawHandleIn(m.content);
+      const archived = resultArchive(m)?.handle ?? embedded
+        ?? (manual || m.content.length >= this.MIN_ARCHIVED_RESULT_CHARS ? this.archive(m.content) : null);
       if (manual && !archived) return m;
       const saved = archived ? ` Earlier output: ${archived} (ContextArchiveTool).` : '';
       // The paired read already names its paths. Retain only the observed
@@ -1292,11 +1299,13 @@ Comma-separated list of files created, modified, or important to the task.`,
         steps.push('excerpted oversized tool results with archive references');
       }
     };
-    if (!fits()) {
+    const fitOversizedBatch = () => {
       const { start, end } = latestBatch(out);
       const batch = this.requestTokens(out.slice(start, end));
       if (batch > budget && this.requestTokens(out) - batch <= budget / 2) excerptLatest();
-    }
+    };
+    if (!fits()) fitOversizedBatch();
+    const beforeDrain = out;
     if (!fits()) {
       const drained = this.reactiveDrain(out);
       if (drained.changed) { out = drained.messages; steps.push('cleared old tool results'); }
@@ -1313,6 +1322,10 @@ Comma-separated list of files created, modified, or important to the task.`,
         }
       }
     }
+    // An oversized batch will still need excerpts after every prior exchange
+    // has gone. Recalculate the space after draining: earlier reads may now
+    // be tiny archive receipts carrying the only matches for this request.
+    if (out !== beforeDrain && !fits()) fitOversizedBatch();
     const recent = !fits() && this.hasSummaryBacklog(out) ? this.summaryTail(out, budget) : undefined;
     if (recent) {
       // This path has already discarded rebuilt files to meet a concrete wire budget.

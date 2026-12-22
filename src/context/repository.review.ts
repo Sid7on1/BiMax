@@ -8,6 +8,20 @@ import { workspaceInputPaths } from '../review/workspace.revision';
 import { redactSecrets } from '../security/secret.scan';
 import { countTokens } from './request.budget';
 
+// Only an explicit file-read restriction in a project question can narrow
+// tool selection. A read-only audit may still need searches or diagnostics.
+export function requestsFileReadsOnly(text: string): boolean {
+  if (text.length > 4000 || /(?:```|^\s*>)/m.test(text)) return false;
+  return /(?:^|[.?!\n]\s*)(?:please\s+)?(?:use only file reads|use file reads only|file reads only|only use (?:the )?(?:readfiletool|file read tool))(?=[.!\n]|$)/i.test(text)
+    && /\b(?:inspect|review|check|compare|explain|analy[sz]e|trace|read|audit)\b/i.test(text);
+}
+
+export const SOURCE_REASONING = 'Derive test behavior from setup, call sequence and assertions. Test titles and earlier answers can be misleading. ' +
+  'Trace each input through the guards in order, including any state updates before an early return. ' +
+  'Carry those updates into later calls. Use separate starting states for alternatives. Check both sides of strict inequalities. ' +
+  'Distinguish the number of operations from their concurrency and final state. Verify examples against the code before citing them. ' +
+  'Cite only observed locations. Distinguish reading a test from running it. Stay below any word limit and give only the requested examples.';
+
 // Only inspect the human request. An old audit, quoted document or tool
 // result must never expand the scope of a later turn.
 export function requestsRepositoryReview(text: string): boolean {

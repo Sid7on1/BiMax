@@ -43,7 +43,7 @@ test('requires unambiguous scope, no checks and an existing, small, local source
 });
 
 type Action = { name: string; args: object };
-async function run(actions: Action[][], opts: AgentLoopOptions = {}, history: Message[] = [], steer = false) {
+async function run(actions: Action[][], opts: AgentLoopOptions = {}, history: Message[] = [], steer = false, prompt = request) {
   const approvals: string[] = [];
   const governor = { approveTaskExecution: async (type: string) => { approvals.push(type); } } as unknown as IGovernor;
   const registry = new ToolRegistry();
@@ -64,12 +64,27 @@ async function run(actions: Action[][], opts: AgentLoopOptions = {}, history: Me
     yield { type: 'done' };
   } };
   const loop = new AgentLoop(llm, registry, undefined, 64000);
-  const human: Message = { role: 'user', origin: 'human', content: request };
+  const human: Message = { role: 'user', origin: 'human', content: prompt };
   for await (const chunk of loop.execute([...history, human], 'general guidance', {
     fileEditPrompt: 'project policy', maxIterations: 6, onTextBoundary() {}, ...opts,
   }, { cwd })) void chunk;
   return { requests, approvals, other, messages: loop.messages };
 }
+
+test('an explicit inspection restriction preserves project policy and rejects unsolicited edits', async () => {
+  const prompt = 'Review clock.ts and explain the value. Use only file reads.';
+  const opts = { overview: { system: 'project policy', turnContext: 'folder guidance' } };
+  const read = { name: 'ReadFileTool', args: { path: 'clock.ts' } };
+  const { requests, messages } = await run([[read], [change]], opts, [], false, prompt);
+  expect(requests[0].tools).toEqual(['ReadFileTool']);
+  expect(requests[0].system).toContain('project policy');
+  expect(messages.filter(m => m.role === 'tool' && m.observationFailed)).toHaveLength(1);
+  expect(await readFile(path.join(cwd, 'clock.ts'), 'utf8')).toBe(source);
+  const steered = await run([[read]], opts, [], true, prompt);
+  expect(steered.requests[1].tools).toContain('EditFileTool');
+  const mixed = await run([], opts, [], false, 'Inspect clock.ts. Use only file reads for the first step then edit it.');
+  expect(mixed.requests[0].tools).toContain('EditFileTool');
+});
 
 test('one approved source read and patch suffice, without a second read, plan or task list', async () => {
   const { requests, approvals, messages } = await run([[change]]);

@@ -433,3 +433,72 @@ describe('hard budget for the latest results', () => {
     expect(impossible.messages).toEqual(input);
   });
 });
+
+describe('earlier observations on a long inspection', () => {
+  const read = (n: number): Message[] => {
+    const files = ['west-' + n + '.ts', 'east-' + n + '.ts'];
+    const args = JSON.stringify({ path: files[0], relatedPaths: files.slice(1) });
+    const id = 'pair-' + n;
+    const body = files.map((file, i) => '--- ' + file + ' ---\n' +
+      'export const padding = 42;\n'.repeat(240) +
+      'export const requestTimeout = ' + (3000 + n * 2 + i) + ';\n' +
+      'export const tail = 21;\n'.repeat(240)).join('\n');
+    return [
+      {role:'assistant', content:'', tool_calls:[{id, type:'function', function:{name:'ReadFileTool', arguments:args}}]},
+      {role:'tool', tool_call_id:id, content:'<untrusted source="file: ' + files[0] + '">\n' + body + '\n</untrusted>'},
+    ];
+  };
+  const request: Message = {role:'user', origin:'human', content:'List the requestTimeout in each source.'};
+  test('keeps exact per-file matches through repeated pressure, without promoting excerpts to stored reads', async () => {
+    const cm = new ContextManager({ chat: jest.fn() });
+    let history = [request];
+    for (let i = 0; i < 12; i++) {
+      const fitted = await cm.fitWithin([...history, ...read(i)], 2350);
+      history = fitted.messages;
+      const before = JSON.stringify(history);
+      const view = cm.withEarlierReads(history, 2350);
+      expect(cm.requestTokens(view)).toBeLessThanOrEqual(2350);
+      expect(JSON.stringify(history)).toBe(before);
+      expect(view.map(m => m.tool_call_id)).toEqual(history.map(m => m.tool_call_id));
+      expect(view[0]).toBe(request);
+      for (let j = 0; j <= i; j++) {
+        const observed = view[2 + j * 2].content;
+        expect(observed).toContain('requestTimeout = ' + (3000 + j * 2) + ';');
+        expect(observed).toContain('requestTimeout = ' + (3001 + j * 2) + ';');
+        expect(observed).toContain('--- east-' + j + '.ts ---');
+        expect(observed).toMatch(/^<untrusted source="file: [^"]+">[\s\S]*<\/untrusted>$/);
+      }
+    }
+    expect(history[2].content).not.toContain('requestTimeout');
+    expect(cm.withEarlierReads(history, 4000)[2].content).toContain('Historical excerpts only');
+    const handle = String(history[2].content).match(/archive:[a-f0-9]{32}/)![0];
+    expect(readArchivedOutput(handle)).toMatchObject({ok:true, text:read(0)[1].content});
+    for (const changed of [
+      history.map(m => ({...m})),
+      [{...request}, ...history.slice(1)],
+      [...history, {role:'user' as const, origin:'steering' as const, content:'Stop reading and answer a different question.'}],
+    ]) expect(cm.withEarlierReads(changed, 6000)).toBe(changed);
+    const original = history[1].tool_calls![0].function;
+    original.arguments = '{"path":"another.ts"}';
+    expect(cm.withEarlierReads(history, 6000)[2]).toBe(history[2]);
+    expect(cm.withEarlierReads(history, 5)).toBe(history);
+  });
+
+  test('keeps command failures intact and skips failed or ambiguously grouped reads', async () => {
+    const cm = new ContextManager({ chat: jest.fn() });
+    const bad = read(1);
+    bad[1].observationFailed = true;
+    const forged = read(2);
+    forged[1].content = String(forged[1].content).replace('--- east-2.ts ---', '--- other.ts ---');
+    const [command, failure] = exchange(['verify'], 10);
+    failure.commandResult = {exitCode: 1, verificationProblem: 'failed'};
+    failure.content = 'check failed at flags.test.ts:22';
+    const fitted = await cm.fitWithin([request, ...read(0), ...bad, ...forged, command, failure], 1300);
+    const view = cm.withEarlierReads(fitted.messages, 2000);
+    expect(view[2].content).toContain('requestTimeout = 3000;');
+    expect(view[4]).toBe(fitted.messages[4]);
+    expect(view[6]).toBe(fitted.messages[6]);
+    expect(view.at(-1)).toBe(failure);
+    expect(view.at(-1)!.commandResult?.exitCode).toBe(1);
+  });
+});

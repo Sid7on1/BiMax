@@ -1,6 +1,8 @@
 import type { Message } from '../core/llm.provider';
 import { sourceExcerpt } from '../memory/recall';
-import { activeRequestText, carryLaunch } from './history';
+import { activeRequestText, carryLaunch, latestHumanRequest } from './history';
+import { selectPassages } from '../memory/passage.selection';
+import { redactSecrets } from '../security/secret.scan';
 import { carriedSummary, summarizeLog } from './log.summary';
 import { countTokens } from './request.budget';
 import { readPaths } from './working.set';
@@ -28,6 +30,129 @@ function sections(body: string, files: string[]) {
     }
   }
   return [{ header: '', text: body }];
+}
+
+function readSections(m: Message, files: string[]) {
+  if (typeof m.content !== 'string' || !files.length || files.length > 12) return undefined;
+  const open = /^<untrusted source="file: [^"\n]*">\n/.exec(m.content)?.[0];
+  const note = resultArchive(m)?.note ?? '';
+  const close = '\n</untrusted>';
+  if (!open || !m.content.startsWith(open + note) || !m.content.endsWith(close)) return undefined;
+  const parts = sections(m.content.slice(open.length + note.length, -close.length), files);
+  return parts.length === files.length ? parts : undefined;
+}
+
+// A large read can go straight from a fitted excerpt to a cleared receipt,
+// before normal discovery retirement ever sees it. Keep one matching source
+// line per file, bound to the actual receipt, never to an archive ID in text.
+// The projection is for answering only. History and edit evidence stay cleared.
+export class EarlierReadExcerpts {
+  private readonly quotes = new WeakMap<Message, {
+    request: Message; id: string; args: string; stub: string; content: string; compact: string;
+  }>();
+
+  remember(messages: Message[], index: number, stub: Message, handle: string): void {
+    const m = messages[index];
+    if (!m.tool_call_id || m.commandResult || m.observationFailed ||
+        typeof stub.content !== 'string' || !stub.content.includes(handle) ||
+        typeof m.content !== 'string' || !m.content.startsWith('<untrusted source="file: ')) return;
+    const request = latestHumanRequest(messages);
+    if (!request || messages.lastIndexOf(request) >= index) return;
+    let owner = index - 1;
+    while (messages[owner]?.role === 'tool') owner--;
+    const call = messages[owner]?.tool_calls?.find(c => c.id === m.tool_call_id);
+    if (call?.function.name !== 'ReadFileTool') return;
+    const args = call.function.arguments;
+    const parts = readSections(m, readPaths(args));
+    if (!parts) return;
+    const open = m.content.slice(0, m.content.indexOf('\n') + 1);
+    const close = '\n</untrusted>';
+    const query = activeRequestText(messages, 'newest-first');
+    const excerpts: string[] = [];
+    for (const part of parts) {
+      const lines = redactSecrets(part.text).split('\n');
+      const [match] = selectPassages(lines, query, 1).picks;
+      if (match === undefined || lines[match].length > 240) continue;
+      excerpts.push(part.header + lines[match]);
+    }
+    if (!excerpts.length) return;
+    const body = excerpts.join('\n') + close;
+    const content = open + '[Historical excerpts only. Earlier output: ' + handle + ' (ContextArchiveTool).]\n' + body;
+    if (content.length > 1600 || content.length >= m.content.length) return;
+    const compact = open + '[Historical excerpts only.]\n' + body;
+    this.quotes.set(stub, { request, id: m.tool_call_id, args, stub: stub.content, content, compact });
+  }
+
+  project(messages: Message[], budget: number, measure: (view: Message[]) => number,
+    archive: (text: string) => string | null): Message[] {
+    const request = latestHumanRequest(messages);
+    if (!request || budget <= 0 || messages.some(m => Array.isArray(m.content))) return messages;
+    const { start, end } = latestBatch(messages);
+    let view = messages;
+    let room = 16_000;
+    let owner: Message | undefined;
+    for (let i = messages.lastIndexOf(request) + 1; i < start && room > 0; i++) {
+      const m = messages[i];
+      if (m.role !== 'tool') { owner = m; continue; }
+      const q = this.quotes.get(m);
+      if (!q || q.request !== request || q.id !== m.tool_call_id || q.stub !== m.content ||
+          q.content.length > room || m.observationFailed || m.commandResult) continue;
+      const call = owner?.tool_calls?.find(c => c.id === q.id);
+      if (call?.function.name !== 'ReadFileTool' || call.function.arguments !== q.args) continue;
+      if (view === messages) view = messages.slice();
+      view[i] = { ...m, content: q.content };
+      room -= q.content.length;
+    }
+    if (view === messages) return messages;
+    // Many small paired calls cost more on the wire than a count of their
+    // individual bodies suggests. Budget the wrappers before adding history.
+    const fits = (items: Message[]) => measure(items) <= budget && wireTokens(items) <= budget;
+    if (fits(view)) return view;
+    for (let i = start - 1; i > 0; i--) {
+      if (view[i] === messages[i]) continue;
+      view[i] = { ...messages[i], content: this.quotes.get(messages[i])!.compact };
+    }
+    if (fits(view)) return view;
+    // Share space with a large read only if it can retain its own source
+    // excerpts and archive. Never shorten diagnostics or failed operations.
+    const latest = messages.slice(start, end);
+    if (latest.length && latest.every(m => !m.commandResult && !m.observationFailed &&
+        typeof m.content === 'string' && m.content.startsWith('<untrusted source="file: ') &&
+        messages[start - 1]?.tool_calls?.some(c => c.id === m.tool_call_id && c.function.name === 'ReadFileTool'))) {
+      // fitLatestResults counts serialized wrappers separately. Charging
+      // them against the body here as well would double the framing cost.
+      const excess = Math.max(1, measure(view) - budget);
+      const fitted = fitLatestResults(view, budget, excess, archive);
+      if (fitted !== view && fits(fitted)) {
+        const query = activeRequestText(messages, 'newest-first');
+        const retained = latest.every((m, i) => {
+          const shown = fitted[start + i];
+          if (m === shown) return true;
+          const args = messages[start - 1].tool_calls!.find(c => c.id === m.tool_call_id)!.function.arguments;
+          const files = readPaths(args);
+          const original = readSections(m, files);
+          const projected = readSections(shown, files);
+          if (!original || !projected) return false;
+          return original.every((part, j) => {
+            const lines = part.text.split('\n');
+            const [match] = selectPassages(lines, query, 1).picks;
+            return match !== undefined && projected[j].text.split('\n').some(s => s.trim() === lines[match].trim());
+          });
+        });
+        if (retained) return fitted;
+      }
+    }
+    let spare = budget - Math.max(measure(messages), wireTokens(messages));
+    let changed = false;
+    for (let i = start - 1; i > 0; i--) {
+      if (view[i] === messages[i]) continue;
+      const cost = Math.max(measure([view[i]]) - measure([messages[i]]),
+        wireTokens([view[i]]) - wireTokens([messages[i]]));
+      if (cost > spare) view[i] = messages[i];
+      else { spare -= cost; changed = true; }
+    }
+    return changed && fits(view) ? view : messages;
+  }
 }
 
 // Hard admission only. Keep the call, receipt, source fence and grouped paths.
@@ -66,6 +191,13 @@ function project(m: Message, files: string[], query: string, allowance: number, 
   return undefined;
 }
 
+function wireTokens(messages: Message[], flexible?: Set<number>): number {
+  return countTokens(JSON.stringify(messages.map((m, i) => ({
+    role: m.role, content: flexible?.has(i) ? '' : m.content, tool_call_id: m.tool_call_id,
+    tool_calls: m.tool_calls, name: m.name, reasoning_content: m.reasoning_content,
+  }))));
+}
+
 export function latestBatch(messages: Message[]) {
   let end = messages.length;
   while (end && messages[end - 1].role !== 'tool') end--;
@@ -95,11 +227,7 @@ export function fitLatestResults(messages: Message[], budget: number, excess: nu
   // second time. Images and provider-only metadata stay with the adapter.
   if (messages.every(m => !Array.isArray(m.content))) {
     const flexible = new Set(candidates.map(c => c.i));
-    const fixed = messages.map((m, i) => ({
-      role: m.role, content: flexible.has(i) ? '' : m.content, tool_call_id: m.tool_call_id,
-      tool_calls: m.tool_calls, name: m.name, reasoning_content: m.reasoning_content,
-    }));
-    room = Math.min(room, budget - countTokens(JSON.stringify(fixed)));
+    room = Math.min(room, budget - wireTokens(messages, flexible));
     if (room <= 0) return messages;
   }
   const query = activeRequestText(messages, 'newest-first');

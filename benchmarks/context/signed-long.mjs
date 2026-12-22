@@ -1,4 +1,4 @@
-// node benchmarks/context/signed-long.mjs /path/to/Bimax.app [number of sources] [--pairs] [--ranges] [--cache | --interrupt] [--large-window=16000]
+// node benchmarks/context/signed-long.mjs /path/to/Bimax.app [number of sources] [--pairs] [--ranges] [--cache | --interrupt] [--large-window=16000] [--promise]
 // Actual engine worker, loopback transport. No provider credentials or real project.
 import { Buffer } from 'node:buffer';
 import process from 'node:process';
@@ -20,6 +20,8 @@ const count = Number(process.argv[3] || 24);
 assert(Number.isInteger(count) && count >= 2 && count <= 48);
 const paired = process.argv.includes('--pairs');
 const ranges = process.argv.includes('--ranges');
+const promise = process.argv.includes('--promise');
+let announced = false;
 // The large fixture puts each requested value beyond the initial file preview.
 // Use the same source with different configured windows to separate read loss
 // from request overflow. The grader still sees only actual provider messages.
@@ -144,6 +146,12 @@ async function respond(req, res) {
       ],
     });
     packet({}, 'tool_calls');
+  } else if (promise && !announced) {
+    // The provider can stop normally on a status update after a long run.
+    // A correction must use the retained observations without replaying reads.
+    announced = true;
+    packet({ role: 'assistant', content: 'I will review the remaining files now.' });
+    packet({}, 'stop');
   } else {
     // Read only visible observations. No access to the grader's expected values.
     packet({ role: 'assistant', content: 'Observed values in order: ' + values.join(', ') + '.' });
@@ -250,7 +258,10 @@ try {
   });
   const actual = answer.match(/\bR\d+z\b/g) ?? [];
   const unchanged = sources.every((s, i) => s === readFileSync(join(root, 'job' + i + '.ts'), 'utf8'));
-  const accepted = (!interrupt || (faults.length === 2 && !retryPayload)) && reads * group === count && actual.join() === expected.join() && unchanged;
+  const recovered = !promise || (announced && requests.length === count / group + 2 &&
+    !answer.includes('I will review the remaining files now.'));
+  const accepted = recovered && (!interrupt || (faults.length === 2 && !retryPayload)) &&
+    reads * group === count && actual.join() === expected.join() && unchanged;
   console.log(
     JSON.stringify({
       engine,
@@ -263,6 +274,7 @@ try {
       returned: actual.length,
       unchanged,
       accepted,
+      ...(promise && { announced, recovered }),
       ...(measure ? { faults } : {}),
       requests,
     }),

@@ -57,6 +57,16 @@ const FILLER_PATTERNS: readonly RegExp[] = [
   /^[ \t>*-]*this (?:message |input )?is an? (?:"(?:CHAT|QUESTION|TASK)"|(?:CHAT|QUESTION|TASK) message)[^\n]*$/gim,
 ];
 
+// Check the complete desktop draft only after work has started. Never strip
+// sentences from an answer, a tool preamble, a question or a stated blocker.
+export function onlyWorkPromise(text: string): boolean {
+  const line = text.trim();
+  if (!line || line.length > 240 || /[\n\r?!:;"\u201c\u201d]|\.\s/.test(line) ||
+      /\b(?:if|unless|once|after|until|but|because|when|before|need|cannot|can't|failed|blocked|permission|approval|you)\b/i.test(line))
+    return false;
+  return /^(?:i(?:['’]ll| will| am going to|['’]m going to)|let me) (?:now |first |also )?(?:investigate|check|inspect|examine|look into|review|read|search|verify|run|test|trace|explore|continue|compare|analyze|summarize)\b/i.test(line);
+}
+
 export class ResponseSanitizer {
   /** Clean one assistant turn and report whether it was nothing but filler. */
   sanitize(raw: string): SanitizedResponse {

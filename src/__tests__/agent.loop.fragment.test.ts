@@ -731,3 +731,49 @@ test('reserve the last available discovery round for an answer using the read an
     expect(loop.messages.at(-1)?.content).toBe(text);
   } finally {seen.mockRestore();}
 });
+
+describe('a final report after inspection', () => {
+  test.each([true, false])('a bare promise is discarded and corrected once (answer delivered = %s)', async complete => {
+    const registry = new ToolRegistry();
+    const execute = jest.fn(async () => 'export const retryLimit = 4;');
+    registry.register({name:'ReadFileTool', description:'Read', schema:{}, execute, isDestructive:false, isConcurrencySafe:true});
+    const due = jest.spyOn(runBudget, 'reportDue').mockReturnValue(true);
+    const promise = 'I’ll investigate the other files now.';
+    const answer = 'The retry limit in index.ts is 4.';
+    const {llm, calls} = scripted([
+      [{type:'tool_call', name:'ReadFileTool', id:'inspect', args:'{"path":"index.ts"}'}, {type:'done'}],
+      [{type:'token', text:promise}, {type:'done'}],
+      [{type:'token', text:complete ? answer : 'Let me review the implementation.'}, {type:'done'}],
+    ]);
+    try {
+      const loop = new AgentLoop(llm, registry);
+      let visible = '';
+      const boundary = jest.fn(() => { visible = ''; });
+      for await (const part of loop.execute([{role:'user', content:'Read index.ts and report the retry limit.'}], 'base',
+        {maxIterations:6, onTextBoundary:boundary})) visible += part;
+      expect(calls()).toBe(3);
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(loop.messages)).not.toContain('investigate the other files');
+      if (complete) {
+        expect(visible).toBe(answer);
+        expect(loop.messages.at(-1)?.content).toBe(answer);
+      } else {
+        expect(visible).toMatch(/answer is incomplete/);
+        expect(JSON.stringify(loop.messages)).not.toContain('Let me review');
+      }
+    } finally { due.mockRestore(); }
+  });
+
+  test('keeps genuine answers, blockers, questions, and progress followed by a result', async () => {
+    const {onlyWorkPromise} = await import('../core/response.sanitizer');
+    for (const answer of [
+      'I will check after you approve the command.',
+      'I’ll review the file. The problem was a missing guard.',
+      'I’ll inspect that if you grant access.',
+      'I’ll review this next.\nThe first check found two failures.',
+      'Let me check whether you mean the API or the renderer?',
+      'The guard is in src/index.ts.',
+      '“I will inspect the project.”',
+    ]) expect(onlyWorkPromise(answer)).toBe(false);
+  });
+});
