@@ -1054,10 +1054,37 @@ async function attachNewestScreenshot(host: ToolRoundHost, screenshotPaths: Arra
   } catch { /* vision attachment must never break the loop */ }
 }
 
+// Detect a regrouped request for complete files within one inspection.
+// Neither an older turn nor a shortened view can vouch for what the model
+// just saw. Compare revisions only for paths this turn already returned.
+async function visibleReads(args: string, view: Message[], st: RunState, cwd: string): Promise<boolean> {
+  const input = canonicalToolArgs(args)?.value;
+  if (!input || Object.keys(input).some(k => !['path', 'paths', 'relatedPaths'].includes(k)) ||
+      ('paths' in input && ('path' in input || 'relatedPaths' in input)) ||
+      ('relatedPaths' in input && !Array.isArray(input.relatedPaths))) return false;
+  const files = decodeReadPaths('paths' in input ? input.paths : [input.path, ...(Array.isArray(input.relatedPaths) ? input.relatedPaths : [])]);
+  if (!files || files.length > 4 || new Set(files).size !== files.length ||
+      files.some(file => file.length > 1024 || path.relative(cwd, path.resolve(cwd, file)) !== file)) return false;
+  const seen = new Map<string, string>();
+  for (const m of view) {
+    if (m.role !== 'tool' || !m.tool_call_id || m.observationFailed || typeof m.content !== 'string' ||
+        !m.content.startsWith('<untrusted source="file: ')) continue;
+    for (const entry of st.editEvidence.get(m.tool_call_id) ?? []) {
+      if (entry.firstLine || entry.visibleDiff || entry.writtenPath || !entry.resultHash ||
+          entry.resultHash !== st.resultHash(m) || hashFileText(entry.text) !== entry.hash) continue;
+      const numbered = numberSourceLines(entry.text);
+      if (m.content.includes(entry.text) || (numbered && m.content.includes(numbered)))
+        seen.set(path.relative(cwd, entry.file), entry.hash);
+    }
+  }
+  return files.every(file => seen.has(file)) &&
+    (await Promise.all(files.map(file => checkFile(cwd, file, seen.get(file)!)))).every(Boolean);
+}
+
 export async function runToolRound(
   host: ToolRoundHost, st: RunState, round: RoundState, options: AgentLoopOptions | undefined, context: any,
   signal: AbortSignal | undefined, loopDetector: LoopDetector, rootSpan: ReturnType<ReturnType<typeof getTracer>['startSpan']>,
-  allowReport = false,
+  allowReport = false, sent?: Message[],
 ): Promise<'ok' | 'stop' | 'report'> {
   const tracer = getTracer();
   // Interrupted right after the model asked for tools: don't start running them. The
@@ -1096,6 +1123,26 @@ export async function runToolRound(
   // immediately preceding save. Keep the model exchange paired, without
   // recording an execution or seeking permission for a fictitious write.
   const only = round.toolCalls.length === 1 && round.toolCalls[0];
+  // A scoped refresh can arrive as the serialized list in the singular
+  // field. Decode only the one preselected target. Keep the wire arguments
+  // above intact and leave every other path to the normal scope checks.
+  if (st.editTarget && only && only.name === 'ReadFileTool' && !only.truncated) {
+    const args = canonicalToolArgs(only.args)?.value;
+    if (args && Object.keys(args).length === 1 && typeof args.path === 'string' &&
+        args.path !== st.editTarget.path && args.path.trimStart().startsWith('["')) {
+      const listed = decodeReadPaths(args.path);
+      if (listed?.length === 1 && listed[0] === st.editTarget.path)
+        only.args = JSON.stringify({ path: st.editTarget.path });
+    }
+  }
+  if ((st.fileScope === 'read' || st.fileScope === 'edit') && sent && only && !only.truncated && only.name === 'ReadFileTool' &&
+      !/\b(?:re-?read|refresh|again|twice|recheck|watch)\b/i.test(activeRequestText(sent)) &&
+      await visibleReads(only.args, sent, st, context.cwd) && !hasSteer() && !signal?.aborted) {
+    const reused = 'The complete files above are unchanged. Use those observations directly. No additional file tool ran.';
+    const consecutive = host.messages.at(-2)?.content === reused;
+    host.messages.push({ role: 'tool', tool_call_id: only.id, content: reused });
+    return consecutive && st.fileScope === 'read' ? 'report' : 'ok';
+  }
   const previous = host.messages.at(-2);
   if (st.editTarget && !st.editTarget.needsRead && !st.editTarget.finish && only && !only.truncated &&
       previous?.role === 'tool' && !previous.observationFailed && !hasSteer()) {

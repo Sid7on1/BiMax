@@ -532,3 +532,30 @@ test('probe redaction covers both the command and label and never borrows a diff
   expect(data).not.toContain(token);
   expect(JSON.parse(data.split('\n')[2])).not.toHaveProperty('invocation');
 });
+
+test('scoped follow-ups keep earlier decisions, tool identity, fresh reads and failed observations', () => {
+  const rows = Array.from({length: 600}, (_, i) => (i + 1) + ': // unrelated details');
+  rows[201] = '202: if (pool.length > 2500) return false;';
+  rows[410] = '411: return validateResult(batch);';
+  rows[151] = '152: const priorSymbol = lookup();';
+  const read = batch('first', ['main.ts', 'next.ts']);
+  read[1].content = '<untrusted source="file: main.ts">\n--- main.ts ---\n' + rows.join('\n') +
+    '\n\n--- next.ts ---\n' + rows.join('\n') + '\n</untrusted>';
+  const failed = batch('second', ['failed.ts']);
+  failed[1].observationFailed = true;
+  const messages: Message[] = [
+    { role: 'user', origin: 'human', content: 'Explain priorSymbol.' }, ...read, ...failed,
+    { role: 'assistant', content: 'Earlier answer.' },
+    { role: 'user', origin: 'human', content: 'Without tools, summarize the decision.' },
+    ...batch('live', ['main.ts']),
+  ];
+  const view = workingSet(messages, 'priorReads', 8000);
+  expect(view[2].content!.length).toBeLessThan(8200);
+  for (const line of [rows[151], rows[201], rows[410], '--- next.ts ---', '</untrusted>'])
+    expect(view[2].content).toContain(line);
+  expect(view[2].tool_call_id).toBe('first');
+  expect(view[4]).toBe(failed[1]);
+  expect(view.at(-1)).toBe(messages.at(-1));
+  expect(messages[2].content!.length).toBeGreaterThan(25000);
+  expect(workingSet(messages, 'priorReads', 60000)).toBe(messages);
+});

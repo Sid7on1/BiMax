@@ -3,6 +3,9 @@ import { ContinuationState, type Archiver } from '../context/continuation';
 import { parseTodoArgs, type TodoItem } from '../tools/implementations/todo.tool';
 import type { MessageEntry } from './events';
 import { foldEntries } from './session';
+import { rememberSavedReads } from '../context/history';
+import { evidenceLimits } from '../context/evidence.limits';
+import { fenceUntrusted } from '../mind/taint';
 
 /**
  * A saved task's state, rebuilt from its transcript when it resumes (backlog F2, first version).
@@ -41,6 +44,23 @@ export function resumeTaskState(entries: MessageEntry[], archive: Archiver, wind
   const folded = foldEntries(entries);
   const start = Math.max(0, folded.length - window);
   const live = folded.slice(start).map((item) => item.message);
+  // Keep the normal compact transcript for ordinary requests. During an
+  // explicit no-tools turn the original reads cannot be fetched again.
+  // Expand only the saved, successful reads in the live window, newest first.
+  let extra = evidenceLimits.reportTotal;
+  for (let i = folded.length - 1; i >= start && extra > 0; i--) {
+    const { message, from } = folded[i];
+    if (message.role !== 'assistant') continue;
+    const group = entries.slice(from, folded[i + 1]?.from ?? entries.length);
+    const [view] = foldEntries(group, (input, output) => {
+      const limit = Math.min(800 + extra, evidenceLimits.reportFile);
+      const text = output.length <= limit ? output : output.slice(0, limit) + '\n[…]';
+      extra -= Math.max(0, Math.min(output.length, limit) - 800);
+      return 'Saved file observation (historical):\n' + fenceUntrusted('ReadFileTool', input, text);
+    });
+    if (view && view.message.content !== message.content && typeof view.message.content === 'string')
+      rememberSavedReads(message, view.message.content);
+  }
   const todos = lastChecklist(entries);
   if (start === 0) return { messages: live, carried: 0, todos };
 

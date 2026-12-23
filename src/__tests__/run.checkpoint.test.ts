@@ -798,3 +798,28 @@ test('a missing check binary saves a launch failure instead of losing its receip
     { cwd: root, env: process.env, timeout: 3000 });
   expect(result).toMatchObject({code: null, reason: 'spawn-error', stderr: expect.stringContaining('ENOENT')});
 });
+
+test.each([true, false])('home-relative tool paths confirm the actual in-project revision (existing %s)', existing => {
+  const home = fs.realpathSync(root);
+  const homeLookup = jest.spyOn(os, 'homedir').mockReturnValue(home);
+  try {
+    const project = path.join(home, 'project');
+    fs.mkdirSync(project);
+    const target = path.join(project, 'index.ts');
+    if (existing) fs.writeFileSync(target, 'before');
+    const run = new RunRecorder(file, { version: 1, id: 'tilde', root: project, title: 'Edit',
+      status: 'running', repair: true, verify: false, steps: [] });
+    const edit = run.begin(existing ? 'EditFileTool' : 'WriteFileTool', { path: '~/project/index.ts' });
+    fs.writeFileSync(target, 'after');
+    const hash = createHash('sha256').update('after').digest('hex');
+    run.finish(edit, true, undefined, undefined, false, [{ path: target, hash }]);
+    expect(readRunCheckpoint(file, project)?.steps[0]).toMatchObject({ path: 'index.ts', hash, state: 'finished' });
+    const outside = path.join(home, 'index.ts');
+    fs.writeFileSync(outside, 'after');
+    const other = run.begin('EditFileTool', { path: '~/index.ts' });
+    run.finish(other, true, undefined, undefined, false, [{ path: outside, hash }]);
+    expect(other.state).toBe('failed');
+  } finally {
+    homeLookup.mockRestore();
+  }
+});

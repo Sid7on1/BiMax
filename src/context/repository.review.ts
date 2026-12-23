@@ -16,11 +16,17 @@ export function requestsFileReadsOnly(text: string): boolean {
     && /\b(?:inspect|review|check|compare|explain|analy[sz]e|trace|read|audit)\b/i.test(text);
 }
 
+export function requestsThreadOnly(text: string): boolean {
+  if (text.length > 4000 || /(?:\x60{3}|^\s*>)/m.test(text)) return false;
+  return /(?:^|[.?!\n]\s*)(?:please\s+)?(?:without tools[, ]|(?:use (?:the )?(?:evidence|context) (?:already )?in this thread without tools|no (?:new )?reads or commands|no tools|do not use tools)(?=[.!\n]|$))/i.test(text)
+    && !/\b(?:except|then (?:use|read|run|edit)|for now|first step)\b/i.test(text);
+}
+
 export const SOURCE_REASONING = 'Derive test behavior from setup, call sequence and assertions. Test titles and earlier answers can be misleading. ' +
   'Trace each input through the guards in order, including any state updates before an early return. ' +
-  'Carry those updates into later calls. Use separate starting states for alternatives. Check both sides of strict inequalities. ' +
-  'Distinguish the number of operations from their concurrency and final state. Verify examples against the code before citing them. ' +
-  'Cite only observed locations. Distinguish reading a test from running it. Stay below any word limit and give only the requested examples.';
+  'Carry those updates into later calls. Use separate starting states for alternatives. Follow returned calls and postconditions through the final return or throw. A successful intermediate check does not decide the outcome. Test equality on each strict boundary. ' +
+  'Count calls, loop iterations and side effects separately. Peak concurrency is a different quantity from total work. Verify examples against the code before citing them. ' +
+  'Cite only observed locations. Distinguish reading a test from running it. Answer every part directly, well below the word limit. Omit unrequested examples.';
 
 // Only inspect the human request. An old audit, quoted document or tool
 // result must never expand the scope of a later turn.

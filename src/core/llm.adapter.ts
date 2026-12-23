@@ -1009,7 +1009,8 @@ export class LlmAdapter implements LLMProvider {
           if (event.truncated) nativeState = '';
           ids.push(event.id);
         }
-        yield event;
+        yield event.type === 'truncated' && request.requestOptions.reasoning_budget
+          ? { ...event, reasoningBudgeted: true } : event;
       }
       if (nativeTurn) {
         this.continuations.delete(nativeTurn);
@@ -1178,10 +1179,13 @@ export class LlmAdapter implements LLMProvider {
     // Reserve room for complete edit arguments. A reasoning-only cutoff
     // otherwise retries the same file with a larger total output limit.
     // https://docs.api.nvidia.com/nim/reference/nvidia-nemotron-3-5-lightning-30b-a3b-infer
-    if (automaticLightning && options.fileEditStage && requestOptions.max_tokens >= 512 &&
-        (options.tools?.length || options.fileEditStage === 'review')) {
-      requestOptions.reasoning_budget = Math.min(Math.floor(requestOptions.max_tokens / 2),
-        options.fileEditStage === 'edit' ? 768 : 256);
+    if (automaticLightning && !direct && requestOptions.max_tokens >= 512) {
+      const budget = options.projectReasoning === 'retry' ? 256
+        : options.fileEditStage === 'review' ? 256
+        : options.fileEditStage === 'edit' && options.tools?.length ? 768
+        : options.projectReasoning === 'review' ? 1024
+        : options.projectReasoning === 'work' ? 1536 : undefined;
+      if (budget) requestOptions.reasoning_budget = Math.min(Math.floor(requestOptions.max_tokens / 2), budget);
     }
 
     // Wire-name map for this request's tools; identity when no tool name needed rewriting.

@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { hashFileText } from '../memory/file-state-cache';
 import { engineEvents, type MessageEntry } from '../engine/events';
-import { HeadlessSession } from '../protocol/headless.session';
+import { HeadlessSession, type HeadlessDeps } from '../protocol/headless.session';
 import '../engine/commands/meta';
 import { globalCommandRegistry } from '../engine/commands/registry';
 import { execFileSync } from 'node:child_process';
@@ -857,4 +857,66 @@ test.each(['desktop', 'worker'])('standalone progress needs an action or a direc
   if (surface === 'desktop') expect(discarded.slice(0, 2)).toEqual(['discard', 'discard']);
   expect(inspect).toHaveBeenCalledTimes(1);
   expect(answer.trim()).toBe('Verified the fixture.');
+});
+
+test.each([
+  ['Both fixes are applied. The tests now pass.', 'No verification result was recorded'],
+  ['The edits are applied and validated. Tests not yet verified.', 'Changed `src/retry.ts`.'],
+  ['I changed the retry guard.', 'No verification result was recorded'],
+  ['Updated the guard. Tests were skipped.', 'Updated the guard. Tests were skipped.'],
+  ['Both original tests remain, all requested coverage is preserved.', 'Preservation of test coverage was not verified.'],
+  ['I preserved all requested coverage. Tests not run.', 'Preservation of test coverage was not verified.'],
+] as const)('an unverified edit reconciles the final answer and future history for %s', async (draft, expected) => {
+  const history: { role: string; content: string }[] = [];
+  const execute = async (_: string, onToken: (token: string) => void) => {
+    engineEvents.emit('review_test_report', { command: 'node --test', passes: 2 });
+    engineEvents.emit('review_change', { tool: 'EditFileTool', file: 'src/retry.ts' });
+    history.push({ role: 'assistant', content: draft });
+    onToken(draft);
+  };
+  const session = new HeadlessSession({
+    personas: { bimax: { messages: history, execute } as unknown as HeadlessDeps['personas'][string] },
+    options: { llmAdapter: { userModel: 'model', liteModel: 'model' } }, graphStore: {} as HeadlessDeps['graphStore'],
+  });
+  const messages: string[] = [];
+  const tokens: string[] = [];
+  const onMessage = (e: {role: string; content: string}) => { if (e.role === 'assistant') messages.push(e.content); };
+  const onToken = (token: string) => { tokens.push(token); };
+  engineEvents.on('message', onMessage);
+  engineEvents.on('stream_token', onToken);
+  try {
+    await session.dispatch('Fix the two failing tests in src/retry.ts. No commands or test execution.');
+  } finally {
+    engineEvents.off('message', onMessage);
+    engineEvents.off('stream_token', onToken);
+  }
+  expect(messages).toHaveLength(1);
+  expect(messages[0]).toContain(expected);
+  expect(messages[0]).not.toMatch(/fixes are applied|tests now pass|applied and validated|coverage is preserved|preserved all requested coverage/i);
+  expect(history.at(-1)?.content).toBe(messages[0]);
+  expect(tokens.join('')).not.toContain('tests now pass');
+});
+
+test('an explicit editing turn cannot finish on an unsupported write claim', async () => {
+  const execute = async (_: string, onToken: (token: string) => void) => {
+    engineEvents.emit('review_edit_requested');
+    onToken('Done. I updated both files and all tests passed.');
+  };
+  const session = new HeadlessSession({
+    personas: { bimax: { messages: [], execute } as unknown as HeadlessDeps['personas'][string] },
+    options: { llmAdapter: { userModel: 'model' } }, graphStore: {} as HeadlessDeps['graphStore'],
+  });
+  const answers: string[] = [];
+  const onMessage = (m: MessageEntry) => { if (m.role === 'assistant') answers.push(m.content); };
+  const failed = jest.fn();
+  engineEvents.on('message', onMessage);
+  engineEvents.on('turn_failure', failed);
+  try {
+    await session.dispatch('Fix both tests. Edit only tests.ts using file tools. No commands.');
+  } finally {
+    engineEvents.off('message', onMessage);
+    engineEvents.off('turn_failure', failed);
+  }
+  expect(answers).toEqual([expect.stringContaining('No file change was recorded')]);
+  expect(failed).toHaveBeenCalledWith({ kind: 'incomplete' });
 });

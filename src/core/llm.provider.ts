@@ -46,6 +46,8 @@ export interface ChatOptions {
   directOverview?: boolean;
   /** An explicit single-file change, or review of its complete saved revision. */
   fileEditStage?: 'edit' | 'review';
+  /** Reserve space for tool arguments and the final answer on automatic desktop runs. */
+  projectReasoning?: 'work' | 'review' | 'retry';
   /** A short conversational reply with no tools, code generation or evidence review. */
   briefConversation?: boolean;
   reasoningEffort?: string; // 'low' | 'medium' | 'high' — when set, sent as reasoning_effort
@@ -85,7 +87,7 @@ export type ChatEvent =
       cachedInputTokens?: number; uncachedInputTokens?: number; cacheCreationTokens?: number }
   // The stream stopped because the model hit the output-token ceiling (finish_reason: 'length'), not
   // because it finished — the answer is cut off. Only emitted when no tool call was produced.
-  | { type: 'truncated' }
+  | { type: 'truncated'; reasoningBudgeted?: boolean }
   // `kind` tells the agent loop *how* to recover: 'context' → compact and retry;
   // 'transient' → bounded re-ask (new key / re-sampled output). Absent when fatal.
   | { type: 'error'; message: string; status?: number; recoverable: boolean; kind?: 'context' | 'transient'; excessTokens?: number; capacityWait?: boolean; breakerWait?: boolean; poolRetries?: number; poolExhausted?: boolean; retryAfterSecs?: number; stallPhase?: StallPhase; headerLimitMs?: number; waitedMs?: number;

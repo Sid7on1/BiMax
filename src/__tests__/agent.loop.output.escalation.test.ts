@@ -245,3 +245,16 @@ describe('AgentLoop — provider-required reasoning replay', () => {
     expect(replayed?.reasoning_content).toBeUndefined();
   });
 });
+
+test('a provider that exhausts a reserved reasoning allowance gets one retry without doubling', async () => {
+  const budgets: number[] = [];
+  const llm: BudgetedProvider = { maxTokens: 4096, async *chat(_, options) {
+    budgets.push(options.maxTokens ?? 4096);
+    yield { type: 'thinking', text: 'thinking' };
+    yield { type: 'truncated', reasoningBudgeted: true };
+    yield { type: 'done' };
+  } };
+  const answer = await run(new AgentLoop(llm, new ToolRegistry()));
+  expect(budgets).toEqual([4096, 4096]);
+  expect(answer).toContain('max output limit');
+});

@@ -7,6 +7,24 @@ import { contentToText, isScreenshotObservationMessage } from '../core/multimoda
 // A token avoids retaining the original (potentially large) tool output.
 const launches = new WeakMap<Message, object>();
 
+// Historical snapshots are for recall only. Keep them off the transcript,
+// wire metadata and live tool identities. Dropping a message releases its view.
+const savedReads = new WeakMap<Message, string>();
+export function rememberSavedReads(message: Message, view: string): void {
+  savedReads.set(message, view);
+}
+
+export function withSavedReads(messages: Message[]): Message[] {
+  let view = messages;
+  for (const [i, message] of messages.entries()) {
+    const content = savedReads.get(message);
+    if (!content) continue;
+    if (view === messages) view = messages.slice();
+    view[i] = { ...message, content };
+  }
+  return view;
+}
+
 export function bindLaunch(message: Message): object {
   const key = {};
   launches.set(message, key);

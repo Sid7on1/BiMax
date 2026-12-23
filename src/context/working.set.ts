@@ -39,6 +39,46 @@ export function excerpt(text: string, query: string, width: number): string {
   return text.slice(0, start) + gap + middle + gap + text.slice(end);
 }
 
+// Preserve the actual decisions behind earlier answers. A generic passage
+// search tends to find a declaration or a test name instead of its guards.
+// Select complete numbered rows. Gaps are explicit, with original ordering.
+function sourceDecisions(part: string, query: string, width: number): string {
+  if (part.length <= width) return part;
+  const header = /^--- [^\n]+ ---\n/.exec(part)?.[0] ?? '';
+  const lines = part.slice(header.length).trimEnd().split('\n');
+  if (!lines.every(line => /^\d+:/.test(line))) return excerpt(part, query, width);
+  const words = (text: string) => text.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().match(/[a-z]{4,}|\d{2,}/g) ?? [];
+  const terms = new Set(words(query));
+  const scores = lines.map(line => {
+    const code = line.slice(line.indexOf(':') + 1).trim();
+    if (!code || /^(?:\/\/|\/\*|\*)/.test(code)) return 0;
+    const matches = new Set(words(code).filter(term => terms.has(term))).size;
+    const branch = /\b(?:if|while|for|switch|case)\b|[!=]==|[<>]=? |(?:&&|\|\|)$/.test(code);
+    const effect = /\b(?:return|throw|await|assert|expect|yield)\b|\bthis\.\w+\s*=/.test(code);
+    const bound = /\b(?:limit|offset)\s+\d+/i.test(code) || /[<>]=?\s*[\dA-Z]|\b[A-Z_]+\s*=\s*\d/.test(code);
+    const delegation = /\breturn\s+(?:await\s+)?[\w.]+\(/.test(code);
+    return Math.min(5, matches) * 2 + (branch ? 5 : 0) + (effect ? 4 : 0) + (bound ? 8 : 0) + (delegation ? 7 : 0);
+  });
+  // Include adjacent context for high-scoring lines before isolated weak matches.
+  const ranked = scores.map((score, i) => ({
+    i, score: Math.max(score, (scores[i - 1] || 0) * 0.6, (scores[i + 1] || 0) * 0.6),
+  })).sort((a, b) => b.score - a.score);
+  const gap = '[…]';
+  const keep = new Set<number>();
+  let room = width - header.length - gap.length - 1;
+  for (const { i } of ranked) {
+    const cost = lines[i].length + 1 + (1 - Number(keep.has(i - 1)) - Number(keep.has(i + 1))) * (gap.length + 1);
+    if (room >= cost) { keep.add(i); room -= cost; }
+  }
+  if (!keep.size) return excerpt(part, query, width);
+  const output: string[] = [];
+  for (const [i, line] of lines.entries()) {
+    if (keep.has(i)) output.push(line);
+    else if (!i || keep.has(i - 1)) output.push(gap);
+  }
+  return header + output.join('\n');
+}
+
 // Treat only successful inspections as expendable during investigation.
 // Leave the JSON envelope, exit information, stderr and fence intact.
 function inspectionText(m: Message, args: string) {
@@ -69,29 +109,32 @@ function inspectionText(m: Message, args: string) {
 
 // Only the outgoing view changes. A fresh read or a reference to an earlier
 // identical read must always have a full source in the current working set.
-export function workingSet(messages: Message[], scope: 'all' | 'closed' | 'active' = 'all',
+export function workingSet(messages: Message[], scope: 'all' | 'closed' | 'active' | 'priorReads' = 'all',
   closedChars = Infinity, focused = false, worker = false): Message[] {
   // A series of small turns can exceed the budget even though no single
   // turn did. Age only older inspections and leave a live turn intact.
   let current = messages.length - 1;
   while (current > 0 && (!isHumanRequest(messages[current]) || messages[current].origin === 'steering')) current--;
+  const priorReads = scope === 'priorReads';
+  const closed = scope === 'closed' || priorReads;
   let olderChars = 0;
   let olderParts = 0;
   for (let i = 0; i < current; i++) {
     const m = messages[i];
     if (m.role !== 'tool' || typeof m.content !== 'string' || m.content.length < MIN_RESULT) continue;
     if (m.commandResult && (m.commandResult.exitCode !== 0 || m.commandResult.running || m.commandResult.verificationProblem)) continue;
+    if (priorReads && (m.observationFailed || !m.content.startsWith('<untrusted source="file: '))) continue;
     olderChars += m.content.length;
     olderParts++;
   }
   // A small window can reach its compaction threshold before the normal
   // report allowance is filled. In that case project the earlier reads now.
-  const archive = scope === 'closed' ? olderParts > 0 : olderChars > policy.reportTotal + policy.chunk;
-  if (scope === 'closed' && !archive) return messages;
+  const archive = closed ? olderChars > (priorReads ? closedChars : 0) : olderChars > policy.reportTotal + policy.chunk;
+  if (closed && !archive) return messages;
   const followup = archive ? activeRequestText(messages) : '';
   // Closed turns share one allowance. Quantize the divisor so adding a
   // single round doesn't move every excerpt boundary in the prefix.
-  const width = Math.max(scope === 'closed' ? 480 : 900, Math.floor(Math.min(policy.reportTotal, closedChars)
+  const width = priorReads ? Math.floor(closedChars / Math.max(1, olderParts)) : Math.max(closed ? 480 : 900, Math.floor(Math.min(policy.reportTotal, closedChars)
     / 2 ** Math.ceil(Math.log2(Math.max(1, olderParts)))));
   // A follow-up must not expand the entire previous turn. Recompute each
   // closed prefix against its own request, independent of later steering.
@@ -99,10 +142,10 @@ export function workingSet(messages: Message[], scope: 'all' | 'closed' | 'activ
   let view = messages;
   for (let i = start + 1; i <= messages.length; i++) {
     if (i !== messages.length && (!isHumanRequest(messages[i]) || messages[i].origin === 'steering')) continue;
-    if (scope === 'closed' && i > current) break;
+    if (closed && i > current) break;
     const turn = start === 0 && i === messages.length ? messages : messages.slice(start, i);
     const projected = projectTurn(turn, worker, archive && i <= current ? followup : undefined, width,
-      focused && i === messages.length);
+      focused && i === messages.length, priorReads);
     if (projected !== turn) {
       if (view === messages) view = messages.slice();
       projected.forEach((m, j) => { view[start + j] = m; });
@@ -113,7 +156,7 @@ export function workingSet(messages: Message[], scope: 'all' | 'closed' | 'activ
 }
 
 function projectTurn(messages: Message[], worker: boolean,
-  followup: string | undefined, width: number, focused: boolean): Message[] {
+  followup: string | undefined, width: number, focused: boolean, priorReads: boolean): Message[] {
   const chunk = worker ? policy.chunk / 2 : policy.chunk;
   let keep = worker ? 1 : policy.recent;
   const batches: { index: number; files: string[]; size: number; batch: number; shell?: (query: string) => string }[] = [];
@@ -128,6 +171,7 @@ function projectTurn(messages: Message[], worker: boolean,
       const result = messages[j];
       if (typeof result.content !== 'string') continue;
       const call = owner.tool_calls.find(tc => tc.id === result.tool_call_id)?.function;
+      if (priorReads && call?.name !== 'ReadFileTool') continue;
       if (call?.name === 'BashTool' && result.content.length >= MIN_RESULT) {
         const shell = inspectionText(result, call.arguments);
         if (shell) {
@@ -149,7 +193,11 @@ function projectTurn(messages: Message[], worker: boolean,
   // This projection is never used to construct the final report.
   if (!focused && followup === undefined && total < 2 * chunk) return messages;
   if (followup !== undefined) keep = 0;
-  const query = followup || activeRequestText(messages);
+  // Keep the question that motivated each read as well as the follow-up.
+  // Short follow-ups and structured field names often omit the original symbols.
+  const query = priorReads
+    ? (followup + '\n' + activeRequestText(messages)).replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' ')
+    : followup || activeRequestText(messages);
   // Quantize the middle tier at the same boundaries as the normal view.
   // Keep at least the recent tool batches intact even for very large results.
   const tier = followup === undefined;
@@ -200,7 +248,7 @@ function projectTurn(messages: Message[], worker: boolean,
     const message = messages[index];
     if (message.observationFailed) continue;
     const text = message.content as string;
-    const names = JSON.stringify(files);
+    const names = (priorReads ? 'decisions' : '') + JSON.stringify(files);
     const hit = excerpts.get(message);
     if (files.some(file => recent.has(file))) {
       const parts = hit && members(text, files);
@@ -227,7 +275,7 @@ function projectTurn(messages: Message[], worker: boolean,
       if (parts.length !== files.length || (parts.length > 1 &&
         parts.some((part, i) => !part.startsWith('--- ' + files[i] + ' ---\n')))) continue;
       const perFile = Math.max(followup === undefined ? 1200 : 480, Math.floor(allowance / parts.length));
-      content = text.slice(0, start) + parts.map(p => excerpt(p, query, perFile)).join('\n') + '\n</untrusted>';
+      content = text.slice(0, start) + parts.map(p => priorReads ? sourceDecisions(p, query, perFile) : excerpt(p, query, perFile)).join('\n') + '\n</untrusted>';
     }
     if (content.length >= size) continue;
     if (projected === messages) projected = messages.slice();

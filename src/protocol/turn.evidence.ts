@@ -62,6 +62,9 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
   const missingChecks = () => required.filter(command => !checks.has(command));
   let sawTool = recoveredFiles.length > 0;
   let inspected = false;
+  let requestedEdit = false;
+  const onEditRequest = () => { requestedEdit = true; };
+  let rejectedEdit = false;
   let failure: string | undefined;
   let providerAccess: ProviderAccessStatus | undefined;
   let limited = false;
@@ -69,7 +72,7 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
   let maskedCheck = false;
   let steered = false;
   let latestChangeAt = startedAt - 1;
-  const onSteer = () => { steered = true; };
+  const onSteer = () => { steered = true; requestedEdit = false; };
   let revision: string | undefined;
   // A follow-up check may supplement an answer only while its evidence is
   // still current. Never restore the explanation of a rejected repair.
@@ -95,6 +98,8 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
   };
   const onTool = (call: ToolCallEntry) => {
     sawTool = true;
+    if (!call.parentId && ['EditFileTool', 'MultiEditTool', 'WriteFileTool'].includes(call.toolName) &&
+        (call.status === 'error' || (call.outcome && call.outcome !== 'ok'))) rejectedEdit = true;
     if (!call.parentId && call.status === 'success' && call.toolName === 'ReadFileTool' &&
         (!call.listedDirectories || readPaths(call).length)) inspected = true;
     if (call?.toolName !== 'BashTool' || call.parentId) return;
@@ -127,6 +132,7 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
   };
   const onLimit = () => { limited = true; };
   const onChange = ({ file }: { file?: string }) => {
+    rejectedEdit = false;
     explanation = undefined;
     diagnostics.clear();
     files.add(file ?? '');
@@ -179,6 +185,7 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
   events.on('steer_queued', onSteer);
   events.on('turn_failure', onFailure);
   events.on('turn_limit', onLimit);
+  events.on('review_edit_requested', onEditRequest);
   events.on('review_change', onChange);
   events.on('review_evidence', onEvidence);
   events.on('review_test_report', onReport);
@@ -232,6 +239,38 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
       }).join('\n');
     },
     get hasRecordedChanges() { return files.size > 0; },
+    get noEditRecorded() { return requestedEdit && !files.size; },
+    get rejectedEdit() { return rejectedEdit; },
+    get editExpectedOrObserved() { return requestedEdit || files.size > 0 || rejectedEdit; },
+    // A saved edit proves a write. Only a subsequent runner result can
+    // support a test claim. A type check or a previous revision cannot.
+    editConclusion(text: string, receipt?: string): string {
+      if (!text.trim()) return text;
+      const prose = text.replace(/^[ \t]*\x60{3}[^]*?^[ \t]*\x60{3}/gm, '').replace(/[*_]/g, '');
+      const tests = [...checks.values()].some(c => c.ok && !c.wrapped && c.passes && !c.executionGaps?.length &&
+        (!c.files?.length || [...files].every(file => c.files!.some(covered => path.resolve(file) === path.resolve(covered)))));
+      const claimsPass = /\b(?:tests?|checks?|suite|assertions?)\s+(?:(?:all|now|have|are|is|both)\s+)*(?:pass(?:ed|es|ing)?|green|succeed(?:ed)?|verified)\b|\ball (?:passed|green)|\b\d+ passed\b/i.test(prose);
+      // Qualifiers apply to their own clause. A later "not verified"
+      // cannot cancel an earlier claim of a successful validation.
+      const assertions = prose.replace(/\b(?:not|never|isn['’]t|cannot|un)\s*(?:yet )?(?:fixed|resolved|verified|validated|tested)\b/gi, '');
+      const claimsFix = /\b(?:fixed|resolved|verified|validated|successfully tested|now works|no longer fails?|(?:both |all )?fix(?:es)? (?:are |is |have been )?(?:applied|complete|in place))\b/i.test(assertions);
+      const claimsWrite = /\b(?:edited|updated|changed|applied|implemented|added|done|completed)\b/i.test(prose);
+      // A green suite can still have lost assertions. Neither an edit nor
+      // a passing test receipt measures whether prior coverage was preserved.
+      const claimsCoverage = /\bcoverage (?:is |was |has been |remains )?(?:preserved|maintained|intact|unchanged)|\b(?:preserved|maintained) (?:all |the |existing |requested |test |original )*coverage\b/i.test(assertions);
+      if (requestedEdit && !files.size && !rejectedEdit) {
+        const note = 'No file change was recorded for this request.';
+        return claimsFix || claimsPass || claimsWrite || claimsCoverage ? note + ' The requested edit is unconfirmed.' : note + '\n\n' + text;
+      }
+      if (rejectedEdit && (claimsFix || claimsPass || claimsWrite || claimsCoverage))
+        return [receipt, 'The last edit attempt failed. Its changes were not confirmed.'].filter(Boolean).join('\n\n');
+      if (files.size && claimsCoverage)
+        return [receipt, 'Preservation of test coverage was not verified.'].filter(Boolean).join('\n\n');
+      if (!files.size || tests || !receipt) return text;
+      if (claimsPass || claimsFix) return receipt;
+      if (checks.size || /\b(?:unverified|untested|unrun|not (?:yet )?(?:run|tested|executed|verified)|(?:didn['’]t|did not) (?:run|test|execute|verify)|tests? (?:were |was |remain )?(?:skipped|pending)|no tests? (?:were )?run)\b/i.test(prose)) return text;
+      return text + '\n\nNo verification result was recorded after the latest edit.';
+    },
     // The failed receipt remains visible. Only an unrequested diagnostic
     // alongside actual inspection can be separate from answer delivery.
     get diagnosticOnly() {
@@ -294,6 +333,7 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
       events.off('steer_queued', onSteer);
       events.off('turn_failure', onFailure);
       events.off('turn_limit', onLimit);
+      events.off('review_edit_requested', onEditRequest);
       events.off('review_change', onChange);
       events.off('review_evidence', onEvidence);
       events.off('review_test_report', onReport);

@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { resolvePath } from '../tools/path.util';
 import { redactForLedger } from './execution.ledger';
 import {
   approvedRepairTestPasses, awaitVerification, checkpointVerificationCommand, clearVerification, javascriptRepairCheck, normalizeVerificationCommand, syncCheckpointDirectory,
@@ -231,7 +232,7 @@ function collectEditBaselines(root: string, tool: string, args: Record<string, u
   const byFile = new Map<string, EditBaseline>();
   if (inputs.length > 100) return [];
   for (const input of inputs) {
-    const file = typeof input?.path === 'string' && input.path ? fileHash(root, input.path) : undefined;
+    const file = typeof input?.path === 'string' && input.path ? fileHash(root, resolvePath(input.path, root)) : undefined;
     if (!file) return [];
     byFile.set(file.path, file);
   }
@@ -654,7 +655,10 @@ export class RunRecorder {
     if (step.state !== 'started') return;
     const before = this.editStarts.get(step) ?? [];
     this.editStarts.delete(step);
-    const editPaths = before.length ? before.map(file => file.path) : step.path ? [step.path] : [];
+    // Tool arguments can be home-relative. Expand only raw input, never
+    // paths from a saved proof (a literal project directory can be named ~).
+    const editPaths = before.length ? before.map(file => file.path)
+      : step.path ? [resolvePath(step.path, this.value.root)] : [];
     const after = (ok || editValidationRejected) && step.kind === 'edit'
       ? editPaths.map(file => fileHash(this.value.root, file)) : [];
     const proofs = after.filter((file): file is EditBaseline => !!file);

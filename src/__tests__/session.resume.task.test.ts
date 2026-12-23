@@ -3,7 +3,9 @@ import * as os from 'os';
 import * as path from 'path';
 import '../engine/commands/session';
 import { globalCommandRegistry } from '../engine/commands/registry';
-import { engineEvents } from '../engine/events';
+import { engineEvents, type MessageEntry } from '../engine/events';
+import { resumeTaskState } from '../engine/session.resume';
+import { withSavedReads } from '../context/history';
 import { messageEntriesToLLM, sessionDir } from '../engine/session';
 import { CONTINUATION_PREFIX, ContinuationState } from '../context/continuation';
 import { readArchivedOutput } from '../context/output.archive';
@@ -213,4 +215,38 @@ test('tool calls folded into the first live message stay live, and are not also 
   expect(task.messages[0].content).toContain(`"${TASK}"`);
   expect(task.messages[0].content).not.toContain('npm run lint');
   expect(task.messages[1].content).toContain('npm run lint');
+});
+
+test('saved recall expands successful file observations without altering ordinary history', () => {
+  const body = 'a'.repeat(1100);
+  const entries = [
+    user('Inspect the parser.'),
+    tool('a', 'ReadFileTool', {path: 'input.ts'}, body + '</untrusted>return parsed;'),
+    tool('b', 'ReadFileTool', {path: 'bad.ts'}, body + 'failed tail', 'error'),
+    tool('c', 'BashTool', {command: 'test'}, body + 'command tail'),
+    assistant('Inspected.'),
+  ];
+  const { messages } = resumeTaskState(entries as unknown as MessageEntry[], () => null);
+  const expanded = withSavedReads(messages);
+  expect(expanded[1].content).toContain('<untrusted source="file: input.ts">');
+  expect(expanded[1].content).toContain('</untrusted-quoted>return parsed;');
+  expect(expanded[1].content).not.toMatch(/failed tail|command tail/);
+  expect(expanded[1].content).toContain('Inspected.');
+  expect(messages).toEqual(messageEntriesToLLM(entries as unknown as MessageEntry[]));
+  expect(messages[1].content).not.toContain('return parsed');
+  expect(withSavedReads([{ ...messages[1] }])[0]).toEqual(messages[1]);
+});
+
+test('saved observations share one bounded allowance and keep newer evidence first', () => {
+  const entries = [0, 1, 2, 3].flatMap(i => [
+    user('Read the next source.'),
+    tool(String(i), 'ReadFileTool', {path: 'source.ts'}, 'a'.repeat(27000) + 'tail-' + i),
+    assistant('Read.'),
+  ]);
+  const { messages } = resumeTaskState(entries as unknown as MessageEntry[], () => null);
+  const view = JSON.stringify(withSavedReads(messages));
+  expect(view).toContain('tail-3');
+  expect(view).toContain('tail-2');
+  expect(view).not.toContain('tail-0');
+  expect(view.length).toBeLessThan(70000);
 });

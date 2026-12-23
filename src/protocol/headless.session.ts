@@ -1,4 +1,5 @@
 import { desktopJobs } from '../engine/job.client';
+import { stripToolTail } from '../core/response.sanitizer';
 import { checkRunOwner, desktopCheckpoint } from './headless.recovery';
 import { saveSolution } from '../mind/solution.receipt';
 import { engineEvents, MessageEntry } from '../engine/events';
@@ -361,6 +362,12 @@ export class HeadlessSession {
     });
     const onToken = (token: string) => {
       if (!token || turnSignal.aborted || this.turnAbort?.signal !== turnSignal) return;
+      // Publish the settled edit answer once the receipts are reconciled.
+      if (enforceEvidence && evidence.editExpectedOrObserved) {
+        totalChars += token.length;
+        streamed += token;
+        return;
+      }
       if (firstTokenMs === 0) { firstTokenMs = Date.now() - turnStart; markFirstVisibleToken(); }
       const at = position();
       totalChars += token.length;
@@ -368,6 +375,7 @@ export class HeadlessSession {
       this.events.emit('stream_token', token, at);
     };
     const settleText = (kind: AssistantSegmentKind, text?: string): void => {
+      if (text && firstTokenMs === 0) { firstTokenMs = Date.now() - turnStart; markFirstVisibleToken(); }
       const at = position();
       if (text) this.events.emit('message', {
         ...this.msg('assistant', text), id: at.itemId, turnId, sequence, segment: kind,
@@ -530,7 +538,10 @@ export class HeadlessSession {
         ? !finalText || explanation.includes(finalText) ? explanation
           : explanation + '\n\n**Verification update**\n\n' + finalText
         : finalText;
-      const observedText = report && !staged ? evidence.qualifyCounts(originalText) : originalText;
+      const reconcileEdit = enforceEvidence && !staged && !stoppedEdit && !this.turnAbort.signal.aborted &&
+        evidence.canReport && evidence.editExpectedOrObserved;
+      const conclusion = reconcileEdit ? evidence.editConclusion(originalText, report?.text) : originalText;
+      const observedText = report && !staged ? evidence.qualifyCounts(conclusion) : conclusion;
       // When the check missed code, keep the actual edits and command result
       // together with the limitation, independently of the assistant's claims.
       // An incidental check can fail during read-only analysis. Keep the
@@ -546,8 +557,14 @@ export class HeadlessSession {
         : includeReceipt && report?.text && !observedText.includes(report.text)
           ? observedText + '\n\n' + report.text : observedText;
       const warning = [opts.run?.repairBlocker,opts.run?.behaviorWarning].filter(Boolean).join('\n');
-      settleText(this.turnAbort.signal.aborted || evidence.providerInterrupted ? 'interrupted' : 'response',
-        warning ? [warning, report?.text].filter(Boolean).join('\n\n') : content);
+      const published = warning ? [warning, report?.text].filter(Boolean).join('\n\n') : content;
+      // The next turn must see the same conclusion as the transcript. Never
+      // rewrite a tool call or an earlier turn when no final draft was saved.
+      if (reconcileEdit && last?.role === 'assistant' && !last.tool_calls?.length &&
+          typeof last.content === 'string' && published && published !== last.content) {
+        active.messages[active.messages.length - 1] = { ...last, content: published, reasoning_content: undefined };
+      }
+      settleText(this.turnAbort.signal.aborted || evidence.providerInterrupted ? 'interrupted' : 'response', published);
       const access = process.env.BIMAX_DESKTOP_ONE_MODEL === '1' ? evidence.providerAccess : undefined;
       if (access && !this.turnAbort.signal.aborted) {
         this.events.emit('message', { ...this.msg('system', providerAccessMessage(access), 'error'),
@@ -566,7 +583,8 @@ export class HeadlessSession {
       // A delivered analysis can include a failed diagnostic. Keep its
       // receipt and never let it override edits, requested checks or gates.
       const analysisDelivered = !!observedText.trim() && !staged && !requestedCheck && evidence.diagnosticOnly;
-      const incomplete = !content || (report?.incomplete && !analysisDelivered) || !!warning;
+      const missingEdit = reconcileEdit && (evidence.noEditRecorded || (evidence.rejectedEdit && conclusion !== originalText));
+      const incomplete = !content || missingEdit || (report?.incomplete && !analysisDelivered) || !!warning;
       if (incomplete && !evidence.failed && !this.turnAbort.signal.aborted) {
         this.events.emit('turn_failure', { kind: 'incomplete' });
       }
@@ -882,7 +900,7 @@ export class HeadlessSession {
 
   /** Strip reasoning / tool-call scaffolding from a chunk of assistant text. */
   private cleanTurnText(text: string): string {
-    return (text || '')
+    return stripToolTail(text || '')
       .replace(/<thinking>[\s\S]*?<\/thinking>/g, '')
       .replace(/<think>[\s\S]*?<\/think>/g, '')
       .replace(/<tool_call>[\s\S]*?<\/tool_call>/g, '')

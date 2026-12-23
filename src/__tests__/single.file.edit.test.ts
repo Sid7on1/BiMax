@@ -42,8 +42,9 @@ test('requires unambiguous scope, no checks and an existing, small, local source
   expect(singleFileEdit(request, cwd)).toBeUndefined();
 });
 
-type Action = { name: string; args: object };
-async function run(actions: Action[][], opts: AgentLoopOptions = {}, history: Message[] = [], steer = false, prompt = request) {
+type Action = { name: string; args: object; truncated?: boolean };
+async function run(actions: (Action[] | string | undefined)[], opts: AgentLoopOptions = {}, history: Message[] = [], steer = false, prompt = request,
+  beforeRequest?: (index: number) => Promise<void>) {
   const approvals: string[] = [];
   const governor = { approveTaskExecution: async (type: string) => { approvals.push(type); } } as unknown as IGovernor;
   const registry = new ToolRegistry();
@@ -55,11 +56,13 @@ async function run(actions: Action[][], opts: AgentLoopOptions = {}, history: Me
   const requests: { stage?: string; tools: string[]; system?: string; messages: Message[] }[] = [];
   const llm: LLMProvider = { async *chat(messages, options) {
     requests.push({ stage: options.fileEditStage, tools: options.tools?.map(tool => tool.name) ?? [], system: options.system, messages: messages.slice() });
+    await beforeRequest?.(requests.length);
     const calls = actions[requests.length - 1];
     if (steer && requests.length === 1) pushSteer('Instead, inspect the rest of the project.');
-    if (calls) {
+    if (typeof calls === 'string') yield { type: 'token', text: calls };
+    else if (calls) {
       for (const [i, call] of calls.entries()) yield { type: 'tool_call', id: 'call-' + requests.length + '-' + i,
-        name: call.name, args: JSON.stringify(call.args) };
+        name: call.name, args: JSON.stringify(call.args), truncated: call.truncated };
     } else yield { type: 'token', text: 'Result from the model.' };
     yield { type: 'done' };
   } };
@@ -139,6 +142,21 @@ test('a failed patch makes a fresh read available and a second patch can use it'
   expect(await readFile(path.join(cwd, 'clock.ts'), 'utf8')).toBe(source.replace('0', '1'));
 });
 
+test('a serialized single-path refresh stays bound to the requested file and the saved revision', async () => {
+  const read = { name: 'ReadFileTool', args: { path: JSON.stringify(['clock.ts']) } };
+  const miss = { ...change, args: { ...change.args, oldString: 'not in this file' } };
+  const result = await run([[miss], [read], [change], [read]]);
+  expect(result.requests[2].messages.at(-1)?.observationFailed).toBeFalsy();
+  expect(result.requests[4].tools).toEqual([]);
+  expect(result.requests[4].messages.at(-1)?.content).toContain('redundant request was skipped');
+  expect(result.messages.some(m => m.tool_calls?.[0].function.arguments === JSON.stringify(read.args))).toBe(true);
+  expect(await readFile(path.join(cwd, 'clock.ts'), 'utf8')).toContain('firstTick = 1');
+  for (const paths of [['other.ts'], ['clock.ts', 'other.ts']]) {
+    const wrong = await run([[miss], [{ ...read, args: { path: JSON.stringify(paths) } }]]);
+    expect(wrong.messages.filter(m => m.role === 'tool').at(-1)?.observationFailed).toBe(true);
+  }
+});
+
 test('retains both saved diffs when a second change depends on the first', async () => {
   const next = { ...change, args: { ...change.args, oldString: 'firstTick = 1', newString: 'firstTick = 2' } };
   const { requests, messages } = await run([[change], [next]]);
@@ -199,4 +217,114 @@ test('an identical replacement immediately after a save closes without a second 
   expect(requests[2].tools).toEqual([]);
   expect(requests[2].messages.at(-1)?.content).toContain('firstTick = 1');
   expect(messages.filter(m => m.observationFailed)).toHaveLength(1);
+});
+
+test('explicit file edits and tool-free follow-ups retain policy and restore ordinary tools on steering', async () => {
+  const prompt = 'Fix the two failing tests. Edit only that test file using file tools. No commands or test execution.';
+  const opts = { overview: { system: 'project policy', turnContext: 'folder guidance' } };
+  const read = { name: 'ReadFileTool', args: { path: 'clock.ts' } };
+  const work = await run([[read], [change]], opts, [], false, prompt);
+  expect(work.requests[0].tools).toEqual(['ReadFileTool', 'EditFileTool']);
+  expect(work.requests[0].system).toContain('project policy');
+  expect(await readFile(path.join(cwd, 'clock.ts'), 'utf8')).toContain('firstTick = 1');
+  const recall = await run([[change]], opts, work.messages, false, 'Without tools, summarize the change.');
+  expect(recall.requests.map(r => r.tools)).toEqual([[], []]);
+  expect(recall.requests[0].system).toContain('project policy');
+  expect(recall.approvals).toEqual([]);
+  const steered = await run([[read]], opts, work.messages, true, prompt);
+  expect(steered.requests[1].system).toBe('general guidance');
+  const ordinary = await run([], opts, work.messages, false, 'Without tools, explain first. Then run the tests.');
+  expect(ordinary.requests[0].tools).toContain('ReadFileTool');
+});
+
+test('a length-cut edit is never dispatched even when the argument prefix parses', async () => {
+  const { messages, requests } = await run([[{ ...change, truncated: true }], [change]]);
+  expect(requests).toHaveLength(3);
+  expect(messages.filter(m => m.role === 'tool').map(m => m.tool_call_id)).toEqual([expect.any(String), 'call-2-0']);
+  expect(await readFile(path.join(cwd, 'clock.ts'), 'utf8')).toContain('firstTick = 1');
+});
+
+test('a regrouped inspection can reuse only entire unchanged reads from this request', async () => {
+  const prompt = 'Review clock.ts with other.ts. Use only file reads.';
+  const opts = { overview: { system: 'project policy', turnContext: 'folder guidance' } };
+  const read = (path: string) => ({ name: 'ReadFileTool', args: { path } });
+  const group = { name: 'ReadFileTool', args: { paths: ['clock.ts', 'other.ts'] } };
+  const actions = [[read('clock.ts')], [read('other.ts')], [group]];
+  const work = await run(actions, opts, [], false, prompt);
+  const results = work.messages.filter(m => m.role === 'tool');
+  expect(results.at(-1)?.content).toContain('No additional file tool ran');
+  expect(results.at(-1)?.tool_call_id).toBe('call-3-0');
+  const explicit = await run(actions, opts, [], false, prompt + ' Read twice.');
+  expect(explicit.messages.filter(m => m.role === 'tool').at(-1)?.content).toContain(source.trim());
+  const changed = await run(actions, opts, [], false, prompt, async index => {
+    if (index === 3) await writeFile(path.join(cwd, 'clock.ts'), 'const changed = 42;');
+  });
+  expect(changed.messages.filter(m => m.role === 'tool').at(-1)?.content).toContain('const changed = 42;');
+  const mixed = await run([[read('clock.ts')], [group]], opts, [], false, prompt);
+  expect(mixed.messages.filter(m => m.role === 'tool').at(-1)?.content).toContain('other.ts');
+});
+
+test('an edit request that stops at advice gets one opportunity to act after reads only', async () => {
+  const prompt = 'Fix the delay. Only change clock.ts using file tools. No commands.';
+  const opts = { overview: { system: 'project policy', turnContext: 'folder guidance' } };
+  const read = { name: 'ReadFileTool', args: { path: 'clock.ts' } };
+  const work = await run([[read], undefined, [change]], opts, [], false, prompt);
+  expect(work.requests).toHaveLength(4);
+  expect(work.requests[2].system).toContain('Only reads were recorded');
+  expect(work.requests[2].messages).toEqual(work.requests[1].messages);
+  expect(await readFile(path.join(cwd, 'clock.ts'), 'utf8')).toContain('firstTick = 1');
+  const stalled = await run([[read]], opts, [], false, prompt);
+  expect(stalled.requests).toHaveLength(3);
+  const rejected = await run([[read], [change]], opts, [], false, prompt);
+  expect(rejected.requests).toHaveLength(3);
+});
+
+test('incidental descriptions of prior state cannot hide a missing edit', async () => {
+  const prompt = 'Fix the delay. Only change clock.ts using file tools. No commands.';
+  const read = { name: 'ReadFileTool', args: { path: 'clock.ts' } };
+  const opts = { overview: { system: 'project policy', turnContext: 'folder guidance' } };
+  const draft = 'The **already-scheduled** timer causes this. The original test already passes. I updated the initial tick.';
+  const result = await run([[read], draft, [change]], opts, [], false, prompt);
+  expect(result.requests[2].system).toContain('Only reads were recorded');
+  expect(await readFile(path.join(cwd, 'clock.ts'), 'utf8')).toContain('firstTick = 1');
+  for (const reason of ['The change is already in place.', 'No further edits are required.', 'I can’t change that file.']) {
+    const stopped = await run([[read], reason], opts, [], false, prompt);
+    expect(stopped.requests).toHaveLength(2);
+  }
+});
+
+test('a tool-free recall preserves the complete evidence and prior answers when they fit', async () => {
+  const opts = { overview: { system: 'project policy', turnContext: 'folder guidance' } };
+  const history: Message[] = [{ role: 'user', origin: 'human', content: 'Explain the parser.' }];
+  for (const file of ['a.ts', 'b.ts', 'c.ts']) {
+    const rows = Array.from({ length: 420 }, (_, i) => (i + 1) + ': const marker_' + i + ' = input;');
+    history.push({ role: 'assistant', tool_calls: [{ id: file, type: 'function', function: {
+      name: 'ReadFileTool', arguments: JSON.stringify({ path: file }),
+    } }] }, { role: 'tool', tool_call_id: file,
+      content: '<untrusted source="file: ' + file + '">\n' + rows.join('\n') + '\n</untrusted>' });
+  }
+  history.push({ role: 'assistant', content: 'My earlier interpretation.' });
+  const result = await run([], opts, history, false, 'Without tools, reassess the earlier evidence.');
+  expect(result.requests[0].tools).toEqual([]);
+  const view = result.requests[0].messages;
+  expect(view.filter(m => m.role === 'tool').map(m => m.content))
+    .toEqual(history.filter(m => m.role === 'tool').map(m => m.content));
+  expect(view.some(m => m.content === 'My earlier interpretation.')).toBe(true);
+});
+
+test('restored file notes reach the model only in a tool-free recall', async () => {
+  const { resumeTaskState } = await import('../engine/session.resume');
+  const history = resumeTaskState([
+    { role: 'user', content: 'Read this source.' },
+    { role: 'tool', id: 'r', toolName: 'ReadFileTool', input: '{"path":"clock.ts"}',
+      output: 'a'.repeat(1000) + 'tail after restart', status: 'success' },
+    { role: 'assistant', content: 'Inspected.' },
+  ] as unknown as Parameters<typeof resumeTaskState>[0], () => null).messages;
+  const opts = { overview: { system: 'project policy', turnContext: 'folder guidance' } };
+  const result = await run([], opts, history, false, 'Without tools, summarize the source.');
+  expect(result.requests[0].tools).toEqual([]);
+  expect(JSON.stringify(result.requests[0].messages)).toContain('tail after restart');
+  expect(JSON.stringify(history)).not.toContain('tail after restart');
+  const ordinary = await run([], opts, history, false, 'Explain the implementation.');
+  expect(JSON.stringify(ordinary.requests[0].messages)).not.toContain('tail after restart');
 });

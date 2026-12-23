@@ -24,13 +24,21 @@ export function messageEntriesToLLM(entries: MessageEntry[]): Message[] {
  * messageEntriesToLLM, with the index of the first entry each message was made from. A resume keeps only the newest
  * messages live, and needs to know which saved entries the rest came from (session.resume.ts).
  */
-export function foldEntries(entries: MessageEntry[]): Array<{ message: Message; from: number }> {
+export function foldEntries(entries: MessageEntry[], renderRead?: (input: string, output: string) => string):
+  Array<{ message: Message; from: number }> {
   const out: Array<{ message: Message; from: number }> = [];
   // The session recorder persists finished tool calls as standalone `role:'tool'` lines between the
   // user message and the assistant answer. Fold pending tool lines into the NEXT assistant turn
   // (chronologically: the agent used the tools, then answered), so resumed context keeps what the
   // agent actually did without sending the provider a role it doesn't accept.
   let toolNotes: string[] = [];
+  const note = (call: { toolName?: string; input?: string; output?: string; status?: string; parentId?: string }, command = '') => {
+    const input = String(call.input ?? '');
+    const output = String(call.output ?? '');
+    if (renderRead && call.toolName === 'ReadFileTool' && call.status === 'success' && !call.parentId && output.trim())
+      return renderRead(input, output);
+    return `[used ${call.toolName ?? 'tool'}(${input.slice(0, 200)}) → ${command}${output.slice(0, 800)}]`;
+  };
   let notesFrom = -1;
   const drainNotes = (): string => { const s = toolNotes.join('\n'); toolNotes = []; notesFrom = -1; return s; };
   (entries as any[]).forEach((e, index) => {
@@ -38,7 +46,7 @@ export function foldEntries(entries: MessageEntry[]): Array<{ message: Message; 
       if (!toolNotes.length) notesFrom = index;
       const command = e.toolName === 'BashTool' ? e.commandRunning ? 'background launch, exit unknown. '
         : Number.isInteger(e.exitCode) ? `exit ${e.exitCode}. ` : 'exit unknown. ' : '';
-      toolNotes.push(`[used ${e.toolName ?? 'tool'}(${String(e.input ?? '').slice(0, 200)}) → ${command}${String(e.output ?? '').slice(0, 800)}]`);
+      toolNotes.push(note(e, command));
       return;
     }
     if (e?.role !== 'user' && e?.role !== 'assistant') return; // drop system/UI dividers
@@ -46,7 +54,7 @@ export function foldEntries(entries: MessageEntry[]): Array<{ message: Message; 
     let from = index;
     if (e.role === 'assistant' && e.toolCalls && e.toolCalls.length > 0) {
       const note = e.toolCalls
-        .map((tc: any) => `[used ${tc.toolName}(${(tc.input || '').slice(0, 200)}) → ${(tc.output || '').slice(0, 800)}]`)
+        .map((tc: any) => note(tc))
         .join('\n');
       text = text ? `${text}\n\n${note}` : note;
     }

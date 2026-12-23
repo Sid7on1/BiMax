@@ -114,3 +114,9 @@ describe('ResponseSanitizer.sanitize — flags a turn that was nothing but fille
     expect(r.wasPureFiller).toBe(false);
   });
 });
+
+it('rejects a trailing XML handoff while preserving quoted and fenced examples', () => {
+  expect(strip('Saved.\n<tool_call>\n<short summary>Draft')).toBe('Saved.');
+  for (const text of ['An example <tool_call> tag.', '~~~xml\n<tool_call>\n<name>\n~~~\nMore.'])
+    expect(strip(text)).toBe(text);
+});

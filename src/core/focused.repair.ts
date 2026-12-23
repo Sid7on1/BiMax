@@ -17,6 +17,26 @@ const fileTools = /\b(?:with|using|use) (?:only )?(?:the )?file tools\b/i;
 const skipShell = /\b(?:no|without|do not use|don't use) (?:the )?shell\b/i;
 const skipTests = /\b(?:no tests|skip (?:the )?tests|without running tests|(?:do not|don't|never) (?:use (?:the )?shell(?: commands)? (?:or|and) )?run (?:any )?tests)\b/i;
 
+/** Restrict the available tools only for explicit file-only modifications.
+ * This never preloads a file or grants permission to edit one. */
+export function requestsFileEditsOnly(prompt: string): boolean {
+  if (prompt.length > 4000 || /(?:\x60{3}|^\s*>)/m.test(prompt)) return false;
+  const text = prompt.replace(/’/g, "'").replace(/\s+/g, ' ');
+  return fileTools.test(text) && /\b(?:edit|change|modify|update|touch) only\b|\bonly (?:edit|change|modify|update|touch)\b/i.test(text)
+    && /\b(?:no commands|do not run commands|don't run commands)\b/i.test(text)
+    && !/\b(?:except|plan first|before editing|instead|then run|for now|first step)\b/i.test(text);
+}
+
+// An explanation can mention an already-scheduled callback or an existing
+// test while claiming an edit. Only a statement about the requested change
+// being unnecessary should suppress a missing-edit correction.
+export function declinesFileEdit(reply: string): boolean {
+  const text = reply.replace(/[\x60*_]/g, '').replace(/’/g, "'").replace(/\s+/g, ' ');
+  return /\b(?:cannot|can't|unable|could not|won't|blocked|denied|permission|clarify)\b/i.test(text)
+    || /\b(?:no (?:further )?(?:edits?|changes?|modifications?) (?:(?:are|is|were|was) )?(?:needed|required|necessary)|no need to (?:edit|change|modify))\b/i.test(text)
+    || /\balready (?:fixed|resolved|implemented|up to date|in place|correct|exists?|works?|satisfies|meets|matches|handles|does (?:this|that))\b/i.test(text);
+}
+
 // A path mention is not a scope. Require an explicit one-file change and
 // file-only execution. Ambiguous requests keep normal discovery and checks.
 export function singleFileEdit(prompt: string, cwd: string): string | undefined {

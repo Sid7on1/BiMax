@@ -23,7 +23,7 @@ import { numberSourceLines } from '../tools/read.preview';
  */
 export class RunState {
   overview?: import('../context/repository.overview').Overview;
-  fileReadsOnly = false;
+  fileScope?: 'read' | 'edit' | 'recall';
   readonly reportInventory = new ReportInventory();
   readonly backgroundResults = new BackgroundResults();
   // Preserve each still-offered tool's position across discovery. Reuse
@@ -345,7 +345,7 @@ export class RunState {
   /** Clarifications already answered in this user run; never an input approval cache. */
   readonly answeredQuestions = new Map<string, string>();
   /** One shared correction for a missing answer. Only the next dispatch gets the hint. */
-  answerRetry?: 'empty' | 'filler' | 'fragment' | 'promise' | 'spent';
+  answerRetry?: 'empty' | 'filler' | 'fragment' | 'promise' | 'edit' | 'spent';
   /** Re-asks spent on transient errors, counted CONSECUTIVELY: a clean round resets it. */
   transientRetries = 0;
   // Per exchange. A rotated key does not grant another full header wait.
@@ -438,6 +438,7 @@ export class RoundState {
   /** The model hit the output-token ceiling (finish_reason: length); handled after the stream ends. */
   reasoningChars = 0;
   turnTruncated = false;
+  reasoningBudgeted = false;
   /** The opening of the reply, held until it contains a space or outgrows a word, so a stray fragment never shows. */
   heldFragment = '';
   releasedText = false;

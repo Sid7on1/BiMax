@@ -265,3 +265,19 @@ it('reserves output for scoped edits only on automatic hosted Lightning and reta
     expect(other.requests[0]).not.toHaveProperty('reasoning_budget');
   }
 });
+
+it('reserves a bounded share for desktop reasoning and signals the cutoff only on supported wires', async () => {
+  const model = 'nvidia/nemotron-3.5-lightning-30b-a3b';
+  const { adapter, requests } = adapterFor('nvidia', model, () => [
+    { choices: [{ delta: { reasoning_content: 'private' }, finish_reason: 'length' }] },
+  ]);
+  adapter.applyConfig({ reasoningEffort: '', maxTokens: 4096 });
+  const input = [{ role: 'user' as const, content: 'Repair the failed checks.' }];
+  for (const projectReasoning of ['work', 'review', 'retry'] as const) {
+    const events = await collect(adapter.chat(input, { projectReasoning }));
+    expect(events).toContainEqual({ type: 'truncated', reasoningBudgeted: true });
+  }
+  await collect(adapter.chat(input, { projectReasoning: 'work', reasoningEffort: 'high' }));
+  expect(requests.map(r => r.reasoning_budget)).toEqual([1536, 1024, 256, undefined]);
+  expect(requests.every(r => !r.projectReasoning && !r.chat_template_kwargs)).toBe(true);
+});

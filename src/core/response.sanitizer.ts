@@ -67,6 +67,23 @@ export function onlyWorkPromise(text: string): boolean {
   return /^(?:i(?:['’]ll| will| am going to|['’]m going to)|let me) (?:now |first |also )?(?:investigate|check|inspect|examine|look into|review|read|search|verify|run|test|trace|explore|continue|compare|analyze|summarize)\b/i.test(line);
 }
 
+/** Some providers append an unfinished XML tool envelope after the answer.
+ * Keep examples inside code fences and literal tag mentions in prose. */
+export function stripToolTail(raw: string): string {
+  if (!raw.includes('<tool_call>')) return raw;
+  let fence = '';
+  for (const match of raw.matchAll(/^[ \t]*(`{3,}|~{3,}|<tool_call>[ \t]*\r?$)/gm)) {
+    const token = match[1].trim();
+    if (fence) {
+      if (token.startsWith(fence)) fence = '';
+    } else if (token === '<tool_call>') {
+      const rest = raw.slice(match.index! + match[0].length).trimStart();
+      if (!rest || /^[<{[]/.test(rest)) return raw.slice(0, match.index).trimEnd();
+    } else fence = token;
+  }
+  return raw;
+}
+
 export class ResponseSanitizer {
   /** Clean one assistant turn and report whether it was nothing but filler. */
   sanitize(raw: string): SanitizedResponse {
@@ -80,7 +97,7 @@ export class ResponseSanitizer {
    * behind. Pure text transform — safe to call on any assistant content.
    */
   stripFiller(raw: string): string {
-    let out = raw;
+    let out = stripToolTail(raw);
     for (const pattern of FILLER_PATTERNS) out = out.replace(pattern, '');
     return out.replace(/\n{3,}/g, '\n\n').trim();
   }
