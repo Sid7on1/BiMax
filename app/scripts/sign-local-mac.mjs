@@ -91,6 +91,11 @@ if (identity === '-') {
   }
 }
 
+// osx-sign recursively discovers the Mach-O in Contents/Helpers, outside the cached Frameworks.
+const calculatorHelper = path.join(app, 'Contents', 'Helpers', 'bimax-mac-cua');
+if (!existsSync(calculatorHelper)) throw new Error('The bundle is missing the Calculator helper.');
+codesignFacts(['--verify', '--strict', calculatorHelper]);
+
 // Only publish a cache entry after osx-sign finishes its full bundle verification.
 if (cache && !reusedFrameworks) await cache.save();
 

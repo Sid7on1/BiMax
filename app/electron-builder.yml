@@ -61,6 +61,9 @@ extraResources:
 # extension on this Mac confirms it, from Safari.app/Contents/Extensions to
 # /System/Library/ExtensionKit/Extensions.
 extraFiles:
+  # Native executable code belongs in Contents/Helpers and is signed with the app.
+  - from: mac-cua/bimax-mac-cua
+    to: Helpers/bimax-mac-cua
   - from: intents/BimaxIntents.appex
     to: Extensions/BimaxIntents.appex
 

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, unlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -47,6 +47,10 @@ test('the pre-notary gate reads successful codesign diagnostics from stderr', t 
   const toolDir = path.join(root, 'bin');
   mkdirSync(path.join(app, 'Contents', 'Extensions', 'BimaxIntents.appex'), { recursive: true });
   mkdirSync(toolDir);
+  const helper = path.join(app, 'Contents', 'Helpers', 'bimax-mac-cua');
+  mkdirSync(path.dirname(helper), { recursive: true });
+  // Mach-O arm64 executable header; no executed contents. The real file(1) classifies it as native.
+  writeFileSync(helper, Buffer.from('cffaedfe0c000001000000000200000000000000000000000000000000000000', 'hex'), { mode: 0o700 });
   writeFileSync(path.join(app, 'Contents', 'Info.plist'), 'fixture');
   writeFileSync(path.join(toolDir, 'codesign'), `#!/bin/sh
 if [ "$1" = "-dv" ]; then
@@ -65,4 +69,8 @@ fi
   const release = run([]);
   assert.equal(release.status, 1);
   assert.match(release.stderr, /No stapled notarization ticket/);
+  unlinkSync(helper);
+  const missingHelper = run(['--before-notarization']);
+  assert.equal(missingHelper.status, 1);
+  assert.match(missingHelper.stderr, /Missing native Calculator helper/);
 });

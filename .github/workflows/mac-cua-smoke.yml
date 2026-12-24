@@ -1,0 +1,38 @@
+name: Mac computer use (no desktop access)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/mac-cua-smoke.yml'
+      - 'app/native/mac-cua/**'
+      - 'app/scripts/*mac-cua*'
+      - 'app/src/main/mac-cua.*'
+      - 'app/src/main/embedded.tools.ts'
+      - 'app/electron-builder.yml'
+      - 'src/__tests__/mac-cua.*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-cua-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-protocol:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.15.0
+      - name: Compile Swift and exercise the helper without accessing the desktop
+        run: |
+          bash app/scripts/build-mac-cua.sh "$(uname -m)"
+          node --test app/scripts/mac-cua-smoke.test.mjs

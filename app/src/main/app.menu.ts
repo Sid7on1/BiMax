@@ -28,10 +28,11 @@ export interface AppMenuOptions {
   openQuickBar: () => void;
   /** The ⌘2 bar's shortcut as shown to people, e.g. "⌘2". */
   quickShortcut: string;
+  calculatorPreview?: { start(): void; stop(): void };
 }
 
 export function appMenuTemplate(options: AppMenuOptions): MenuItemConstructorOptions[] {
-  const { appName, isMac, dev, send, openQuickBar, quickShortcut } = options;
+  const { appName, isMac, dev, send, openQuickBar, quickShortcut, calculatorPreview } = options;
   // The page owns the key; the menu shows it and sends the same command on a click.
   const shown = (label: string, accelerator: string, command: MenuCommand): MenuItemConstructorOptions =>
     ({ label, accelerator, registerAccelerator: false, click: () => send(command) });
@@ -58,6 +59,10 @@ export function appMenuTemplate(options: AppMenuOptions): MenuItemConstructorOpt
     submenu: [
       shown('New Thread', 'CommandOrControl+N', 'new-thread'),
       { label: `New Task in a Folder (${quickShortcut})`, click: openQuickBar },
+      ...(calculatorPreview ? [
+        { label: 'Use Calculator in Next Message…', click: calculatorPreview.start },
+        { label: 'Stop Calculator Preview', click: calculatorPreview.stop },
+      ] : []),
       { type: 'separator' },
       shown('Open Project…', 'CommandOrControl+O', 'open-project'),
       { type: 'separator' },

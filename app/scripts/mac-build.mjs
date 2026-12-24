@@ -64,6 +64,7 @@ export function stageMac(arch, { root = appRoot, run = execute, env = process.en
   node('scripts/mobile.integration.mjs', ['--prepare']);
   bash('scripts/build-project-files.sh', [native]);
   bash('scripts/build-voice.sh', [native]);
+  bash('scripts/build-mac-cua.sh', [native]);
   bash('scripts/build-intents.sh', [native]);
   binary('electron-vite', ['build']);
   bash('scripts/prepare-engine.sh', [`darwin-${arch}`]);

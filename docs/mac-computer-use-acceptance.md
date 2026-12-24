@@ -1,0 +1,23 @@
+# macOS computer use: acceptance and limits
+
+The editor, shell and retired `@CU` route are not substitutes for a Mac computer-use test. A model saying “done” is not the grader.
+
+| Check | What it establishes | What it does **not** establish |
+| --- | --- | --- |
+| `npm exec -- jest --runInBand --runTestsByPath src/__tests__/mac-cua.integration.test.ts` | The real worker message-port adapter and desktop binding agree on observations, scope, approval and cancellation using a synthetic app. | That Apple granted Accessibility access, or that a live model picked the right control. |
+| On macOS: `bash app/scripts/build-mac-cua.sh "$(uname -m)"` then `node --test app/scripts/mac-cua-smoke.test.mjs` | Swift compiles, starts and answers non-interactive protocol checks without a desktop grant. Runs on PRs to main that change this feature's native, packaging, binding or test paths; it can also be dispatched manually once on the default branch. | That a signed/notarized installed app can observe or act. No user-interface action is sent by the smoke suite. |
+| Disposable signed-Mac session below | User-visible results, including the real application identity, TCC decisions, and a deliberately approved Calculator action. | Arbitrary-app reliability, or equivalent results on all providers. |
+
+## Release check (requires an actual signed Mac build)
+
+1. Use a disposable local macOS test account with no private documents or messaging accounts open. Install the candidate normally. Record the commit, architecture, macOS version, signed app identity, and model ID. Use only Calculator in this preview. Internal TextEdit code is not a user-accessible feature or a release coverage claim. No credentials, developer console, permission database edits, screen capture or other apps are needed.
+2. First decline, or leave ungranted, the normal macOS Accessibility permission. A request should explain the missing permission, perform no action and not retry on its own. The tester may then enable access through **System Settings → Privacy & Security → Accessibility** for the identity macOS actually lists. If attribution/grant is wrong, stop and record it; do not grant unrelated processes.
+3. In ordinary coding chat, confirm this tool is not offered. Explicitly enable the supported app in a fresh foreground turn. Ask to read Calculator's display. Confirm no action dialog is shown for this read and displayed data matches what the tester sees. A model without vision should be able to use accessibility text if it issues the supported tool calls.
+4. With Calculator already open, independently note its display; request one visible number-button press. **Deny** the mutation first and confirm the display did not change. Re-observe (a denial consumes the old snapshot), then **approve exactly one** human-readable request. Verify the new display yourself; a positive acknowledgement from the helper alone is insufficient. Do not send key chords.
+5. Observe Calculator, then change the frontmost application or window before the approved click. If the target is no longer current, the helper must refuse without changing Calculator or the newly focused app. Test the **real approval dialog** too: if the dialog leaves BiMax frontmost, a refusal is correct, not a successful action. Follow the supported refocus flow and re-observe; do not grant another process or weaken the focus check to make this pass.
+6. Start an approval, then stop the turn, switch thread, or close the grant. Attempt to finish the old approval. Verify no action occurred in the original **or** new target, and the next ordinary turn cannot silently reuse the grant. On restart require a new activation. Repeat with no accessibility permission and no allowed app in the foreground; confirm the agent does not silently switch to an alternate path.
+7. If claiming model portability, run the same read and single-button task separately with at least two identified tool-calling models. Record distinct outcomes: refused, unsupported capability, timeout, approved/applied, and independently verified. A provider that cannot issue the action schema has not been validated.
+
+## Speed evidence
+
+Time cold helper start, warm observe, local action, model response, and human approval **separately** using a monotonic clock if instrumented. Also record total task time and success count, model/provider/settings, machine model, OS, and sample size. Separate cold from warm samples; report medians/ranges and only label p95 with enough samples. Include failures. Do not use synthetic CI times to promise a faster end-to-end agent or compare products with different tasks. Do not record raw window titles, field contents, or screenshots from personal apps.
