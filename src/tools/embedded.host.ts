@@ -13,7 +13,16 @@ export function registerEmbeddedHostTools(registry: ToolRegistry, governor: IGov
   const execute = embeddedClient(port);
   for (const spec of tools as EmbeddedToolSpec[]) {
     registry.register(buildTool({ ...spec, isDestructive: true, approvalHandledInternally: true,
-      execute: (args, context) => execute(spec.name, args, context?.signal),
+      execute: async (args, context) => {
+        const result = await execute(spec.name, args, context?.signal);
+        // The private AX field must never become tool output, even when advice is disabled.
+        if (spec.outputSource !== 'screen' || !result || typeof result !== 'object' ||
+            !Object.hasOwn(result, 'reflexAX')) return result;
+        const { reflexAX, ...visible } = result as Record<string, unknown>;
+        if (spec.scopeOnly && visible.ok === true && !context?.signal?.aborted)
+          context?.onReflexObservation?.(reflexAX);
+        return visible;
+      },
     }, governor));
     registry.discover(spec.name);
   }

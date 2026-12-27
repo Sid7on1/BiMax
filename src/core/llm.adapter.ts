@@ -5,6 +5,7 @@ import { countTokens } from '../context/request.budget';
 import { activeRunBudget, mayEstimateRunInput, reserveRun } from './run.budget';
 import { readTokenUsage, rejectedBeforeInference, reserveTokens, type TokenReceipt } from './token.usage';
 import { ratesFor, tokenCost } from './model.pricing';
+import { isMainShift } from './shift.tools';
 import OpenAI from 'openai';
 import { Logger } from '../utils';
 import { ApiKeyManager, KeyResult } from '../credits/api.key.manager';
@@ -83,6 +84,7 @@ export class LlmAdapter implements LLMProvider {
   // Inter-chunk stall timeout: how long to wait for the NEXT streamed chunk once the stream
   // is already flowing, before assuming it stalled.
   public streamReadTimeoutMs = parseInt(process.env.BGW_STREAM_TIMEOUT_MS || '60000', 10);
+  private readonly directShiftTurns = new WeakSet<object>();
   // Time-to-first-token budget. Cold starts on slow reasoning models (minimax) routinely run
   // 60–90s before the first token while later chunks arrive quickly, so the first chunk gets a
   // longer budget than the inter-chunk one — a real cold start isn't killed as a "stall," but a
@@ -910,13 +912,19 @@ export class LlmAdapter implements LLMProvider {
       };
       let nativeState = '';
       let receivedFirstPayload = false;
+      // A provider may send prose, then buffer an entire edit before the
+      // next delta. In unattended tool rounds allow the same bounded wait
+      // as a cold start. Preserve explicit timeouts and cancellation.
+      const streamGapMs = isMainShift() && options.tools?.length && !process.env.BGW_STREAM_TIMEOUT_MS &&
+        this.streamReadTimeoutMs === 60_000
+        ? Math.max(this.streamReadTimeoutMs, Math.min(firstBudgetMs, 180_000)) : this.streamReadTimeoutMs;
       while (true) {
         // Guard against a silently stalled stream. The first chunk (time-to-first-token) gets a longer budget than later
         // chunks: a cold start is a legitimate long pause, a mid-stream gap is not. Empty role/usage preambles do not
         // consume the first-token phase; the deadline is absolute, though, so a server cannot keep the request alive
         // forever by dripping empty frames.
         const chunkTimeoutMs = receivedFirstPayload
-          ? this.streamReadTimeoutMs
+          ? streamGapMs
           : Math.max(1, firstBudgetMs - (Date.now() - requestStartMs));
         const phase = receivedFirstPayload ? 'mid-stream' : 'first token';
         const timeout = () => {
@@ -1166,7 +1174,14 @@ export class LlmAdapter implements LLMProvider {
       !options.reasoningEffort && !this.reasoningEffort;
     const direct = (options.directOverview || options.briefConversation) && automaticLightning;
     const notes = options.reviewNotes && model === 'nvidia/nemotron-3.5-super-vl-120b-a12b';
-    if ((direct || notes) && !options.tools?.length && hostedNvidia) {
+    // On Super VL a reasoning-only cutoff can recur on every tool call.
+    // Keep recovery local to this turn and the hosted automatic route.
+    const shiftAction = hostedNvidia && isMainShift() && !!options.tools?.length &&
+      model === 'nvidia/nemotron-3.5-super-vl-120b-a12b' && !options.reasoningEffort && !this.reasoningEffort;
+    if (shiftAction && options.projectReasoning === 'retry' && options.toolTurn) this.directShiftTurns.add(options.toolTurn);
+    const retryAction = shiftAction && (options.projectReasoning === 'retry' ||
+      !!options.toolTurn && this.directShiftTurns.has(options.toolTurn));
+    if (hostedNvidia && (retryAction || ((direct || notes) && !options.tools?.length))) {
       requestOptions.chat_template_kwargs = { enable_thinking: false };
       if (direct) {
         // A brief reply needs neither the reasoning sampling

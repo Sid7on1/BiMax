@@ -10,6 +10,8 @@ export const PATCH_PREVIEW = Symbol('patchPreview');
 
 /** Only the foreground Bash implementation can accept an offline, read-only launch. */
 export const DEFER_UNDO = Symbol('deferUndo');
+/** A local GitTool checkpoint in the desktop's assigned worktree. */
+export const SHIFT_COMMIT = Symbol('shiftCommit');
 export const OFFLINE_CHECK = Symbol('offlineCheck');
 
 export interface IGovernor {

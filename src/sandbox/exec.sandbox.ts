@@ -146,6 +146,22 @@ function workspaceProfile(root: string, offline: boolean, temp?: string): string
 export function buildProfile(cwd: string): string { return workspaceProfile(cwd, false); }
 export function buildOfflineProfile(cwd: string): string { return workspaceProfile(cwd, true); }
 
+// A CLI review may only read the disposable source snapshot and write
+// its own synthetic fixtures. No shell, inherited Node flags or IPC grants.
+export function reviewCommandArgv(project: string, fixtures: string, entry: string, args: string[]): string[] {
+  if (!process.env.BIMAX_THREAD_ROOT || floorRoot() || sandboxBackend() !== 'seatbelt' ||
+      !/^\/private\/tmp\/bimax-check-[a-zA-Z0-9]{6}\/project$/.test(project) ||
+      path.dirname(fixtures) !== path.dirname(project) || !/^probe-[a-zA-Z0-9]{6}$/.test(path.basename(fixtures)) ||
+      !path.resolve(entry).startsWith(project + path.sep) || realpathSync(entry) !== entry ||
+      realpathSync(fixtures) !== fixtures) throw new Error('No isolated command review is available.');
+  const profile = [
+    '(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(deny appleevent-send)',
+    ...readPolicy([project, fixtures]),
+    '(allow file-write* (literal "/dev/null") (subpath ' + seatbeltPath(fixtures) + '))',
+  ].join('\n');
+  return ['/usr/bin/sandbox-exec', '-p', profile, '/usr/bin/env', 'node', '--', entry, ...args];
+}
+
 // /usr/bin/git can be a developer-tools launcher rather than a usable Git.
 // Pin Git alone, without adding package-manager directories to reader PATH.
 function inspectionGit(): string {

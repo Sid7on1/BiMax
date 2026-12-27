@@ -13,6 +13,11 @@ export interface ProviderSpendReservation {
   finish(actual?: number, uncertain?: boolean): void;
 }
 
+function checkShiftDeadline(): void {
+  const until = process.env.BIMAX_SHIFT_UNTIL;
+  if (until !== undefined && !(Number(until) > Date.now())) throw new GovernorVetoError('The long run deadline has passed.');
+}
+
 export class BudgetVeto {
   private readonly scope: string | null;
   private readonly providerSpend: SpendLedger;
@@ -51,7 +56,7 @@ export class BudgetVeto {
     if (error instanceof GovernorVetoError) throw error;
     const caps = this.caps();
     const code = (error as NodeJS.ErrnoException)?.code;
-    if (!process.env.BIMAX_THREAD_ROOT || caps.daily !== 0 || caps.perScope ||
+    if (!process.env.BIMAX_THREAD_ROOT || caps.daily !== 0 || caps.perScope || caps.shiftUsd !== undefined ||
         !['ENOSPC', 'EDQUOT', 'EROFS'].includes(code ?? '')) {
       throw new GovernorVetoError('The spend ledger is unavailable. Check free disk space and retry.');
     }
@@ -63,16 +68,21 @@ export class BudgetVeto {
   }
 
   reserveProviderSpend(id: string, estimated: number, model: string): ProviderSpendReservation {
+    checkShiftDeadline();
     if (!Number.isFinite(estimated) || estimated < 0) throw new GovernorVetoError('Invalid provider spend estimate.');
     try {
-      const verdict = this.providerSpend.reserve(id, estimated, this.enabled ? this.caps() : { daily: 0 }, this.scope, model);
-      if (!verdict.ok) throw new GovernorVetoError(verdict.reason);
+      const verdict = this.providerSpend.reserve(id, estimated, this.enabled || process.env.BIMAX_SHIFT_BUDGET_USD !== undefined ? this.caps() : { daily: 0 }, this.scope, model);
+      if (!verdict.ok) {
+        if (process.env.BIMAX_SHIFT_BUDGET_USD !== undefined) engineEvents.emit('night_shift_budget', { cap: verdict.which });
+        throw new GovernorVetoError(verdict.reason);
+      }
     } catch (error) {
       this.allowUnrecordedSpend(error);
       return { dispatch() {}, finish() {} };
     }
     return {
       dispatch: () => {
+        checkShiftDeadline();
         try {
           if (!this.providerSpend.dispatch(id)) throw new GovernorVetoError('The spend reservation expired before dispatch.');
           this.warnedStorage = false;
@@ -96,7 +106,9 @@ export class BudgetVeto {
     // Each task's share: Settings (N6) first, then the desktop's per-Thread setting. 0 means no share.
     const configured = configuredSpend('spendTaskShareUsd');
     const share = configured !== undefined ? configured : parseFloat(process.env.BIMAX_SPEND_SCOPE_CAP || '');
-    return { daily, perScope: Number.isFinite(share) && share > 0 ? share : undefined };
+    const shiftUsd = process.env.BIMAX_SHIFT_BUDGET_USD;
+    return { daily, perScope: Number.isFinite(share) && share > 0 ? share : undefined,
+      ...(shiftUsd !== undefined && { shiftUsd: Number(shiftUsd) }) };
   }
 
   // Legacy callers identify a pending reservation by estimate. Provider

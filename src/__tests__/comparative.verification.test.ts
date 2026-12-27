@@ -30,6 +30,27 @@ describe('bounded CommonJS verification', () => {
     return cache;
   }
 
+  test('built-in event listeners keep discovered stream tests traceable across source repairs', async () => {
+    save('reader.test.js', "const { once } = require('node:events'); const read = require('./index');");
+    const cache = new FailedVerificationCache();
+    const attempt = (await cache.inspect('node --test', cwd))!;
+    expect(await attempt.beforeLaunch()).toBeUndefined();
+    expect(attempt.observedInputs?.()?.has(path.join(cwd, 'lib/impl.js'))).toBe(true);
+    attempt.record(1, '');
+    const text = "const { EventEmitter } = require('events'); module.exports = () => new EventEmitter();";
+    save('lib/impl.js', text);
+    cache.noteEdits([{ path: path.join(cwd, 'lib/impl.js'), hash: hashFileText(text) }]);
+    const retry = (await cache.inspect('node --test', cwd))!;
+    expect(retry.refusal).toBeUndefined();
+    expect(await retry.beforeLaunch()).toBeUndefined();
+    retry.record(1, '');
+    // A different import can still introduce outside inputs.
+    const opaque = "module.exports = require('node:fs');";
+    save('lib/impl.js', opaque);
+    cache.noteEdits([{ path: path.join(cwd, 'lib/impl.js'), hash: hashFileText(opaque) }]);
+    expect((await cache.inspect('node --test', cwd))!.refusal?.message).toContain('inputs changed');
+  });
+
   test('binds a package main and extensionless transitive reads to a verified edit', async () => {
     save('package.json', JSON.stringify({main:'index.js', scripts:{test:'node --test unit.cjs'}}));
     const cache = await failed();
@@ -132,6 +153,99 @@ test('explicit timing, masked checks and unsupported totals stay distinct', () =
     expect(evidence.qualifyCounts('Run 5 tests tomorrow. I ran 2 tests.')).toBe('Run 5 tests tomorrow. I ran 2 tests.');
     expect(evidence.qualifyCounts('I ran 3 assertions. One failed.')).toContain('One failed.');
   } finally { evidence.dispose(); }
+});
+
+describe('editing conclusions', () => {
+  const suite = {command: 'npm test', ok: true, passes: 2, repoWide: true, coveredFiles: []};
+  const success = 'Fixed the parser. All tests passed.';
+  test('a separate green check cannot clear a failure, even across another edit', () => {
+    const turn = trackTurnEvidence(Date.now(), ['src/parser.ts']);
+    const lint = {command: 'npm run lint', ok: false};
+    try {
+      engineEvents.emit('review_evidence', lint);
+      engineEvents.emit('review_evidence', suite);
+      expect(turn.editConclusion(success, turn.report()!.text)).toBe(turn.report()!.text);
+      engineEvents.emit('review_change', {file:'src/parser.ts'});
+      engineEvents.emit('review_evidence', suite);
+      expect(turn.editConclusion(success, turn.report()!.text)).toBe(turn.report()!.text);
+      engineEvents.emit('review_evidence', {...lint, ok: true});
+      expect(turn.editConclusion(success, turn.report()!.text)).toBe(success);
+    } finally { turn.dispose(); }
+  });
+
+  test.each([
+    { repoWide: false, checkedFiles: [] },
+    { repoWide: false, checkedFiles: ['other/parser.ts'] },
+    { repoWide: false, coveredFiles: ['other/parser.ts'] },
+    { files: ['other/parser.ts'] },
+    { repoWide: false },
+  ])('a scoped check must cover the edit (%j)', scope => {
+    const turn = trackTurnEvidence(Date.now(), ['src/parser.ts']);
+    try {
+      engineEvents.emit('review_evidence', {command:'npm test', ok:true, passes:2, ...scope});
+      const receipt = turn.report()!.text;
+      const result = turn.editConclusion('The parser trims whitespace. ' + success, receipt);
+      expect(result).toContain('The parser trims whitespace.');
+      expect(result).toContain(receipt);
+      expect(result).not.toMatch(/fixed|all tests passed/i);
+      const accurate = 'The parser trims whitespace. 2 tests passed. The integration path remains unverified.';
+      expect(turn.editConclusion(accurate, receipt)).toBe(accurate);
+    } finally { turn.dispose(); }
+  });
+
+  test('two current test runs can cover separate edits, but a compiler check cannot stand in for either', () => {
+    const turn = trackTurnEvidence(Date.now(), ['src/parser.ts', 'src/input.ts']);
+    try {
+      engineEvents.emit('review_evidence', {command:'npm run parser', ok:true, passes:2, checkedFiles:['./src/parser.ts']});
+      engineEvents.emit('review_evidence', {command:'tsc', ok:true, checkedFiles:['src/input.ts']});
+      expect(turn.editConclusion(success, turn.report()!.text)).not.toContain('Fixed');
+      engineEvents.emit('review_test_report', {command:'node input.js', passes:2, reportedCoverageFiles:['src/input.ts']});
+      expect(turn.editConclusion(success, turn.report()!.text)).toBe(success);
+    } finally { turn.dispose(); }
+  });
+
+  test('a gap in one run survives another successful command', () => {
+    const turn = trackTurnEvidence(Date.now(), ['src/parser.ts']);
+    try {
+      engineEvents.emit('review_evidence', {...suite, command:'npm run unit', executionGaps:['src/parser.ts']});
+      engineEvents.emit('review_evidence', suite);
+      expect(turn.editConclusion(success, turn.report()!.text)).toBe(turn.report()!.text);
+    } finally { turn.dispose(); }
+  });
+
+  test('older saved totals only imply full scope for a repository-wide command', () => {
+    for (const command of ['node verify.js', 'node --test other.js', 'npm test']) {
+      const turn = trackTurnEvidence(Date.now(), ['src/parser.ts'], [], [{command, ok:true, passes:2}]);
+      try {
+        const answer = turn.editConclusion(success, turn.report()!.text);
+        if (command === 'npm test') expect(answer).toBe(success);
+        else expect(answer).not.toContain('Fixed');
+      } finally { turn.dispose(); }
+    }
+  });
+
+  test('a missing requested check blocks broad success and preserves examples and explicit limitations', () => {
+    const turn = trackTurnEvidence(Date.now(), ['src/parser.ts'], ['npm test', 'npm run lint']);
+    try {
+      engineEvents.emit('review_evidence', suite);
+      const example = 'Use `fixed` to set the width. Not all checks passed.\n~~~text\nAll tests passed.\n~~~';
+      const receipt = turn.report()!.text;
+      expect(turn.editConclusion(example + '\n' + success, receipt)).toBe(example + '\n\n' + receipt);
+      expect(turn.qualifyCounts('2 tests passed. All checks passed.')).not.toContain('All checks passed');
+      expect(turn.qualifyCounts(example)).toBe(example);
+    } finally { turn.dispose(); }
+  });
+
+  test('unsupported totals in test summaries are corrected without changing code or accurate results', () => {
+    const turn = trackTurnEvidence(Date.now(), ['src/parser.ts']);
+    try {
+      engineEvents.emit('review_evidence', suite);
+      const result = turn.qualifyCounts('Tests: 42 passed. 2 passed. **99 tests passed**.\n`88 passed`\n~~~\n77 passed\n~~~');
+      expect(result).not.toMatch(/42|99/);
+      expect(result).toContain('2 passed.');
+      expect(result).toContain('`88 passed`\n~~~\n77 passed\n~~~');
+    } finally { turn.dispose(); }
+  });
 });
 
 test('a version prefix and a display filter still require approval and cannot mask the producer exit', async () => {

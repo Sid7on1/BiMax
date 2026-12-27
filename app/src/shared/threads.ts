@@ -1,5 +1,6 @@
 import type { EngineUiState, TranscriptItem } from '../renderer/src/engine.state';
 import type { RequestMsg } from '../renderer/src/protocol';
+import type { CliProblem, CliReview } from '../../../src/protocol/protocol';
 
 export function isMessageInputId(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
@@ -19,6 +20,15 @@ export interface ThreadWake {
   question?: string;
 }
 
+export interface ShiftProof {
+  inputId: string;
+  revision: string;
+  commands: string[];
+  covered: string[];
+  repoWide: boolean;
+  cliReview?: CliReview;
+}
+
 export interface NightShiftRecord {
   repo: string;
   worktree: string;
@@ -30,7 +40,22 @@ export interface NightShiftRecord {
   until: number;
   continuations: number;
   inputId: string;
-  state: 'running' | 'paused' | 'finished' | 'morning' | 'budget' | 'failed' | 'stopped' | 'limit';
+  stalled?: number;
+  keepImproving?: boolean;
+  reviewCli?: boolean;
+  lastCliReview?: CliReview;
+  pendingCliChecks?: CliProblem[];
+  reviewPasses?: number;
+  lastRevision?: string;
+  /** An earlier milestone can be useful even when the final turn is interrupted. */
+  lastVerified?: Pick<ShiftProof, 'revision' | 'commands' | 'inputId'> & { head: string };
+  lastTree?: string;
+  head?: string;
+  spentUsd?: number;
+  heldUsd?: number;
+  endedAt?: number;
+  verification?: Pick<ShiftProof, 'revision' | 'commands'>;
+  state: 'running' | 'paused' | 'stalled' | 'finished' | 'morning' | 'budget' | 'failed' | 'stopped' | 'limit';
 }
 
 export interface ThreadSummary {
@@ -126,7 +151,9 @@ export interface QuickAttachment { kind: 'file' | 'page' | 'document' | 'picture
 /** `prompt`: words to put in the bar, as when a spoken request (talk anywhere, N8) had no folder to go to. */
 export interface QuickContext { root: string | null; source: string; error?: string; attachments?: QuickAttachment[]; prompt?: string }
 /** The thread the ⌘2 bar is showing, with its transcript state, so a reopened bar picks up where it was. */
+export type QuickShift = Pick<NightShiftRecord, 'state' | 'until' | 'budgetUsd' | 'spentUsd' | 'heldUsd' | 'continuations' | 'branch'>;
 export interface QuickThread {
+  shift?: QuickShift;
   id: string;
   title: string;
   root: string;

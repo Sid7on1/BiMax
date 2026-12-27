@@ -125,26 +125,53 @@ export class VisionOcrBackend implements OcrBackend {
   async recognize(imagePaths: string[]): Promise<OcrPage[]> {
     if (imagePaths.length === 0) return [];
     const binary = await this.ensureBinary();
-    // A non-zero exit means at least one page failed; the per-page JSON still carries the rest, so
-    // the output is parsed either way rather than discarding good pages over one bad one.
-    let stdout: string;
-    try {
-      ({ stdout } = await run(binary, imagePaths, { maxBuffer: 1 << 26, timeout: 300_000 }));
-    } catch (error: unknown) {
-      stdout = (error as { stdout?: string }).stdout ?? '';
-      if (!stdout) throw error;
-    }
-    return stdout.split('\n').filter(Boolean).map(line => {
-      const parsed = JSON.parse(line) as { path: string; text: string; confidence: number | null; lines: number; error: string | null };
-      return {
-        imagePath: parsed.path,
-        text: parsed.text,
-        lines: parsed.lines,
-        ...(parsed.confidence !== null ? { confidence: parsed.confidence } : {}),
-        ...(parsed.error ? { error: parsed.error } : {}),
-      };
+    return readVisionPages(imagePaths, async (remaining, mode, timeout) => {
+      const { stdout } = await run(binary, remaining, {
+        maxBuffer: 1 << 26, timeout, killSignal: 'SIGKILL',
+        env: { ...process.env, BIMAX_OCR_RECOVERY: mode },
+      });
+      return stdout;
     });
   }
+}
+
+type VisionPass = 'normal' | 'cpu' | 'fast';
+
+// Native recognition can block without throwing, so a retry inside the
+// same process is insufficient. Keep complete, ordered helper records
+// and retry only the unread suffix. Bound the entire batch to five minutes.
+export async function readVisionPages(imagePaths: string[],
+  invoke: (paths: string[], mode: VisionPass, timeout: number) => Promise<string>): Promise<OcrPage[]> {
+  const pages: OcrPage[] = [];
+  for (const mode of ['normal', 'cpu', 'fast'] as const) {
+    const remaining = imagePaths.slice(pages.length);
+    if (!remaining.length) break;
+    const timeout = mode === 'fast' ? Math.min(60_000, 15_000 + remaining.length * 500)
+      : Math.min(120_000, 55_000 + remaining.length * 1500);
+    let stdout: string;
+    try { stdout = await invoke(remaining, mode, timeout); }
+    catch (error) {
+      // A helper returning an error for a single page still prints a
+      // record for every page. A killed helper can end mid-record.
+      const failure = error as { stdout?: string; killed?: boolean; code?: string | number };
+      if (!failure.killed && !failure.stdout && !pages.length) throw error;
+      stdout = failure.stdout ?? '';
+    }
+    for (const line of stdout.split('\n').slice(0, -1)) {
+      if (!line) continue;
+      const parsed = JSON.parse(line) as { path: string; text: string; confidence?: number; lines: number; error?: string };
+      if (parsed.path !== imagePaths[pages.length] || typeof parsed.text !== 'string' || !Number.isInteger(parsed.lines))
+        throw new Error('OCR returned a page out of order or with invalid text.');
+      pages.push({
+        imagePath: parsed.path, text: parsed.text, lines: parsed.lines,
+        ...(typeof parsed.confidence === 'number' ? { confidence: parsed.confidence } : {}),
+        ...(parsed.error && { error: parsed.error }),
+      });
+    }
+  }
+  for (const imagePath of imagePaths.slice(pages.length))
+    pages.push({ imagePath, text: '', lines: 0, error: 'OCR stopped before returning this page.' });
+  return pages;
 }
 
 /** Tesseract, the portable backend. Present on Linux servers and installable everywhere. */

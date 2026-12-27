@@ -32,6 +32,8 @@ export class ProviderStallError extends Error {
     const secs = Math.round(waitedMs / 1000);
     super(phase === 'response headers'
       ? `LLM stream timeout: model '${model}' sent no response headers for ${secs}s — benching this key and rotating (run /perf for network-path evidence)`
+      : phase === 'mid-stream'
+      ? `LLM stream timeout: model '${model}' stopped sending data for ${secs}s during a response. Check /perf for network details.`
       : `LLM stream timeout: model '${model}' sent no ${phase} for ${secs}s — not a tool error (run /perf for network-path evidence)`,
     options);
   }

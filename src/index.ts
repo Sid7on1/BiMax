@@ -55,8 +55,18 @@ const launch = {
     !process.env.BIMAX_STATE_DIR && process.env.BIMAX_ISOLATED_PROJECT !== '1' && process.env.BIMAX_UNATTENDED !== '1',
 };
 if (!offlineLab) {
+  // Approval authority belongs to the desktop launch, never to a checkout's .env.
+  const shiftKeys = ['BIMAX_UNATTENDED', 'BIMAX_SHIFT_BRANCH', 'BIMAX_SHIFT_REVIEW', 'BIMAX_SHIFT_CLI_REVIEW',
+    'BIMAX_SHIFT_BUDGET_USD', 'BIMAX_SHIFT_UNTIL'];
+  const shiftEnv = shiftKeys.map(key => process.env[key]);
   loadGlobalEnv();
-  dotenv.config();
+  // A checkout cannot choose provider routing or pricing for an unattended run.
+  if (shiftEnv[0] !== '1') dotenv.config();
+  shiftKeys.forEach((key, i) => {
+    const value = shiftEnv[i];
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  });
 }
 // The egress perimeter goes up the instant the environment is readable and before any other module
 // gets a chance to open a socket. It is what makes "nothing leaves the premises" a property of the
@@ -214,7 +224,7 @@ async function boot(port: import('./protocol/port.host').EnginePortLike, context
   if (context?.signal.aborted) return;
   const { governor, graphStore } = container;
   // A night shift (FL5) runs unattended: set by the Bimax app for that task only, in its isolated checkout.
-  governor.mode = config.dangerouslySkipPermissions ? 'bypass' : process.env.BIMAX_UNATTENDED === '1' ? 'unattended' : 'interactive';
+  governor.mode = process.env.BIMAX_UNATTENDED === '1' ? 'unattended' : config.dangerouslySkipPermissions ? 'bypass' : 'interactive';
 
   // Wire genome pattern store, recipe loader, and graph store for context injection
   setGlobalPatternStore(new GenomePatternStore(process.cwd()));

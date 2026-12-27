@@ -16,6 +16,7 @@ directories:
 files:
   - out/**
   - "!out/mobile-fixture/**"
+  - "!out/control/**"
   - "!out/main/phone-pairing.fixture.cjs"
   # @lydell/node-pty is externalized by electron-vite (native N-API prebuilds) and must ship;
   # its platform binary lives in a @lydell/node-pty-<platform>-<arch> sibling package.

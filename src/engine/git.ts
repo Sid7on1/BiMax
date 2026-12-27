@@ -23,7 +23,7 @@ export interface GitStatus {
   behind: number;
 }
 
-export function getGitStatus(cwd: string): GitStatus | null {
+export function getGitStatus(cwd: string, includeFiles = false): GitStatus | null {
   // Repo detection first: a non-repo directory is a supported, QUIET state. Without this guard the
   // status calls below spill `fatal: not a git repository` to the engine's stderr on every snapshot
   // build (the non-repo launch noise). isGitRepo already silences its own stderr.
@@ -32,7 +32,8 @@ export function getGitStatus(cwd: string): GitStatus | null {
     // stderr is silenced ('ignore') so a transient git error (detached HEAD mid-rebase, unborn HEAD)
     // never leaks a `fatal:` line to the terminal — we handle failure via the null return instead.
     const branch = execSync('git rev-parse --abbrev-ref HEAD', { cwd, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'ignore'] }).trim();
-    const statusOut = execFileSync('git', ['status', '--porcelain=v1', '-z'], {
+    // A status refresh in the background must not contend with a foreground commit.
+    const statusOut = execFileSync('git', ['--no-optional-locks', 'status', '--porcelain=v1', '-z', ...(includeFiles ? ['--untracked-files=all'] : [])], {
       cwd, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'ignore'],
     });
     const modified: string[] = [];
@@ -76,6 +77,6 @@ export function gitDiff(cwd: string, file?: string): string {
     // `paths` arg) can't break out of the quoting and inject a command (`x"; rm -rf ~ #`). The
     // pathspec is passed as a discrete argv element, shell-metacharacter-safe by construction.
     const args = file ? ['diff', '--', file] : ['diff'];
-    return execFileSync('git', args, { cwd, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'ignore'] });
+    return execFileSync('git', ['--no-optional-locks', ...args], { cwd, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'ignore'] });
   } catch { return '(diff failed)'; }
 }

@@ -13,7 +13,8 @@ const MAX_INPUTS = 96;
 const MAX_INPUT_BYTES = 1024 * 1024;
 const SOURCE_FILE = /^(?:\.\/)?(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.[cm]?js$/;
 const LOCAL_INPUT = /\.(?:[cm]?js|json)$/;
-const SCOPED_BUILTINS = new Set(['assert', 'assert/strict', 'crypto', 'test', 'test/reporters', 'path', 'path/posix', 'path/win32', 'url', 'util', 'stream', 'string_decoder']);
+const SCOPED_BUILTINS = new Set(['assert', 'assert/strict', 'crypto', 'test', 'test/reporters',
+  'path', 'path/posix', 'path/win32', 'url', 'util', 'stream', 'string_decoder', 'events']);
 const DYNAMIC_INPUTS = new Set(['eval', 'Function', 'global', 'globalThis', 'fetch', 'WebSocket', 'Deno', 'Bun', '__non_webpack_require__']);
 
 // Direct, npm and child-process checks share the same static argument parser.
@@ -219,6 +220,47 @@ interface Input {
   environment?: string[];
 }
 export type VerificationInputs = ReadonlyMap<string, Input>;
+
+// Bare node --test discovers its own entries. Bound the walk, reject
+// ambiguous paths and check membership again after tracing imports. This
+// never supplies command arguments or grants approval to run a test.
+export async function discoveredNodeInputs(cwd: string, signal?: AbortSignal): Promise<VerificationInputs | undefined> {
+  try {
+    const root = await fs.realpath(cwd);
+    const discover = async () => {
+      const dirs = [''];
+      const found: string[] = [];
+      let visited = 0;
+      while (dirs.length) {
+        signal?.throwIfAborted();
+        const dir = dirs.pop()!;
+        const entries = await fs.opendir(path.join(root, dir));
+        for await (const entry of entries) {
+          signal?.throwIfAborted();
+          if (++visited > 8192) throw new Error('Test discovery limit');
+          if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+          const file = path.join(dir, entry.name);
+          if (entry.isSymbolicLink()) throw new Error('Unresolved test link');
+          if (entry.isDirectory()) { dirs.push(file); continue; }
+          if (!/\.[cm]?[jt]s$/.test(entry.name) || (!dir.split(path.sep).includes('test') &&
+            !/^(?:test|test-.*|.*[._-]test)\.[cm]?[jt]s$/.test(entry.name))) continue;
+          if (!entry.isFile() || !SOURCE_FILE.test(file) || found.length >= MAX_INPUTS)
+            throw new Error('Unsupported test input');
+          found.push(file);
+        }
+      }
+      return found.sort();
+    };
+    const entries = await discover();
+    if (!entries.length) return undefined;
+    const inputs = await verificationInputs(root, entries, signal);
+    if (!inputs || JSON.stringify(entries) !== JSON.stringify(await discover())) return undefined;
+    return inputs;
+  } catch {
+    signal?.throwIfAborted();
+    return undefined;
+  }
+}
 
 // Only recognize a plain project eslint invocation. Opaque scripts, lifecycle
 // hooks and dynamic shell wrappers still require a fresh user request.

@@ -163,7 +163,7 @@ describe('through the real adapter', () => {
     expect(silent.hangs).toEqual([0]);
 
     const midway = await run([chunk({ content: 'Hel' })]);
-    expect(midway.events.at(-1).message).toMatch(/sent no mid-stream/);
+    expect(midway.events.at(-1).message).toMatch(/stopped sending data/);
     expect(midway.hangs).toEqual([]);
   });
 });

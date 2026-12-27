@@ -76,3 +76,42 @@ test.each(['content_filter', 'refusal'])('never retries a %s or releases the buf
   expect(events.at(-1)).toMatchObject({ type: 'error', recoverable: false });
   expect(events.some(e => e.type === 'tool_call' || e.type === 'done')).toBe(false);
 });
+
+test.each([
+  { shift: true, limit: undefined, pause: 90_000, complete: true },
+  { shift: true, limit: undefined, pause: 181_000, complete: false },
+  { shift: true, limit: '60000', pause: 90_000, complete: false },
+  { shift: false, limit: undefined, pause: 90_000, complete: false },
+])('a buffered edit stays bounded at $pause ms, shift=$shift, limit=$limit', async ({ shift, limit, pause, complete }) => {
+  const env = jest.replaceProperty(process, 'env', { ...process.env, BIMAX_UNATTENDED: shift ? '1' : '0',
+    BIMAX_SHIFT_BRANCH: 'bimax/night-qa', BIMAX_THREAD_ROOT: process.cwd() });
+  delete process.env.BGW_FIRST_CHUNK_TIMEOUT_MS;
+  if (limit) process.env.BGW_STREAM_TIMEOUT_MS = limit;
+  else delete process.env.BGW_STREAM_TIMEOUT_MS;
+  jest.useFakeTimers();
+  try {
+    const keys = new ApiKeyManager([{ keyStr: 'fixture-key-abcdefghijkl', provider: 'nvidia' }], { store: new MemoryKeyUsageStore() });
+    const adapter = new LlmAdapter(keys);
+    adapter.applyConfig({ model: 'nvidia/nemotron-3.5-lightning-30b-a3b' });
+    const stream = async function* () {
+      yield { choices: [{ delta: { content: 'Editing.' } }] };
+      await new Promise(resolve => setTimeout(resolve, pause));
+      yield { choices: [{ delta: { tool_calls: [{ index: 0, id: 'edit-1', function: { name: 'edit', arguments: '{}' } }] } }] };
+      yield { choices: [{ delta: {}, finish_reason: 'tool_calls' }] };
+    };
+    Object.assign(adapter, { createClient: () => ({ chat: { completions: { create: async () => stream() } } }) });
+    const events: string[] = [];
+    const read = (async () => {
+      for await (const event of adapter.chat([{ role: 'user', content: 'test' }], {
+        tools: [{ name: 'edit', description: 'edit', input_schema: { type: 'object', properties: {} } }],
+      })) events.push(event.type);
+    })();
+    await jest.advanceTimersByTimeAsync(pause + 1000);
+    await read;
+    expect(events.includes('tool_call')).toBe(complete);
+    expect(events.at(-1)).toBe(complete ? 'done' : 'error');
+  } finally {
+    jest.useRealTimers();
+    env.restore();
+  }
+});

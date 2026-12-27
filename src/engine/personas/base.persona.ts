@@ -14,6 +14,7 @@ import * as os from 'os';
 import { randomUUID } from 'node:crypto';
 import { allowsRepairPreloads } from '../../core/focused.repair';
 import { currentRun } from '../../core/run.checkpoint';
+import { isMainShift, shiftChecks, shiftInstructions } from '../../core/shift.tools';
 import { AgentLoop, type AgentLoopOptions } from '../../core/agent.loop';
 import { peerContext, teamText } from '../../core/subagent.context';
 import { globalSubAgentBlackboard } from '../../core/subagent.blackboard';
@@ -46,7 +47,7 @@ import { Logger } from '../../utils/logger';
 
 
 type PersonaTurnOptions = Pick<AgentLoopOptions,
-  'maxIterations' | 'useLite' | 'signal' | 'project' | 'sessionId' | 'toolNames' | 'requireTool' | 'verificationContinuation' | 'hasOpenFailure' | 'verificationSnapshot'
+  'maxIterations' | 'useLite' | 'signal' | 'project' | 'sessionId' | 'toolNames' | 'reflexPreview' | 'requireTool' | 'verificationContinuation' | 'hasOpenFailure' | 'verificationSnapshot'
   | 'askForCompletionCheck' | 'finishVerifiedRepair' | 'requestProjectRepair' | 'subAgentTeam' | 'peerContext' | 'reportRequested' | 'workerEvidence' | 'projectMemoryRoot'
   | 'preferredSubAgentKeyId' | 'onTextBoundary' | 'streamToolActivity' | 'onWorkerProgress'
 > & { planMode?: boolean; images?: string[]; internalTurn?: boolean; humanText?: string };
@@ -242,6 +243,10 @@ export abstract class AgentPersona {
         'Review each proposed change against the available assertions before running the named check. Follow the requested verification order and report the observed result.',
       ].join('\n');
       sections.tools = 'Use the tool schemas for arguments. Discover additional tools through ToolSearchTool when the repair requires them.';
+    }
+
+    if (!allowedToolNames && isMainShift()) {
+      sections.tools = shiftInstructions(shiftChecks(currentRun()?.requiredChecks));
     }
 
     // Progressive disclosure: advertise installed Agent Skills by name + description only.
@@ -641,6 +646,7 @@ export abstract class AgentPersona {
       project: options?.project,
       sessionId: options?.sessionId,
       toolNames: compactRepair ? COMPACT_REPAIR_TOOLS : options?.toolNames,
+      reflexPreview: compactRepair ? undefined : options?.reflexPreview,
       requireTool: options?.requireTool,
       requestProjectRepair: options?.requestProjectRepair && ((paths: readonly string[]) => {
         requestedRepair = true;

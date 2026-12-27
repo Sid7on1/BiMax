@@ -1,6 +1,6 @@
 import { focusedRepairChecks } from '../core/focused.repair';
 
-import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -8,6 +8,7 @@ import { AgentLoop } from '../core/agent.loop';
 import { ToolRegistry } from '../tools/tool.registry';
 import type { ChatEvent, LLMProvider } from '../core/llm.provider';
 import { FailedVerificationCache } from '../core/failed.verification';
+import { compareCheck, entryRevision } from '../core/check.comparison';
 import { createBashTool } from '../tools/implementations/bash.tool';
 import type { IGovernor } from '../core/interfaces';
 import { hashFileText } from '../memory/file-state-cache';
@@ -93,7 +94,9 @@ test('scope refusals and a denied command leave an ordinary project run able to 
     expect(results.get('outside-before')).toContain('outside it');
     expect(results.get('outside-after')).toContain('outside it');
     expect(results.get('deny')).toContain('Action declined.');
-    expect(results.get('folder')).toContain('directory');
+    expect(results.get('folder')).toContain('[Directory ".". Immediate names only. No file contents read.]');
+    expect(results.get('folder')).toContain('source.txt');
+    expect(results.get('folder')).not.toContain('a better line');
     expect(results.get('verify')).toContain('a better line');
     expect(readFileSync(file, 'utf8')).toBe('a better line\n');
     expect(() => readFileSync(path.join(root, 'denied.txt'))).toThrow(/ENOENT/);
@@ -163,7 +166,7 @@ describe('failed check retry', () => {
     attempt.record(1, 'one assertion failed');
   }
 
-  test.each(['npm test', 'npm run test'])('%s can verify a recorded correction, but rechecks after approval', async invocation => {
+  test.each(['node --test', 'npm test', 'npm run test'])('%s can verify a recorded correction, but rechecks after approval', async invocation => {
     writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ scripts: { test: 'node --test check.test.mjs' } }));
     const checks = new FailedVerificationCache();
     await fail(checks, invocation);
@@ -176,6 +179,81 @@ describe('failed check retry', () => {
     const race = (await checks.inspect(invocation, cwd))!;
     writeFileSync(dependency, 'export const value = 2;');
     expect((await race.beforeLaunch())?.message).toMatch(/Check inputs changed/);
+  });
+
+  test.each(['test.js', 'test-parser.cjs', 'a-test.js', 'unit_test.mjs', 'test/sub/nested.js'])(
+    'bare node --test rechecks discovery before launch when %s appears', async file => {
+      const checks = new FailedVerificationCache();
+      await fail(checks, 'node --test');
+      const retry = (await checks.inspect('node --test', cwd))!;
+      expect(retry.refusal).toBeUndefined();
+      mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+      writeFileSync(path.join(cwd, file), 'throw Error("new test")');
+      expect((await retry.beforeLaunch())?.message).toMatch(/inputs changed/);
+    });
+
+  test('bare discovery refuses an untracked input change, missing entry or symlink', async () => {
+    const checks = new FailedVerificationCache();
+    await fail(checks, 'node --test');
+    writeFileSync(dependency, 'export const value = 3;');
+    expect((await checks.inspect('node --test', cwd))?.refusal?.message).toMatch(/inputs changed/);
+    rmSync(path.join(cwd, 'check.test.mjs'));
+    expect((await checks.inspect('node --test', cwd))?.refusal?.message).toMatch(/inputs changed/);
+    symlinkSync(dependency, path.join(cwd, 'check.test.mjs'));
+    expect((await checks.inspect('node --test', cwd))?.refusal?.message).toMatch(/inputs changed/);
+  });
+
+  test('adding a recorded local module to the implementation keeps the original test identity', async () => {
+    const cache = new FailedVerificationCache();
+    const first = (await cache.inspect('node --test', cwd))!;
+    await first.beforeLaunch();
+    first.record(1, 'failed');
+    const extra = path.join(cwd, 'source.mjs');
+    const text = 'export const x = 1;';
+    const load = "import { x } from './source.mjs'; export const value = x;";
+    writeFileSync(extra, text);
+    writeFileSync(dependency, load);
+    cache.noteEdits([{ path: dependency, hash: hashFileText(load) }]);
+    expect((await cache.inspect('node --test', cwd))?.refusal).toBeDefined();
+    cache.noteEdits([{ path: extra, hash: hashFileText(text) }], true);
+    const retry = (await cache.inspect('node --test', cwd))!;
+    expect(retry.refusal).toBeUndefined();
+    expect(await retry.beforeLaunch()).toBeUndefined();
+    expect(retry.extendedFrom?.()).toBeUndefined();
+    expect(entryRevision(retry.observedInputs?.())).toBe(entryRevision(first.observedInputs?.()));
+    expect(retry.observedInputs?.()?.has(extra)).toBe(true);
+  });
+
+  test('new recorded tests can extend discovery but cannot replace an earlier failing case', async () => {
+    const checks = new FailedVerificationCache();
+    const first = (await checks.inspect('node --test', cwd))!;
+    await first.beforeLaunch();
+    const report = (rows: string, passed: number, failed: number) => rows +
+      `\nℹ tests ${passed + failed}\nℹ suites 0\nℹ pass ${passed}\nℹ fail ${failed}\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 5`;
+    first.record(1, report('✖ named failure (1ms)', 0, 1));
+    const file = path.join(cwd, 'extra.test.js');
+    const text = "require('node:test')('extra', () => {})";
+    writeFileSync(file, text);
+    checks.noteEdits([{ path: file, hash: hashFileText(text) }]);
+    expect((await checks.inspect('node --test', cwd))?.refusal).toBeDefined();
+    checks.noteEdits([{ path: file, hash: hashFileText(text) }], true);
+    const attempt = (await checks.inspect('node --test', cwd))!;
+    expect(attempt.refusal).toBeUndefined();
+    expect(attempt.extendedFrom?.()).toBeUndefined();
+    expect(await attempt.beforeLaunch()).toBeUndefined();
+    const from = attempt.extendedFrom?.();
+    expect(from).toBe(entryRevision(first.observedInputs?.()));
+    const current = entryRevision(attempt.observedInputs?.());
+    const onlyNew = report('✔ extra (1ms)', 1, 0);
+    const both = report('✔ extra (1ms)\n✔ named failure (1ms)', 2, 0);
+    expect(compareCheck(attempt.baseline, current, onlyNew, from)).toMatchObject({ missing: true, changed: false });
+    expect(compareCheck(attempt.baseline, current, both, from)).toMatchObject({ missing: false, changed: false,
+      baseline: { entries: current }, comparison: { entryFiles: 'extended' } });
+    expect(compareCheck(attempt.baseline, current, both, 'different').changed).toBe(true);
+    const old = path.join(cwd, 'check.test.mjs');
+    writeFileSync(old, text);
+    checks.noteEdits([{ path: old, hash: hashFileText(text) }]);
+    expect((await checks.inspect('node --test', cwd))?.refusal).toBeDefined();
   });
 
   test.each(['node --test check.test.mjs other.mjs', 'npm test'])('checks all entries before retrying %s', async invocation => {

@@ -28,6 +28,10 @@ import type { SubAgentResultEnvelope } from '../core/subagent.result';
 import { checkSettlement, parentMismatches, snapshotWorktree, integrateWorktree } from '../core/worktree.manager';
 import { requiresBuildVerification } from '../review/verification.scope';
 
+// Only for task requests rejected before mutation. Persistence failures
+// and unknown effects must never be retried as validation errors.
+export class TaskPreconditionError extends Error {}
+
 type CriterionInput = string | Partial<OutcomeCriterion>;
 type TaskInput = Pick<OutcomeTask, 'title'> & Partial<Omit<OutcomeTask, 'title'>>;
 
@@ -197,7 +201,7 @@ export class OutcomeManager {
       };
     }).filter(t => t.title);
     const errors = validateTaskGraph(tasks);
-    if (errors.length) throw new Error(errors.join(' '));
+    if (errors.length) throw new TaskPreconditionError(errors.join(' '));
     contract.tasks = tasks;
     contract.phase = tasks.length ? 'planning' : contract.phase;
     this.touch();
@@ -207,14 +211,14 @@ export class OutcomeManager {
   updateTask(id: string, status: OutcomeTaskStatus, owner?: string): OutcomeTask {
     const contract = this.requireContract();
     const task = contract.tasks.find(t => t.id === id);
-    if (!task) throw new Error(`Unknown outcome task: ${id}`);
+    if (!task) throw new TaskPreconditionError(`Unknown outcome task: ${id}`);
     if (status === 'verified') return this.validateTask(id);
     if (status === 'in_progress') {
       const incomplete = task.dependsOn.filter(dep => {
         const d = contract.tasks.find(t => t.id === dep);
         return !d || (d.status !== 'verified' && (d.status !== 'completed' || !!d.owner));
       });
-      if (incomplete.length) throw new Error(`Task ${id} is waiting on: ${incomplete.join(', ')}`);
+      if (incomplete.length) throw new TaskPreconditionError(`Task ${id} is waiting on: ${incomplete.join(', ')}`);
     }
     task.status = status;
     if (owner !== undefined) task.owner = owner || undefined;
@@ -287,9 +291,9 @@ export class OutcomeManager {
   retryTask(id: string): OutcomeTask {
     const contract = this.requireContract();
     const task = contract.tasks.find(item => item.id === id);
-    if (!task) throw new Error(`Unknown outcome task: ${id}`);
-    if (task.status !== 'failed' && task.status !== 'blocked') throw new Error(`Task ${id} is ${task.status}, not retryable.`);
-    if (task.attempts >= task.maxAttempts) throw new Error(`Task ${id} exhausted its ${task.maxAttempts} attempt(s); change the graph or record a genuine blocker.`);
+    if (!task) throw new TaskPreconditionError(`Unknown outcome task: ${id}`);
+    if (task.status !== 'failed' && task.status !== 'blocked') throw new TaskPreconditionError(`Task ${id} is ${task.status}, not retryable.`);
+    if (task.attempts >= task.maxAttempts) throw new TaskPreconditionError(`Task ${id} exhausted its ${task.maxAttempts} attempt(s). Change the graph or record a genuine blocker.`);
     contract.iteration++;
     return this.updateTask(id, 'pending', '');
   }
@@ -450,23 +454,23 @@ export class OutcomeManager {
   validateTask(id: string, evidenceIds: string[] = []): OutcomeTask {
     const contract = this.requireContract();
     const task = contract.tasks.find(item => item.id === id);
-    if (!task) throw new Error(`Unknown outcome task: ${id}`);
-    if (task.status !== 'completed') throw new Error(`Task ${id} must be completed before validation (currently ${task.status}).`);
-    if (task.assignment?.integrationStatus === 'pending') throw new Error(`Task ${id} has isolated changes pending integration.`);
-    if (task.assignment?.integrationStatus === 'conflict') throw new Error(`Task ${id} has an unresolved integration conflict.`);
+    if (!task) throw new TaskPreconditionError(`Unknown outcome task: ${id}`);
+    if (task.status !== 'completed') throw new TaskPreconditionError(`Task ${id} must be completed before validation (currently ${task.status}).`);
+    if (task.assignment?.integrationStatus === 'pending') throw new TaskPreconditionError(`Task ${id} has isolated changes pending integration.`);
+    if (task.assignment?.integrationStatus === 'conflict') throw new TaskPreconditionError(`Task ${id} has an unresolved integration conflict.`);
     const requested = new Set(evidenceIds);
     const candidates = contract.evidence.filter(evidence => {
       if (!evidence.trusted || !evidence.ok || evidence.at < task.updatedAt) return false;
       if (requested.size && !requested.has(evidence.id)) return false;
       return task.criterionIds.length === 0 || evidence.criterionIds.some(id => task.criterionIds.includes(id));
     });
-    if (!candidates.length) throw new Error(`Task ${id} has no fresh trusted parent verification.${task.assignment?.observedChangedFiles.length ? ' Missing verification covering: ' + task.assignment.observedChangedFiles.join(', ') : ''}`);
+    if (!candidates.length) throw new TaskPreconditionError(`Task ${id} has no fresh trusted parent verification.${task.assignment?.observedChangedFiles.length ? ' Missing verification covering: ' + task.assignment.observedChangedFiles.join(', ') : ''}`);
     const requiredFiles = (task.assignment?.observedChangedFiles || []).filter(requiresBuildVerification);
     if (requiredFiles.length) {
       const repoWide = candidates.some(evidence => evidence.repoWide === true);
       const covered = new Set(candidates.flatMap(evidence => evidence.coveredFiles || []).map(file => path.resolve(file)));
       const missing = repoWide ? [] : requiredFiles.filter(file => !covered.has(path.resolve(file)));
-      if (missing.length) throw new Error(`Task ${id} has no fresh trusted verification covering: ${missing.join(', ')}`);
+      if (missing.length) throw new TaskPreconditionError(`Task ${id} has no fresh trusted verification covering: ${missing.join(', ')}`);
     }
     task.evidenceIds = [...new Set([...(task.evidenceIds || []), ...candidates.map(evidence => evidence.id)])];
     task.status = 'verified';
@@ -846,6 +850,7 @@ export function startOutcomeManager(): OutcomeManager {
   manager = new OutcomeManager();
   engineEvents.on('session_changed', () => manager?.syncSession());
   engineEvents.on('review_change', () => manager?.onMutation());
+  engineEvents.on('night_shift_commit', () => manager?.onMutation());
   engineEvents.on('review_evidence', (event: any) => manager?.onBuildEvidence(event));
   engineEvents.on('browser_evidence', (event: any) => manager?.onBrowserEvidence(event));
   engineEvents.on('todo_update', (todos: any) => manager?.onTodos(todos));

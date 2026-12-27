@@ -240,7 +240,8 @@ async function tryLayoutPdf(file: string): Promise<LayoutRead | null> {
 async function ocrOrNote(images: string[]): Promise<{ pages: Array<{ imagePath: string; text: string; confidence?: number }>; note?: string }> {
   try {
     const { pages } = await ocrPages(images);
-    return { pages };
+    const unread = pages.filter(page => page.error).length;
+    return unread ? { pages, note: `OCR could not read ${unread} of ${images.length} scanned page(s). Review the missing pages.` } : { pages };
   } catch (error) {
     const reason = (error as Error).message.split('\n')[0];
     return { pages: [], note: `${images.length} page(s) needed OCR and it was unavailable: ${reason}` };
@@ -407,6 +408,7 @@ async function extractImage(file: string): Promise<Segment[]> {
   }
   const { pages } = await ocrPages([file]);
   const page = pages[0];
+  if (page?.error) throw new Error(page.error);
   if (!page || !page.text.trim()) return [];
   return [{ text: clean(page.text), locator: {}, via: 'ocr', confidence: page.confidence }];
 }

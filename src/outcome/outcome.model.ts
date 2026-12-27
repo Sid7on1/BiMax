@@ -349,7 +349,7 @@ export function completionGate(contract: OutcomeContract): CompletionGate {
     if (t.owner) return t.status !== 'verified';
     return t.status !== 'completed' && t.status !== 'verified';
   }).length;
-  if (openTasks > 0) reasons.push(`${openTasks} required task${openTasks === 1 ? '' : 's'} remain open.`);
+  if (openTasks > 0) reasons.push(`${openTasks} required task${openTasks === 1 ? ' remains' : 's remain'} open.`);
   const openGaps = contract.gaps.filter(g => !g.resolved).length;
   if (openGaps > 0) reasons.push(`${openGaps} known gap${openGaps === 1 ? '' : 's'} remain unresolved.`);
   if (contract.blocker) reasons.push(`Outcome is blocked: ${contract.blocker.description}`);

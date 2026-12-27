@@ -1155,6 +1155,36 @@ test('an unchanged full postimage need not be sent twice, but external edits mus
   expect(results[3]).toContain('green');
 });
 
+test.each([false, true])('numbered reads authorize successive exact edits only on the observed revision (external change %s)', async external => {
+  const tools = new ToolRegistry();
+  tools.register(read);
+  tools.register(createEditFileTool(governor));
+  const file = 'parser.js';
+  const body = 'const prefix = 1;\n' + '// another unrelated line\n'.repeat(80) + 'const suffix = 2;\n';
+  put(file, body);
+  const calls = [
+    ['ReadFileTool', { path: file }],
+    ['EditFileTool', { path: file, oldString: 'prefix = 1', newString: 'prefix = 4' }],
+    ['EditFileTool', { path: file, oldString: 'suffix = 2', newString: 'suffix = 5' }],
+  ];
+  let index = 0;
+  const llm = { userModel: 'fixture', applyConfig() {}, async *chat() {
+    if (external && index === 2) put(file, body.replace('prefix = 1', 'prefix = 8'));
+    const call = calls[index++];
+    if (call) yield { type: 'tool_call', id: String(index), name: call[0], args: JSON.stringify(call[1]) };
+    else yield { type: 'token', text: 'Finished' };
+    yield { type: 'done' };
+  } } as unknown as LLMProvider;
+  const loop = new AgentLoop(llm, tools);
+  for await (const token of loop.execute([{ role: 'user', content: 'Update parser constants' }], 'sys',
+    { maxIterations: 6, onTextBoundary() {} }, { cwd })) void token;
+  const results = loop.messages.filter(m => m.role === 'tool').map(m => m.content);
+  expect(results[0]).toContain('1: const prefix = 1;');
+  expect(results[1]).toContain('+const prefix = 4;');
+  if (external) expect(results[2]).toContain('revision changed');
+  else expect(results[2]).toContain('+const suffix = 5;');
+});
+
 test('running out of continuations with work still open cannot yield a completed turn', async () => {
   const { createTodoWriteTool, clearActiveTodos } = await import('../tools/implementations/todo.tool');
   const tools = new ToolRegistry();
@@ -1361,6 +1391,18 @@ test('folder reads and repaired paths cannot escape the Thread through a symlink
     expect(folder).not.toContain('private.ts');
     expect(file).not.toContain('outside content');
   } finally { process.env = original; cwd = parent; }
+});
+
+test('mixed read range spellings preserve both bounds and never ignore a conflict', async () => {
+  put('range.txt','before-range\nonly-this-line\nafter-range\n');
+  const [line, conflict] = await scriptedTurn([
+    ['ReadFileTool', { paths: ['range.txt'], startLine: 2, end_line: '2' }],
+    ['ReadFileTool', { path: 'range.txt', start_line: 1, startLine: 2 }],
+  ]);
+  expect(line).toContain('only-this-line');
+  expect(line).not.toMatch(/before-range|after-range/);
+  expect(conflict).toContain('Conflicting values for startLine');
+  expect(conflict).not.toContain('only-this-line');
 });
 
 test.each([{paths:'[one,two]'},{paths:'[one'},{paths:'["one",2]'},{paths:'[one]',path:'one'},

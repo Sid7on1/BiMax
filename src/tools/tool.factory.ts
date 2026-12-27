@@ -241,8 +241,13 @@ export function buildTool(def: ToolDef, governor: IGovernor): BuiltTool {
             // Keep the failed receipt, including for a missing grouped member.
             const missingFile = def.name === 'ReadFileTool' && raw.status === 'error' && raw.errorClass === 'not_found';
             if (raw.status !== 'ok' && !missingFile) failure(`Operation ${raw.status}${raw.errorClass ? ` (${raw.errorClass})` : ''}.`);
-            else if (raw.status === 'ok') reportCapability({ id: `tool:${def.name}`, label: def.name, state: 'ready',
-              reason: 'A subsequent operation completed successfully.', impact: '', action: '' });
+            // A command can return diagnostics successfully while the check
+            // is still failing, running, or invalidated by a workspace edit.
+            else if (raw.status === 'ok' && !raw.commandRunning && !raw.verificationProblem &&
+                raw.workspaceRevision !== null && (raw.exitCode === undefined || raw.exitCode === 0)) {
+              reportCapability({ id: `tool:${def.name}`, label: def.name, state: 'ready',
+                reason: 'A subsequent operation completed successfully.', impact: '', action: '' });
+            }
           }
           // PostToolUse hooks (A2): react to the result and optionally append to it (e.g. the
           // B2 verify loop feeds typecheck errors back so the model self-corrects). Non-fatal.

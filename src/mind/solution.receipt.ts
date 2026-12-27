@@ -66,7 +66,7 @@ async function observe(root: string, command: string, signal?: AbortSignal) {
 
 export async function saveSolution(run: RunCheckpoint) {
   const proof = run.verification;
-  if (run.status !== 'completed' || run.pendingCheck || run.behaviorGap || !proof) return;
+  if (run.status !== 'completed' || run.pendingCheck || run.behaviorGap || run.cliReview?.failed.length || !proof) return;
   const last = run.steps.filter((s) => s.kind !== 'read').at(-1);
   if (
     !last?.workspaceRevision ||

@@ -147,7 +147,7 @@ export function createQueuedHost(sink: QueuedHostSink, opts: QueuedHostOptions, 
     // Settlement must follow commentary and final text. Keep it in the
     // ordered queue, but never discard it with disposable display deltas.
     const ordered = sink.priority && msg.t === 'event' &&
-      ['spinner_state', 'turn_failure', 'turn_limit', 'steer_unused', 'message', 'tool_call', 'tool_call_result', 'review_update', 'run_checkpoint_changed'].includes(msg.name);
+      ['spinner_state', 'night_shift_verified', 'night_shift_budget', 'turn_failure', 'turn_limit', 'steer_unused', 'message', 'tool_call', 'tool_call_result', 'review_update', 'run_checkpoint_changed'].includes(msg.name);
     queue.enqueue(serialize(msg), ordered ? 'critical' : outboundClass(msg));
   };
 

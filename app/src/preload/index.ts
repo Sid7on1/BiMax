@@ -1,3 +1,4 @@
+import { settingsSnapshot } from './reflex.snapshot';
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { ThreadHistoryPage, ThreadSelection } from '../shared/threads';
 import type { WindowChromeState } from '../shared/window.chrome';
@@ -36,6 +37,10 @@ export interface OrganizeView {
   tree: Array<{ folder: string; files: Array<{ name: string; from: string; group: string; byYou: boolean }> }>;
 }
 const api = {
+  reflexShadow: (input: import('../shared/reflex.shadow').FeedbackRequest): Promise<import('../shared/reflex.shadow').ShadowReply> =>
+    ipcRenderer.invoke('reflex:shadow', input, input?.action === 'observe' ? settingsSnapshot() : undefined),
+  reflexChoices: (input: import('../shared/reflex.choices').ChoiceRequest): Promise<import('../shared/reflex.choices').ChoiceResult> =>
+    ipcRenderer.invoke('reflex:choices', input),
   extensionsMarket: {
     request: <T>(project: string, request: MarketAction): Promise<ExtensionResult<T>> => ipcRenderer.invoke('extensions:market', project, request),
   },
@@ -204,7 +209,8 @@ const api = {
     // FL6: save a task that worked as a skill.
     onOpenSkill: (cb: (draft: { name: string; description: string; inputs: string[]; steps: string[]; checks: string[]; samples: string[] }) => void) => subscribe('threads:open-skill', cb),
     skillSave: (name: string, description: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('threads:skill-save', name, description),
-    nightStart: (goal: string, budget: number, until: string): Promise<{ ok: boolean; error?: string; note?: string }> => ipcRenderer.invoke('threads:night-start', goal, budget, until),
+    nightStart: (goal: string, budget: number, until: string, owner?: string, keepImproving?: boolean): Promise<{ ok: boolean; error?: string; note?: string }> => ipcRenderer.invoke('threads:night-start', goal, budget, until, owner, keepImproving),
+    nightResume: (id: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('threads:night-resume', id),
     outcomeGet: (): Promise<{ root: string; goal: string; queue: { ready: string[]; needsYou: Array<{ path: string; reason: string }> } | null } | null> => ipcRenderer.invoke('threads:outcome-get'),
     outcomeSet: (goal: string, checkNow: boolean): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('threads:outcome-set', goal, checkNow),
     outcomeClear: (): Promise<boolean> => ipcRenderer.invoke('threads:outcome-clear'),

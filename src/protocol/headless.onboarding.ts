@@ -17,6 +17,9 @@ import { getConfig, saveConfig } from '../engine/config';
  * to outlive the session.
  */
 export function startIndexOnboarding(deps: { graphStore: any; codebaseIndexer: any }): () => void {
+  // There is no one to answer this menu on a shift. Recording a prompt
+  // would also leave a new .breakglass/config.json in the review checkout.
+  if (process.env.BIMAX_UNATTENDED === '1') return () => {};
   const { graphStore, codebaseIndexer } = deps;
   const uiMenu = (title: string, options: any[]): MessageEntry => {
     const id = `ui-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;

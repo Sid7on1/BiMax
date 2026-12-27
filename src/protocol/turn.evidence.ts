@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { engineEvents, type ToolCallEntry } from '../engine/events';
 import { normalizeVerificationCommand } from '../core/run.verification';
 import { redactForLedger } from '../core/execution.ledger';
-import { isEvidenceCommand } from '../mind/epistemic.ledger';
+import { isEvidenceCommand, isRepoWideEvidenceCommand } from '../mind/epistemic.ledger';
 import { hasUncertainPipelineExit } from '../tools/shell.readonly';
 import type { CheckSnapshot } from '../outcome/completion.check';
 import type { ProviderAccessStatus } from './provider.access';
@@ -11,6 +11,9 @@ import { readPaths } from './tool.activity';
 
 interface Verification {
   backgroundRunId?: string;
+  repoWide?: boolean;
+  checkedFiles?: string[];
+  coveredFiles?: string[];
   wrapped?: boolean;
   workspaceRevision?: string;
   command: string;
@@ -61,6 +64,8 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
   const unavailable = (command: string) => blocked.has(command) || refusedRetries.has(command);
   const missingChecks = () => required.filter(command => !checks.has(command));
   let sawTool = recoveredFiles.length > 0;
+  let recordedEdit = false;
+  let attemptedCheck = false;
   let inspected = false;
   let requestedEdit = false;
   const onEditRequest = () => { requestedEdit = true; };
@@ -90,6 +95,7 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
   };
   const onStart = ({ command, workspaceRevision }: { command: string; workspaceRevision?: string | null }) => {
     observeRevision(workspaceRevision);
+    attemptedCheck = true;
     attempted.add(normalizeVerificationCommand(command));
     if (command && hasUncertainPipelineExit(command)) {
       const first = command.split('|', 1)[0];
@@ -98,8 +104,10 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
   };
   const onTool = (call: ToolCallEntry) => {
     sawTool = true;
-    if (!call.parentId && ['EditFileTool', 'MultiEditTool', 'WriteFileTool'].includes(call.toolName) &&
-        (call.status === 'error' || (call.outcome && call.outcome !== 'ok'))) rejectedEdit = true;
+    if (!call.parentId && ['EditFileTool', 'MultiEditTool', 'WriteFileTool'].includes(call.toolName)) {
+      if (call.status === 'error' || (call.outcome && call.outcome !== 'ok')) rejectedEdit = true;
+      else if (call.status === 'success') recordedEdit = true;
+    }
     if (!call.parentId && call.status === 'success' && call.toolName === 'ReadFileTool' &&
         (!call.listedDirectories || readPaths(call).length)) inspected = true;
     if (call?.toolName !== 'BashTool' || call.parentId) return;
@@ -126,11 +134,14 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
       if (typeof command === 'string') blocked.add(normalizeVerificationCommand(command));
     } catch { /* No command to match. */ }
   };
-  const onFailure = ({ kind, accessStatus }: { kind?: string; accessStatus?: ProviderAccessStatus } = {}) => {
+  let reviewBlocked = false;
+  const onFailure = ({ kind, accessStatus, revisit }: { kind?: string; accessStatus?: ProviderAccessStatus; revisit?: boolean } = {}) => {
+    if (kind !== 'incomplete' || revisit !== true) reviewBlocked = true;
     failure = kind ?? 'unknown';
     if (kind === 'provider') providerAccess = accessStatus;
   };
   const onLimit = () => { limited = true; };
+  const onCommit = () => observeRevision(null);
   const onChange = ({ file }: { file?: string }) => {
     rejectedEdit = false;
     explanation = undefined;
@@ -143,8 +154,9 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
     revision = undefined;
     latestChangeAt = Date.now();
   };
-  const onEvidence = ({ command, ok, passes, files: scope, problem, executionGaps, workspaceRevision, backgroundRunId, wrapped }: Verification) => {
+  const onEvidence = ({ command, ok, passes, files: scope, problem, executionGaps, workspaceRevision, backgroundRunId, wrapped, repoWide, checkedFiles, coveredFiles }: Verification) => {
     if (backgroundRunId && runId !== backgroundRunId) return;
+    attemptedCheck = true;
     observeRevision(workspaceRevision);
     const key = normalizeVerificationCommand(command);
     // A separate shell status is useful diagnostic evidence. Filtered
@@ -157,7 +169,8 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
     if (!ok) explanation = undefined;
     refusedRetries.delete(key);
     checks.delete(key);
-    checks.set(key, { command, ok, passes, files: scope, problem, executionGaps, workspaceRevision, wrapped });
+    checks.set(key, { command, ok, passes, files: scope, problem, executionGaps, workspaceRevision, wrapped,
+      backgroundRunId, repoWide, coveredFiles: checkedFiles ?? coveredFiles });
     if (ok) unresolved.delete(key);
     else if (files.size) unresolved.set(key, problem);
   };
@@ -187,15 +200,37 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
   events.on('turn_limit', onLimit);
   events.on('review_edit_requested', onEditRequest);
   events.on('review_change', onChange);
+  events.on('night_shift_commit', onCommit);
   events.on('review_evidence', onEvidence);
   events.on('review_test_report', onReport);
   events.on('completion_check', onCompletion);
+
+  function checkedRevision() {
+    if (!revision || limited || steered || unresolved.size || otherExits.size ||
+      [...checks.values()].some(check => !check.ok || check.problem || check.executionGaps?.length)) return undefined;
+    const current = [...checks.values()].filter(check => check.ok && !check.backgroundRunId &&
+      !check.wrapped && check.workspaceRevision === revision && (check.repoWide || check.coveredFiles?.length));
+    if (!current.length || required.some(command => {
+      const check = checks.get(command);
+      return !check || !current.includes(check);
+    })) return undefined;
+    const repoWide = current.some(check => check.repoWide);
+    const covered = repoWide ? [] : [...new Set(current.flatMap(check => check.coveredFiles ?? []))];
+    if (covered.length > 4096) return undefined;
+    return { revision, repoWide, covered, commands: current.slice(-8).map(c => redactForLedger(c.command).slice(0, 300)) };
+  }
 
   return {
     hasOpenFailure(): boolean {
       return !steered && !limited && !failure && [...checks].some(([command, check]) =>
         !check.ok && !!check.workspaceRevision && !unavailable(command));
     },
+    // Completion text, boolean check snapshots and filtered pipelines cannot
+    // certify the branch. Send the desktop only the current foreground proof.
+    shiftReceipt() { return failure ? undefined : checkedRevision(); },
+    // An incomplete answer can still leave a passing test on disk. The
+    // reviewer can flag defects there, but cannot certify the turn.
+    independentReviewRevision() { return reviewBlocked ? undefined : checkedRevision()?.revision; },
     verificationSnapshot(): string | undefined {
       if (steered || !checks.size) return undefined;
       const outcomes = [...checks.values()].slice(-8).map(check => ({
@@ -213,7 +248,16 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
     // examples. Limit corrections to explicit counts in prose, not code.
     qualifyCounts(text: string): string {
       if (!sawTool && !checks.size) return text;
-      const totals = new Set([...checks.values()].filter(c => c.ok && !c.wrapped).map(c => c.passes));
+      const results = [...checks.values()];
+      const totals = new Set(results.filter(c => c.ok && !c.problem && !c.wrapped && c.passes).map(c => c.passes));
+      const incomplete = unresolved.size || refusedRetries.size || missingChecks().length || results.some(c => !c.ok || c.problem);
+      const confirmed = (count: string) => totals.has(Number(count.replace(/,/g, '')));
+      const claims = new RegExp([
+        /`[^`]*`/,
+        /(?<!not )\b(all (?:(?:tests|checks) )?passed)\b/,
+        /\b(?:(ran|executed)\s+)?(?:all\s+)?(\d[\d,]*)\s+((?:ad[- ]hoc|manual|additional|extra)\s+)?(tests?|assertions?|checks?)\b(\s+(?:have\s+)?passed\b)?/,
+        /\b(\d[\d,]*)\s+passed\b(?=\s*(?:[.,;!*?)]|$))/,
+      ].map(pattern => pattern.source).join('|'), 'gi');
       let fence = '';
       return text.split('\n').map(line => {
         const marker = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
@@ -226,11 +270,15 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
         let unconfirmed = false;
         // A probe may print comparisons and exit zero without enforcing any
         // assertions. Keep its description, but don't certify a made-up total.
-        return line.replace(/`[^`]*`|\b(all passed)\b|\b(?:(ran|executed)\s+)?(?:all\s+)?(\d+)\s+((?:ad[- ]hoc|manual|additional|extra)\s+)?(tests?|assertions?|checks?)\b(\s+(?:have\s+)?passed\b)?/gi,
-          (whole, allPassed, verb, count, qualifier, unit, passed) => {
-            if (allPassed && unconfirmed) return 'The recorded results do not confirm a pass count for those checks';
+        return line.replace(claims,
+          (whole, allPassed, verb, count, qualifier, unit, passed, summary) => {
+            if (allPassed && (unconfirmed || incomplete)) return 'The recorded results do not confirm a clean run';
+            if (summary) {
+              unconfirmed = !confirmed(summary);
+              return unconfirmed ? 'Pass count unconfirmed' : whole;
+            }
             if (!count || (!verb && !passed)) return whole;
-            unconfirmed = !!qualifier || !/^tests?$/i.test(unit) || !totals.has(Number(count));
+            unconfirmed = !!qualifier || !/^tests?$/i.test(unit) || !confirmed(count);
             if (!unconfirmed) return whole;
             if (verb) return verb + ' checks (count unconfirmed)';
             return /^assertion/i.test(unit) ? 'The number of passing assertions was not independently verified'
@@ -246,28 +294,57 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
     // support a test claim. A type check or a previous revision cannot.
     editConclusion(text: string, receipt?: string): string {
       if (!text.trim()) return text;
-      const prose = text.replace(/^[ \t]*\x60{3}[^]*?^[ \t]*\x60{3}/gm, '').replace(/[*_]/g, '');
-      const tests = [...checks.values()].some(c => c.ok && !c.wrapped && c.passes && !c.executionGaps?.length &&
-        (!c.files?.length || [...files].every(file => c.files!.some(covered => path.resolve(file) === path.resolve(covered)))));
-      const claimsPass = /\b(?:tests?|checks?|suite|assertions?)\s+(?:(?:all|now|have|are|is|both)\s+)*(?:pass(?:ed|es|ing)?|green|succeed(?:ed)?|verified)\b|\ball (?:passed|green)|\b\d+ passed\b/i.test(prose);
+      const blocks = text.split(/(^[ \t]*(?:\x60{3}[^]*?^[ \t]*\x60{3}|~{3}[^]*?^[ \t]*~{3}))/gm);
+      const plain = (value: string) => value.replace(/`[^`\n]*`/g, '').replace(/[*_]/g, '');
+      const proseOnly = (parts: string[]) => plain(parts.filter((_, i) => i % 2 === 0).join('\n'));
+      const prose = proseOnly(blocks);
+      const claimsPass = /\b(?:tests?|checks?|suite|assertions?)\s+(?:(?:all|now|have|are|is|both)\s+)*(?:pass(?:ed|es|ing)?|green|succeed(?:ed)?|verified)\b|\ball (?:passed|green)|\b\d+ passed\b/i;
       // Qualifiers apply to their own clause. A later "not verified"
       // cannot cancel an earlier claim of a successful validation.
-      const assertions = prose.replace(/\b(?:not|never|isn['’]t|cannot|un)\s*(?:yet )?(?:fixed|resolved|verified|validated|tested)\b/gi, '');
-      const claimsFix = /\b(?:fixed|resolved|verified|validated|successfully tested|now works|no longer fails?|(?:both |all )?fix(?:es)? (?:are |is |have been )?(?:applied|complete|in place))\b/i.test(assertions);
+      const assertions = (value: string) => value.replace(/\b(?:not|never|isn['’]t|cannot|un)\s*(?:yet )?(?:fixed|resolved|verified|validated|tested)\b|\bnot all (?:tests|checks) passed\b/gi, '');
+      const claimsFix = /\b(?:fixed|resolved|verified|validated|successfully tested|now works|no longer fails?|(?:both |all )?fix(?:es)? (?:are |is |have been )?(?:applied|complete|in place))\b/i;
+      const claimsSuccess = (value: string) => claimsPass.test(value) || claimsFix.test(value);
       const claimsWrite = /\b(?:edited|updated|changed|applied|implemented|added|done|completed)\b/i.test(prose);
       // A green suite can still have lost assertions. Neither an edit nor
       // a passing test receipt measures whether prior coverage was preserved.
-      const claimsCoverage = /\bcoverage (?:is |was |has been |remains )?(?:preserved|maintained|intact|unchanged)|\b(?:preserved|maintained) (?:all |the |existing |requested |test |original )*coverage\b/i.test(assertions);
+      const claimsCoverage = /\bcoverage (?:is |was |has been |remains )?(?:preserved|maintained|intact|unchanged)|\b(?:preserved|maintained) (?:all |the |existing |requested |test |original )*coverage\b/i.test(assertions(prose));
+      const claimsResult = claimsSuccess(assertions(prose)) || claimsWrite || claimsCoverage;
       if (requestedEdit && !files.size && !rejectedEdit) {
         const note = 'No file change was recorded for this request.';
-        return claimsFix || claimsPass || claimsWrite || claimsCoverage ? note + ' The requested edit is unconfirmed.' : note + '\n\n' + text;
+        return claimsResult ? note + ' The requested edit is unconfirmed.' : note + '\n\n' + text;
       }
-      if (rejectedEdit && (claimsFix || claimsPass || claimsWrite || claimsCoverage))
+      if (rejectedEdit && claimsResult)
         return [receipt, 'The last edit attempt failed. Its changes were not confirmed.'].filter(Boolean).join('\n\n');
       if (files.size && claimsCoverage)
         return [receipt, 'Preservation of test coverage was not verified.'].filter(Boolean).join('\n\n');
-      if (!files.size || tests || !receipt) return text;
-      if (claimsPass || claimsFix) return receipt;
+      if (!files.size || !receipt) return text;
+      const current = [...checks.values()];
+      const incomplete = unresolved.size || refusedRetries.size || missingChecks().length ||
+        current.some(c => !c.ok || c.problem || c.executionGaps?.length);
+      const tests = current.filter(c => c.ok && !c.problem && !c.wrapped && c.passes);
+      // A scoped check with an empty list established no file coverage.
+      // For older receipts without scope metadata, only a recognized
+      // repository-wide invocation can establish scope from the command alone.
+      const whole = tests.some(c => c.repoWide ||
+        (c.repoWide === undefined && !c.files && !c.coveredFiles && isRepoWideEvidenceCommand(c.command)));
+      const resolve = (file: string) => path.resolve(process.env.BIMAX_THREAD_ROOT || process.cwd(), file);
+      const covered = new Set(tests.flatMap(c => c.coveredFiles ?? c.files ?? []).map(resolve));
+      if (!incomplete && (whole || [...files].every(file => file && covered.has(resolve(file))))) return text;
+      // A runner can report a precise total without verifying the whole fix.
+      // Keep the explanation and code examples when only a conclusion is unsupported.
+      const totals = new Set(tests.map(c => c.passes));
+      const unsupported = (value: string) => claimsSuccess(assertions(value).replace(/\b(\d[\d,]*) (?:tests? )?passed\b/gi,
+        (claim, count) => totals.has(Number(count.replace(/,/g, ''))) ? '' : claim));
+      if (unsupported(prose)) {
+        const kept = blocks.map((block, i) => i % 2 ? block : block.split(/(?<=[.!?])(?=\s)|(?=\n)/)
+          .filter(sentence => !unsupported(plain(sentence))).join(''));
+        const note = !incomplete && tests.length ? 'The tests did not confirm coverage of every edited file.' : undefined;
+        return [unsupported(proseOnly(kept)) ? undefined : kept.join('').trim(), receipt, note].filter(Boolean).join('\n\n');
+      }
+      // A plain account of one recorded change can stand alone. Keep the
+      // verification note when a check was requested, attempted or invalidated.
+      if (recordedEdit && files.size === 1 && !attemptedCheck && !required.length && claimsWrite &&
+          !/\b(?:tests?|checks?|build|verification|coverage|fix|bug|works?)\b/i.test(prose)) return text;
       if (checks.size || /\b(?:unverified|untested|unrun|not (?:yet )?(?:run|tested|executed|verified)|(?:didn['’]t|did not) (?:run|test|execute|verify)|tests? (?:were |was |remain )?(?:skipped|pending)|no tests? (?:were )?run)\b/i.test(prose)) return text;
       return text + '\n\nNo verification result was recorded after the latest edit.';
     },
@@ -335,6 +412,7 @@ export function trackTurnEvidence(startedAt: number, recoveredFiles: string[] = 
       events.off('turn_limit', onLimit);
       events.off('review_edit_requested', onEditRequest);
       events.off('review_change', onChange);
+      events.off('night_shift_commit', onCommit);
       events.off('review_evidence', onEvidence);
       events.off('review_test_report', onReport);
       events.off('completion_check', onCompletion);

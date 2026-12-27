@@ -366,6 +366,31 @@ test('only literal display filters, inspection ranges and known timed checks qua
   }
 });
 
+(process.platform === 'darwin' ? test : test.skip)('unattended Node tests can generate fixtures only inside the disposable project', async () => {
+  const { createBashTool } = await import('../tools/implementations/bash.tool');
+  const governor = new Governor({ emit: jest.fn() } as any);
+  governor.mode = 'unattended';
+  const restore = jest.replaceProperty(process, 'env', { ...process.env, BIMAX_SHIFT_BRANCH: 'bimax/night-fixtures', BIMAX_UNATTENDED: '1' });
+  const source = path.join(root, 'source.txt');
+  fs.writeFileSync(source, 'untouched');
+  fs.writeFileSync(path.join(root, 'large.test.cjs'), `
+    const fs = require('node:fs'), assert = require('node:assert/strict');
+    require('node:test')('generate large input', () => {
+      fs.mkdirSync('test/fixtures', { recursive: true });
+      fs.writeFileSync('test/fixtures/data', 'item\\n'.repeat(50000));
+      assert.equal(fs.statSync('test/fixtures/data').size, 250000);
+      assert.throws(() => fs.writeFileSync(${JSON.stringify(source)}, 'blocked'), /EPERM|EACCES/);
+    });
+  `);
+  try {
+    const result = JSON.parse(await createBashTool(governor).execute({ command: 'node --test' }, { cwd: root }));
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain('generate large input');
+    expect(fs.existsSync(path.join(root, 'test'))).toBe(false);
+    expect(fs.readFileSync(source, 'utf8')).toBe('untouched');
+  } finally { restore.restore(); }
+}, 15000);
+
 (process.platform === 'darwin' ? test : test.skip)('automatic inspection and timed checks stay offline and Ask mode still prompts', async () => {
   const { createBashTool } = await import('../tools/implementations/bash.tool');
   const governor = new Governor({ emit: jest.fn() } as any);

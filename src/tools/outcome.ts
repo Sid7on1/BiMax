@@ -62,6 +62,8 @@ export interface TypedOutcome {
   removedPath?: string;
   /** The edit proposal was rejected by validation before any write or transaction rollback. */
   editValidationRejected?: true;
+  /** The same validated arguments may work after independent state changes. */
+  stateDependent?: true;
 }
 
 export function isTypedOutcome(v: any): v is TypedOutcome {
@@ -72,7 +74,7 @@ export function outcomeOk(text: string, opts?: Pick<TypedOutcome, 'listedDirecto
   return { __typedOutcome: true, status: 'ok', text, confidence: 'high', ...opts };
 }
 
-export function outcomeError(errorClass: ErrorClass, text: string, details?: Pick<TypedOutcome, 'editValidationRejected'>): TypedOutcome {
+export function outcomeError(errorClass: ErrorClass, text: string, details?: Pick<TypedOutcome, 'editValidationRejected' | 'stateDependent'>): TypedOutcome {
   return { __typedOutcome: true, status: 'error', errorClass, text, confidence: 'high', ...details };
 }
 

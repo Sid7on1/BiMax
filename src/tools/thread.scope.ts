@@ -20,6 +20,8 @@ export async function canonicalTarget(value: string): Promise<string> {
 export function within(root: string, target: string): boolean {
   return target === root || target.startsWith(root + path.sep);
 }
+/** Recheck the working folder and file arguments at dispatch. Links can
+ * change after an earlier read, so a cached path is insufficient. */
 export async function enforceThreadScope(args: any, cwd: string): Promise<void> {
   const configured = process.env.BIMAX_THREAD_ROOT;
   if (!configured) return;
@@ -27,7 +29,12 @@ export async function enforceThreadScope(args: any, cwd: string): Promise<void> 
   const check = async (value: unknown) => {
     if (typeof value !== 'string' || !value) return;
     const target = await canonicalTarget(resolvePath(value,cwd));
-    if (!within(root,target)) throw classifiedError(`This thread is scoped to ${root}. ${target} is outside it. Create a thread in the destination folder; do not retry via Bash.`, 'permission','blocked');
+    if (!within(root,target)) {
+      const guidance = process.env.BIMAX_UNATTENDED === '1' && process.env.BIMAX_SHIFT_BRANCH
+        ? 'Use a relative path from the assigned checkout. If the file is outside the project, leave it untouched and report the blocker.'
+        : 'Create a thread in the destination folder. Do not retry via Bash.';
+      throw classifiedError(`This thread is scoped to ${root}. ${target} is outside it. ${guidance}`, 'permission','blocked');
+    }
   };
   await check(cwd);
   for (const key of ['path','file','filePath','directory','cwd','source','destination','targetPath']) await check(args?.[key]);

@@ -5,7 +5,8 @@ import os from 'node:os';
 import { createEditFileTool } from '../tools/implementations/edit.tool';
 import { createMultiEditTool } from '../tools/implementations/multiedit.tool';
 import { createGrepTool } from '../tools/implementations/search.tool';
-import { createReadFileTool } from '../tools/implementations/file.tool';
+import { createReadFileTool, createWriteFileTool } from '../tools/implementations/file.tool';
+import { EXACT_PROJECT_EDIT } from '../core/interfaces';
 import { createCodeSearchTool } from '../tools/implementations/code.search.tool';
 import { fileEvidence, versionOfText } from '../context/evidence';
 import type { CodeIndex } from '../memory/code.index';
@@ -29,6 +30,29 @@ beforeEach(async () => {
   decide.mockReset().mockResolvedValue(true);
 });
 afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
+
+test('only the worker that created a module can revise its own fresh exports during a review', async () => {
+  const restore = jest.replaceProperty(process, 'env', { ...process.env, BIMAX_UNATTENDED: '1',
+    BIMAX_SHIFT_BRANCH: 'bimax/night-owned', BIMAX_THREAD_ROOT: root, BIMAX_SHIFT_REVIEW: '1' });
+  try {
+    const approveTaskExecution = jest.fn().mockResolvedValue(undefined);
+    const policy = { ...governor, approveTaskExecution };
+    const create = createWriteFileTool(policy), edit = createEditFileTool(policy);
+    const pathName = path.join(root, 'add.js');
+    const change = async (oldString: string, newString: string) => {
+      await edit.execute({ path: 'add.js', oldString, newString }, { cwd: root });
+      return approveTaskExecution.mock.calls.at(-1)[1][EXACT_PROJECT_EDIT];
+    };
+    const content = 'const value = 1;\nconst count = 2;\nmodule.exports = { value };\n';
+    await create.execute({ path: 'add.js', content }, { cwd: root });
+    expect(await change('module.exports = { value };', 'export { value };')).toBe(true);
+    expect(await change('export { value };', 'export { value, count };')).toBe(true);
+    await fs.appendFile(pathName, '// external edit\n');
+    expect(await change('export { value, count };', 'export { count };')).toBe(false);
+    await fs.writeFile(pathName, content);
+    expect(await change('module.exports = { value };', 'export { value };')).toBe(false);
+  } finally { restore.restore(); }
+});
 
 test('a denied patch reports that execution never started, even after approval of its first target', async () => {
   const denial = new GovernorVetoError('Action declined.');
@@ -169,6 +193,29 @@ test.each(['grep', 'read'])('an exact %s excerpt can authorize a patch only at i
   await createReadFileTool(governor).execute({ path: 'source.txt' }, { cwd: root, reportEditEvidence });
   expect(await edit.execute(hunk, { cwd: root, editEvidence: evidence })).toMatch(/^Edited /);
   expect(await fs.readFile(file, 'utf8')).toBe('exact replacement\nother external edit\n');
+});
+
+test.each([2, 3])('visible range reads can prove an exact anchor across the boundary at %i', async second => {
+  const file = path.join(root, 'source.txt');
+  const source = 'first\nsecond\nthird\nfourth\nunchanged\n';
+  await fs.writeFile(file, source);
+  const evidence: EditEvidence[] = [];
+  const reportEditEvidence = (span: EditEvidence) => evidence.push(span);
+  const read = (startLine: number, endLine: number) => createReadFileTool(governor).execute(
+    { path: 'source.txt', startLine, endLine }, { cwd: root, reportEditEvidence });
+  const edit = createEditFileTool(governor);
+  const apply = () => edit.execute({ path: file, oldString: 'first\nsecond\nthird\nfourth', newString: 'replacement' },
+    { cwd: root, editEvidence: evidence });
+  await read(3, 4);
+  await read(1, 1);
+  expect(await apply()).toMatch(/exact excerpt.*startLine=1 and endLine=4/);
+  await fs.writeFile(file, source + 'other\n');
+  await read(1, 2);
+  expect(await apply()).toMatch(/exact excerpt/);
+  expect(decide).not.toHaveBeenCalled();
+  await read(second, 4);
+  expect(await apply()).toMatch(/^Edited /);
+  expect(await fs.readFile(file, 'utf8')).toBe('replacement\nunchanged\nother\n');
 });
 
 test('aliases normalize before nested schema validation and conflicting aliases are refused', () => {

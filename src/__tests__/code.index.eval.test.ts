@@ -314,7 +314,10 @@ describe('code retrieval, measured on this repository', () => {
     expect(shippedResult.mrr).toBeGreaterThanOrEqual(lexicalResult.mrr - 0.01);
     // Contextual headers are judged at the shipped position (including rerank), not assumed from
     // the recipe. One-case tolerance prevents a single corpus edit from flipping the default.
-    expect(shippedResult.recallAtK).toBeGreaterThanOrEqual(shippedNoHeaderResult.recallAtK - 1 / CODE_EVAL_CASES.length);
+    // Compare hit counts directly. Subtracting rounded fractions can
+    // wrongly reject a difference of exactly one case.
+    const hits = (result: typeof shippedResult) => result.detail.filter(item => item.foundAt != null).length;
+    expect(hits(shippedResult)).toBeGreaterThanOrEqual(hits(shippedNoHeaderResult) - 1);
     // Dense-only must retain non-vacuous retrieval capability; improvement beyond BM25 is owned by
     // the live-provider journey because a synonym-table fixture cannot establish it honestly.
     expect(denseResult.recallAtK).toBeGreaterThan(0);

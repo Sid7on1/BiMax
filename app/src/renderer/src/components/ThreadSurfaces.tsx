@@ -1,3 +1,5 @@
+import { LongRunForm } from './LongRunForm';
+import { shiftTime } from '../../../shared/shift.time';
 import React, { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { ArrowUp, AudioLines, Bookmark, Camera, Check, ChevronRight, Cpu, ExternalLink, FileText, Folder, Globe, History, Image as ImageIcon, MoreHorizontal, PenLine, Plus, RotateCcw, Search, Shield, Square, Undo2, X } from 'lucide-react';
 import { QUICK_BAR_MAX_HEIGHT_SHARE, type QuickAttachment, type QuickContext, type QuickThread, type ThreadApproval } from '../../../shared/threads';
@@ -103,8 +105,8 @@ export function ThreadQuickBar(): React.ReactElement {
   const [skill, setSkill] = useState<{ name: string; description: string; inputs: string[]; steps: string[]; checks: string[]; samples: string[] } | null>(null);
   useEffect(() => window.bimax.threads.onOpenSkill(setSkill), []);
   // FL5: the night shift card.
-  const [night, setNight] = useState<{ root: string; goal: string; cap: number; budget: string; until: string } | null>(null);
-  useEffect(() => window.bimax.threads.onOpenNight((value) => setNight({ ...value, budget: String(value.cap > 0 ? Math.min(value.cap, 5) : 5), until: '07:00' })), []);
+  const [night, setNight] = useState<{ root: string; goal: string; cap: number } | null>(null);
+  useEffect(() => window.bimax.threads.onOpenNight(setNight), []);
   // FL1 part 2: the folder's outcome editor, opened from ⋯ or the menu bar.
   const [outcome, setOutcome] = useState<{ root: string; goal: string; checkNow: boolean; queue: { ready: string[]; needsYou: Array<{ path: string; reason: string }> } | null } | null>(null);
   useEffect(() => window.bimax.threads.onOpenOutcome(() => {
@@ -136,7 +138,7 @@ export function ThreadQuickBar(): React.ReactElement {
     const batcher = new StreamCoalescer({ emit: (msg) => dispatch({ type: 'outbound', msg }) });
     const adopt = (value: QuickThread | null): void => {
       batcher.retire(); // the snapshot already holds everything the batcher was waiting to send
-      setThread(value ? { id: value.id, title: value.title, root: value.root } : null);
+      setThread(value ? { id: value.id, title: value.title, root: value.root, shift: value.shift } : null);
       setActivity({ queued: value?.queued ?? 0, notice: value?.notice ?? null });
       if (value) setAttachments([]);
       // A rule offer (N10) belongs to its folder: it stays while the bar shows a task there, and goes when it does not.
@@ -156,12 +158,15 @@ export function ThreadQuickBar(): React.ReactElement {
       noteOutputKind(msg);
       batcher.push(msg);
     });
-    const offActivity = window.bimax.threads.onQuickActivity((value: { queued: number; notice: string | null } | null) => {
+    const offActivity = window.bimax.threads.onQuickActivity((value: { id: string; queued: number; notice: string | null; shift?: QuickThread['shift'] } | null) => {
+      if (value) setThread(current => current?.id === value.id ? { ...current, shift: value.shift } : current);
       setActivity({ queued: value?.queued ?? 0, notice: value?.notice ?? null });
     });
     return () => { offBootstrap(); offTeach(); offMsg(); offActivity(); batcher.dispose(); };
   }, []);
 
+  const shift = thread?.shift;
+  const runningShift = shift?.state === 'running';
   const busy = state.spinner.state !== 'idle' && state.spinner.state !== '';
   const hasConversation = Boolean(thread) || state.items.length > 0 || Boolean(outcome) || Boolean(night) || Boolean(skill);
   const request = state.request as (RequestMsg & { approvalToken?: string }) | null;
@@ -406,9 +411,9 @@ export function ThreadQuickBar(): React.ReactElement {
           autoFocus
           rows={1}
           aria-label="Ask Bimax"
-          placeholder={dictation.state !== 'idle' ? 'Listening…' : thread ? 'Follow up…' : 'Ask Bimax anything…'}
+          placeholder={runningShift ? 'Long run in progress' : dictation.state !== 'idle' ? 'Listening…' : thread ? 'Follow up…' : 'Ask Bimax anything…'}
           value={prompt}
-          readOnly={sending}
+          readOnly={sending || runningShift}
           onChange={(e) => { historyCursor.current = null; setPrompt(e.target.value); }}
           onPaste={(e) => {
             const pictures = [...e.clipboardData.files].filter((file) => file.type.startsWith('image/'));
@@ -471,7 +476,7 @@ export function ThreadQuickBar(): React.ReactElement {
               <Square size={12} />
             </button>
           ) : null
-        ) : busy ? (
+        ) : busy || runningShift ? (
           <button type="button" aria-label="Stop" title="Stop this task" className="quick-circle" onClick={() => window.bimax.threads.quickInterrupt()}>
             <Square size={12} />
           </button>
@@ -481,6 +486,14 @@ export function ThreadQuickBar(): React.ReactElement {
           </button>
         ) : null}
       </div>
+      {thread && shift && (runningShift || shift.state === 'paused') && (
+        <div className="quick-shift" title={shift.branch}>
+          <span>{runningShift ? 'Turn ' + (shift.continuations + 1) : 'Paused'} · Until {shiftTime(shift.until)} · {shift.spentUsd !== undefined ? `$${shift.spentUsd.toFixed(2)} spent at last checkpoint · ` : ''}${shift.budgetUsd} total budget</span>
+          {shift.state === 'paused' && <button type="button" className="quick-choice quick-choice-primary" onClick={() => {
+            void window.bimax.threads.nightResume(thread.id).then(r => setError(r.ok ? '' : r.error || 'Could not resume this run.'));
+          }}>Resume</button>}
+        </div>
+      )}
       </div>
 
       {attachments.length ? (
@@ -530,17 +543,10 @@ export function ThreadQuickBar(): React.ReactElement {
                 onCancel={() => setSkill(null)} />
             ) : null}
             {night ? (
-              <QuickNight
-                value={night}
-                onChange={setNight}
-                onStart={() => {
-                  void window.bimax.threads.nightStart(night.goal, Number(night.budget), night.until).then((r) => {
-                    if (r.ok) setNight(null);
-                    setError(r.error || r.note || '');
-                  });
-                }}
-                onCancel={() => setNight(null)}
-              />
+              <section className="quick-request" aria-label="Long run">
+                <p className="quick-request-question">Plan a long run</p>
+                <LongRunForm root={night.root} initialGoal={night.goal} cap={night.cap} onClose={() => setNight(null)} />
+              </section>
             ) : null}
             {changes ? <QuickHistory value={changes} onUndo={(id, backTo) => void historyUndo(id, backTo)} onClose={() => setChanges(null)} /> : null}
             {outcome ? (
@@ -586,7 +592,7 @@ export function ThreadQuickBar(): React.ReactElement {
           </span>
           {thread ? (
             <>
-              <button type="button" className="quick-link quick-model" title="Choose the model for this task" onClick={() => window.bimax.threads.modelMenu('switch')}>
+              <button type="button" className="quick-link quick-model" disabled={runningShift} title="Choose the model for this task" onClick={() => window.bimax.threads.modelMenu('switch')}>
                 <Cpu size={12} aria-hidden /><span>{modelId ? modelId.split('/').pop() : 'Model'}</span>
               </button>
               {activity.queued ? (
@@ -594,7 +600,7 @@ export function ThreadQuickBar(): React.ReactElement {
                   Cancel queued
                 </button>
               ) : null}
-              {!busy && lastIsAnswer ? (
+              {!busy && !runningShift && lastIsAnswer ? (
                 <button type="button" className="quick-link" title="Answer again with another model" onClick={() => window.bimax.threads.modelMenu('retry')}>
                   <RotateCcw size={12} aria-hidden />Retry
                 </button>
@@ -845,36 +851,6 @@ function QuickSkill({ value, onChange, onSave, onCancel }: {
       {value.checks.length ? <p className="quick-note">Checked by: {value.checks.join('; ')}</p> : null}
       <div className="quick-request-options">
         <button type="button" className="quick-choice quick-choice-primary" disabled={!value.name.trim()} onClick={onSave}>Save skill</button>
-        <button type="button" className="quick-choice" onClick={onCancel}>Cancel</button>
-      </div>
-    </section>
-  );
-}
-
-/**
- * Night shift (backlog FL5): work on something overnight on its own git branch, in an isolated checkout, within a
- * budget, until a morning time — then a briefing. The daily spending cap is Mac-wide, and the card says when it would
- * stop the shift first.
- */
-function QuickNight({ value, onChange, onStart, onCancel }: {
-  value: { root: string; goal: string; cap: number; budget: string; until: string };
-  onChange: (value: { root: string; goal: string; cap: number; budget: string; until: string }) => void;
-  onStart: () => void;
-  onCancel: () => void;
-}): React.ReactElement {
-  const budget = Number(value.budget);
-  return (
-    <section className="quick-request quick-rules" aria-label="Night shift">
-      <p className="quick-request-question">Work on this tonight in {folderName(value.root)}</p>
-      <textarea autoFocus rows={3} className="quick-rules-text" value={value.goal} placeholder="e.g. Migrate the tests from Jest to Vitest, one package at a time." onChange={(e) => onChange({ ...value, goal: e.target.value })} />
-      <p className="quick-note flex flex-wrap items-center gap-2">
-        <label>At most $<input className="quick-rules-text inline-block w-16" inputMode="decimal" value={value.budget} onChange={(e) => onChange({ ...value, budget: e.target.value })} aria-label="Budget in dollars" /></label>
-        <label>until <input className="quick-rules-text inline-block w-20" value={value.until} onChange={(e) => onChange({ ...value, until: e.target.value })} aria-label="Morning time" /></label>
-      </p>
-      <p className="quick-note">It works on a new branch in a separate checkout, so your working copy is not touched; it commits each milestone, writes down questions instead of waiting, keeps the Mac awake, and leaves a briefing in the morning.</p>
-      {value.cap > 0 && budget > value.cap ? <p className="quick-error">Your daily spending cap is ${value.cap}, so the shift stops at ${value.cap} unless you raise it in Settings → Agent behavior.</p> : null}
-      <div className="quick-request-options">
-        <button type="button" className="quick-choice quick-choice-primary" disabled={!value.goal.trim()} onClick={onStart}>Start the night shift</button>
         <button type="button" className="quick-choice" onClick={onCancel}>Cancel</button>
       </div>
     </section>

@@ -1,3 +1,5 @@
+import { settingsShadow } from './reflex.shadow';
+import { reflexChoices } from './reflex.choices';
 import { serveCheckPage } from './check.browser';
 import { cancelVerification, pendingRunCheck, readRunCheckpoint, reconcileRun, recoverVerification,
   retireVerification, runCheckpointFile, TokenLedger, validTokenLimits, verificationBootId, writeRunCheckpoint,
@@ -55,7 +57,8 @@ import { alreadyARule, confirmedRule, correctionRule, sampleApplications, withRu
 import { applyReport, cleanGoal, filesToCheck, forgetGone, outcomeEnvironment, outcomeQueue, outcomeTaskWords, queueLine, validOutcomes, type FolderOutcome } from './folder.outcomes';
 import { isRevision, revisionHint } from './organize.plan';
 import { hideOrganizePreview, loadOrganizeHistory, organizeWebContentsId, receiveOrganizePlan, registerOrganizeIpc, setOrganizeHost } from './organize.window';
-import { afterNightTurn, dailyCapUsd, isNightShift, nightShiftBudget, nightShiftIds, setNightRunnerHost, startNightShift } from './night.runner';
+import { shiftEnvironment } from './thread.environment';
+import { expireNightShifts, afterNightTurn, dailyCapUsd, isNightShift, activeShift, interruptNightShift, quickShift, resumeNightShift, setNightRunnerHost, startNightShift } from './night.runner';
 import { saveSkill, skillDraft, skillName, type SkillDraft } from './skill.capture';
 import { DesktopSkills } from './skills.settings';
 import { unavailableExtensions, type ExtensionResult } from '../shared/extensions';
@@ -147,6 +150,7 @@ if (!app.isPackaged) {
   app.setPath('userData', devUserData);
 }
 
+const reflexSettings = settingsShadow(os.homedir());
 let win: BrowserWindow | null = null;
 let supervisor: EngineSupervisor | null = null;
 // Bimax Threads: one engine, history and approval namespace per folder-bound conversation (thread.manager.ts).
@@ -377,18 +381,18 @@ function quickThreadSnapshot(): QuickThread | null {
   try {
     const { summary, state } = threads.get(quickThreadId);
     const activity = quickActivity();
-    return { id: summary.id, title: summary.title, root: summary.root, state, queued: activity?.queued ?? 0, notice: activity?.notice ?? null };
+    return { id: summary.id, title: summary.title, root: summary.root, state, shift: activity?.shift, queued: activity?.queued ?? 0, notice: activity?.notice ?? null };
   } catch {
     quickThreadId = null; quickDraftGeneration++;
     return null;
   }
 }
 /** The ⌘2 bar's footer: how many messages its task has queued, and why it is waiting (backlog N12). */
-function quickActivity(): { id: string; queued: number; notice: string | null } | null {
+function quickActivity(): { id: string; shift?: QuickThread['shift']; queued: number; notice: string | null } | null {
   if (!quickThreadId) return null;
   try {
     const summary = threads.summary(quickThreadId);
-    return { id: summary.id, queued: summary.queued ?? 0, notice: threadNotice(summary) };
+    return { id: summary.id, shift: quickShift(summary.nightShift), queued: summary.queued ?? 0, notice: threadNotice(summary) };
   } catch {
     return null;
   }
@@ -938,7 +942,7 @@ function showMoreMenu(): void {
   // FL6: keep what worked as a skill.
   if (snapshot && prompt) template.push({ label: 'Save as a Skill…', click: () => openSkillCard(snapshot.id) });
   // FL5: work on something overnight in an isolated checkout.
-  if (root) template.push({ label: 'Work on This Tonight…', click: () => { nightEditingRoot = root; quickWindow?.webContents.send('threads:open-night', { root, goal: snapshot && prompt ? prompt : '', cap: dailyCapUsd() }); } });
+  if (root) template.push({ label: 'Start a Long Run…', click: () => { nightEditingRoot = root; quickWindow?.webContents.send('threads:open-night', { root, goal: snapshot && prompt ? prompt : '', cap: dailyCapUsd() }); } });
   // FL1 part 2: this folder's outcome and its queue.
   if (root) {
     const outcome = loadOutcomes()[root];
@@ -1421,7 +1425,7 @@ function auxiliaryChannelAllowed(event: IpcMainEvent | IpcMainInvokeEvent, chann
     ? ['threads:context', 'threads:pick-folder', 'threads:quick-submit', 'threads:hide', 'threads:list', 'threads:reply',
       'threads:quick-current', 'threads:quick-reset', 'threads:quick-interrupt', 'threads:quick-resize', 'threads:quick-open',
       'threads:undo-info', 'threads:undo', 'threads:history', 'threads:bookmark-set', 'threads:where', 'threads:undo-change', 'threads:undo-back-to', 'threads:open-path', 'threads:quick-switch', 'threads:model-menu',
-      'threads:more-menu', 'threads:rules-get', 'threads:rules-set', 'threads:rules-pick', 'threads:screenshot', 'threads:paste-picture', 'threads:teach', 'threads:outcome-get', 'threads:outcome-set', 'threads:outcome-clear', 'threads:night-start', 'threads:skill-save',
+      'threads:more-menu', 'threads:rules-get', 'threads:rules-set', 'threads:rules-pick', 'threads:screenshot', 'threads:paste-picture', 'threads:teach', 'threads:outcome-get', 'threads:outcome-set', 'threads:outcome-clear', 'threads:night-start', 'threads:night-resume', 'threads:skill-save',
       'voice:available', 'voice:start', 'voice:stop', 'voice:cancel', 'talk:start', 'talk:end', 'talk:interrupt', 'talk:current',
       'clipboard:write-text']
     : event.sender.id === organizeWebContentsId()
@@ -1542,6 +1546,9 @@ function createSupervisor(threadId?: string): EngineSupervisor {
   return new EngineSupervisor({
     spawn: (project, extraEnv, callbacks) => {
       const adaptive = adaptiveSnapshot();
+      const shift = threadId ? activeShift(threadId) : undefined;
+      const settings = loadSettings();
+      const rules = settings.folderRules?.[shift?.repo ?? project];
       const brokerEnv = threadId ? threadBroker.environment(threadId) : {};
       return spawnEngine(project, {
         ...extraEnv,
@@ -1553,23 +1560,24 @@ function createSupervisor(threadId?: string): EngineSupervisor {
         // The same fix for money (backlog F5): one spend ledger for the Mac, and a per-Thread share
         // so one unattended task cannot spend the whole day before the others start.
         // A night shift's own budget replaces the per-task share (FL5); it also runs unattended.
-        ...spendLedgerEnvironment(app.getPath('userData'), threadId, (threadId && nightShiftBudget(threadId)) || loadSettings().perTaskSpendUsd),
+        ...spendLedgerEnvironment(app.getPath('userData'), threadId, shift?.budgetUsd ?? settings.perTaskSpendUsd),
         BIMAX_TOKEN_LEDGER_PATH: tokenLedgerPath(),
         ...(threadId && isolatedProject(project) ? { BIMAX_ISOLATED_PROJECT: '1' } : {}),
-        ...(threadId && isNightShift(threadId) ? { BIMAX_UNATTENDED: '1' } : {}),
         // Keychain-backed secrets enter only at the child boundary. They never pass through the
         // renderer or the engine protocol and are not written to diagnostics.
         ...providerCredentialEnvironment(),
         // BIMAX_WAKES: this app keeps and delivers the task's wakes (F4), so the engine's WakeTool may promise one.
         ...(threadId ? { ...brokerEnv, BIMAX_THREAD_ROOT: project, WORKSPACE_ROOT: project, BIMAX_WAKES: '1',
+          ...shiftEnvironment(!!threads.summary(threadId).nightShift, shift),
           // Which optional subsystems this thread may run, by origin — see threadCapabilityEnvironment.
           // These four used to be pinned off here for every thread, which silenced codebase memory and
           // the drives boot across the whole product once every conversation became a thread.
           ...threadCapabilityEnvironment(threads.get(threadId).summary.origin),
           ...threadIndexEnvironment(threads.get(threadId).summary.origin),
           ...threadStateEnvironment(app.getPath('userData'), project, threads.get(threadId).summary.origin),
-          ...(desktopJobs || threads.get(threadId).summary.origin === 'project' ? { BIMAX_DESKTOP_RUN_CHECKPOINT: checkpointPath(threadId) } : {}),
-          ...rulesEnvironment(loadSettings().folderRules?.[project]),
+          ...(shift || desktopJobs || threads.get(threadId).summary.origin === 'project' ? { BIMAX_DESKTOP_RUN_CHECKPOINT: checkpointPath(threadId) } : {}),
+          ...rulesEnvironment(shift ? { text: rules?.text ?? '', protect: [path.join(project, '.git'),
+            ...(rules?.protect ?? []).map(file => path.join(project, path.relative(shift.repo, file)))] } : rules),
           ...outcomeEnvironment(loadOutcomes()[project]),
           ...threadVoiceEnvironment(threads.talkState(threadId).voice),
           ...(threads.talkState(threadId).model ? { BIMAX_THREAD_MODEL: threads.talkState(threadId).model } : {}),
@@ -1748,6 +1756,9 @@ function createWindow(): void {
   // their accent colour in System Settings — they left, changed it, and came back.
   win.on('focus', sendChrome);
   win.on('blur', sendChrome);
+  win.on('blur', reflexSettings.discard);
+  win.on('closed', reflexSettings.discard);
+  win.webContents.on('did-start-navigation', reflexSettings.discard);
 
   // External links open in the system browser, never inside the shell.
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -1972,6 +1983,7 @@ app.whenReady().then(async () => {
       all[root] = applyReport(all[root], items as Array<{ path?: unknown; state?: unknown; reason?: unknown }>, id, Date.now());
       saveOutcomes(all);
     },
+    shiftInterrupted: interruptNightShift,
     finished: (id, tookMs) => {
       const outcome = threads.summary(id).outcome;
       mobileAdapter?.handleTurnFinished(id, outcome === 'completed' ? undefined : `Thread ${outcome ?? 'ended'}`);
@@ -2046,7 +2058,7 @@ app.whenReady().then(async () => {
   await phoneConnection.restore();
   setInterval(() => void runSchedules(), 60_000);
   setTimeout(() => void runSchedules(), 15_000);
-  powerMonitor.on('resume', () => { setTimeout(() => void runSchedules(), 5_000); });
+  powerMonitor.on('resume', () => { void expireNightShifts(); setTimeout(() => void runSchedules(), 5_000); });
   // Folder triggers (folder.triggers.ts, backlog FL1): watched while Bimax is open; each run is a new ⌘2 task.
   folderTriggers = new FolderTriggers({
     list: async (root) => {
@@ -2156,6 +2168,15 @@ app.whenReady().then(async () => {
   // ---- Embedded research browser -------------------------------------------------------------
   // Every channel goes through secureHandle/secureOn, so an untrusted frame gets the fallback
   // rather than a live browser. Payloads are validated here because the manager trusts its caller.
+  secureHandle('reflex:shadow', { enabled: false } as import('../shared/reflex.shadow').ShadowReply,
+    (event, input, snapshot) => {
+      const owner = win;
+      if (!owner || event.sender !== owner.webContents || event.senderFrame !== owner.webContents.mainFrame)
+        return { enabled: false };
+      return reflexSettings.handle(input as import("../shared/reflex.shadow").FeedbackRequest, snapshot as import("./reflex.observation").ReflexFrame | undefined, () => owner === win && !owner.isDestroyed() && owner.isFocused() && owner.isVisible());
+    });
+  secureHandle('reflex:choices', { count: 0, error: 'Unavailable' } as import('../shared/reflex.choices').ChoiceResult,
+    (event, input) => event.sender.id === win?.webContents.id ? reflexChoices(os.homedir(), input) : { count: 0, error: 'Unavailable' });
   secureHandle('threads:list', { activeId: null, threads: [], shortcutAvailable: false } as any, () => threadList());
   secureHandle('threads:context', { root: null, source: 'Choose a folder' } as QuickContext, () => quickContext);
   // Copy buttons: a code block, a whole reply, a diagnostics report. `navigator.clipboard` needs a permission this app
@@ -2532,14 +2553,26 @@ app.whenReady().then(async () => {
       return { ok: false, error: (error as Error).message };
     }
   });
-  // FL5: start a night shift on the folder the card was opened for.
-  secureHandle('threads:night-start', { ok: false } as { ok: boolean; error?: string; note?: string }, async (_e, goal: unknown, budget: unknown, until: unknown) => {
-    const root = nightEditingRoot;
-    if (!root) return { ok: false, error: 'Choose a folder first.' };
-    const result = await startNightShift(root, typeof goal === 'string' ? goal.trim().slice(0, 4000) : '', budget, until);
-    if (result.ok) nightEditingRoot = null;
-    return result;
-  });
+  // Bind launches to the selected project or to the quick bar's own card.
+  // Neither renderer may supply an arbitrary path or resume a different Thread.
+  const launching = new Set<string>();
+  secureHandle('threads:night-start', { ok: false } as { ok: boolean; error?: string; note?: string },
+    async (event, goal: unknown, budget: unknown, until: unknown, owner: unknown, keepImproving: unknown) => {
+      const main = event.sender.id === win?.webContents.id;
+      const selected = main && typeof owner === 'string' && owner === threads.activeId ? threads.summary(owner) : undefined;
+      const root = main ? (selected?.origin === 'project' ? selected.root : null) : nightEditingRoot;
+      if (!root || (!main && root !== (quickThreadSnapshot()?.root ?? quickContext.root)))
+        return { ok: false, error: 'The selected folder changed. Open the run settings again.' };
+      if (launching.has(root)) return { ok: false, error: 'A long run is already starting.' };
+      launching.add(root);
+      try {
+        const result = await startNightShift(root, typeof goal === 'string' ? goal.trim() : '', budget, until, selected, keepImproving === true);
+        if (!main && result.ok) nightEditingRoot = null;
+        return result;
+      } finally { launching.delete(root); }
+    });
+  secureHandle('threads:night-resume', { ok: false } as { ok: boolean; error?: string }, (_event, id: unknown) =>
+    typeof id === 'string' && id === quickThreadId ? resumeNightShift(id) : { ok: false, error: 'Open the paused run first.' });
   // FL2: the Organize preview's channels (organize.window.ts).
   registerOrganizeIpc({ handle: secureHandle, on: secureOn });
   // FL1 part 2: the bar's outcome editor. Only the folder the editor was opened for can be changed.

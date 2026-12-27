@@ -107,6 +107,8 @@ export interface LocalModelReport {
 declare global {
   interface Window {
     bimax: {
+      reflexShadow: BimaxApi['reflexShadow'];
+      reflexChoices: BimaxApi['reflexChoices'];
       skills?: BimaxApi['skills'];
       extensionsMarket?: BimaxApi['extensionsMarket'];
       mcpServers?: BimaxApi['mcpServers'];

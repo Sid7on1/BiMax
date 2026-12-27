@@ -2591,3 +2591,28 @@ html.aux-surface, html.aux-surface body, html.aux-surface #root { background: tr
     }
   }
 }
+
+/* Shared by the project dialog and the quick bar. */
+.long-run-dialog { width:min(500px, calc(100vw - 32px)); }
+.long-run-dialog .long-run { margin-top:14px; }
+.long-run { display:grid; gap:14px; font-size:12px; line-height:1.5; color:var(--color-ink); -webkit-app-region:no-drag; }
+.long-run label { display:grid; gap:5px; min-width:0; font-weight:550; }
+.long-run label:has(select) { min-width:min(130px, 100%); }
+.long-run :is(input, textarea, select) {
+  width:100%; min-width:0; padding:8px 10px; font:inherit; font-weight:400; color:inherit;
+  background:var(--color-well); border:1px solid var(--color-line); border-radius:9px; outline-offset:2px;
+}
+.long-run textarea { resize:vertical; min-height:76px; }
+.long-run .review-duration { display:flex; align-items:center; gap:8px; cursor:pointer; }
+.long-run .review-duration input { width:15px; height:15px; flex:none; margin:0; accent-color:var(--color-ink); }
+.long-run p { color:var(--color-dim); }
+.long-run p[role=alert] { color:var(--color-rust); overflow-wrap:anywhere; }
+.long-run-details { display:grid; gap:6px; background:var(--color-hover); border-radius:10px; padding:12px; }
+.long-run-details strong { display:flex; gap:6px; align-items:center; overflow-wrap:anywhere; }
+@media (max-height:560px) {
+  .long-run-dialog { width:min(570px, calc(100vw - 32px)); padding:14px 18px; }
+  .long-run-dialog .long-run { gap:6px; margin-top:6px; }
+  .long-run-dialog .long-run textarea { min-height:54px; height:54px; }
+  .long-run-dialog .long-run-details { gap:4px; padding:10px; }
+}
+.quick-shift { display:flex; align-items:center; gap:10px; padding:0 18px 10px; font-size:12px; color:var(--color-dim); font-variant-numeric:tabular-nums; }

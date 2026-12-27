@@ -2,6 +2,7 @@ import { REVIEW_STATUS_PREFIX } from '../protocol/protocol';
 import { outboundTool, privateArguments, PRIVATE_ARGUMENTS } from '../security/outbound.arguments';
 import { TaskGuard, withTaskGuard } from '../evidence/task.guard';
 import { turnStream } from './turn.stream';
+import { finishShadowRound, reflexAdvice, resetShadowRound, shadowAdvice } from './reflex.advisor';
 import { MAX_KEY_WAIT_MS } from '../credits/api.key.manager';
 import { fewerCases, type ComparisonCases } from './check.invariants';
 import { currentRun, type RunStep } from './run.checkpoint';
@@ -39,6 +40,7 @@ import { getCompletionChecks } from '../outcome/completion.check';
 // These were inline require()s, a workaround for import cycles that no longer exist (flaw list C24, 2026-09-30).
 // import.cycles.test.ts now fails on any load-time cycle.
 import { getOutcomeManager } from '../outcome/outcome.manager';
+import { isMainShift, shiftChecks, shiftSchema } from './shift.tools';
 import { getConfig } from '../engine/config';
 import { autoSelectCandidates } from '../engine/models';
 import { CLAIMING_TOOLS } from './tool.outcome.observers';
@@ -95,6 +97,8 @@ export interface AgentLoopOptions {
   sessionId?: string;
   /** Restrict the schemas exposed for a specialized provider turn. */
   toolNames?: readonly string[];
+  /** Only an already authorized, current snapshot. Never initiate capture from request preparation. */
+  reflexPreview?: { source: string; current: () => unknown };
   /** Do not inject code-navigation context into a turn that is not working on code. */
   skipRepoMap?: boolean;
   focusedRepair?: boolean;
@@ -859,8 +863,16 @@ export class AgentLoop {
     const poolRetries = event.status === 429 && limit > 0 ? event.poolRetries ?? 0 : 0;
     // The server may already have generated and billed an interrupted
     // response. Retry that exchange once, only if no text must be replayed.
-    const retries = event.streamInterrupted ? (canResume ? 1 : 0) : Math.max(limit, event.capacityWait ? 1 : 0, poolRetries,
+    const ordinaryRetries = event.streamInterrupted ? (canResume ? 1 : 0) : Math.max(limit, event.capacityWait ? 1 : 0, poolRetries,
       exhausted ? st.transientRetries + 1 : 0);
+    // A brief offline interval outlasts the ordinary one- and two-second
+    // retries. Give an unattended, undispatched exchange one cooldown.
+    // Never continue an interrupted generation or a rejected HTTP request.
+    const offlineWait = Math.max(30_000, Math.ceil((event.retryAfterSecs ?? 0) * 1000));
+    const offlineRetry = event.status === 0 && !event.streamInterrupted && !event.stallPhase && canResume &&
+      isMainShift() && st.transientRetries === ordinaryRetries && ordinaryRetries > 0 &&
+      st.rateWaitSpentMs + offlineWait <= MAX_KEY_WAIT_MS && Number(process.env.BIMAX_SHIFT_UNTIL) > Date.now() + offlineWait;
+    const retries = ordinaryRetries + (offlineRetry ? 1 : 0);
     // Desktop can retract the draft via onTextBoundary. The failed exchange
     // has dispatched no tools, so retry that exchange once on the same model.
     // Never replay committed rounds or infer permission from a prior call.
@@ -879,10 +891,10 @@ export class AgentLoop {
       // so a 429 isn't immediately hammered (which only deepens the limit).
       if (exhausted) st.poolPauses++;
       st.transientRetries++;
-      const backoffMs = rateWaitMs ?? (event.retryAfterSecs != null
+      const backoffMs = offlineRetry ? offlineWait : rateWaitMs ?? (event.retryAfterSecs != null
         ? Math.min(event.retryAfterSecs * 1000, 30_000)
         : Math.min(1000 * 2 ** (st.transientRetries - 1), 8000));
-      st.rateWaitSpentMs += rateWaitMs ?? 0;
+      st.rateWaitSpentMs += offlineRetry ? offlineWait : rateWaitMs ?? 0;
       engineEvents.emit('status', `Provider hiccup — retrying in ${Math.round(backoffMs / 1000)}s (${st.transientRetries}/${retries})`);
       engineEvents.emit('log', { id: Date.now(), level: 'warn', text: `Transient API error (${event.message}); backing off ${Math.round(backoffMs / 1000)}s.`, timestamp: new Date() });
       // The wait observes cancellation: a 30-second Retry-After used to hold Stop until it ran out
@@ -933,7 +945,9 @@ export class AgentLoop {
     // changed, so lead with the one thing that fixes it rather than the raw provider dump.
     const m = String(event.message || '');
     const accessStatus = event.status === 401 || event.status === 403 ? event.status : undefined;
-    engineEvents.emit('turn_failure', { kind: 'provider', ...(accessStatus ? { accessStatus } : {}) });
+    const recheck = process.env.BIMAX_SHIFT_REVIEW === '1' && isMainShift() && event.kind === 'transient' && event.recoverable && canResume &&
+      event.status === 0 && !event.streamInterrupted && !event.retryAfterSecs && !event.capacityWait;
+    engineEvents.emit('turn_failure', { kind: 'provider', ...(accessStatus ? { accessStatus } : {}), ...(recheck && { revisit: true }) });
     if (accessStatus && process.env.BIMAX_DESKTOP_ONE_MODEL === '1') return 'stop';
     if (event.status === 429) {
       const wait = rateWaitMs ? 'in ' + Math.ceil(rateWaitMs / 1000) + ' seconds' : 'in a moment';
@@ -1000,7 +1014,15 @@ export class AgentLoop {
     const corrections = narrow ? schemaPool.filter(schema =>
       ['EditFileTool', 'MultiEditTool', 'ReadFileTool'].includes(schema.name)) : [];
     const selected = corrections.some(schema => schema.name === 'EditFileTool') ? corrections : schemaPool;
+    const shift = !allowedToolNames && !options?.requireTool && !st.editTarget && !narrow && isMainShift();
+    const requestedShiftChecks = shift ? shiftChecks(currentRun()?.requiredChecks) : [];
+    const defining = shift && selected.some(schema => schema.name === 'OutcomeTool') && !getOutcomeManager().hasContract();
+    // After inspecting the checkout, establish the requested acceptance
+    // criteria before another discovery loop consumes the run. This is a
+    // projection only. The model must still supply the actual criteria.
+    const defineNext = defining && st.hasInspectedSources && !st.overview && !reconcile;
     const schemas = (st.reporting || st.operationTerminalBlocker || st.investigation.reporting || st.editTarget?.finish ? [] : selected)
+      .filter(schema => !defineNext || schema.name === 'OutcomeTool')
       .filter(schema => !st.editTarget || schema.name === 'EditFileTool' || (st.editTarget.needsRead && schema.name === 'ReadFileTool'))
       .filter(schema => !st.overview || (st.overview === 'lookup' && OVERVIEW_TOOLS.has(schema.name)))
       .filter(schema => !reconcile || (schema.name === 'TodoWriteTool' && todosTouchedThisTurn() && getActiveTodos().length) ||
@@ -1018,6 +1040,10 @@ export class AgentLoop {
           return { ...schema, description: schema.name === 'ReadFileTool' ? 'Refresh only if the file changed externally or the source is incomplete.' :
             'Replace a unique exact string in the target file. Never copy the entire file for a local change.',
             input_schema: { ...schema.input_schema, properties } };
+        }
+        if (shift && schema.name !== 'ReadFileTool') {
+          const view = defining && schema.name === 'OutcomeTool' ? outcomeSchema(schema, true) : schema;
+          return view && shiftSchema(view, defining, requestedShiftChecks);
         }
         if (schema.name === 'OutcomeTool' && contextMode === 'smart' && !allowedToolNames && !options?.requireTool)
           return outcomeSchema(schema, st.discovery === 'reading');
@@ -1430,6 +1456,46 @@ export class AgentLoop {
       messageTokens = this.contextManager.requestTokens(messages);
       fitted.steps.push('focused project description and manifest metadata');
     }
+    // The provider decides. Never alter tool availability, requirements, permissions or canonical history.
+    resetShadowRound(st);
+    const observed = st.reflexObservation;
+    st.reflexObservation = undefined;
+    if ((process.env.BIMAX_REFLEX_AX === '1' || process.env.BIMAX_REFLEX_AX === 'shadow') && !st.reporting && !st.overview && !st.editTarget &&
+        !reconcile && !options?.onWorkerProgress && !isReplayActive() && !hasSteer() && !signal?.aborted &&
+        schemas.length && messageTokens < Math.min(plan.messageBudget, projectionBudget)) {
+      const owner = latestHumanRequest(this.messages);
+      const last = this.messages.at(-1);
+      const initial = !observed && !st.llmRounds && !options?.requireTool && !forceRequiredTool && last === owner;
+      const current = observed && owner === observed.owner && last?.role === 'tool' && !last.observationFailed &&
+        last.tool_call_id === observed.id && schemas.some(s => s.name === observed.tool) &&
+        messages.some(m => m.role === 'tool' && m.tool_call_id === observed.id);
+      if (owner?.origin === 'human' && (initial || current)) {
+        const intent = owner.humanText ?? (typeof owner.content === 'string' ? owner.content : '');
+        const preview = options?.reflexPreview;
+        const source = preview && this.tools.getTool(preview.source);
+        let input: { frame: unknown } | { tools: string[] } | undefined;
+        if (observed) input = { frame: observed.frame };
+        else if (!preview) input = { tools: schemas.map(s => s.name)
+          .filter(name => this.tools.getTool(name)?.isDestructive === false) };
+        else if (source?.scopeOnly && source.outputSource === 'screen' && source.name === preview.source &&
+            options?.toolNames?.includes(source.name) && schemas.some(s => s.name === source.name)) {
+          // A ready observation can travel in the first request without asking a provider to fetch it.
+          try { input = { frame: preview.current() }; } catch { /* expired grant */ }
+        }
+        const shadowOnly = process.env.BIMAX_REFLEX_AX === 'shadow';
+        if (input && shadowOnly) shadowAdvice(st, intent, input, signal);
+        const hint = input && !shadowOnly && await reflexAdvice(intent, input, signal).catch(() => undefined);
+        if (hint && !hasSteer() && !signal?.aborted) {
+          const enriched = [...messages, { role: 'user' as const, origin: 'engine' as const, content: hint }];
+          const tokens = this.contextManager.requestTokens(enriched);
+          if (tokens <= Math.min(plan.messageBudget, projectionBudget)) {
+            messages = enriched;
+            messageTokens = tokens;
+            fitted.steps.push('included Reflex-AX advisory');
+          }
+        }
+      }
+    }
     const sendable = plan.messageBudget > 0 && messageTokens <= plan.messageBudget;
     this.contextManager.recordRequest({
       ...plan, messages: messageTokens, sent: false, phase: sendable ? 'prepared' : 'overflow', steps: fitted.steps,
@@ -1776,7 +1842,8 @@ export class AgentLoop {
       return 'continue';
     }
     // Exhausting the continuation budget does not complete the model's open work.
-    if ((incomplete.length || st.documentDraftPending || outcomeNudge) && !signal?.aborted) engineEvents.emit('turn_failure', { kind: 'incomplete' });
+    if ((incomplete.length || st.documentDraftPending || outcomeNudge) && !signal?.aborted)
+      engineEvents.emit('turn_failure', { kind: 'incomplete', ...(process.env.BIMAX_SHIFT_REVIEW === '1' && isMainShift() && !st.checkpointError && { revisit: true }) });
     // Earlier commentary cannot stand in for a missing final answer.
     if (!answered && !signal?.aborted) {
       engineEvents.emit('turn_failure', { kind: 'empty_response' });
@@ -2394,7 +2461,7 @@ export class AgentLoop {
       const sourceOpportunity = discovery && repeated >= 2 && (pressure === 'report' || explorationSpent) &&
         !due && !st.reporting && !st.throttled && !options?.onWorkerProgress && !openGoal &&
         !st.contextRecoveries && !hasSteer() && workRounds + 1 < st.maxIter && st.reportInventory.takeSourceOpportunity(options?.hasOpenFailure?.());
-      const finishDiscovery = !sourceOpportunity && workRounds > 0 && !options?.requireTool && !context?.workflowEvidence &&
+      const finishDiscovery = !isMainShift() && !sourceOpportunity && workRounds > 0 && !options?.requireTool && !context?.workflowEvidence &&
         !st.documentDraftPending && !isReplayActive() && !hasSteer() && (pressure === 'report' || explorationSpent ||
           (discovery && !!options?.onWorkerProgress && options.reportRequested?.()));
       // A pressured shared reader can hand back its existing evidence
@@ -2512,7 +2579,7 @@ export class AgentLoop {
         prefixScope: this.contextManager.prefixScope,
         system: roundPrompt,
         tools: schemas as any,
-        ...(ordinaryProject && options?.onTextBoundary && contextMode === 'smart' && !st.overview &&
+        ...((ordinaryProject || isMainShift()) && options?.onTextBoundary && contextMode === 'smart' && !st.overview &&
             !options.planMode && !st.reporting ? {
           projectReasoning: st.reasoningEscalations ? 'retry' as const
             : st.fileScope && st.fileScope !== 'edit' ? 'review' as const : 'work' as const,
@@ -2572,6 +2639,9 @@ export class AgentLoop {
       let streamed: 'ok' | 'stop' = 'ok';
       try {
         streamed = yield* this.streamRound(st, round, generator, chatSpan, options, signal);
+        if (streamed === 'ok' && !round.discardTurn && !round.turnTruncated && !signal?.aborted) {
+          finishShadowRound(st, round.toolCalls[0]?.name);
+        }
       } catch (error) {
         // turnStream interrupts an outstanding read (including a wait for
         // provider capacity) by rejecting with this exact cancellation.
@@ -2702,7 +2772,7 @@ export class AgentLoop {
       }
       // A cut-off after investigation is not a fresh task. Retry with the
       // collected evidence, instead of reopening discovery on a larger budget.
-      if (pureReasoningOverflow && !st.reporting && workRounds > 1 && st.discovery === 'reading' &&
+      if (pureReasoningOverflow && !isMainShift() && !st.reporting && workRounds > 1 && st.discovery === 'reading' &&
           st.hasInspectedSources && !options?.requireTool && !options?.focusedRepair && !options?.askForCompletionCheck &&
           !context?.workflowEvidence && !st.gapReview && !st.documentDraftPending && !isReplayActive() &&
           (pressure !== 'normal' || historyProcessed >= this.contextManager.contextWindow)) st.reporting = true;
@@ -2779,7 +2849,7 @@ export class AgentLoop {
           st.answerRetry = 'promise';
           continue;
         }
-        engineEvents.emit('turn_failure', { kind: 'incomplete' });
+        engineEvents.emit('turn_failure', { kind: 'incomplete', ...(process.env.BIMAX_SHIFT_REVIEW === '1' && isMainShift() && !st.checkpointError && { revisit: true }) });
         yield 'The model stopped at a progress update. The work so far is recorded, but the answer is incomplete.';
         return;
       }

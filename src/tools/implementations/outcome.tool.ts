@@ -1,8 +1,11 @@
 import { IGovernor } from '../../core/interfaces';
-import { getOutcomeManager } from '../../outcome/outcome.manager';
+import { isOngoingReview, SHIFT_CRITERIA_GUIDANCE } from '../../core/shift.tools';
+import { getOutcomeManager, TaskPreconditionError } from '../../outcome/outcome.manager';
 import { CriterionStatus, EvidenceKind, OutcomeTaskStatus } from '../../outcome/outcome.model';
 import { outcomeError } from '../outcome';
 import { buildTool } from '../tool.factory';
+
+const unmetPrecondition = (text: string) => outcomeError('invalid_args', text, { stateDependent: true });
 
 interface OutcomeArgs {
   action: 'define' | 'set_tasks' | 'update_task' | 'retry_task' | 'integrate_task' | 'confirm_integration' | 'validate_task' | 'record_evidence' | 'set_criterion' | 'set_gaps' | 'set_blocker' | 'iterate' | 'schedule' | 'status' | 'finish';
@@ -65,7 +68,7 @@ function renderStatus(manager = getOutcomeManager()): string {
     // A generated ID may differ from the description or a supplied alias.
     // Return the references callers need to address this contract exactly.
     JSON.stringify({
-      criteria: contract.criteria.map(({ id, status }) => ({ id, status })),
+      criteria: contract.criteria.map(({ id, status, verification }) => ({ id, status, ...(isOngoingReview() && { verification }) })),
       tasks: contract.tasks.map(task => task.id),
       recentEvidence: contract.evidence.slice(-10).map(item => item.id),
     }),
@@ -129,6 +132,7 @@ export const createOutcomeTool = (governor: IGovernor) => buildTool({
       },
       tasks: {
         type: 'array',
+        description: 'Required for set_tasks. Supply a JSON array of objects with a title for each milestone.',
         items: {
           type: 'object',
           properties: {
@@ -172,7 +176,12 @@ export const createOutcomeTool = (governor: IGovernor) => buildTool({
     // Refuse unmet preconditions before any side effect. Throwing after
     // checkpoint admission would leave an unconfirmed operation on disk.
     if (args.action !== 'define' && args.action !== 'status' && args.action !== 'schedule' && !manager.hasContract()) {
-      return outcomeError('invalid_args', 'No outcome contract is active.');
+      return unmetPrecondition('No outcome contract is active.');
+    }
+    if (args.action === 'integrate_task' || args.action === 'confirm_integration') {
+      const assignment = args.task_id && manager.task(args.task_id)?.assignment;
+      if (!assignment || !assignment.isolation || assignment.integrationStatus === 'not_required')
+        return unmetPrecondition('No isolated assignment needs integration for this task. Use status to check the current work. Only fresh engine checks can verify it.');
     }
     // Reject reference errors before the manager can mutate or persist
     // state. Unexpected failures after dispatch must still fail closed.
@@ -180,35 +189,58 @@ export const createOutcomeTool = (governor: IGovernor) => buildTool({
       const contract = manager.current()!;
       const ids = args.action === 'set_criterion' ? [args.criterion_id] : (args.criterion_ids ?? []);
       if (ids.some(id => !contract.criteria.some(item => item.id === id)))
-        return outcomeError('invalid_args', 'Unknown acceptance criterion. Use an existing criterion ID.\n' + renderStatus(manager));
+        return unmetPrecondition('Unknown acceptance criterion. Use an existing criterion ID.\n' + renderStatus(manager));
       if (args.action === 'set_criterion' && args.evidence_ids?.some(id => !contract.evidence.some(item => item.id === id)))
-        return outcomeError('invalid_args', 'Unknown evidence reference. Use a recorded evidence ID.\n' + renderStatus(manager));
+        return unmetPrecondition('Unknown evidence reference. Use a recorded evidence ID.\n' + renderStatus(manager));
     }
     switch (args.action) {
       case 'define':
         if (!args.objective?.trim()) return outcomeError('invalid_args', 'Outcome objective is required.');
         if (!args.criteria?.length) return outcomeError('invalid_args', 'At least one acceptance criterion is required.');
+        // Reject before replacing the contract. No trusted engine event
+        // can supply user sign-off or satisfy an untyped criterion in a solo review.
+        if (isOngoingReview() && args.criteria.some(c => c.required !== false && (!c.verification || c.verification === 'other' || c.verification === 'user')))
+          return outcomeError('invalid_args', 'No unattended evidence source for an unspecified, "user" or "other" required criterion. The previous plan is unchanged. ' + SHIFT_CRITERIA_GUIDANCE);
         manager.define(args.objective || '', (args.criteria || []).map(c => ({
           id: c.id, description: c.description, required: c.required, verification: c.verification, files: c.files,
           requiresFreshEvidence: c.requires_fresh_evidence,
         })));
         return renderStatus(manager);
       case 'set_tasks':
-        manager.setTasks((args.tasks || []).map(t => ({
-          id: t.id, title: t.title, status: t.status, required: t.required, dependsOn: t.depends_on,
-          owner: t.owner, criterionIds: t.criterion_ids,
-          scope: t.scope, mutates: t.mutates, execution: t.execution, estimateMs: t.estimate_ms,
-          priority: t.priority, isolation: t.isolation,
-          maxAttempts: t.max_attempts,
-        })));
+        // Omitted fields must never silently replace an existing plan with
+        // an empty one. An explicit empty list still means clear the plan.
+        if (!Array.isArray(args.tasks) || args.tasks.some(t => !t?.title?.trim()))
+          return outcomeError('invalid_args', 'set_tasks requires a tasks array with a nonempty title for each task. The plan is unchanged.');
+        try {
+          manager.setTasks(args.tasks.map(t => ({
+            id: t.id, title: t.title, status: t.status, required: t.required, dependsOn: t.depends_on,
+            owner: t.owner, criterionIds: t.criterion_ids,
+            scope: t.scope, mutates: t.mutates, execution: t.execution, estimateMs: t.estimate_ms,
+            priority: t.priority, isolation: t.isolation,
+            maxAttempts: t.max_attempts,
+          })));
+        } catch (error) {
+          if (!(error instanceof TaskPreconditionError)) throw error;
+          return outcomeError('invalid_args', error.message + ' The plan is unchanged. Check task IDs and dependencies.');
+        }
         return renderStatus(manager);
       case 'update_task':
         if (!args.task_id || !args.task_status) return 'Error: task_id and task_status are required.';
-        manager.updateTask(args.task_id, args.task_status, args.owner);
+        try {
+          manager.updateTask(args.task_id, args.task_status, args.owner);
+        } catch (error) {
+          if (!(error instanceof TaskPreconditionError)) throw error;
+          return unmetPrecondition(error.message + ' No change. Inspect status and run the required checks after marking work completed.');
+        }
         return renderStatus(manager);
       case 'retry_task':
         if (!args.task_id) return 'Error: task_id is required.';
-        manager.retryTask(args.task_id);
+        try {
+          manager.retryTask(args.task_id);
+        } catch (error) {
+          if (!(error instanceof TaskPreconditionError)) throw error;
+          return unmetPrecondition(error.message + ' Inspect status before retrying.');
+        }
         return renderStatus(manager);
       case 'integrate_task':
         if (!args.task_id) return 'Error: task_id is required.';
@@ -224,7 +256,12 @@ export const createOutcomeTool = (governor: IGovernor) => buildTool({
         return renderStatus(manager);
       case 'validate_task':
         if (!args.task_id) return 'Error: task_id is required.';
-        manager.validateTask(args.task_id, args.evidence_ids);
+        try {
+          manager.validateTask(args.task_id, args.evidence_ids);
+        } catch (error) {
+          if (!(error instanceof TaskPreconditionError)) throw error;
+          return unmetPrecondition(error.message + ' No change. Inspect status and provide fresh engine evidence.');
+        }
         return renderStatus(manager);
       case 'record_evidence':
         if (!args.evidence_kind || !args.evidence_summary || args.evidence_ok === undefined) {
@@ -240,7 +277,9 @@ export const createOutcomeTool = (governor: IGovernor) => buildTool({
         manager.setCriterion(args.criterion_id, args.criterion_status, args.evidence_ids);
         return renderStatus(manager);
       case 'set_gaps':
-        manager.setGaps((args.gaps || []).map(g => ({ id: g.id, description: g.description, criterionId: g.criterion_id, resolved: g.resolved })));
+        if (!Array.isArray(args.gaps) || args.gaps.some(g => !g?.description?.trim()))
+          return outcomeError('invalid_args', 'set_gaps requires a gaps array with a nonempty description for each gap. Existing gaps are unchanged.');
+        manager.setGaps(args.gaps.map(g => ({ id: g.id, description: g.description, criterionId: g.criterion_id, resolved: g.resolved })));
         return renderStatus(manager);
       case 'set_blocker':
         manager.setBlocker(args.blocker || '', args.attempted, args.requires_user);
@@ -263,7 +302,7 @@ export const createOutcomeTool = (governor: IGovernor) => buildTool({
         if (!args.finish_status) return 'Error: finish_status is required.';
         const gate = manager.requestFinish(args.finish_status, args.detail);
         if (args.finish_status === 'verified' && !gate.allowed) {
-          return `Completion rejected by the engine:\n- ${gate.reasons.join('\n- ')}\n\n${renderStatus(manager)}`;
+          return unmetPrecondition(`Completion rejected by the engine:\n- ${gate.reasons.join('\n- ')}\n\n${renderStatus(manager)}`);
         }
         return renderStatus(manager);
       }

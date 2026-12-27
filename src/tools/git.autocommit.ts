@@ -9,7 +9,7 @@ import { Logger } from '../utils/logger';
 
 let enabled = false;
 export function setGitAutoCommitEnabled(v: boolean): void { enabled = v; }
-export function isGitAutoCommitEnabled(): boolean { return enabled && process.env.BIMAX_ISOLATED_PROJECT !== '1'; }
+export function isGitAutoCommitEnabled(): boolean { return enabled && process.env.BIMAX_UNATTENDED !== '1' && process.env.BIMAX_ISOLATED_PROJECT !== '1'; }
 
 const EDIT_TOOLS = ['EditFileTool', 'WriteFileTool', 'MultiEditTool'];
 export const GIT_AUTOCOMMIT_TOOLS = EDIT_TOOLS;

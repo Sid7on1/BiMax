@@ -88,7 +88,8 @@ export function buildEngineChildEnv(input: {
   if (spoken) env.BIMAX_THREAD_VOICE = '1';
   // Folder rules and protected items belong to the folder the app started this engine for (backlog Q2). Left in the
   // shell that started Bimax, they reached every engine, the same leak BIMAX_THREAD_VOICE had.
-  for (const variable of ['BIMAX_THREAD_RULES', 'BIMAX_THREAD_PROTECTED']) {
+  for (const variable of ['BIMAX_THREAD_RULES', 'BIMAX_THREAD_PROTECTED', 'BIMAX_UNATTENDED', 'BIMAX_SHIFT_BRANCH',
+    'BIMAX_SHIFT_REVIEW', 'BIMAX_SHIFT_CLI_REVIEW', 'BIMAX_SHIFT_BUDGET_USD', 'BIMAX_SHIFT_UNTIL']) {
     const own = input.extraEnv?.[variable];
     delete env[variable];
     if (own !== undefined) env[variable] = own;

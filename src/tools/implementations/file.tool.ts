@@ -17,6 +17,7 @@ import { checkBlastRadius } from '../../engine/blastGate';
 import { sliceLineRange } from '../file-range';
 import { detectCorruptWrite } from '../write-guard';
 import { fileStateCache, statStamp, hashFileBytes, hashFileText } from '../../memory/file-state-cache';
+import { noteShiftWrite } from '../shift.files';
 import { globalTransactionManager } from '../../core/transaction.manager';
 import { outcomeOk, outcomeError, outcomeRejected, type TypedOutcome } from '../outcome';
 import { type batchSlots, runWithConcurrencyLimit } from '../../core/tool.schedule';
@@ -594,6 +595,7 @@ Use this tool to write new code, config files, or artifacts. It is significantly
       ? ''
       : `\nWord count verified: ${validatedWordCount}${args.excludeTitleFromWordCount ? ' (title excluded)' : ''}.`;
     const hash = hashFileText(args.content);
+    if (!exists && !target) noteShiftWrite(fullPath, hash, null);
     const file = await fs.realpath(fullPath).catch(() => fullPath);
     context?.reportEditEvidence?.({ file, hash, text: args.content, writtenPath: args.path });
     return outcomeOk(`${exists ? 'Updated' : 'Created'} ${args.path}${diff ? `:\n${diff}` : ''}${wordCountNote}${syntaxWarn}`, { moduleExports, editedFiles: [{ path: file, hash }] });

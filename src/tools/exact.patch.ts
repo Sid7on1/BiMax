@@ -12,6 +12,7 @@ import { compareModuleExports, withExportSummary } from '../review/module.export
 import { fileStateCache, hashFileBytes } from '../memory/file-state-cache';
 import { resolvePath, workspaceWriteBlock } from './path.util';
 import { enforceThreadScope } from './thread.scope';
+import { createdInShift, noteShiftWrite } from './shift.files';
 import { detectCorruptWrite } from './write-guard';
 import { checkEditSyntax, shieldEdit } from './syntax.check';
 import { outcomeError, outcomeOk, outcomeRejected, type ErrorClass } from './outcome';
@@ -23,6 +24,32 @@ type PatchTool = 'EditFileTool' | 'MultiEditTool';
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_BATCH_BYTES = 32 * 1024 * 1024;
 const MAX_HUNKS = 100;
+
+// Consecutive range reads can show a full function even if no single
+// excerpt contains it. Join only exact, visible ranges at their original
+// line offsets. The reader omits the final line break of a numbered range.
+function sawAnchor(evidence: readonly EditEvidence[], file: string, hash: string, source: string, anchor: string) {
+  const current = evidence.filter(item => item.file === file && item.hash === hash);
+  if (current.some(item => item.text.includes(anchor))) return true;
+  const ranges = current.filter(item => item.firstLine && item.text).sort((a, b) => a.firstLine! - b.firstLine!);
+  if (ranges.length < 2 || !anchor.includes('\n')) return false;
+  const start = source.indexOf(anchor);
+  if (start < 0 || source.indexOf(anchor, start + 1) >= 0) return false;
+  let line = 1, offset = 0, through = start;
+  for (const item of ranges) {
+    while (line < item.firstLine!) {
+      const end = source.indexOf('\n', offset);
+      if (end < 0) return false;
+      offset = end + 1;
+      line++;
+    }
+    if (offset > through && !(through > start && offset === through + 1 && source[through] === '\n')) return false;
+    if (!source.startsWith(item.text, offset)) continue;
+    through = Math.max(through, offset + item.text.length);
+    if (through >= start + anchor.length) return true;
+  }
+  return false;
+}
 
 export function closestRegion(content: string, oldString: string): string | null {
   // A missing read receipt can still have an exact, unique destination.
@@ -142,6 +169,19 @@ function freshExcerpt(text: string, anchor: string, offset?: number): string {
     ? lineExcerpt(text, Math.min(offset, text.length - 1)) : null);
   return hint ? '\n\nClosest region (current file):\n' + hint + '\nCopy oldString VERBATIM from the current file.' :
     ' Read the relevant lines again and copy oldString VERBATIM.';
+}
+
+function refreshHint(text: string, anchor: string): string {
+  const start = text.indexOf(anchor);
+  if (start < 0 || text.indexOf(anchor, start + 1) !== -1) return '';
+  let first = 1, last = 1;
+  for (let i = 0; i < start + anchor.length; i++) {
+    if (text[i] === '\n') {
+      if (i < start) first++;
+      last++;
+    }
+  }
+  return ` The text matches the file. Read it with ReadFileTool using startLine=${first} and endLine=${last} before editing. Shell output cannot confirm an edit.`;
 }
 
 /** Scan overlapping starts too. A replaceAll request with overlapping matches has no exact interpretation. */
@@ -301,10 +341,11 @@ export async function applyExactPatch(tool: PatchTool, raw: unknown, governor: I
       if (hunk.replaceAll || !hunk.newString.trim() || hunk.oldString.trim() === file.updated.trim()) routine = false;
       file.anchorOffset ??= first + hunk.oldString.length - hunk.oldString.trimStart().length;
       const evidence = context?.editEvidence;
-      if (evidence && !evidence.some(item => item.file === absolute && item.hash === file.base.hash && item.text.includes(hunk.oldString))) {
+      if (evidence && !sawAnchor(evidence, absolute, file.base.hash, file.base.text, hunk.oldString)) {
         const earlier = evidence.some(item => item.file === absolute && item.text.includes(hunk.oldString));
         throw new PatchRefusal('not_found', label + (earlier
           ? ': the inspected file revision changed.' : ': oldString needs an exact excerpt from ReadFileTool or a content search.')
+          + refreshHint(file.base.text, hunk.oldString)
           + freshExcerpt(file.base.text, hunk.oldString));
       }
       if (file.updated.length + count * (hunk.newString.length - hunk.oldString.length) > MAX_FILE_BYTES)
@@ -324,11 +365,12 @@ export async function applyExactPatch(tool: PatchTool, raw: unknown, governor: I
       const change = compareModuleExports(file.absolute, file.base.text, file.updated);
       return change ? [change] : [];
     });
+    const ownExports = exports.every(change => createdInShift(change.file, files.get(change.file)!.base.hash));
     for (const file of targets) {
       const single = tool === 'EditFileTool' ? rawHunks[0] as EditHunk : undefined;
       await governor.approveTaskExecution('FILE_WRITE', {
         tool, ...(single ?? {}), targetPath: file.absolute, context, isDestructive: true,
-        [EXACT_PROJECT_EDIT]: routine && !exports.length,
+        [EXACT_PROJECT_EDIT]: routine && ownExports,
         [PATCH_PREVIEW]: () => capDiff(compactHunks(file.base.text, file.updated, file.display)
           .map(hunk => hunk.display).join('\n')),
       });
@@ -370,6 +412,7 @@ export async function applyExactPatch(tool: PatchTool, raw: unknown, governor: I
     }
 
     const editedFiles = targets.map(file => ({ path: file.absolute, hash: hashFileBytes(Buffer.from(file.updated)) }));
+    editedFiles.forEach((item, i) => noteShiftWrite(item.path, item.hash, targets[i].base.hash));
     const patches = targets.map(file => compactHunks(file.base.text, file.updated, file.display));
     const fullDiff = patches.map((hunks, i) => {
       const label = targets.length > 1 ? '--- ' + targets[i].display + '\n' : '';

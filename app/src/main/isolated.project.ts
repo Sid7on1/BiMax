@@ -6,6 +6,8 @@ import { prepareIsolatedDependencies } from './isolated.dependencies';
 
 const execute = promisify(execFile);
 
+/** Give isolated edits their own working directory at the source commit.
+ * Keep scratch files beside the detached worktree so they stay out of its diff. */
 export async function createIsolatedProject(folder: string, profile: string) {
   const source = await realpath(folder);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));

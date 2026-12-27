@@ -6,6 +6,7 @@ import {
 import { CompletionItem, ControlsMsg, UiSnapshot } from '../protocol';
 import { cn } from '../lib/cn';
 import { FileTile, type Attachment } from './FileTile';
+import { LongRunForm } from './LongRunForm';
 import { MicButton } from './MicButton';
 import { useDictation } from '../useDictation';
 import { BASIC_VOICE_TIP, talkIsStatus, talkLine, useTalk } from '../useTalk';
@@ -90,7 +91,13 @@ export function Composer({
   // one is read from the snapshot (`approvalLevel`), so a remount can no longer make the pill lie.
   const [permission, setPermission] = useState<'ask' | 'auto' | 'turbo'>('ask');
   const [rulesDraft, setRulesDraft] = useState<RulesDraft | null>(null);
+  const [longRun, setLongRun] = useState(false);
+  const [startingRun, setStartingRun] = useState(false);
   const permissionTrigger = useId();
+  const focusApprovals = (event: Event) => {
+    event.preventDefault();
+    document.getElementById(permissionTrigger)?.focus();
+  };
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [pickingFiles, setPickingFiles] = useState(false);
   const pickingFilesRef = useRef(false);
@@ -645,6 +652,10 @@ export function Composer({
                   />
                 ))}
                 <SeedMenuSeparator />
+                {threadId && <SeedMenuItem label="Plan a long run…" desc="Work on a separate branch for up to 7 days"
+                  disabled={!!attachments.length || sending || !!queued}
+                  trailing={<GitBranch size={14} aria-hidden />}
+                  onClick={() => { close(); setLongRun(true); }} />}
                 <SeedMenuItem label="Custom rules…" trailing={<ChevronRight size={13} aria-hidden />}
                   onClick={() => {
                     close();
@@ -715,11 +726,16 @@ export function Composer({
         )}
         {error && <p role="alert" className="mt-2 px-2 text-[12px] text-rust [overflow-wrap:anywhere]">{error}</p>}
       </div>
+      <Dialog open={longRun} onOpenChange={setLongRun}>
+        <DialogContent className="approval-rules-dialog long-run-dialog" locked={startingRun} onCloseAutoFocus={focusApprovals}>
+          <DialogTitle className="text-[17px] font-semibold">Plan a long run</DialogTitle>
+          <DialogDescription className="text-[12px] text-dim">Follow progress and review the result in the quick bar.</DialogDescription>
+          {threadId && <LongRunForm root={project} initialGoal={text} owner={threadId}
+            onPendingChange={setStartingRun} onClose={() => setLongRun(false)} />}
+        </DialogContent>
+      </Dialog>
       <Dialog open={rulesDraft !== null} onOpenChange={open => { if (!open) setRulesDraft(null); }}>
-        <DialogContent className="approval-rules-dialog" onCloseAutoFocus={event => {
-          event.preventDefault();
-          document.getElementById(permissionTrigger)?.focus();
-        }}>
+        <DialogContent className="approval-rules-dialog" onCloseAutoFocus={focusApprovals}>
           <div className="space-y-1.5">
             <DialogTitle className="text-[17px] font-semibold">Custom rules</DialogTitle>
             <DialogDescription className="text-[12px] text-dim">Apply to this conversation.</DialogDescription>

@@ -177,7 +177,12 @@ export function preparePrivateLoopback(scratch: string, shared = false) {
     const link = path.join(alias, 's');
     symlinkSync(dir, link);
     const preload = path.join(alias, 'local.cjs');
-    writeFileSync(preload, '(' + installLoopback.toString() + ')(require("node:net"),' + JSON.stringify(link) + ',require("node:events").errorMonitor,require("node:worker_threads").threadId,' + shared + ',require("node:fs"),require("node:child_process"),require("node:stream").Readable);', { flag: 'wx', mode: 0o600 });
+    // tsx can inject a module-scoped function-name helper. A standalone
+    // preload runs in a different process without the parent's module scope.
+    const body = installLoopback.toString();
+    const helper = /\b__name\(/.test(body)
+      ? 'const __name=(fn,name)=>Object.defineProperty(fn,"name",{value:name,configurable:true});\n' : '';
+    writeFileSync(preload, helper + '(' + body + ')(require("node:net"),' + JSON.stringify(link) + ',require("node:events").errorMonitor,require("node:worker_threads").threadId,' + shared + ',require("node:fs"),require("node:child_process"),require("node:stream").Readable);', { flag: 'wx', mode: 0o600 });
     return { dir, preload, dispose };
   } catch {
     dispose();

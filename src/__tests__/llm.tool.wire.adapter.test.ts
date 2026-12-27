@@ -58,6 +58,32 @@ it('reserves Super VL output for text only on internal, tool-free review calls',
   expect(requests).toHaveLength(3);
 });
 
+it('recovers a Super VL reasoning cutoff only on the automatic hosted shift retry', async () => {
+  const env = jest.replaceProperty(process, 'env', { ...process.env, BIMAX_UNATTENDED: '1',
+    BIMAX_SHIFT_BRANCH: 'bimax/night-qa', BIMAX_THREAD_ROOT: process.cwd() });
+  try {
+    const model = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+    const respond = () => [toolCallChunk('read', '{}'), stop];
+    const { adapter, requests } = adapterFor('nvidia', model, respond);
+    const input = [{ role: 'user' as const, content: 'read' }];
+    const tools = [{ name: 'read', input_schema: { type: 'object' } }];
+    const toolTurn = {};
+    const retry = { projectReasoning: 'retry' as const, tools, toolTurn };
+    await collect(adapter.chat(input, { projectReasoning: 'work', tools }));
+    const events = await collect(adapter.chat(input, retry));
+    await collect(adapter.chat(input, { ...retry, reasoningEffort: 'high' }));
+    await collect(adapter.chat(input, { projectReasoning: 'work', tools, toolTurn }));
+    await collect(adapter.chat(input, { projectReasoning: 'work', tools, toolTurn: {} }));
+    const other = adapterFor('nvidia', model, respond, 'http://127.0.0.1:1234/v1');
+    await collect(other.adapter.chat(input, retry));
+    delete process.env.BIMAX_UNATTENDED;
+    await collect(adapter.chat(input, retry));
+    expect(events.some(e => e.type === 'tool_call')).toBe(true);
+    expect(requests.map(r => r.chat_template_kwargs?.enable_thinking)).toEqual([undefined, false, undefined, false, undefined, undefined]);
+    expect(other.requests[0].chat_template_kwargs?.enable_thinking).toBeUndefined();
+  } finally { env.restore(); }
+});
+
 describe('Nemotron coding tool continuity', () => {
   const model = 'nvidia/nemotron-3-ultra-550b-a55b';
   const tools = [{ name: 'read', description: 'read', input_schema: { type: 'object' } }];

@@ -22,6 +22,8 @@ import { numberSourceLines } from '../tools/read.preview';
  * memory budget (AGENTS.md).
  */
 export class RunState {
+  // One observation, consumed on the immediately following provider projection only.
+  reflexObservation?: { id: string; tool: string; frame: unknown; owner: Message };
   overview?: import('../context/repository.overview').Overview;
   fileScope?: 'read' | 'edit' | 'recall';
   readonly reportInventory = new ReportInventory();
@@ -111,6 +113,7 @@ export class RunState {
   // A model retry is not a new permission decision. Retain only a digest
   // of the exact shell request, and only for this turn.
   readonly deniedCommands = new Set<string>();
+  shiftCheckDeclined = false;
   // A retry may refer to an assignment which is already running. Keep the
   // observation, not a second copy of the prompt or a cross-turn cache.
   readonly workerQueue = new WorkerQueue();

@@ -20,6 +20,8 @@ import type { CapabilityNotice } from '../engine.state';
 import { applyMotionPreference } from '../motion.preference';
 import { mediaKind, type MediaKind, type MediaModels } from '../../../shared/media.models';
 import type { EngineCatalog } from '../protocol';
+import { ReflexShadow } from './ReflexShadow';
+import { ReflexChoices } from './ReflexChoices';
 import { TokenUsageSettings } from './TokenUsageSettings';
 import { PROFILE_BUTTON_ID } from './SidebarRail';
 import { USAGE_BUTTON_ID } from './UsagePopover';
@@ -290,6 +292,7 @@ export function SettingsDialog({
             ? (cfg ? 'Choose a model from your provider.' : 'Loading model…') : 'Open a project to choose a chat model.'}
           action="Choose model" onClick={engineAvailable && cfg?.settingSources?.model !== 'env' ? onOpenModels : undefined} />
         {engineHint}
+        <ReflexChoices />
         <SettingsGroup title="Reasoning and context">{rows([reasoning, toolContext])}</SettingsGroup>
         <details className="settings-disclosure" open={advanced.some(item => item.key === target) || undefined}>
           <summary>Advanced model settings</summary>
@@ -410,7 +413,7 @@ export function SettingsDialog({
           </div>
           <div className="settings-nav-groups">
             {NAV_GROUPS.map(group => (
-              <button key={group.label} type="button" className="settings-nav-item" data-category={group.pages[0]}
+              <button key={group.label} type="button" className="settings-nav-item" data-reflex-nav={group.label} data-category={group.pages[0]}
                 aria-current={!q && group === currentGroup ? 'true' : undefined}
                 onClick={() => showPage(group === currentGroup ? page : group.pages[0])}>
                 <span aria-hidden>{PAGES.find(entry => entry.id === group.pages[0])?.icon}</span>
@@ -418,6 +421,7 @@ export function SettingsDialog({
               </button>
             ))}
           </div>
+          <ReflexShadow />
         </nav>
 
         <div className="settings-content">
@@ -433,7 +437,7 @@ export function SettingsDialog({
           {!q && currentGroup && (
             <nav className="settings-subnav" aria-label={`${currentGroup.label} pages`}>
               {currentGroup.pages.map(id => (
-                <button key={id} type="button" className="settings-subnav-item"
+                <button key={id} type="button" className="settings-subnav-item" data-reflex-nav={PAGES.find(entry => entry.id === id)?.label}
                   aria-current={page === id ? 'page' : undefined} onClick={() => showPage(id)}>
                   {PAGES.find(entry => entry.id === id)?.label}
                 </button>

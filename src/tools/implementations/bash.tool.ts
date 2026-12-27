@@ -6,6 +6,7 @@ import { getSessionRecorder } from '../../engine/session.recorder';
 import { prepareCheckWorkspace, type CheckWorkspace } from '../../sandbox/check.workspace';
 import { needsCheckWorkspace, offlineBrowserIssue, offlineProjectCheck, traceExecutedChecks } from '../shell.checks';
 import { compareCheck, entryRevision } from '../../core/check.comparison';
+import { isMainShift } from '../../core/shift.tools';
 import { hashFileText } from '../../memory/file-state-cache';
 import { startCheckCoverage } from '../../core/check.coverage';
 import { testFailureDetails, testReportProblem } from '../../utils/test.report';
@@ -14,7 +15,7 @@ import { commandPreview } from '../../utils/command.output';
 import { currentRun, RunReplayRefusal, type RunStep } from '../../core/run.checkpoint';
 import { checkpointVerificationCommand, javascriptRepairCheck, packageRepairDirectory, runCheckpointVerification, verificationBootId } from '../../core/run.verification';
 import type { ChildProcess } from 'child_process';
-import { spawnCommand } from '../../core/command.owner';
+import { runForeground } from '../../core/foreground';
 import * as os from 'os';
 import { IGovernor, OFFLINE_CHECK } from '../../core/interfaces';
 import { buildTool } from '../tool.factory';
@@ -103,79 +104,6 @@ function watchOutput(child: ChildProcess, publish: (text: string) => void): () =
   return () => { stop.forEach(remove => remove()); flush(); };
 }
 
-// A foreground shell can start a whole pipeline. Killing just the shell leaves
-// its children writing after cancellation and holding the output pipes open.
-async function runForeground(command: string, sandbox: string[] | null,
-  options: { cwd: string; env: NodeJS.ProcessEnv; timeout: number; maxBuffer: number; signal?: AbortSignal },
-  progress?: (text: string) => void,
-  trace?: ReturnType<typeof traceExecutedChecks>,
-): Promise<{ stdout: string; stderr: string }> {
-  const { cwd, env, signal, timeout, maxBuffer } = options;
-  signal?.throwIfAborted();
-  const grouped = process.platform !== 'win32';
-  const [bin, ...argv] = sandbox ?? (grouped ? ['/bin/sh', '-c', command] : [command]);
-  const child = spawnCommand(bin, argv, { cwd, env, detached: grouped, shell: !grouped && !sandbox, stdio: ['ignore', 'pipe', 'pipe', ...(trace ? ['pipe' as const] : [])] });
-  const { stdout: outPipe, stderr: errPipe } = child;
-  if (!outPipe || !errPipe) throw new Error('Missing foreground output pipes');
-  trace?.attach(child);
-  const flush = progress && watchOutput(child, progress);
-  let failure: Error | undefined;
-  let force: ReturnType<typeof setTimeout> | undefined;
-  const send = (name: NodeJS.Signals) => {
-    if (!child.pid) return;
-    try {
-      if (grouped) process.kill(-child.pid, name);
-      else child.kill(name);
-    } catch { /* group already exited */ }
-  };
-  const stop = (error: Error) => {
-    if (failure) return;
-    failure = error;
-    send('SIGTERM');
-    force = setTimeout(() => {
-      send('SIGKILL');
-      // A process that detached itself can still hold a copy of the pipes.
-      outPipe.destroy();
-      errPipe.destroy();
-    }, 1000);
-  };
-  const abort = () => stop(new Error('Command interrupted'));
-  const timer = timeout ? setTimeout(() => stop(Object.assign(new Error('Command timed out'), { killed: true })), timeout) : undefined;
-  signal?.addEventListener('abort', abort, { once: true });
-  const collect = (stream: NodeJS.ReadableStream) => {
-    let bytes = 0;
-    const chunks: string[] = [];
-    stream.setEncoding('utf8');
-    stream.on('data', (chunk: string) => {
-      if (failure) return;
-      bytes += Buffer.byteLength(chunk);
-      if (bytes > maxBuffer) stop(new Error('Command output exceeded the buffer limit.'));
-      else chunks.push(chunk);
-    });
-    return () => chunks.join('');
-  };
-  const stdout = collect(outPipe);
-  const stderr = collect(errPipe);
-  try {
-    const code = await new Promise<number | null>((resolve, reject) => {
-      child.once('error', reject);
-      child.once('close', resolve);
-    });
-    if (failure) throw failure;
-    if (code === null) throw new Error('Command stopped without a confirmed exit.');
-    trace?.collect();
-    const output = { stdout: stdout(), stderr: stderr() };
-    if (code) throw Object.assign(new Error('Command exited with code ' + code), { code, ...output });
-    return output;
-  } finally {
-    clearTimeout(timer);
-    clearTimeout(force);
-    signal?.removeEventListener('abort', abort);
-    if (failure) send('SIGKILL');
-    flush?.();
-  }
-}
-
 const sharedWorker = () => !!process.env.BIMAX_WRITE_OWNER && !process.env.BIMAX_WORKER_ISOLATED;
 const offlineEligible = (command: unknown) => typeof command === 'string' &&
   !floorRoot() && sandboxBackend() === 'seatbelt' &&
@@ -225,9 +153,15 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
   },
   // Shell is not a Computer Use channel: refused before any approval card, so nobody is asked to allow a command that will
   // be refused anyway (measured 2026-10-02: the person allowed `osascript … tell application "Music"` on its card).
-  refuseBeforeApproval: (args: { command: string }) => {
+  refuseBeforeApproval: (args: { command: string; background?: boolean }) => {
     const verdict = guiAutomationRefusal(args?.command);
     if (verdict.refused) return `Command blocked: ${verdict.reason}`;
+    // The shell check sandbox has no .git directory. Send read-only
+    // inspections to the repository-aware tool before launching a process.
+    if (isMainShift() && /^\s*git\s+(?:status|diff|log)(?:\s|$)/.test(args?.command))
+      return 'Use GitTool with action status, diff or log in this checkout. The isolated check shell has no repository metadata. Nothing ran.';
+    if (args?.background && isMainShift() && offlineProjectCheck(args.command))
+      return 'Long runs need foreground verification. No task started. Omit background and address any prior check refusal before running the check.';
     // An approval cannot grant a shared worker an unrestricted write
     // lease. Keep both the real approval and lease checks for eligible calls.
     if (sharedWorker() && !isApprovalReadOnlyShellCommand(args.command) &&
@@ -328,7 +262,11 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       // Recursive linters and test discovery can walk sibling agent
       // checkouts. Keep these out of every automatic project check.
       const nestedCheckouts = offline && offlineProjectCheck(cmd) && existsSync(join(currentCwd, '.bimax', 'worktrees'));
-      if (offline && (needsCheckWorkspace(cmd) || nestedCheckouts)) {
+      // A project's Node tests can generate fixtures and invoke its CLI,
+      // just like npm test. Use the same isolated snapshot and bind the
+      // receipt to the original revision. Never make the checkout writable.
+      const shiftTests = isMainShift() && cmd.trim() === 'node --test';
+      if (offline && (shiftTests || needsCheckWorkspace(cmd) || nestedCheckouts)) {
         if (currentCwd !== process.env.BIMAX_THREAD_ROOT || checkCwd !== currentCwd)
           throw classifiedError('A disposable check needs the original thread folder.', 'permission', 'blocked');
         try {
@@ -424,6 +362,8 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       }
       const entries = entryRevision(verificationAttempt?.observedInputs?.());
       if (step && entries) step.checkEntries = entries;
+      const extendedFrom = verificationAttempt?.extendedFrom?.();
+      if (step && extendedFrom) step.checkExtendedFrom = extendedFrom;
       const previous = verificationAttempt?.baseline ?? (step && recorder?.previousFailure(step));
       const edits = verificationAttempt?.editedSources?.();
       if (edits && !floorRoot() && !execOpts.env.NODE_V8_COVERAGE && checkCwd === currentCwd) {
@@ -469,7 +409,7 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
         if (receipt.code !== 0) throw Object.assign(new Error('Verification exited with errors'), receipt);
       } else {
         started();
-        ({ stdout, stderr } = await runForeground(launchCommand, sbArgv && sbBin ? [sbBin, ...sbArgv] : null, execOpts, context?.reportProgress, trace));
+        ({ stdout, stderr } = await runForeground(launchCommand, sbArgv && sbBin ? [sbBin, ...sbArgv] : null, execOpts, context?.reportProgress, trace, watchOutput));
       }
       const out = stripAnsi(stdout).trim();
       const err = stripAnsi(stderr).trim();
@@ -478,7 +418,7 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
       if (/git\s+clone\s/.test(cmd)) {
         try { require('../../core/workspace.manager').tryGetWorkspace()?.noticeCommand(cmd, currentCwd); } catch { /* best-effort */ }
       }
-      const evidence = previous ? compareCheck(previous, entries, out + '\n' + err) : undefined;
+      const evidence = previous ? compareCheck(previous, entries, out + '\n' + err, extendedFrom) : undefined;
       const verificationOutput = JSON.stringify({ stdout: out, stderr: err,
         ...(evidence?.missing && { missingTestCases: true }), ...(evidence?.changed && { changedCheckEntries: true }) });
       const verificationProblem = trace?.receipts.some(check => check.exitCode !== 0) ? 'failed' : testReportProblem(verificationOutput);
@@ -490,6 +430,7 @@ Reserve BashTool for actual shell operations (installs, builds, git, processes, 
         ...(evidence?.comparison && { comparedWithFailure: evidence.comparison }),
         ...(workspace && verificationProblem && { sandboxIssue: offlineBrowserIssue(out + '\n' + err) }),
         ...(verificationProblem && { verificationProblem, testFailures: testFailureDetails(out + '\n' + err) }),
+        ...(evidence?.changed && { verificationNote: 'Test files changed after a failure. Exit 0 cannot verify the original cases. Review the test diff and report the changed inputs. Repeating the same check cannot resolve this.' }),
         ...(measured?.gaps.length && { executionGaps: measured.gaps }),
         stdout: commandPreview(out),
         stderr: commandPreview(err),

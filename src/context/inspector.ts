@@ -2,8 +2,9 @@ import type { ContextManager } from '../memory/context.manager';
 import type { EvidenceSpan } from './evidence';
 
 /**
- * The evidence inspector (record 50 step 8): what the model was shown, what no longer matches its source, what the last
- * request's budget held and what gave way to fit it, in plain words.
+ * The /evidence command lets users inspect the latest model request.
+ * It lists the sources the model saw, which ones have changed and which
+ * evidence Bimax omitted to stay within the available context.
  *
  * It holds no truth logic of its own. Every statement is read from the session's records — `ContextManager.evidence`,
  * `lastRequest` and `continuation` — and only phrased here, so the app shows exactly what the engine knows.

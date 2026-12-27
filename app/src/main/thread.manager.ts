@@ -2,8 +2,9 @@ import { historyTerms, inHistoryScope, matchesHistory, type HistoryScope } from 
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { engineReducer, initialEngineState, interruptTranscript, isVisibleTranscriptItem, type EngineUiState } from '../renderer/src/engine.state';
-import type { NightShiftRecord, ThreadSummary, ThreadSelection, ThreadApproval, ThreadWake, ThreadMemoryBudget } from '../shared/threads';
+import type { ShiftProof, NightShiftRecord, ThreadSummary, ThreadSelection, ThreadApproval, ThreadWake, ThreadMemoryBudget } from '../shared/threads';
 import { isMessageInputId } from '../shared/threads';
+import { validCliReview, type CliReview } from '../../../src/protocol/protocol';
 import type { Inbound, Outbound } from '../renderer/src/protocol';
 import { ENGINE_BUDGET_BYTES, RESERVE_BYTES, MAX_LIVE_ENGINES, maxLiveEngines, IDLE_ENGINE_TTL_MS, IDLE_ENGINE_SWEEP_MS, priorityRank, reclaimableEngines } from './thread.budget';
 // Re-exported: tests import these from the manager.
@@ -80,7 +81,9 @@ interface LiveThread extends SavedThread {
   turnError?: boolean;
   /** The engine stopped this turn at the task's time limit (F5). */
   turnLimited?: boolean;
-  nightVerified?: boolean;
+  nightVerified?: ShiftProof;
+  failedCliReview?: CliReview;
+  revisitChecks?: boolean;
 }
 
 /** At most this many wakes wait on one thread (F4); a request past it is refused in the thread. */
@@ -121,6 +124,7 @@ interface Dependencies {
   saveNow?(value: SavedThread): void;
   /** A turn ended (working → idle). The app notifies when the thread is not on screen. */
   finished?(id: string, tookMs?: number): void;
+  shiftInterrupted?(id: string, inputId: string, reason: 'stopped' | 'failed' | 'morning' | 'budget'): void;
   /** The manager restarted this thread's engine itself (a talk change), so the window showing it can re-attach. */
   restarted?(id: string): void;
   /** Schedule `fn` after `ms`; returns a cancel function. Defaults to the process timer. */
@@ -245,13 +249,26 @@ export class ThreadManager {
     const inputs = r.inputs;
     r.summary.nightShift = shift;
     if (shift.state !== 'running') r.inputs = inputs.filter(input => input.id !== shift.inputId || input.state !== 'queued');
-    if (this.persist(r, true, true)) return true;
+    if (this.persist(r, true, true)) {
+      if (shift.state === 'running') r.pendingControls = undefined;
+      return true;
+    }
     r.summary.nightShift = previous;
     r.inputs = inputs;
     return false;
   }
 
-  nightShiftVerified(id: string): boolean { return this.records.get(id)?.nightVerified === true; }
+  nightShiftNeedsChecks(id: string): boolean {
+    const r = this.records.get(id);
+    return !!r?.revisitChecks && !r.turnError && !r.turnLimited;
+  }
+  nightShiftProof(id: string): ShiftProof | undefined { return this.records.get(id)?.nightVerified; }
+  nightShiftCliFailure(id: string): CliReview | undefined { return this.records.get(id)?.failedCliReview; }
+  private interruptShift(r: LiveThread, reason: 'stopped' | 'failed' | 'morning' | 'budget'): void {
+    const shift = r.summary.nightShift;
+    if (shift?.state === 'running' && !this.closing)
+      queueMicrotask(() => this.deps.shiftInterrupted?.(r.summary.id, shift.inputId, reason));
+  }
   list(): ThreadSummary[] { return [...this.records.values()].map(r => this.summaryOf(r)).sort((a,b) => b.updatedAt-a.updatedAt); }
   /** Every thread's wakes, for the app's wake scheduler (F4). */
   wakeEntries(): Array<{ threadId: string; wakes: ThreadWake[] }> {
@@ -474,6 +491,8 @@ export class ThreadManager {
   steer(id: string, text: string, display = text, echo = true, inputId: string = randomUUID(), fromComposer = false): void {
     const r = this.records.get(id);
     if (!r) throw new Error('Thread not found');
+    if (r.summary.nightShift?.state === 'running')
+      throw new Error('Stop the long run before sending a separate task.');
     if (isRetiredComputerRequest(display) || isRetiredComputerRequest(text)) throw new Error('Computer Use has been removed from Bimax.');
     if (text.trim().startsWith('/')) { this.send(id, { t: 'input', text }); return; }
     if (this.deps.scheduled && this.acknowledgeComposerRetry(id, inputId, display)) return;
@@ -498,6 +517,21 @@ export class ThreadManager {
   }
 
   submit(id: string, text: string, display = text, echo = true, inputId: string = randomUUID(), fromComposer = false, origin: 'user' | 'background' = 'user', wakeId?: string): void {
+    if (this.records.get(id)?.summary.nightShift?.state === 'running')
+      throw new Error('Stop the long run before sending a separate task.');
+    this.enqueue(id, text, display, echo, inputId, fromComposer, origin, wakeId);
+  }
+
+  // Only the desktop runner may admit new unattended inputs. The input ID is
+  // visible to the renderer and by itself confers no authority.
+  submitNightShift(id: string, text: string, display: string, inputId: string, followUp = false): void {
+    const shift = this.records.get(id)?.summary.nightShift;
+    if (shift?.state !== 'running' || shift.inputId !== inputId || shift.until <= Date.now())
+      throw new Error('No active long run for this request.');
+    this.enqueue(id, text, display, true, inputId, true, followUp ? 'background' : 'user');
+  }
+
+  private enqueue(id: string, text: string, display: string, echo: boolean, inputId: string, fromComposer: boolean, origin: 'user' | 'background', wakeId?: string): void {
     const r = this.records.get(id);
     if (!r) throw new Error('Thread not found');
     if (isRetiredComputerRequest(display) || isRetiredComputerRequest(text)) throw new Error('Computer Use has been removed from Bimax.');
@@ -596,11 +630,17 @@ export class ThreadManager {
 
   private pump(r: LiveThread): void {
     if (this.closing || r.draining) return;
+    const shift = r.summary.nightShift?.state === 'running' ? r.summary.nightShift : undefined;
+    if (shift && shift.until <= Date.now()) {
+      this.interruptShift(r, 'morning');
+      return;
+    }
     if (!r.engine) {
       if (!this.wantsEngine(r)) return;
       try { this.startWithinBudget(r, true); }
       catch (error) {
         this.parkPendingLaunch(r);
+        this.interruptShift(r, 'failed');
         this.appendNote(r, `Bimax could not start the engine. Saved work is still available. ${(error as Error).message}`, 'warning', true);
         this.persist(r, true);
       }
@@ -634,6 +674,10 @@ export class ThreadManager {
     if (r.continuingRun || r.reviewBeforeDispatch) return;
     const next = r.inputs.find((input) => input.state === 'queued');
     if (!r.ready || r.pending.size || r.summary.status === 'working' || !next || r.holdInputs || r.storageBlocked) return;
+    if (shift && next.id !== shift.inputId) {
+      this.interruptShift(r, 'failed');
+      return;
+    }
     if (next.route !== undefined || isRetiredComputerRequest(next.display) || isRetiredComputerRequest(next.text)) {
       r.inputs = r.inputs.filter(input => input !== next);
       this.appendNote(r, `Computer Use was retired. The queued request ${quoted(next.display)} was skipped.`, 'warning', true);
@@ -651,10 +695,12 @@ export class ThreadManager {
     r.interruptAsked = false;
     r.turnError = false;
     r.turnLimited = false;
-    r.nightVerified = false;
+    r.nightVerified = undefined;
+    r.failedCliReview = undefined;
+    r.revisitChecks = false;
     r.turnStartedAt = Date.now();
     // Recorded as sent before it is sent: after a crash in between, the message is reported as possibly run, never repeated.
-    if (!this.persist(r, true, !!this.deps.scheduled)) {
+    if (!this.persist(r, true, !!this.deps.scheduled || !!shift)) {
       next.state = 'queued'; delete next.sentAt;
       r.summary.lastInputId = priorInput;
       r.summary.status = 'idle'; r.turnStartedAt = undefined;
@@ -664,7 +710,9 @@ export class ThreadManager {
     }
     r.lastStreamSave = undefined;
     r.engine!.sendFromRenderer({ t: 'input', text: next.text, inputId: next.id,
-      ...(this.deps.scheduled && next.display !== next.text ? { displayText: next.display } : {}) });
+      // The worker extracts required verification commands from displayText.
+      // Keep the original goal through every continuation and recovery.
+      ...(shift ? { displayText: shift.goal } : this.deps.scheduled && next.display !== next.text ? { displayText: next.display } : {}) });
   }
   receive(id: string, msg: Outbound): void {
     const r = this.records.get(id);
@@ -696,6 +744,11 @@ export class ThreadManager {
     // A request for the app itself, not for a window: answered here, back to this engine only.
     if (msg.t === 'host_call') { this.answerHostCall(id, r, msg); return; }
     if (msg.t === 'ready') this.engineReady(r);
+    if (msg.t === 'request' && r.summary.nightShift?.state === 'running') {
+      this.appendNote(r, 'This run encountered an interactive decision and stopped. Review the checkout before continuing.', 'warning', true);
+      this.interruptShift(r, 'failed');
+      return;
+    }
     if (msg.t === 'request') msg = this.holdApproval(id, r, msg);
     if (msg.t === 'event') {
       if (msg.name === 'request_closed' && r.state.request) {
@@ -800,9 +853,29 @@ export class ThreadManager {
     // An error the engine reports during a turn makes that turn end "failed" rather than "done" (backlog N12).
     // Only a turn's end reads it, and every turn starts with it cleared, so an error between turns changes nothing.
     if (msg.t === 'event' && msg.name === 'message' && (msg.args[0] as { level?: unknown } | undefined)?.level === 'error') r.turnError = true;
-    if (msg.t === 'event' && msg.name === 'turn_failure') r.turnError = true;
+    if (msg.name === 'turn_failure') {
+      const failure = msg.args[0] as { kind?: string; revisit?: boolean; inputId?: string; cliReview?: unknown } | undefined;
+      const shift = r.summary.nightShift;
+      if (shift?.state === 'running' && shift.reviewCli && r.summary.status === 'working' &&
+          failure?.kind === 'incomplete' && failure.inputId === shift.inputId && failure.inputId === r.summary.lastInputId &&
+          validCliReview(failure.cliReview) && failure.cliReview.failed.length) r.failedCliReview = failure.cliReview;
+      // A new review starts from disk. Never treat a failed turn as verified
+      // or let a recoverable signal erase an earlier terminal error.
+      const reviewable = shift?.keepImproving && (failure?.kind === 'round_limit' || failure?.kind === 'loop_limit' ||
+        (failure?.kind === 'provider' && failure.revisit === true));
+      if (shift?.state === 'running' && (reviewable || (failure?.kind === 'incomplete' && failure.revisit === true))) r.revisitChecks = true;
+      else r.turnError = true;
+    }
     if (msg.t === 'event' && msg.name === 'turn_limit') r.turnLimited = true;
-    if (msg.name === 'night_shift_verified' && r.summary.nightShift?.state === 'running' && r.summary.status === 'working') r.nightVerified = true;
+    if (msg.name === 'night_shift_budget' && r.summary.status === 'working') this.interruptShift(r, 'budget');
+    if (msg.name === 'night_shift_verified' && r.summary.nightShift?.state === 'running' && r.summary.status === 'working') {
+      const proof = msg.args[0] as unknown as ShiftProof | undefined;
+      if (proof && proof.inputId === r.summary.lastInputId && proof.inputId === r.summary.nightShift.inputId &&
+          (!proof.cliReview || (validCliReview(proof.cliReview) && !proof.cliReview.failed.length && proof.cliReview.revision === proof.revision)) &&
+          /^[a-f0-9]{64}$/.test(proof.revision) && Array.isArray(proof.commands) && proof.commands.length &&
+          proof.commands.every(c => typeof c === 'string' && c.length <= 300) && Array.isArray(proof.covered) &&
+          proof.covered.every(file => typeof file === 'string') && typeof proof.repoWide === 'boolean') r.nightVerified = proof;
+    }
     // Steering the turn never took (F7): it goes back to the front of the queue and is sent when this turn ends. The
     // transcript already shows it, so it is not shown again.
     if (msg.t === 'event' && msg.name === 'steer_unused') {
@@ -899,7 +972,7 @@ export class ThreadManager {
       if (finishedTurn) {
 
         r.inputs = r.inputs.filter((input) => input.state !== 'sent');
-        r.summary.outcome = r.interruptAsked ? 'interrupted' : r.turnError ? 'failed' : r.turnLimited ? 'time-limit' : 'completed';
+        r.summary.outcome = r.interruptAsked ? 'interrupted' : r.turnError ? 'failed' : r.turnLimited ? 'time-limit' : r.revisitChecks ? 'failed' : 'completed';
       }
       r.pending.clear();
       if (choice) {
@@ -915,6 +988,7 @@ export class ThreadManager {
   lifecycle(id: string, phase: string, detail: string): void {
     const r = this.records.get(id); if (!r?.engine) return;
     if (['failed','exited','restarting','stopping'].includes(phase)) {
+      this.interruptShift(r, 'failed');
 
       r.ready = false; r.pending.clear();
       // A turn cut off by the engine: failed when the engine died, interrupted when it restarted or stopped (backlog N12).
@@ -951,7 +1025,7 @@ export class ThreadManager {
   }
   continueRecordedRun(id: string, runId: string): boolean {
     const r = this.records.get(id);
-    if (!r || r.draining || r.continuingRun || r.holdInputs || this.folderTaken(r)
+    if (!r || r.summary.nightShift?.state === 'running' || r.summary.nightShift?.inputId === runId || r.draining || r.continuingRun || r.holdInputs || this.folderTaken(r)
       || (r.reviewBeforeDispatch ? r.inputs.some(input => input.state === 'sent') : r.inputs.length)
       || r.summary.lastInputId !== runId || !['stopped', 'idle'].includes(r.summary.status)) return false;
     const entry = r.state.items.find(item => item.kind === 'msg' && item.msg.role === 'user' && item.msg.id === `input-${runId}`);
@@ -996,6 +1070,8 @@ export class ThreadManager {
   send(id: string, msg: any): void {
     const r = this.records.get(id);
     if (!r) throw new Error('Thread not found');
+    if (r.summary.nightShift?.state === 'running' && ['controls', 'input', 'steer'].includes(msg.t))
+      throw new Error('Stop the long run before changing its instructions.');
     if (msg.t === 'controls') {
       const { reconsiderId, approvalToken, ...controls } = msg;
       if (!r.engine || !r.ready) {
@@ -1017,7 +1093,10 @@ export class ThreadManager {
       return;
     }
     if (msg.t === 'reply' && this.takeReply(r, msg) === 'handled') return;
-    if (msg.t === 'interrupt') this.cancelTurn(r);
+    if (msg.t === 'interrupt') {
+      this.cancelTurn(r);
+      this.interruptShift(r, 'stopped');
+    }
     // A renderer-supplied frame cannot choose a tool scope or replace the displayed text.
     const { toolScope: _scope, displayText: _display, ...safe } = msg;
     r.engine?.sendFromRenderer(safe);
@@ -1130,6 +1209,7 @@ export class ThreadManager {
   setModel(id: string, model: string | null): void {
     const r = this.records.get(id);
     if (!r) throw new Error('Thread not found');
+    if (r.summary.nightShift?.state === 'running') throw new Error('Stop the long run before changing models.');
     const next = model || undefined;
     if (r.summary.model === next) return;
     r.summary.model = next;
@@ -1212,6 +1292,7 @@ export class ThreadManager {
     if (!r) throw new Error('Thread not found');
     const dropped = r.inputs.filter((input) => input.state === 'queued');
     if (!dropped.length) return 0;
+    if (dropped.some(input => input.id === r.summary.nightShift?.inputId)) this.interruptShift(r, 'stopped');
     r.inputs = r.inputs.filter((input) => input.state !== 'queued');
     if (!r.engine) r.startPending = false;
     const what = dropped.length === 1 ? 'a queued message' : `${dropped.length} queued messages`;
@@ -1246,6 +1327,7 @@ export class ThreadManager {
   stop(id: string, options: { keepInputs?: boolean; reason?: string } = {}, serviceWaiting = true): void {
     const r = this.records.get(id);
     if (!r) return;
+    this.interruptShift(r, 'stopped');
     const engine = r.engine;
     if (r.summary.status === 'working' || r.summary.status === 'needs-you') r.summary.outcome = 'interrupted';
     if (options.keepInputs) this.recoverInputs(r, 'the task was restarted', true);
@@ -1414,6 +1496,12 @@ export class ThreadManager {
     r.ready = true;
     r.summary.status = 'idle';
     const waiting = r.inputs.some((input) => input.state === 'queued');
+    if (r.summary.nightShift?.state === 'running') {
+      r.holdInputs = true;
+      this.appendNote(r, `The saved conversation could not be restored. No new work was sent. ${reason}`, 'warning', true);
+      this.interruptShift(r, 'failed');
+      return;
+    }
     if (!waiting) r.summary.sessionId = undefined;
     this.appendNote(r, `Couldn't pick up the saved conversation${sessionId ? ` (${sessionId})` : ''}: ${reason}. ${waiting ? 'Your message is kept and has not been sent.' : 'This task continues as a new conversation.'}`, 'warning', true);
     if (!waiting) return;
@@ -1457,6 +1545,7 @@ export class ThreadManager {
   }
   private pauseForStorage(r: LiveThread): void {
     if (r.storageBlocked) return;
+    this.interruptShift(r, 'failed');
     r.storageBlocked = true;
     r.reviewBeforeDispatch = true;
     if (r.summary.status === 'working' || r.summary.status === 'needs-you') {
@@ -1470,6 +1559,7 @@ export class ThreadManager {
   }
 
   private blockForStorage(r: LiveThread): void {
+    this.interruptShift(r, 'failed');
     r.storageBlocked = true;
     this.appendNote(r, `Your message has not been sent because Bimax could not save it. ${r.storageError ? `${r.storageError.slice(0, 240)} ` : ''}It is kept in this open conversation, but may not survive quitting. Resolve the saving problem, then send a message to retry the queue, or Stop to discard it.`, 'warning', true);
     this.persist(r);

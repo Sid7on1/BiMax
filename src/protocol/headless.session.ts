@@ -33,6 +33,9 @@ import { captureWorkspaceRevision } from '../review/workspace.revision';
 import { latestHumanRequest } from '../context/history';
 import { retrySavedVerification } from '../core/agent.tool.round';
 import { redactForLedger } from '../core/execution.ledger';
+import { isOngoingReview, shiftVerificationCommands } from '../core/shift.tools';
+import { reviewShiftCli } from '../core/shift.cli';
+import { cliReviewSummary, type CliReview } from './cli.review';
 import { requestedVerificationCommands, trackTurnEvidence } from './turn.evidence';
 import { providerAccessMessage } from './provider.access';
 import { getAgentMode } from '../engine/agentMode';
@@ -195,7 +198,7 @@ export class HeadlessSession {
     }
     if (this.busy) return;
     const instruction = displayText ?? query;
-    const commands = requestedVerificationCommands(instruction);
+    const commands = shiftVerificationCommands(requestedVerificationCommands(instruction), query);
     let owner;
     try {
       if (desktopJobs?.binding) owner = checkRunOwner(projectCheckpoint, process.cwd(), inputId, instruction, desktopJobs.binding);
@@ -391,8 +394,9 @@ export class HeadlessSession {
     };
 
     let result: 'completed' | 'failed' | 'interrupted' = 'failed';
-    let nightFinish = false;
-    const onNightFinish = () => { nightFinish = true; };
+    const night = { finishRequested: false };
+    let cliReview: CliReview | undefined;
+    const onNightFinish = () => { night.finishRequested = true; };
     if (process.env.BIMAX_UNATTENDED === '1') this.events.on('night_shift_finish_requested', onNightFinish);
     let pendingCheck: string | undefined;
     const evidence = trackTurnEvidence(Date.now(), opts.recoveredFiles, commands, opts.restored?.map(step => ({
@@ -434,7 +438,7 @@ export class HeadlessSession {
         }
       } else {
         let requestedRepair: readonly string[] | undefined;
-        const canPlanRepair = commands.length <= 1 && !!opts.projectCheckpoint && await hasRepairInventory(process.cwd(), this.turnAbort.signal);
+        const canPlanRepair = process.env.BIMAX_UNATTENDED !== '1' && commands.length <= 1 && !!opts.projectCheckpoint && await hasRepairInventory(process.cwd(), this.turnAbort.signal);
         const requestProjectRepair = canPlanRepair ? (files: readonly string[]) => { requestedRepair = files; } : undefined;
         const finishVerifiedRepair = enforceEvidence ? async () => {
           if (!opts.run?.approvedCompactRepair) return undefined;
@@ -556,7 +560,20 @@ export class HeadlessSession {
         ? report?.text ?? observedText
         : includeReceipt && report?.text && !observedText.includes(report.text)
           ? observedText + '\n\n' + report.text : observedText;
-      const warning = [opts.run?.repairBlocker,opts.run?.behaviorWarning].filter(Boolean).join('\n');
+      // Independent checks can veto a finish. They never supply missing
+      // project evidence, change the suite's exit code or rescue a failure.
+      // A model can get stuck after a passing check without requesting
+      // completion. Give its next turn the findings in that case too.
+      const candidate = process.env.BIMAX_SHIFT_CLI_REVIEW === '1' && isOngoingReview() &&
+        opts.inputId && enforceEvidence && !turnSignal.aborted &&
+        !report?.incomplete && !opts.run?.behaviorWarning && !opts.run?.repairBlocker && evidence.independentReviewRevision();
+      if (candidate) {
+        opts.run?.validateOwner();
+        cliReview = await reviewShiftCli(candidate, turnSignal);
+        if (cliReview) opts.run?.recordCliReview(cliReview);
+      }
+      const cliWarning = cliReview?.failed.length ? cliReviewSummary(cliReview) : undefined;
+      const warning = [opts.run?.repairBlocker,opts.run?.behaviorWarning,cliWarning].filter(Boolean).join('\n');
       const published = warning ? [warning, report?.text].filter(Boolean).join('\n\n') : content;
       // The next turn must see the same conclusion as the transcript. Never
       // rewrite a tool call or an earlier turn when no final draft was saved.
@@ -573,7 +590,7 @@ export class HeadlessSession {
       // A turn that ends with NOTHING is the worst failure mode there is: the UI returns to Ready and
       // the user cannot tell whether the agent ignored them, crashed, or is still working. Every path
       // that produces no text and no error must still say something actionable.
-      else if (!content && !evidence.loopStopped && !this.turnAbort.signal.aborted) {
+      else if (!content && !cliWarning && !evidence.loopStopped && !this.turnAbort.signal.aborted) {
         this.events.emit('message', this.msg('system',
           '⚠ The model returned an empty response. Retry or choose a supported chat model in Settings → Models.', 'error'));
       }
@@ -585,8 +602,12 @@ export class HeadlessSession {
       const analysisDelivered = !!observedText.trim() && !staged && !requestedCheck && evidence.diagnosticOnly;
       const missingEdit = reconcileEdit && (evidence.noEditRecorded || (evidence.rejectedEdit && conclusion !== originalText));
       const incomplete = !content || missingEdit || (report?.incomplete && !analysisDelivered) || !!warning;
-      if (incomplete && !evidence.failed && !this.turnAbort.signal.aborted) {
-        this.events.emit('turn_failure', { kind: 'incomplete' });
+      if (incomplete && (!evidence.failed || cliWarning) && !this.turnAbort.signal.aborted) {
+        // A missing or failing check can be addressed in the next milestone.
+        // Provider, storage, safety and execution failures remain terminal.
+        const revisit = process.env.BIMAX_UNATTENDED === '1' && !!report?.incomplete && !!content && !warning && !missingEdit;
+        this.events.emit('turn_failure', { kind: 'incomplete', ...(revisit && { revisit: true }),
+          ...(cliWarning && { revisit: true, inputId: opts.inputId, cliReview }) });
       }
       result = this.turnAbort.signal.aborted || evidence.limited || (evidence.providerInterrupted && !!finalText) ? 'interrupted'
         : evidence.failed || incomplete ? 'failed' : 'completed';
@@ -635,9 +656,12 @@ export class HeadlessSession {
       }
     } finally {
       this.events.off('night_shift_finish_requested', onNightFinish);
-      if (nightFinish && result === 'completed' && !this.turnAbort.signal.aborted && !evidence.failed) {
+      if (night.finishRequested && result === 'completed' && !this.turnAbort.signal.aborted && !evidence.failed) {
         const outcome = getOutcomeManager().snapshot();
-        if (outcome?.phase === 'verified' && outcome.canComplete) this.events.emit('night_shift_verified');
+        const receipt = evidence.shiftReceipt();
+        if (outcome?.phase === 'verified' && outcome.canComplete && receipt && opts.inputId &&
+            (!cliReview || (!cliReview.failed.length && cliReview.revision === receipt.revision)))
+          this.events.emit('night_shift_verified', { ...receipt, inputId: opts.inputId, ...(cliReview && { cliReview }) });
       }
       if (streamed) settleText('interrupted', this.cleanTurnText(streamed));
       evidence.dispose();
@@ -648,7 +672,7 @@ export class HeadlessSession {
           if (enforceEvidence && requestedCheck && result !== 'completed')
             pendingCheck = evidence.report()?.pendingCheck;
           opts.run.settle(this.turnAbort.signal.aborted ? 'interrupted'
-            : opts.run.behaviorWarning ? 'needs-review' : result, pendingCheck);
+            : opts.run.behaviorWarning || cliReview?.failed.length ? 'needs-review' : result, pendingCheck);
           // Opportunistic memory only. A failed cache write cannot affect settlement.
           const completed = opts.run.completedSolution;
           if (completed) void saveSolution(completed).catch(() => {});

@@ -2,7 +2,7 @@ import { BudgetVeto } from './budget.veto';
 import { FileSystemVeto } from './fs.veto';
 import { Logger } from '../utils';
 import { GovernorVetoError } from '../core/errors';
-import { EXACT_PROJECT_EDIT, PATCH_PREVIEW, DEFER_UNDO, OFFLINE_CHECK, IGovernor, IEventBus } from '../core/interfaces';
+import { SHIFT_COMMIT, EXACT_PROJECT_EDIT, PATCH_PREVIEW, DEFER_UNDO, OFFLINE_CHECK, IGovernor, IEventBus } from '../core/interfaces';
 import { GlobalPrompter } from '../engine/prompter';
 import { YoloClassifier } from '../security/yolo.classifier';
 import { engineEvents } from '../engine/events';
@@ -15,10 +15,13 @@ import { recordBeforeChange } from '../tools/thread.journal';
 import { grantFor, taskGrants } from './task.grants';
 import { protectedPaths, protectedRefusal, protectedTouchedBy } from '../tools/thread.rules';
 import { taintRestriction } from '../mind/taint';
+import { currentRun } from '../core/run.checkpoint';
+import { shiftChecks } from '../core/shift.tools';
 
 /** Why a thread refuses a delete it cannot send to the Bin, and how to delete so the user can undo it. */
 /** The approval-card choice that allows a described change for the rest of the task (N13). */
 export const TASK_GRANT_OPTION = 'Allow for this task';
+const SHIFT_DELETE_GUIDANCE = 'Deletion requires interactive approval and is unavailable in an unattended checkout. Nothing was deleted. Do not retry via another command. Read the file and fix defects with a precise EditFileTool change. Preserve failing assertions and report any remaining blocker.';
 const THREAD_DELETE_GUIDANCE = 'In a Bimax thread, deletes go to the Bin so the user can undo them. Delete with a plain `rm <path>…` (optionally after `cd <folder> &&`; same-folder wildcards are fine) or DeleteTool — not find -delete, a pipeline or a chain of commands. Nothing was deleted.';
 
 /**
@@ -118,10 +121,11 @@ export class Governor implements IGovernor {
       }
       if (this.mode === 'plan' && payload.isDestructive !== false) throw new GovernorVetoError('Plan mode: approve the plan before changing files.');
       const threadCwd = payload.context?.cwd || process.cwd();
+      const shift = this.mode === 'unattended' && process.env.BIMAX_UNATTENDED === '1' && !!process.env.BIMAX_SHIFT_BRANCH;
       // A delete the thread cannot send to the Bin would be permanent and impossible to undo: refuse it before
       // asking, and say how to delete so it can be undone.
       if (taskType === 'OS_COMMAND' && deletesOutsideBin(String(payload.command || ''), threadCwd)) {
-        throw new GovernorVetoError(THREAD_DELETE_GUIDANCE);
+        throw new GovernorVetoError(shift ? SHIFT_DELETE_GUIDANCE : THREAD_DELETE_GUIDANCE);
       }
       let automatic = false;
       let localOverwrite = false;
@@ -154,7 +158,9 @@ export class Governor implements IGovernor {
         localOverwrite = false;
       }
       const mayRecheck = automatic || localOverwrite;
-      const allowedByMode = () => (automatic && this.mode === 'auto') || (mayRecheck && this.mode === 'turbo');
+      if (shift && !taintCut && taskType === 'OS_COMMAND' && payload[SHIFT_COMMIT] === true &&
+          !payload.requireExplicitApproval) routine = true;
+      const allowedByMode = () => (automatic && (this.mode === 'auto' || shift)) || (mayRecheck && this.mode === 'turbo');
       if (allowedByMode()) {
         if (taskType === 'OS_COMMAND') payload[OFFLINE_CHECK]();
         routine = true;
@@ -170,6 +176,20 @@ export class Governor implements IGovernor {
       // The user's folder rules protect some items outright: refused before any card, so no approval can override them.
       const guarded = protectedTouchedBy(change, taskType === 'OS_COMMAND' ? String(payload.command || '') : '', protectedPaths(), process.env.BIMAX_THREAD_ROOT);
       if (guarded) throw new GovernorVetoError(protectedRefusal(guarded));
+      if (shift && (deleting || change?.kind === 'trash')) throw new GovernorVetoError(SHIFT_DELETE_GUIDANCE);
+      if (!routine && shift) {
+        if (taskType === 'FILE_WRITE' && (payload.tool === 'EditFileTool' || payload.tool === 'MultiEditTool') &&
+            !payload[EXACT_PROJECT_EDIT] && !payload.requireExplicitApproval)
+          throw new GovernorVetoError('Edit requires review. Limit oldString to a unique region within the file and provide nonempty newString. Keep the same exported names on existing project files. Whole-file replacement and replaceAll require approval. Do not retry the same edit.');
+        if (taskType === 'FILE_WRITE' && payload.tool === 'WriteFileTool' && localOverwrite)
+          throw new GovernorVetoError('WriteFileTool only creates new files in a long run. Use EditFileTool with an exact oldString and newString for the existing file.');
+        const checks = taskType === 'OS_COMMAND' ? shiftChecks(currentRun()?.requiredChecks) : [];
+        throw new GovernorVetoError(checks.length
+          ? 'Command refused. Use the requested offline checks exactly as written, one per call: ' + checks.join(', ') + '. Use GitTool for milestones.'
+          : taskType === 'OS_COMMAND'
+          ? 'This command was refused. Direct offline checks remain available. For example, run node --test alone for Node tests. Avoid inline scripts, wrappers and pipes. Use GitTool for status, diff and milestone commits.'
+          : 'This operation needs interactive approval. Use precise edits, supported offline checks or GitTool milestone commits. Record any remaining blocker.');
+      }
       if (!routine) {
         // N13: every floor above has already run. A change the user allowed for this task — the same file, the same
         // command, or an undoable change inside the folder — is not asked about again; anything else is.

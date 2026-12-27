@@ -95,6 +95,7 @@ for (const forbidden of [
 // No retired Computer Use driver dependency may ship, inside or outside ASAR.
 const unpacked = path.join(contents, 'Resources', 'app.asar.unpacked', 'node_modules');
 const archivedPaths = asar.listPackage(files.asar);
+if (archivedPaths.some(p => p.startsWith('/out/control/'))) fail('local control panel must not ship in the app');
 if (archivedPaths.some(p => p.startsWith('/out/mobile-fixture/') || p === '/out/main/phone-pairing.fixture.cjs')) fail('phone test fixtures must not ship in the app');
 for (const name of ['@trycua', '@ubjs']) {
   if (existsSync(path.join(unpacked, name)) || archivedPaths.some(p => p.includes(`/node_modules/${name}/`))) {
@@ -112,7 +113,7 @@ if (existsSync(path.join(contents, 'Resources', 'notch')) ||
 
 for (const marker of ['Let Tasks Look at Other Apps', 'Let Tasks Use Other Apps',
   'createLookService', 'createLookDriver', 'BimaxCuTool', 'computer:control', 'computer:targets',
-  'computer:state', 'Computer Use…']) {
+  'computer:state', 'Computer Use…', 'reflex-control', 'openMacControl()']) {
   if (packagedMain.includes(marker) || packagedPreload.includes(marker)) {
     fail(`retired Computer Use integration is packaged: ${marker}`);
   }

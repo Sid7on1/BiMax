@@ -81,6 +81,24 @@ async function runSubAgentCore(
   // root so Write/Edit/Delete outside the worktree are vetoed in-process.
   inheritRunBudget(config.runBudget instanceof SharedArrayBuffer ? config.runBudget : workerData?.runBudget, config.workerDeadline);
   inheritTokenRun(config.tokenRunId);
+  if (process.env.BIMAX_UNATTENDED === '1' && process.env.BIMAX_SHIFT_BRANCH && config.isolation === 'worktree') {
+    // A nested checkout inherits absolute paths for its parent's copy. Rebind
+    // them before constructing either the prompt or the worker's governor.
+    const source = config.recoveryWorktree?.repoRoot;
+    if (!source || config.cwd !== config.recoveryWorktree?.path || config.cwd !== process.env.BIMAX_THREAD_ROOT)
+      throw new Error('Cannot confirm folder protections for this worker.');
+    const guarded: unknown = JSON.parse(process.env.BIMAX_THREAD_PROTECTED ?? '[]');
+    if (!Array.isArray(guarded)) throw new Error('Invalid protected paths for this worker.');
+    const paths = new Set([path.join(config.cwd, '.git')]);
+    for (const file of guarded) {
+      if (typeof file !== 'string' || !path.isAbsolute(file)) throw new Error('Invalid protected path for this worker.');
+      const relative = path.relative(source, file);
+      if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))
+        throw new Error('Cannot map protected path into this worker checkout.');
+      paths.add(path.join(config.cwd, relative));
+    }
+    process.env.BIMAX_THREAD_PROTECTED = JSON.stringify([...paths]);
+  }
   const episodeFloor = floorRoot();
   if (episodeFloor) SafetyPolicy.allowedWorkspace = episodeFloor;
   const botPolicy = config.botRun ? await import('../bots/worker.policy') : undefined;
@@ -142,6 +160,9 @@ async function runSubAgentCore(
     const eventBus = new EventBus();
     const governor = new Governor(eventBus);
     governor.mode = config.parentMode as any;
+    // The shared in-memory turn counter resets on continuation. Every worker
+    // also reserves and settles requests against the persistent Thread ledger.
+    llmAdapter.setBudgetVeto(governor.budget);
 
     const toolRegistry = new ToolRegistry();
     const workerSessionId = config.outcomeTaskId || `worker-${process.pid}-${Date.now()}`;

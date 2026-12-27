@@ -20,6 +20,7 @@
 // which key, which of the ids that provider ACTUALLY serves) instead of a free-text model field.
 // Additive, so the major stays 3 and the `catalog` feature flag gates it.
 export const PROTOCOL_VERSION = 3;
+export { validCliReview, validCliProblems, cliReviewSummary, type CliReview, type CliProblem } from './cli.review';
 export { providerAccessMessage } from './provider.access';
 export { readPaths, toolProblem, groupProblem } from './tool.activity';
 

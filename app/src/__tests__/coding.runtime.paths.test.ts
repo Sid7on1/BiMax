@@ -62,3 +62,11 @@ test('desktop workers use the engine first-response deadline and preserve explic
   const extraEnv = { BGW_FIRST_CHUNK_TIMEOUT_MS: '97000' };
   expect(buildEngineChildEnv({ ...base, extraEnv }).BGW_FIRST_CHUNK_TIMEOUT_MS).toBe('97000');
 });
+
+test('the desktop explicitly grants ongoing review, without inheriting it from the parent shell', () => {
+  const flags = { BIMAX_SHIFT_REVIEW: '1', BIMAX_SHIFT_CLI_REVIEW: '1' };
+  const base = { parentEnv: flags, path: '/bin', projectDir: '/work' };
+  const normal = buildEngineChildEnv({ ...base, extraEnv: {} });
+  for (const key of Object.keys(flags)) expect(normal[key]).toBeUndefined();
+  expect(buildEngineChildEnv({ ...base, extraEnv: flags })).toMatchObject(flags);
+});

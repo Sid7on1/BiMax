@@ -64,3 +64,7 @@ export interface EmbeddedToolSpec {
   /** This host tool is available only in an explicitly scoped user turn. */
   scopeOnly?: boolean;
 }
+
+/** Same cross-day spend arithmetic for the shift runner and provider admission. */
+export { shiftSpend } from '../governor/shift.spend';
+export { NODE_SHIFT_CHECK } from '../core/shift.project';

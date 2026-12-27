@@ -1,3 +1,4 @@
+import { BudgetVeto } from '../governor/budget.veto';
 import { execFileSync, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -211,4 +212,47 @@ test('a legacy spend lock is respected and never removed by a competing writer',
   expect(() => new SpendLedger(file).charge(1, MACHINE, 'second')).toThrow(/busy/);
   expect(fs.existsSync(file + '.lock')).toBe(true);
   expect(fs.existsSync(file)).toBe(false);
+});
+
+test('a shift keeps its actual, reserved and uncertain charges across midnight and process replacement', () => {
+  let now = Date.parse('2026-12-24T23:59:59Z');
+  const file = tmpLedger();
+  const ledger = new SpendLedger(file, () => now);
+  const limits = { daily: 3, shiftUsd: 2 };
+  ledger.charge(0.5, limits, 'run');
+  for (const id of ['before', 'late', 'pending']) {
+    expect(ledger.reserve(id, 0.25, limits, 'run', 'fixture').ok).toBe(true);
+    ledger.dispatch(id);
+  }
+  ledger.finish('before', undefined, true);
+  now += 2000;
+  const reopened = new SpendLedger(file, () => now);
+  expect(reopened.wouldAllow(0.76, limits, 'run').ok).toBe(false);
+  reopened.finish('late', undefined, true);
+  reopened.finish('pending', 0.5);
+  expect(reopened.charge(0.51, limits, 'run')).toMatchObject({ ok: false, which: 'scope' });
+  expect(reopened.charge(0.5, limits, 'run').ok).toBe(true);
+  expect(reopened.charge(1, limits, 'another').ok).toBe(true);
+  now += 6 * 86400_000;
+  expect(reopened.reserve('new', 0.01, limits, 'run', 'fixture').ok).toBe(false);
+  expect(reopened.charge(1, { daily: 3, perScope: 2 }, 'run').ok).toBe(true);
+  expect(() => reopened.wouldAllow(0.01, limits, null)).toThrow(/scope/);
+});
+
+test('provider requests respect the wall-clock deadline both at reservation and immediately before dispatch', () => {
+  const file = tmpLedger();
+  const env = jest.replaceProperty(process, 'env', { ...process.env, BIMAX_SHIFT_UNTIL: String(Date.now() + 60_000),
+    BIMAX_SPEND_LEDGER_PATH: file, BIMAX_SPEND_SCOPE: 'shift', BIMAX_SHIFT_BUDGET_USD: '2' });
+  try {
+    const veto = new BudgetVeto();
+    const held = veto.reserveProviderSpend('before', 0.25, 'fixture');
+    process.env.BIMAX_SHIFT_UNTIL = String(Date.now() - 1);
+    expect(() => held.dispatch()).toThrow(/deadline/);
+    held.finish();
+    expect(() => veto.reserveProviderSpend('late', 0.25, 'fixture')).toThrow(/deadline/);
+    expect(new SpendLedger(file).read('shift').scopeTotal).toBe(0);
+  } finally {
+    env.restore();
+    fs.rmSync(path.dirname(file), { recursive: true, force: true });
+  }
 });

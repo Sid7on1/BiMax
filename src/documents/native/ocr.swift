@@ -22,6 +22,41 @@ struct PageResult: Encodable {
     let error: String?
 }
 
+struct RecognizedLine {
+    let text: String
+    let confidence: Double
+    let box: CGRect
+}
+
+// When the fast pass finds more lines, retain its order and fill in
+// higher quality readings only for unambiguous one-to-one overlaps.
+// An overlap above half the union rejects adjacent columns and split lines.
+func combine(_ fast: [RecognizedLine], _ accurate: [RecognizedLine]) -> [RecognizedLine] {
+    guard !accurate.isEmpty, fast.count <= 1500 else { return fast }
+    var result = fast
+    var pairs: [(Int, Int)] = []
+    var overlaps = Array(repeating: 0, count: accurate.count)
+    for (index, line) in fast.enumerated() {
+        let matches = accurate.indices.filter { i in
+            let a = accurate[i].box, b = line.box
+            let overlap = a.intersection(b)
+            guard !overlap.isNull else { return false }
+            guard 3 * overlap.width * overlap.height > a.width * a.height + b.width * b.height else { return false }
+            overlaps[i] += 1
+            return true
+        }
+        guard matches.count == 1, let match = matches.first,
+              accurate[match].confidence >= line.confidence,
+              accurate[match].text.count * 4 >= line.text.count * 3 else { continue }
+        pairs.append((index, match))
+    }
+    for (index, match) in pairs where overlaps[match] == 1 {
+        result[index] = accurate[match]
+    }
+    return result
+}
+
+let recovery = ProcessInfo.processInfo.environment["BIMAX_OCR_RECOVERY"]
 func recognize(path: String) -> PageResult {
     guard let image = NSImage(contentsOfFile: path),
           let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
@@ -35,7 +70,7 @@ func recognize(path: String) -> PageResult {
     // recognizer, a different model (~50 ms): when it finds MORE lines, `accurate` is asked once
     // more, and the read with the most lines wins, preferring `accurate` text on a tie (the fast
     // model misreads characters — "Augusl" for "August" — but it does not invent whole lines).
-    func pass(_ level: VNRequestTextRecognitionLevel, retryOnCPU: Bool) throws -> (lines: [String], confidence: Double) {
+    func pass(_ level: VNRequestTextRecognitionLevel, retryOnCPU: Bool) throws -> [RecognizedLine] {
         let request = VNRecognizeTextRequest()
         // `accurate` over `fast`: an inspection report is read once and acted on, so a second of extra
         // compute is worth more than a misread tag number.
@@ -59,39 +94,39 @@ func recognize(path: String) -> PageResult {
         // Vision's language models are on-device; this must never be allowed to fetch.
         if #available(macOS 13.0, *) { request.automaticallyDetectsLanguage = true }
         try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
-        var found: [String] = []
-        var confidence: Double = 0
+        var found: [RecognizedLine] = []
         for observation in request.results ?? [] {
             guard let candidate = observation.topCandidates(1).first else { continue }
-            found.append(candidate.string)
-            confidence += Double(candidate.confidence)
+            found.append(RecognizedLine(text: candidate.string, confidence: Double(candidate.confidence), box: observation.boundingBox))
         }
-        return (found, confidence)
+        return found
     }
 
     // A transient failure of either recognizer must not discard a usable
     // result from the other. Retry accurate at most once per page.
     var failure: NSError?
-    func attempt(_ level: VNRequestTextRecognitionLevel, retryOnCPU: Bool = false) -> (lines: [String], confidence: Double)? {
+    func attempt(_ level: VNRequestTextRecognitionLevel, retryOnCPU: Bool = false) -> [RecognizedLine]? {
         do { return try pass(level, retryOnCPU: retryOnCPU) }
         catch { failure = error as NSError; return nil }
     }
-    var accurate = attempt(.accurate)
+    let cpu = recovery == "cpu"
+    let fastOnly = recovery == "fast"
+    var accurate = fastOnly ? nil : attempt(.accurate, retryOnCPU: cpu)
     let quick = attempt(.fast)
-    if accurate == nil || (quick?.lines.count ?? 0) > (accurate?.lines.count ?? 0) {
-        if let retry = attempt(.accurate, retryOnCPU: accurate == nil), retry.lines.count > (accurate?.lines.count ?? -1) {
+    if !fastOnly && !cpu && (accurate == nil || (quick?.count ?? 0) > (accurate?.count ?? 0)) {
+        if let retry = attempt(.accurate, retryOnCPU: true), retry.count > (accurate?.count ?? -1) {
             accurate = retry
         }
     }
-    var selected = accurate
-    if let quick, quick.lines.count > (accurate?.lines.count ?? -1) { selected = quick }
-    guard let best = selected, !best.lines.isEmpty || failure == nil else {
+    var best = accurate ?? []
+    if let quick, quick.count > best.count { best = combine(quick, best) }
+    if best.isEmpty && failure != nil {
         let detail = failure.map { "\($0.domain) (\($0.code)): \($0.localizedDescription)" }
         return PageResult(path: path, text: "", confidence: nil, lines: 0,
                           error: detail ?? "Vision could not recognize this page")
     }
-    let lines = best.lines
-    let confidenceSum = best.confidence
+    let lines = best.map { $0.text }
+    let confidenceSum = best.reduce(0.0) { $0 + $1.confidence }
     return PageResult(
         path: path,
         text: lines.joined(separator: "\n"),
@@ -114,6 +149,7 @@ for path in inputs {
     if result.error != nil { failed = true }
     if let data = try? encoder.encode(result), let line = String(data: data, encoding: .utf8) {
         print(line)
+        fflush(stdout) // A later page can stall in the native recognizer.
     }
 }
 exit(failed ? 1 : 0)

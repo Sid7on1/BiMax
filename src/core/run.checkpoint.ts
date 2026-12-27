@@ -1,4 +1,5 @@
 import { findingText, type Finding } from './check.invariants';
+import { validCliReview, type CliReview } from '../protocol/cli.review';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -44,6 +45,7 @@ export interface RunStep {
   executionGaps?: string[];
   checkConfirmed?: true;
   checkEntries?: string;
+  checkExtendedFrom?: string;
   failedBaseline?: CheckBaseline;
   repairedCases?: CheckBaseline;
   verificationProblem?: 'failed' | 'empty' | 'missing' | 'changed';
@@ -99,6 +101,7 @@ export interface RunCheckpoint {
   steps: RunStep[];
   verification?: RunVerification;
   behaviorGap?: Finding;
+  cliReview?: CliReview;
   // Older checkpoints may have stopped mid-repair. Retain the blocker on
   // recovery, but never create or dispatch a repair from saved state.
   obligation?: { status: 'open' | 'passed' | 'blocked' | 'exhausted'; reason?: string };
@@ -158,6 +161,7 @@ export function readRunCheckpoint(file: string, root: string): RunCheckpoint | n
         || ![value.planRevision.approved, value.planRevision.current, value.planRevision.plan].every(hash => typeof hash === 'string' && HASH.test(hash))
         || value.planRevision.plan !== planDigest(value.stages)))
       || (value.behaviorGap !== undefined && !Object.hasOwn(findingText, value.behaviorGap))
+      || (value.cliReview !== undefined && !validCliReview(value.cliReview))
       || !validRequestedChecks(value) || (value.pendingCheck !== undefined && !requestedChecks(value).includes(value.pendingCheck))) {
       throw new Error('Invalid run checkpoint contents');
     }
@@ -326,7 +330,7 @@ function previousFailure(checkpoint: RunCheckpoint, step: RunStep) {
 
 function recordVerificationOutput(checkpoint: RunCheckpoint, step: RunStep, output: { stdout?: unknown; stderr?: unknown }, code: number): void {
   const raw = JSON.stringify(output);
-  const evidence = compareCheck(previousFailure(checkpoint, step), step.checkEntries, commandOutput(raw));
+  const evidence = compareCheck(previousFailure(checkpoint, step), step.checkEntries, commandOutput(raw), step.checkExtendedFrom);
   const problem = testReportProblem(raw) ?? (evidence.missing ? 'missing' : evidence.changed ? 'changed' : undefined);
   if (code || problem) step.failedBaseline = evidence.baseline;
   else if (evidence.baseline.entries && evidence.baseline.required.length) step.repairedCases = evidence.baseline;
@@ -400,6 +404,11 @@ export class RunRecorder {
       ? state.reason || 'An unresolved repair still needs a verified result.' : undefined;
   }
   get behaviorWarning() { return this.value.behaviorGap && findingText[this.value.behaviorGap]; }
+  recordCliReview(review: CliReview) {
+    if (!validCliReview(review)) throw new Error('Malformed CLI review');
+    this.value.cliReview = review;
+    this.save();
+  }
   recordVariation(kind: Finding, mismatch: boolean) {
     if (!mismatch && this.value.behaviorGap !== kind) return;
     this.value.behaviorGap = mismatch ? kind : undefined;
@@ -777,7 +786,7 @@ export class RunRecorder {
 
   settle(status: RunOutcome, pendingCheck?: string): void {
     if (!this.persisted && (!pendingCheck || !this.requiredChecks.includes(pendingCheck))) return;
-    if ((this.value.behaviorGap || this.repairBlocker) && status === 'completed') status = 'needs-review';
+    if ((this.value.behaviorGap || this.repairBlocker || this.value.cliReview?.failed.length) && status === 'completed') status = 'needs-review';
     this.value.status = this.awaitingPlanApproval || this.stalePlan ? 'needs-review' : this.stoppedVerification ? 'interrupted' : status;
     if (this.awaitingPlanApproval) this.value.recovery = 'Submit the repair again to review a fresh plan.';
     if (this.stalePlan) this.value.recovery = 'The workspace changed after plan review. Review a new plan before resuming.';

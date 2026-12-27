@@ -8,7 +8,7 @@ const grammar = new Set(
   (
     'where what when which who whose why how would will can could should did do does need want ' +
     'have has any same me we get there more very much still about these their been them into our may if not before after ' +
-    'than tell make let using'
+    'than tell make let using across'
   ).split(' '),
 );
 

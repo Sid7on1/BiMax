@@ -110,3 +110,18 @@ export function spendLedgerEnvironment(
 export function threadVoiceEnvironment(voice: ThreadSummary['voice']): Record<string, string> {
   return voice ? { BIMAX_THREAD_VOICE: '1' } : {};
 }
+
+/** Only the main process's live shift can grant unattended permissions.
+ * A saved checkout must never independently resume work on engine launch. */
+export function shiftEnvironment(saved: boolean, active?: ThreadSummary['nightShift']): Record<string, string> {
+  if (!active && !saved) return {};
+  return {
+    BIMAX_AUTO_CONTINUE_OUTCOME: '0', BIMAX_AUTO_RESUME_AGENTS: '0', BIMAX_WAKES: '0',
+    ...(active && {
+      BIMAX_UNATTENDED: '1', BIMAX_SHIFT_BRANCH: active.branch,
+      ...(active.keepImproving && { BIMAX_SHIFT_REVIEW: '1' }),
+      ...(active.keepImproving && active.reviewCli && { BIMAX_SHIFT_CLI_REVIEW: '1' }),
+      BIMAX_SHIFT_BUDGET_USD: String(active.budgetUsd), BIMAX_SHIFT_UNTIL: String(active.until),
+    }),
+  };
+}

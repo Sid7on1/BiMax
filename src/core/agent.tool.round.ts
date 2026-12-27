@@ -1,4 +1,6 @@
 import { getCompletionChecks } from '../outcome/completion.check';
+import { isMainShift, shiftChecks } from './shift.tools';
+import { refusedCheckRetry } from './failed.verification';
 import { numberSourceLines, previewTerms } from '../tools/read.preview';
 import { outboundTool, PRIVATE_ARGUMENTS, PRIVATE_REFUSAL, privateArguments } from '../security/outbound.arguments';
 import { outcomeBlocked as blockedPrivateCall } from '../tools/outcome';
@@ -130,6 +132,15 @@ export function sanitizeToolArgs(raw: any, options?: CanonicalToolArgsOptions): 
 
 // Reuse an observed full file through our own edits only while the original
 // read and every intervening diff are still in this request, byte for byte.
+// A complete desktop read is often displayed with line numbers. Accept only
+// our exact presentation of the complete hashed text, never guessed offsets.
+function showsWholeSource(content: string, item: EditEvidence): boolean {
+  if (hashFileText(item.text) !== item.hash) return false;
+  if (content.includes(item.text)) return true;
+  const numbered = numberSourceLines(item.text);
+  return !!numbered && content.includes(numbered);
+}
+
 function visibleEditEvidence(messages: Message[], state: RunState): EditEvidence[] {
   const writes = new Map<string, string>();
   const visible = new Map<string, Message>();
@@ -160,7 +171,7 @@ function visibleEditEvidence(messages: Message[], state: RunState): EditEvidence
     if (item.visibleDiff && !content.includes(item.visibleDiff)) continue;
     if (item.lineage?.some(link => !visible.has(link.id) || digest(link.id) !== link.hash ||
       (link.writeArgsHash && (!writes.has(link.id) || hashFileText(writes.get(link.id)!) !== link.writeArgsHash)))) continue;
-    const complete = item.lineage || (!item.visibleDiff && content.includes(item.text) && hashFileText(item.text) === item.hash);
+    const complete = item.lineage || (!item.visibleDiff && showsWholeSource(content, item));
     result.push(complete ? { ...item, lineage: [...(item.lineage ?? []), { id, hash: digest(id) }] } : item);
   }
   return result;
@@ -491,6 +502,17 @@ async function executeToolCall(
       argsObj && Object.prototype.hasOwnProperty.call(argsObj, 'paths')) {
     return { ...finish('ReadFileTool was not executed. A non-empty JSON array of file paths is required. Example {"paths":["README.md"]}. Omit path and relatedPaths when using paths.', true), rejected: true };
   }
+  // An ignored end_line made an intended short read return the rest of
+  // the file. Normalize before validation, including numeric coercion.
+  if (tc.name === 'ReadFileTool' && argsObj && typeof argsObj === 'object') {
+    for (const [alias, name] of [['start_line', 'startLine'], ['end_line', 'endLine']]) {
+      if (!tool.schema?.properties?.[name] || !Object.hasOwn(argsObj, alias)) continue;
+      if (Object.hasOwn(argsObj, name) && argsObj[name] !== argsObj[alias])
+        return { ...finish('Conflicting values for ' + name + '. No read ran.', true), rejected: true };
+      argsObj[name] = argsObj[alias];
+      delete argsObj[alias];
+    }
+  }
   // Validate the call against the tool's OWN declared schema before it runs. Without this a
   // near-miss (a missing required property, `"12"` where a number is declared) reached the
   // implementation and surfaced as an internal TypeError — a message naming our private
@@ -529,7 +551,9 @@ async function executeToolCall(
   const permissionKey = tool.name === 'BashTool' && typeof argsObj.command === 'string' && !isReplayActive()
     ? hashFileText(JSON.stringify([context?.cwd ?? process.cwd(), argsObj.command])) : undefined;
   if (permissionKey && st.deniedCommands.has(permissionKey)) {
-    const reason = 'Permission was already declined for this command during this turn. Nothing ran.';
+    const checks = isMainShift() ? shiftChecks(checkpoint?.requiredChecks) : [];
+    const reason = 'Permission was already declined for this command during this turn. Nothing ran.' +
+      (checks.length ? ' Stop repeating this command. Inspect the failing assertion and edit the code. Run the requested check directly: ' + checks.join(', ') : '');
     return finish(reason, true, outcomeBlocked(reason), true);
   }
   try {
@@ -550,6 +574,11 @@ async function executeToolCall(
     const activityId = entry.activityId;
     const toolContext = {
       ...(context || { cwd: process.cwd() }), signal,
+      onReflexObservation: (process.env.BIMAX_REFLEX_AX === '1' || process.env.BIMAX_REFLEX_AX === 'shadow') && tool.scopeOnly && tool.outputSource === 'screen' &&
+        options?.toolNames?.includes(tc.name) && !isReplayActive() ? (frame: unknown) => {
+          const owner = activeHumanMessages(host.messages)[0];
+          if (owner?.origin === 'human') st.reflexObservation = { id: tc.id, tool: tc.name, frame, owner };
+        } : undefined,
       sessionId: options?.sessionId,
       subAgentTeam: options?.subAgentTeam,
       workerActivityId: assignment ? activityId : undefined,
@@ -669,8 +698,11 @@ async function executeToolCall(
     const check = !isReplayActive() && tool.name === 'BashTool' && !argsObj.background && typeof argsObj.command === 'string'
       ? await st.failedChecks.inspect(argsObj.command, cwd, signal) : undefined;
     if (check?.refusal) {
+      if (isMainShift() && process.env.BIMAX_SHIFT_REVIEW === '1') st.shiftCheckDeclined = true;
       engineEvents.emit('verification_retry_blocked', { command: argsObj.command, reason: check.refusal.message });
-      return finish(check.refusal.message, true, undefined, true);
+      const explanation = isMainShift() ?
+        ' No check ran. This is not a cached pass. Inspect the diff, address unresolved failures and report any change to test inputs. Do not repeat this request. If fresh verification is required, end this turn with a concise progress report so the runner can continue on the next milestone.' : '';
+      return finish(check.refusal.message + explanation, true, undefined, true);
     }
     signal?.throwIfAborted();
     phase = 'checkpoint';
@@ -705,6 +737,10 @@ async function executeToolCall(
     const resultStr = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
     // A tool's own `invalid_args` refuses the arguments before doing anything, so it is a rejection like the two above.
     const isError = (!!typed && typed.status !== 'ok') || (typeof result === 'object' && result?.ok === false);
+    if (check && isMainShift() && process.env.BIMAX_SHIFT_REVIEW === '1') {
+      if (typed?.errorClass === 'interrupted' && refusedCheckRetry(resultStr)) st.shiftCheckDeclined = true;
+      else if (Number.isInteger(typed?.exitCode)) st.shiftCheckDeclined = false;
+    }
     if (!isError && generatedRead?.props.length) {
       const file = resolvePath(argsObj.path, cwd);
       const cached = generatedRead.references.get(file);
@@ -814,7 +850,7 @@ async function executeToolCall(
     }
     check?.record(typed?.exitCode, typed?.verificationOutput ?? resultStr);
     if (!isError && typed?.editedFiles) {
-      st.failedChecks.noteEdits(typed.editedFiles);
+      st.failedChecks.noteEdits(typed.editedFiles, tc.name === 'WriteFileTool' && isMainShift());
       const files = typed.editedFiles.map(edit => edit.path);
       st.components.invalidate(files);
       await st.generatedSource.invalidate(files, root);
@@ -949,7 +985,9 @@ async function executeToolCall(
         : check && currentGeneration && typed?.workspaceRevision && Number.isInteger(typed.exitCode)
           ? check.inputRevision?.() ?? typed.workspaceRevision : rejectedRevision,
       preciseEdit: !isError && !!typed?.editedFiles?.length,
-      rejected: typed?.errorClass === 'invalid_args' };
+      // A contract refusal may become valid with identical arguments
+      // after a task update or fresh test evidence, even within this turn.
+      rejected: typed?.errorClass === 'invalid_args' && !typed.stateDependent };
   } catch (e: any) {
     if (permissionKey && toolDidNotRun && e.name === 'GovernorVetoError') st.deniedCommands.add(permissionKey);
     if (checkpoint && !(e instanceof RunReplayRefusal)) {
@@ -1071,10 +1109,8 @@ async function visibleReads(args: string, view: Message[], st: RunState, cwd: st
         !m.content.startsWith('<untrusted source="file: ')) continue;
     for (const entry of st.editEvidence.get(m.tool_call_id) ?? []) {
       if (entry.firstLine || entry.visibleDiff || entry.writtenPath || !entry.resultHash ||
-          entry.resultHash !== st.resultHash(m) || hashFileText(entry.text) !== entry.hash) continue;
-      const numbered = numberSourceLines(entry.text);
-      if (m.content.includes(entry.text) || (numbered && m.content.includes(numbered)))
-        seen.set(path.relative(cwd, entry.file), entry.hash);
+          entry.resultHash !== st.resultHash(m) || !showsWholeSource(m.content, entry)) continue;
+      seen.set(path.relative(cwd, entry.file), entry.hash);
     }
   }
   return files.every(file => seen.has(file)) &&
@@ -1438,6 +1474,17 @@ export async function runToolRound(
     st.diagnostics.observe(snapshot ?? '', activeRequestText(host.messages), diagnostic.exit, diagnostic.stdout, diagnostic.stderr);
   } else st.diagnostics.reset();
   applyLoopSignals(host, loopSignals);
+  // A refused retry produced no check result. Yield to the existing
+  // bounded shift runner instead of spending this turn repeating it.
+  if (st.shiftCheckDeclined && !st.checkpointError && !signal?.aborted) {
+    // Only a new turn can re-establish the check baseline. A replay
+    // within this turn cannot do so and must not count as a failed test.
+    // Signal the intentional loop stop. An empty answer without this
+    // marker would be classified as a terminal provider failure.
+    engineEvents.emit('turn_failure', { kind: 'loop_limit' });
+    engineEvents.emit('status', 'Check declined. The next milestone can review the changes and run a fresh check.');
+    return 'stop';
+  }
   const hard = loopSignals.some(signal => signal.severity === 'hard');
   // No-signal gaps include detector cooldowns, so they cannot erase prior hard strikes.
   if (hard) st.hardLoopRounds++;

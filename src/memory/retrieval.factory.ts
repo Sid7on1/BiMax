@@ -16,8 +16,11 @@ export interface MemoryRetrievalOptions {
 /** No provider request or local model load occurs during construction. */
 export function createMemoryRetrieval(options: MemoryRetrievalOptions) {
   const settings = options.settings ?? resolveMemorySettings();
+  // Embeddings and reranking have no provider spend reservations. Keep
+  // desktop shifts on lexical retrieval and optional on-device reranking.
+  const shift = !!process.env.BIMAX_THREAD_ROOT && process.env.BIMAX_UNATTENDED === '1' && !!process.env.BIMAX_SHIFT_BRANCH;
   const embeddings = new RemoteEmbeddingBackend({
-    resolve: async () => settings.embeddingBaseURL
+    resolve: async () => shift ? null : settings.embeddingBaseURL
       ? { apiKey: 'local', baseURL: settings.embeddingBaseURL }
       : options.resolveChat(),
     model: settings.embeddingModel,
@@ -26,6 +29,7 @@ export function createMemoryRetrieval(options: MemoryRetrievalOptions) {
   const remoteReranker = new RemoteReranker({
     statusId: 'reranking',
     resolve: async () => {
+      if (shift) return null;
       const credentials = await options.resolveChat();
       if (!credentials || 'waitTimeSecs' in credentials) return credentials;
       return { ...credentials, rerankURL: rerankURLFor(credentials.baseURL) };
@@ -36,8 +40,8 @@ export function createMemoryRetrieval(options: MemoryRetrievalOptions) {
   const reranker = localReranker ? new ChainedReranker(remoteReranker, localReranker) : remoteReranker;
   // A chat key alone should never start background memory requests. Code
   // search has a separate consent gate, so it retains its own backends.
-  const memoryEmbeddings = settings.configured?.embeddings === false ? null : embeddings;
-  const memoryReranker = settings.configured?.rerank === false ? localReranker : reranker;
+  const memoryEmbeddings = shift || settings.configured?.embeddings === false ? null : embeddings;
+  const memoryReranker = shift || settings.configured?.rerank === false ? localReranker : reranker;
   return { embeddings, reranker, localReranker, memoryEmbeddings, memoryReranker,
     store: new VectorStore(memoryEmbeddings, memoryReranker, options.store) };
 }

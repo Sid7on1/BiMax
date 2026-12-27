@@ -40,7 +40,8 @@ function* caseRows(output: string) {
   }
 }
 
-export function compareCheck(previous: CheckBaseline | undefined, entries: string | undefined, output: string) {
+export function compareCheck(previous: CheckBaseline | undefined, entries: string | undefined, output: string, extendedFrom?: string) {
+  const extended = !!entries && !!extendedFrom && previous?.entries === extendedFrom && entries !== extendedFrom;
   const counts = testTotals(output);
   const required = new Map(previous?.required);
   let overflow = previous?.overflow;
@@ -70,12 +71,12 @@ export function compareCheck(previous: CheckBaseline | undefined, entries: strin
   // Quiet reporters may not emit individual names. Do not let a later
   // silent exit stand in for a suite known to have failed or run no tests.
   const runnerRequired = previous?.runnerRequired || !!counts && (!!counts.failures || !counts.passes);
-  const baseline: CheckBaseline = { entries: previous ? previous.entries : entries, required: [...required], overflow,
+  const baseline: CheckBaseline = { entries: previous && !extended ? previous.entries : entries, required: [...required], overflow,
     ...(runnerRequired && { runnerRequired: true }) };
   let unmatched = 0;
   for (const [id, total] of required) unmatched += Math.max(0, total - (passing.get(id) ?? 0));
   const comparison = previous ? {
-    entryFiles: !entries || !previous.entries ? 'unknown' : entries === previous.entries ? 'unchanged' : 'changed',
+    entryFiles: !entries || !previous.entries ? 'unknown' : entries === previous.entries ? 'unchanged' : extended ? 'extended' : 'changed',
     ...(required.size && { unmatched, ...(overflow && { truncated: true }) }),
   } : undefined;
   return { baseline, comparison, missing: !!(overflow || unmatched || (runnerRequired && !counts)), changed: comparison?.entryFiles === 'changed' };

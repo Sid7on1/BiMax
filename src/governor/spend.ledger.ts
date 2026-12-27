@@ -1,3 +1,4 @@
+import { shiftSpend } from './shift.spend';
 import { openSqlite } from '../core/sqlite';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
@@ -61,7 +62,7 @@ interface SpendReservation {
 }
 
 /** One finished day's spend. */
-export interface SpendDay { date: string; total: number; scopes: Record<string, number>; models: Record<string, number>; uncertain?: number }
+export interface SpendDay { date: string; total: number; scopes: Record<string, number>; models: Record<string, number>; uncertain?: number; uncertainScopes?: Record<string, number> }
 
 /** How many finished days the ledger keeps. */
 export const HISTORY_DAYS = 30;
@@ -71,6 +72,8 @@ export interface SpendCaps {
   daily: number;
   /** One scope's daily ceiling, in USD. Absent/0 means the scope is bounded only by `daily`. */
   perScope?: number;
+  /** Unique scope for a bounded shift, across daily rollovers. */
+  shiftUsd?: number;
 }
 
 export interface SpendState {
@@ -117,7 +120,13 @@ function closeReservation(file: SpendLedgerFile, id: string, actual: number | un
       file.history.sort((a, b) => b.date.localeCompare(a.date));
       file.history = file.history.slice(0, HISTORY_DAYS);
     }
-    if (uncertain && reservation.dispatched) day.uncertain = (day.uncertain ?? 0) + usd;
+    if (uncertain && reservation.dispatched) {
+      day.uncertain = (day.uncertain ?? 0) + usd;
+      if (scope) {
+        day.uncertainScopes ??= {};
+        day.uncertainScopes[scope] = (day.uncertainScopes[scope] ?? 0) + usd;
+      }
+    }
     else if (actual !== undefined) {
       day.total += actual;
       if (scope) day.scopes[scope] = (day.scopes[scope] ?? 0) + actual;
@@ -199,7 +208,7 @@ export class SpendLedger {
           file = {
             version: 1, importedLegacy: parsed.importedLegacy === true, date: parsed.date, total: parsed.total, scopes: map(parsed.scopes), models: map(parsed.models),
             history: Array.isArray(parsed.history) ? parsed.history.filter((d: any) => d && typeof d.date === 'string' && typeof d.total === 'number')
-              .map((d: any) => ({ date: d.date, total: d.total, scopes: map(d.scopes), models: map(d.models), ...(d.uncertain ? { uncertain: d.uncertain } : {}) })) : [],
+              .map((d: any) => ({ date: d.date, total: d.total, scopes: map(d.scopes), models: map(d.models), ...(d.uncertain ? { uncertain: d.uncertain, uncertainScopes: map(d.uncertainScopes) } : {}) })) : [],
             reservations: parsed.reservations && typeof parsed.reservations === 'object' ? parsed.reservations : undefined,
             uncertain: parsed.uncertain && typeof parsed.uncertain.total === 'number'
               ? { total: parsed.uncertain.total, scopes: map(parsed.uncertain.scopes) } : undefined,
@@ -216,7 +225,7 @@ export class SpendLedger {
       // exactly once no matter how many engines are running. The day that ended goes to the history (N6).
       if (file.date !== date) {
         const ended: SpendDay = { date: file.date, total: file.total, scopes: file.scopes, models: file.models ?? {},
-          ...(file.uncertain?.total ? { uncertain: file.uncertain.total } : {}) };
+          ...(file.uncertain?.total ? { uncertain: file.uncertain.total, uncertainScopes: file.uncertain.scopes } : {}) };
         const history = file.total > 0 || ended.uncertain ? [ended, ...(file.history ?? [])] : (file.history ?? []);
         const reservations = file.reservations;
         file = { ...fresh(date), history: history.slice(0, HISTORY_DAYS), reservations };
@@ -257,7 +266,7 @@ export class SpendLedger {
    * consistent snapshot but writes nothing, so a check is never a charge.
    */
   wouldAllow(amountUsd: number, caps: SpendCaps, scope: string | null = null): ChargeResult {
-    return this.withLock(file => this.decide(admittedTotals(file, scope), amountUsd, caps, scope));
+    return this.withLock(file => this.decide(file, amountUsd, caps, scope));
   }
 
   importLegacy(date: string, amount: number): void {
@@ -270,7 +279,7 @@ export class SpendLedger {
 
   reserve(id: string, usd: number, caps: SpendCaps, scope: string | null, model: string): ChargeResult {
     return this.withLock((file, now) => {
-      const verdict = this.decide(admittedTotals(file, scope), usd, caps, scope);
+      const verdict = this.decide(file, usd, caps, scope);
       if (!verdict.ok) return verdict;
       file.reservations ??= {};
       if (Object.hasOwn(file.reservations, id)) throw new Error('Duplicate spend reservation');
@@ -296,7 +305,8 @@ export class SpendLedger {
     });
   }
 
-  private decide(state: SpendState, amountUsd: number, caps: SpendCaps, scope: string | null): ChargeResult {
+  private decide(file: SpendLedgerFile, amountUsd: number, caps: SpendCaps, scope: string | null): ChargeResult {
+    const state = admittedTotals(file, scope);
     const amount = Number.isFinite(amountUsd) && amountUsd > 0 ? amountUsd : 0;
     // The machine ceiling is checked FIRST: it is the one that protects the bill, and naming it in
     // the refusal is more useful than naming a scope the user may not even be looking at.
@@ -304,6 +314,15 @@ export class SpendLedger {
       return {
         ok: false, which: 'machine', state,
         reason: `Daily budget of $${caps.daily.toFixed(2)} reached for this Mac (spent $${state.total.toFixed(2)} across every Bimax Thread today). Raise it with MAX_DAILY_SPEND, or disable the cap with /governor off.`,
+      };
+    }
+    if (caps.shiftUsd !== undefined) {
+      if (!scope || !(caps.shiftUsd > 0) || !Number.isFinite(caps.shiftUsd))
+        throw new SpendLedgerError('Missing shift scope or invalid budget.');
+      const used = shiftSpend(file, scope).total;
+      if (used + amount > caps.shiftUsd) return {
+        ok: false, which: 'scope', state,
+        reason: `This request would exceed the $${caps.shiftUsd.toFixed(2)} shift budget ($${used.toFixed(2)} spent or held across all days).`,
       };
     }
     if (scope && caps.perScope && caps.perScope > 0 && state.scopeTotal + amount > caps.perScope) {
@@ -325,7 +344,7 @@ export class SpendLedger {
         date: file.date, total: file.total, scope,
         scopeTotal: scope ? (file.scopes[scope] ?? 0) : 0,
       };
-      const verdict = this.decide(admittedTotals(file, scope), amountUsd, caps, scope);
+      const verdict = this.decide(file, amountUsd, caps, scope);
       if (!verdict.ok) return verdict;
 
       const amount = Number.isFinite(amountUsd) && amountUsd > 0 ? amountUsd : 0;
