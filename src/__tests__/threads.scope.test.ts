@@ -11,6 +11,11 @@ import { createDocumentTool } from '../tools/implementations/document.tool';
 import { countWords } from '../tools/implementations/file.tool';
 import { applyImplicitDocumentConstraints } from '../tools/write.constraints';
 import { SafetyPolicy } from '../governor/policy.engine';
+import { engineEvents } from '../engine/events';
+import { taskGrants } from '../governor/task.grants';
+import { ProtocolHost } from '../protocol/host';
+import { HeadlessSession } from '../protocol/headless.session';
+import { createEditFileTool } from '../tools/implementations/edit.tool';
 
 // Fixtures live under the repo, not os.tmpdir(): on macOS that resolves to /private/var/…, which the
 // governor's workspace floor refuses as a forbidden system path (capability.silence.test does the same).
@@ -174,11 +179,19 @@ test('Turbo writes in the project but asks before deletion, sharing or opaque ac
   await expect(run('node --test && echo hi > changed')).rejects.toThrow('declined');
 });
 
+// Load the session at suite setup so cold compilation does not consume the
+// approval round trip's timeout. Jest can start another test before an
+// interrupted promise reaches finally. Release its prompt listener in teardown too.
+let approvalHost: ProtocolHost | undefined;
+function releaseApprovalHost() {
+  if (!approvalHost) return;
+  approvalHost.detach();
+  approvalHost = undefined;
+  taskGrants.clear();
+}
+afterEach(releaseApprovalHost);
+
 test('changing mode during a turn rechecks only routine work and Ask revokes earlier task grants', async () => {
-  const { ProtocolHost } = await import('../protocol/host');
-  const { HeadlessSession } = await import('../protocol/headless.session');
-  const { engineEvents } = await import('../engine/events');
-  const { taskGrants } = await import('../governor/task.grants');
   const governor = new Governor({ emit: jest.fn() } as any);
   const session = new HeadlessSession({ personas: {}, options: { governor }, graphStore: {} as any });
   let received!: (id: number) => void;
@@ -188,12 +201,12 @@ test('changing mode during a turn rechecks only routine work and Ask revokes ear
     if (msg.t === 'request') received(msg.id);
     if (msg.t === 'event' && msg.name === 'request_closed') closed.push(msg.args[0]);
   }, { onControls: controls => session.applyControls(controls) });
+  approvalHost = host;
   host.attach(engineEvents);
   const change = { tool: 'WriteFileTool', targetPath: path.join(root, 'new.txt'), context: { cwd: root }, isDestructive: true };
   try {
     host.ingest({ t: 'controls', autonomy: 'ask' });
     const first = next();
-    const { createEditFileTool } = await import('../tools/implementations/edit.tool');
     const edit = createEditFileTool(governor);
     const file = path.join(root, 'existing.txt');
     fs.writeFileSync(file, 'keep\noriginal\n');
@@ -257,7 +270,7 @@ test('changing mode during a turn rechecks only routine work and Ask revokes ear
       host.ingest({ t: 'reply', id: await again, value: 'Deny' });
       await expect(denied).rejects.toThrow('declined');
     }
-  } finally { host.detach(); taskGrants.clear(); }
+  } finally { releaseApprovalHost(); }
 });
 
 (process.platform === 'darwin' ? test : test.skip)('a project Node pin picks an installed matching runtime without sourcing project files', async () => {
@@ -563,6 +576,7 @@ test('rejects a mixed Bin request outside the thread before approval or dispatch
 });
 
 (process.platform === 'darwin' ? test : test.skip)('a worker without a window can inspect a package, but cannot decide its own approvals', async () => {
+  expect(engineEvents.listenerCount('veto_prompt')).toBe(0);
   const { createBashTool } = await import('../tools/implementations/bash.tool');
   const governor = new Governor({ emit: jest.fn() } as any);
   const shell = createBashTool(governor);
